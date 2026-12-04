@@ -41,13 +41,20 @@ velha vale. A mensagem só sai depois do item pronto na branch, não na fase de 
 | App | Projeto no ai-memory | O que usa do rwfw |
 |---|---|---|
 | Coffrebox | `brunosps-coffrebox` | core, auth, i18n próprio sobre as props compartilhadas, `web_session` próprio |
-| Vizzita (api-broker, Connect) | `vizzita` | core e uma cópia antiga do módulo auth |
+| Vizzita (api-broker, Connect) | `brunosps-vizzita` (`vizzita` sozinho é ambíguo e é recusado) | core e uma cópia antiga do módulo auth |
 | lettrebox | `brunosps-lettrebox` | core, módulos próprios |
 | neodrive (server e app Tauri) | `brunosps-neodrive` | core, módulos próprios |
-| clia (portal) | a confirmar | core por path dep absoluto |
+| clia (portal) | `clia-local` (a confirmar) | core por path dep absoluto |
 
 Para achar quem usa uma API antes de mudar, procure em `~/code` (fora de `rwfw/`):
 `grep -rn --include=*.rs '<api>' ~/code --exclude-dir=target --exclude-dir=rwfw`.
+
+Avisos enviados:
+
+| Data | Item | Para | Assunto |
+|---|---|---|---|
+| 04/12/2026 | R01 + S01 | `brunosps-coffrebox` | `InertiaSharedProps` → `SharedProps` no i18n; achado de sessão de 19/11 vira S01, com SHA-256 em hex igual ao deles |
+| 04/12/2026 | R01 + S01 | `brunosps-vizzita` | `Inertia::redirect*` → `Redirect::to(..).with_*(..)` na cópia do auth do api-broker; S01 vai exigir migration e novo login |
 
 ## Ordem
 
