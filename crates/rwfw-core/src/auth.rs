@@ -899,25 +899,48 @@ mod find_user_by_id_tests {
                 "INSERT INTO auth_users (id, name, email) VALUES ({}, 'Bruno', 'bruno@example.com')",
                 id_sql(&db, user_id)
             ),
-            format!("INSERT INTO auth_roles (id, name) VALUES ({}, 'editor')", id_sql(&db, role_id)),
-            format!("INSERT INTO auth_roles (id, name) VALUES ({}, 'admin')", id_sql(&db, outro_role)),
-            format!("INSERT INTO auth_permissions (id, name) VALUES ({}, 'sync:read')", id_sql(&db, perm_a)),
-            format!("INSERT INTO auth_permissions (id, name) VALUES ({}, 'sync:write')", id_sql(&db, perm_b)),
-            format!("INSERT INTO auth_user_roles (user_id, role_id) VALUES ({}, {})", id_sql(&db, user_id), id_sql(&db, role_id)),
-            format!("INSERT INTO auth_user_roles (user_id, role_id) VALUES ({}, {})", id_sql(&db, user_id), id_sql(&db, outro_role)),
             format!(
-                "INSERT INTO auth_role_permissions (role_id, permission_id) VALUES ({}, {})",
-                id_sql(&db, role_id), id_sql(&db, perm_a)
+                "INSERT INTO auth_roles (id, name) VALUES ({}, 'editor')",
+                id_sql(&db, role_id)
+            ),
+            format!(
+                "INSERT INTO auth_roles (id, name) VALUES ({}, 'admin')",
+                id_sql(&db, outro_role)
+            ),
+            format!(
+                "INSERT INTO auth_permissions (id, name) VALUES ({}, 'sync:read')",
+                id_sql(&db, perm_a)
+            ),
+            format!(
+                "INSERT INTO auth_permissions (id, name) VALUES ({}, 'sync:write')",
+                id_sql(&db, perm_b)
+            ),
+            format!(
+                "INSERT INTO auth_user_roles (user_id, role_id) VALUES ({}, {})",
+                id_sql(&db, user_id),
+                id_sql(&db, role_id)
+            ),
+            format!(
+                "INSERT INTO auth_user_roles (user_id, role_id) VALUES ({}, {})",
+                id_sql(&db, user_id),
+                id_sql(&db, outro_role)
             ),
             format!(
                 "INSERT INTO auth_role_permissions (role_id, permission_id) VALUES ({}, {})",
-                id_sql(&db, outro_role), id_sql(&db, perm_b)
+                id_sql(&db, role_id),
+                id_sql(&db, perm_a)
+            ),
+            format!(
+                "INSERT INTO auth_role_permissions (role_id, permission_id) VALUES ({}, {})",
+                id_sql(&db, outro_role),
+                id_sql(&db, perm_b)
             ),
             // Mesma permissao por DOIS papeis: o DISTINCT do load_permissions
             // precisa colapsar, senao o consumidor recebe duplicata.
             format!(
                 "INSERT INTO auth_role_permissions (role_id, permission_id) VALUES ({}, {})",
-                id_sql(&db, outro_role), id_sql(&db, perm_a)
+                id_sql(&db, outro_role),
+                id_sql(&db, perm_a)
             ),
         ] {
             db.execute_unprepared(&sql).await.expect("seed");
@@ -1005,8 +1028,14 @@ mod find_user_by_id_tests {
         .await
         .expect("seed");
 
-        let por_id = find_user_by_id(&db, user_id).await.expect("id").expect("achou");
-        let por_sessao = find_current_user(&db, "tok").await.expect("sessao").expect("achou");
+        let por_id = find_user_by_id(&db, user_id)
+            .await
+            .expect("id")
+            .expect("achou");
+        let por_sessao = find_current_user(&db, "tok")
+            .await
+            .expect("sessao")
+            .expect("achou");
 
         assert_eq!(por_id.id, por_sessao.id);
         assert_eq!(por_id.name, por_sessao.name);
