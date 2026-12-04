@@ -1,6 +1,6 @@
 use crate::config::AppConfig;
-use crate::inertia::SharedData;
 use crate::module::{Module, NavItem};
+use crate::view::shared::SharedData;
 use crate::view::{TemplateRoot, ViewRenderer};
 use axum::Router;
 use axum::middleware;
@@ -203,7 +203,7 @@ impl RwfwApp {
 
         router = router.layer(middleware::from_fn_with_state(
             state.clone(),
-            crate::inertia::shared::inertia_shared_middleware,
+            crate::view::shared::shared_props_middleware,
         ));
         // CSRF runs outermost: it issues the token (cookie + request extension)
         // before shared props read it, and verifies double-submit on form posts.

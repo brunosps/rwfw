@@ -161,3 +161,48 @@ async fn logout_clears_session() {
         "/auth/login"
     );
 }
+
+/// The SSO routes redirect with a flash message through `RedirectExt` (formerly
+/// `Inertia::redirect_with_error`): the next page must show it once.
+#[tokio::test]
+async fn sso_unknown_provider_redirects_with_flash_error() {
+    let app = app_or_skip!("sso_unknown_provider_redirects_with_flash_error");
+    let res = app
+        .get("/auth/sso/no-such-provider/start")
+        .send()
+        .await
+        .expect("GET /auth/sso/no-such-provider/start");
+    assert_eq!(res.status().as_u16(), 303);
+    assert_eq!(
+        res.headers().get("location").unwrap().to_str().unwrap(),
+        "/auth/login"
+    );
+    assert!(
+        res.headers()
+            .get_all("set-cookie")
+            .iter()
+            .any(|value| value.to_str().unwrap_or("").starts_with("rwfw_flash=")),
+        "flash cookie missing"
+    );
+
+    let page = app
+        .get("/auth/login")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page.contains("Unknown SSO provider"), "flash not rendered");
+
+    // One-shot: the middleware expires the cookie after showing it.
+    let again = app
+        .get("/auth/login")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!again.contains("Unknown SSO provider"), "flash shown twice");
+}

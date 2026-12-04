@@ -2,10 +2,10 @@ use crate::config::AuthConfig;
 use crate::repositories::oauth_repo::{CreateLoginState, OauthRepository};
 use crate::strategies::oidc;
 use axum::extract::{Path, Query, State};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
-use rwfw_core::inertia::Inertia;
+use rwfw_core::view::RedirectExt;
 use std::collections::HashMap;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
@@ -19,7 +19,7 @@ async fn get(
 ) -> Response {
     let config = AuthConfig::from_state(&state);
     let Some(provider_config) = config.oidc.providers.get(&provider) else {
-        return Inertia::redirect_with_error("/auth/login", "Unknown SSO provider");
+        return Redirect::to("/auth/login").with_error("Unknown SSO provider");
     };
 
     let redirect_url = callback_url(config.oidc.redirect_base_url.as_deref(), &provider);
@@ -27,7 +27,7 @@ async fn get(
         Ok(auth) => auth,
         Err(error) => {
             tracing::warn!(error = %error, provider = %provider, "Failed to start OIDC login");
-            return Inertia::redirect_with_error("/auth/login", "Failed to start SSO login");
+            return Redirect::to("/auth/login").with_error("Failed to start SSO login");
         }
     };
 
@@ -45,7 +45,7 @@ async fn get(
         .await
     {
         tracing::warn!(error = %error, provider = %provider, "Failed to persist OIDC state");
-        return Inertia::redirect_with_error("/auth/login", "Failed to start SSO login");
+        return Redirect::to("/auth/login").with_error("Failed to start SSO login");
     }
 
     axum::response::Redirect::to(&auth.authorization_url).into_response()

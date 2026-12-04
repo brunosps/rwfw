@@ -60,7 +60,7 @@ acorda o worker e depois serve ao tempo real. E-mail e notificações dependem d
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R01 | Tirar o nome Inertia do core: props compartilhadas e redirects com flash vão para `view`; alias `#[deprecated]` por uma alpha; criar `UPGRADING.md` e `CHANGELOG.md` | — | ⬜ | [r01](specs/r01-remover-inertia.md) |
+| R01 | Tirar o nome Inertia do core: props compartilhadas e redirects com flash vão para `view`; alias `#[deprecated]` por uma alpha; criar `UPGRADING.md` e `CHANGELOG.md` | — | ✅ | [r01](specs/r01-remover-inertia.md) |
 | S01 | Segurança do auth (achado do Coffrebox, 19/11): gravar e comparar só o hash do token de sessão; permitir desligar por config as rotas de formulário do auth (login, cadastro) | R01 | ⬜ | — |
 | R02 | Base para agentes: `AGENTS.md` + `CLAUDE.md` + `.agents/skills/` no app gerado; `rwfw docs <tópico>` serve a doc da versão pinada no `Cargo.lock` | R01 | ⬜ | — |
 
@@ -68,7 +68,8 @@ O S01 não veio do Laravel Rust: é um achado de segurança que estava na caixa 
 aberto na alpha.7. O token de sessão é gravado em claro em `auth_sessions.token` e comparado em claro em
 `find_current_user`, e só o SSO pode ser desligado (feature `oidc`). Entra logo depois do R01 porque o R01 move o
 middleware que chama `find_current_user`. O Coffrebox contorna com uma camada própria que grava o SHA-256 do
-token; o S01 deve usar a mesma forma (conferir hex ou base64) para que esse contorno possa sair.
+token em hex (`sha256_hex` dos bytes do cookie, conferido em `coffrebox/crates/app/tests/fase2_sessao_web.rs`);
+o S01 deve usar a mesma forma para que esse contorno possa sair.
 
 ### Onda 1 — front sem npm
 

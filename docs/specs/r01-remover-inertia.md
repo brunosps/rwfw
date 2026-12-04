@@ -1,5 +1,7 @@
 # Spec — R01: tirar o nome Inertia do core
 
+> ✅ Pronto em 04/12/2026 na branch `feat/r01-remover-inertia` (ainda sem tag).
+>
 > Item R01 do [ROADMAP](../ROADMAP.md), onda 0. Quebra com guia: entra no `UPGRADING.md` e a API velha fica
 > uma alpha (0.1.0-alpha.8) como alias, saindo na alpha.9.
 

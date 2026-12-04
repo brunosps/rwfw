@@ -48,7 +48,11 @@ client bundler, no React, and no V8 SSR. See the [Frontend guide](FRONTEND.md) f
 - **`View` extractor** (`rwfw_core::view::View`): handlers call `v.render("module/page", json!{ ... })`.
   Templates live in `crates/modules/<m>/web/templates/*.html.j2` and extend the app layouts in
   `crates/<app>/web/templates/layouts/`. Shared props (`auth`, `flash`, `errors`, `csrf_token`, `modules`)
-  are injected automatically by middleware. Template roots are discovered per crate via `web_root()`.
+  are injected automatically by `rwfw_core::view::shared::shared_props_middleware`, which stores them as the
+  `SharedProps` request extension. Template roots are discovered per crate via `web_root()`.
+- **Flash redirects**: `rwfw_core::view::RedirectExt` adds `with_success` / `with_error` / `with_info` to
+  axum's `Redirect`; the message reaches the next page as the `flash` shared prop. (These used to live in the
+  `rwfw_core::inertia` module, now a compatibility shim removed in 0.1.0-alpha.9.)
 - **Components** (`<x-...>`): a compiler in `rwfw_core::view::tags` rewrites `<x-name prop=…>…</x-name>` tags
   into MiniJinja includes. A component is a folder `web/templates/components/<name>/index.html.j2` with a
   `{#def … #}` prop declaration, a default slot (`{{ content }}`) + named slots, and an attribute bag (the

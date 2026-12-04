@@ -1599,11 +1599,11 @@ use crate::repositories::shop_repo::ShopRepository;
 use crate::use_cases::checkout::{CheckoutInput, CheckoutUseCase};
 use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::error::AppError;
-use rwfw_core::inertia::Inertia;
+use rwfw_core::view::RedirectExt;
 use rwfw_core::view::View;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
@@ -1653,10 +1653,8 @@ async fn post(
     match use_case.execute(&repo, input, &cart).await {
         Ok(order) => {
             // Clear the cart cookie and redirect to the confirmation page.
-            let mut response = Inertia::redirect_with_success(
-                &format!("/shop/orders/{}", order.number),
-                "Fake checkout completed",
-            );
+            let mut response = Redirect::to(&format!("/shop/orders/{}", order.number))
+                .with_success("Fake checkout completed");
             cart::apply(&mut response, &std::collections::BTreeMap::new());
             response
         }
@@ -1680,7 +1678,7 @@ async fn post(
             )
         }
         Err(AppError::BadRequest(message)) => {
-            Inertia::redirect_with_error("/shop/cart", message)
+            Redirect::to("/shop/cart").with_error(message)
         }
         Err(error) => error.into_response(),
     }
