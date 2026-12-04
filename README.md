@@ -6,6 +6,7 @@ The CLI generates a runnable starter application, while the framework crates pro
 
 ## Documentation
 
+- [Roadmap (what RWFW is taking from Laravel Rust, in order)](docs/ROADMAP.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Frontend guide (Hotwire + MiniJinja, zero npm)](docs/FRONTEND.md)
 - [CLI contract](docs/CLI_CONTRACT.md)
