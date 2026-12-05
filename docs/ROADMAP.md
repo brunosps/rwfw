@@ -55,6 +55,8 @@ Avisos enviados:
 |---|---|---|---|
 | 04/12/2026 | R01 + S01 | `brunosps-coffrebox` | `InertiaSharedProps` → `SharedProps` no i18n; achado de sessão de 19/11 vira S01, com SHA-256 em hex igual ao deles |
 | 04/12/2026 | R01 + S01 | `brunosps-vizzita` | `Inertia::redirect*` → `Redirect::to(..).with_*(..)` na cópia do auth do api-broker; S01 vai exigir migration e novo login |
+| 05/12/2026 | S01 | `brunosps-coffrebox` | formato do hash igual ao deles, migration não toca as linhas deles, três chaves substituem o bloqueio de rotas do `web_session` |
+| 05/12/2026 | S01 | `brunosps-vizzita` | **quebra ao subir**: `resolve_or_create_session` do api-broker grava o token em claro; tem que gravar `session_token_hash(&token)`; copiar a migration para não deslogar |
 
 ## Ordem
 
@@ -68,7 +70,7 @@ acorda o worker e depois serve ao tempo real. E-mail e notificações dependem d
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
 | R01 | Tirar o nome Inertia do core: props compartilhadas e redirects com flash vão para `view`; alias `#[deprecated]` por uma alpha; criar `UPGRADING.md` e `CHANGELOG.md` | — | ✅ | [r01](specs/r01-remover-inertia.md) |
-| S01 | Segurança do auth (achado do Coffrebox, 19/11): gravar e comparar só o hash do token de sessão; permitir desligar por config as rotas de formulário do auth (login, cadastro) | R01 | ⬜ | — |
+| S01 | Segurança do auth (achado do Coffrebox, 19/11): gravar e comparar só o hash do token de sessão; permitir desligar por config as rotas de formulário do auth (login, cadastro, SSO) | R01 | ✅ | [s01](specs/s01-seguranca-auth.md) |
 | R02 | Base para agentes: `AGENTS.md` + `CLAUDE.md` + `.agents/skills/` no app gerado; `rwfw docs <tópico>` serve a doc da versão pinada no `Cargo.lock` | R01 | ⬜ | — |
 
 O S01 não veio do Laravel Rust: é um achado de segurança que estava na caixa do rwfw desde 19/11 e continua
@@ -76,7 +78,8 @@ aberto na alpha.7. O token de sessão é gravado em claro em `auth_sessions.toke
 `find_current_user`, e só o SSO pode ser desligado (feature `oidc`). Entra logo depois do R01 porque o R01 move o
 middleware que chama `find_current_user`. O Coffrebox contorna com uma camada própria que grava o SHA-256 do
 token em hex (`sha256_hex` dos bytes do cookie, conferido em `coffrebox/crates/app/tests/fase2_sessao_web.rs`);
-o S01 deve usar a mesma forma para que esse contorno possa sair.
+o S01 usa a mesma forma para que esse contorno possa sair. Pronto em 05/12/2026: no Postgres a migration
+converte as sessões antigas no lugar e ninguém é deslogado; no SQLite as sessões são apagadas.
 
 ### Onda 1 — front sem npm
 
