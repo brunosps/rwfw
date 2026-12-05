@@ -3,6 +3,12 @@ name = "rwfw-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Core of RWFW, a Rust web framework on axum with server-rendered MiniJinja views, Hotwire and no npm."
 
 [features]
 default = ["postgres", "sqlite"]
@@ -42,7 +48,7 @@ minijinja-autoreload = "2"
 notify = "8"
 tokio-stream = { version = "0.1", features = ["sync"] }
 validator = { version = "0.20", features = ["derive"] }
-rwfw-shared = { path = "../rwfw-shared" }
+rwfw-shared = { path = "../rwfw-shared", version = "=0.1.0-alpha.8" }
 hyper = "1"
 http = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

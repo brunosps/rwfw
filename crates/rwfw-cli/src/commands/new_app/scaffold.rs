@@ -522,6 +522,6 @@ pub(super) fn scaffold_page_show_template() -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Ecommerce example — Hotwire `View` routes (replace the Inertia handlers) and
-// `.html.j2` MiniJinja pages (replace the `.tsx` pages). All server-rendered.
+// Ecommerce example — Hotwire `View` routes and `.html.j2` MiniJinja pages.
+// All server-rendered.
 // ---------------------------------------------------------------------------

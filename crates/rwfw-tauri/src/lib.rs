@@ -1,7 +1,7 @@
 //! Boot the rwfw axum app in-process on an ephemeral loopback port with graceful
 //! shutdown, for embedding in a Tauri desktop window (or any host).
 //!
-//! The default build is GUI-free: it exposes [`serve_in_background`] and
+//! The default build is GUI-free: it exposes [`serve_in_background_with`] and
 //! [`ServerHandle`] and is fully testable headless (see `tests/headless.rs`).
 //! The `desktop` feature adds the Tauri window glue in [`desktop`].
 
@@ -58,8 +58,8 @@ impl Drop for ServerHandle {
 /// Bind `127.0.0.1:0`, spawn `axum::serve` with graceful shutdown on a
 /// [`CancellationToken`], and return the bound address + a shutdown handle.
 ///
-/// `router_factory` lets callers supply their own router; [`serve_in_background`]
-/// uses `rwfw_app::build_router`.
+/// `router_factory` builds the app's router, usually the app crate's
+/// `build_router`.
 pub async fn serve_in_background_with<F, Fut>(
     config: AppConfig,
     router_factory: F,
@@ -86,13 +86,4 @@ where
     });
 
     Ok(ServerHandle { addr, token, join })
-}
-
-/// Default entry point: boots `rwfw_app::build_router` on a loopback port.
-pub async fn serve_in_background(config: AppConfig) -> anyhow::Result<ServerHandle> {
-    serve_in_background_with(
-        config,
-        |cfg| async move { rwfw_app::build_router(cfg).await },
-    )
-    .await
 }

@@ -14,9 +14,14 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0-alpha.7"
+version = "0.1.0-alpha.8"
 edition = "2024"
 license = "MIT"
+repository = "https://github.com/brunosps/rwfw"
+homepage = "https://github.com/brunosps/rwfw"
+readme = "README.md"
+keywords = ["web", "framework", "axum", "hotwire", "ssr"]
+categories = ["web-programming::http-server"]
 
 [workspace.dependencies]
 axum = { version = "0.8", features = ["macros"] }

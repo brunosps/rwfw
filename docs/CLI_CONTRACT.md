@@ -1,6 +1,6 @@
 # CLI Contract
 
-Version target: `0.1.0-alpha.3`.
+Version target: `0.1.0-alpha.8`.
 
 ## App Lifecycle
 
@@ -34,8 +34,12 @@ dependencies use `default-features = false` with that feature, plus `oidc` for `
 Dependency source flags are mutually exclusive:
 
 - `--rwfw-path /path/to/rwfw`: local framework checkout, preferred for framework development.
-- `--rwfw-git https://github.com/<org>/rwfw --rwfw-tag v0.1.0-alpha.3`: Git/tag distribution, preferred for external alpha use.
-- `--rwfw-version 0.1.0-alpha.3`: published crate version, for the future crates.io path.
+- `--rwfw-git https://github.com/brunosps/rwfw --rwfw-tag v0.1.0-alpha.8`: a Git tag.
+- `--rwfw-version =0.1.0-alpha.8`: a crates.io version requirement, written as given.
+
+With none of them, `rwfw new app` uses `RWFW_FRAMEWORK_PATH`, then the RWFW checkout it runs inside, then
+`RWFW_FRAMEWORK_GIT` + `RWFW_FRAMEWORK_TAG`, and otherwise the crates.io release of the CLI itself, pinned
+exactly (`=0.1.0-alpha.8`).
 
 ## Module and Scaffold
 

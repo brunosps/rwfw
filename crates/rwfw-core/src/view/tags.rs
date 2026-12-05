@@ -654,8 +654,8 @@ mod tests {
     }
 
     #[test]
-    fn undefaulted_prop_renders_as_undefined_not_as_the_callers_value() -> Result<(), minijinja::Error>
-    {
+    fn undefaulted_prop_renders_as_undefined_not_as_the_callers_value()
+    -> Result<(), minijinja::Error> {
         let registry = reg("alert", "{#def title #}");
         let compiled = compile("<x-alert/>", &registry);
 
@@ -669,7 +669,11 @@ mod tests {
             .get_template("page")?
             .render(minijinja::context! { title => "THE PAGE TITLE" })?;
 
-        assert_eq!(out.trim(), "[]", "component leaked the caller's title: {out}");
+        assert_eq!(
+            out.trim(),
+            "[]",
+            "component leaked the caller's title: {out}"
+        );
         Ok(())
     }
 

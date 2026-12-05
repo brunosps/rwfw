@@ -7,14 +7,14 @@ use serde_json::{Map, Value};
 use std::convert::Infallible;
 
 use super::renderer::ViewRenderer;
+use super::shared::SharedProps;
 use crate::app::AppState;
-use crate::inertia::shared::InertiaSharedProps;
 
 /// Axum extractor for rendering server-side HTML views.
 ///
-/// Mirrors the ergonomics of the legacy `Inertia` extractor, but produces HTML
-/// from MiniJinja templates instead of JSON for React. Shared props
-/// (`auth`/`flash`/`errors`/`csrf_token`/`modules`) are injected automatically.
+/// Renders MiniJinja templates to HTML. Shared props
+/// (`auth`/`flash`/`errors`/`csrf_token`/`modules`) are injected automatically
+/// from the [`SharedProps`] request extension.
 #[derive(Clone)]
 pub struct View {
     renderer: ViewRenderer,
@@ -121,7 +121,7 @@ impl FromRequestParts<AppState> for View {
     ) -> Result<Self, Self::Rejection> {
         let shared = parts
             .extensions
-            .get::<InertiaSharedProps>()
+            .get::<SharedProps>()
             .map(|props| props.0.clone())
             .unwrap_or_else(|| Value::Object(Map::new()));
 

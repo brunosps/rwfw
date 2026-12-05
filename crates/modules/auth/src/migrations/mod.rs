@@ -69,5 +69,13 @@ pub fn migrations() -> Vec<Migration> {
             "add_session_oidc",
             include_str!("202605060010_add_session_oidc.sql"),
         ),
+        // S01: the session token is stored hashed. Postgres hashes the old
+        // rows in place; SQLite has no SHA-256 and drops them.
+        Migration::with_sqlite(
+            "202612050001",
+            "hash_session_tokens",
+            include_str!("202612050001_hash_session_tokens.sql"),
+            include_str!("202612050001_hash_session_tokens.sqlite.sql"),
+        ),
     ]
 }

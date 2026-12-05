@@ -2,10 +2,9 @@ use crate::config::AuthConfig;
 use crate::strategies::oidc;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
-use rwfw_core::inertia::Inertia;
 use std::time::Duration;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
@@ -48,7 +47,7 @@ async fn post(State(state): State<AppState>, headers: HeaderMap) -> Response {
             )
             .await;
             if let Ok(Ok(Some(url))) = lookup {
-                let mut response = Inertia::redirect(&url);
+                let mut response = Redirect::to(&url).into_response();
                 rwfw_core::auth::append_set_cookie(
                     &mut response,
                     rwfw_core::auth::expired_session_cookie(),
@@ -59,7 +58,7 @@ async fn post(State(state): State<AppState>, headers: HeaderMap) -> Response {
         }
     }
 
-    let mut response = Inertia::redirect("/auth/login");
+    let mut response = Redirect::to("/auth/login").into_response();
     rwfw_core::auth::append_set_cookie(&mut response, rwfw_core::auth::expired_session_cookie());
     response
 }

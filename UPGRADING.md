@@ -1,0 +1,118 @@
+# Upgrading RWFW
+
+Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
+compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
+
+## 0.1.0-alpha.7 → 0.1.0-alpha.8
+
+### The `inertia` module is now `view::shared` + `RedirectExt`
+
+The React/Inertia renderer left RWFW a while ago; what stayed under `rwfw_core::inertia` was the shared props
+and the flash redirects. They moved to their real home. **`rwfw_core::inertia` still compiles in alpha.8 as a
+shim and is removed in alpha.9.** Only the `Inertia` struct emits a deprecation warning: Rust does not warn on
+deprecated re-exports, so `InertiaSharedProps` keeps compiling silently until alpha.9. Search for it.
+
+| Before | After |
+|---|---|
+| `rwfw_core::inertia::shared::InertiaSharedProps` | `rwfw_core::view::shared::SharedProps` |
+| `rwfw_core::inertia::shared::inertia_shared_middleware` | `rwfw_core::view::shared::shared_props_middleware` |
+| `rwfw_core::inertia::{SharedData, shared::FlashData, ...}` | `rwfw_core::view::shared::{SharedData, FlashData, ...}` |
+| `Inertia::redirect(url)` | `Redirect::to(url).into_response()` |
+| `Inertia::redirect_with_success(url, msg)` | `Redirect::to(url).with_success(msg)` |
+| `Inertia::redirect_with_error(url, msg)` | `Redirect::to(url).with_error(msg)` |
+| `Inertia::redirect_with_info(url, msg)` | `Redirect::to(url).with_info(msg)` |
+| `inertia.redirect_back_with_errors(errors)` | no direct replacement yet; a session-based redirect back arrives with `#[rwfw::input]` (roadmap R12). Re-render the form with `v.render_status(422, ..)` meanwhile. |
+
+`SharedProps` is the same type the shim exports as `InertiaSharedProps`, so a middleware that reads or
+edits the extension keeps working during the transition, whichever name it uses.
+
+`Redirect` is axum's (`axum::response::Redirect`), and `RedirectExt` lives in `rwfw_core::view`. Both are in
+`rwfw_core::prelude`.
+
+Mechanical part, from the app root (review the diff afterwards):
+
+```bash
+# shared props
+grep -rl --include=*.rs 'InertiaSharedProps\|inertia_shared_middleware\|rwfw_core::inertia::' crates \
+  | xargs -r sed -i -E \
+    -e 's/rwfw_core::inertia::shared::InertiaSharedProps/rwfw_core::view::shared::SharedProps/g' \
+    -e 's/\bInertiaSharedProps\b/SharedProps/g' \
+    -e 's/rwfw_core::inertia::shared::inertia_shared_middleware/rwfw_core::view::shared::shared_props_middleware/g' \
+    -e 's/rwfw_core::inertia::shared::/rwfw_core::view::shared::/g'
+
+# single-line redirect calls whose first argument has no comma
+grep -rl --include=*.rs 'Inertia::redirect' crates \
+  | xargs -r sed -i -E \
+    -e 's/Inertia::redirect_with_(success|error|info)\(([^,]+), /Redirect::to(\2).with_\1(/g' \
+    -e 's/Inertia::redirect\(([^()]*)\)/Redirect::to(\1).into_response()/g' \
+    -e 's/use rwfw_core::inertia::Inertia;/use rwfw_core::view::RedirectExt;/'
+```
+
+Then by hand:
+
+- calls the regex skipped (multi-line, or a first argument such as `&format!("/x/{}", id)`):
+  `grep -rn 'Inertia::' crates`;
+- make sure each touched file imports `axum::response::Redirect` (and `IntoResponse` where
+  `.into_response()` appeared), or uses `rwfw_core::prelude::*`;
+- `cargo check`.
+
+### Session tokens are stored hashed (security)
+
+`auth_sessions.token` now holds the SHA-256 of the session cookie (lowercase hex), never the cookie
+itself. Before, anyone who could read the table (a dump, a leaked backup, a read-only SQL injection)
+could copy a token into a cookie and sign in as someone else. The functions in `rwfw_core::auth` keep
+their signatures and hash internally. See [docs/AUTH.md](docs/AUTH.md).
+
+The `auth` module brings migration `202612050001_hash_session_tokens`:
+
+- **Postgres:** hashes in place the rows written by alpha.7 or earlier, so nobody is signed out. Rows
+  in another shape (an app that already stored a hash) stay as they are.
+- **SQLite:** has no SHA-256 function, so the migration deletes every session and people sign in again
+  once.
+
+Replace every instance at once. An old instance does not find the converted sessions, and a session it
+creates after the migration is stored in clear text, which the new code never matches. Either way the
+person only has to sign in again.
+
+**If your app writes `auth_sessions` rows itself**, this is a breaking change: store
+`rwfw_core::auth::session_token_hash(&token)` in `token`, or the new code never finds those sessions
+and nobody can sign in. Find those writes with:
+
+```bash
+grep -rn --include=*.rs 'INSERT INTO auth_sessions\|UPDATE auth_sessions' crates
+```
+
+An app with its own copy of the `auth` module (rather than the `mod-auth` crate) does not get the
+migration either: copy both `202612050001_hash_session_tokens*.sql` files into it and list them in its
+`migrations/mod.rs`.
+
+### Sign-in routes can be turned off
+
+Three new keys under `auth:`, all `true` by default, so nothing changes unless you set them:
+
+```yaml
+auth:
+  password_login: true   # POST /auth/login
+  registration: true     # POST /auth/register
+  sso: true              # /auth/sso/*
+```
+
+A route that is off answers 404. The GET pages keep rendering, and the default templates hide what is
+off. An app that blocked these routes with its own middleware can drop that middleware and set the keys.
+
+One behavior change: an `auth:` section that does not parse used to fall back to the defaults silently.
+It now logs `Invalid auth config` and turns the three routes off until the section is fixed. After
+upgrading, sign in once and check the log.
+
+### RWFW is on crates.io (optional switch)
+
+Git tags keep working, so nothing has to change. To move to crates.io, replace
+`git = "https://github.com/brunosps/rwfw", tag = "v0.1.0-alpha.8"` with `version = "=0.1.0-alpha.8"`
+on every RWFW crate, in every `Cargo.toml` of the app, in one change; keep `default-features` and
+`features` as they are. Mixing a Git and a crates.io copy compiles RWFW twice, and the two copies do not
+share types or module registrations. Details in
+[docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#moving-an-app-from-git-to-cratesio).
+
+`rwfw_tauri::serve_in_background` is gone, because it booted the dogfood app. Call
+`rwfw_tauri::serve_in_background_with(config, my_app::build_router)`. Generated desktop shells use
+`desktop::attach` and need no change.

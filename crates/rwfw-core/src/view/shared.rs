@@ -1,3 +1,11 @@
+//! Shared props: the values every template gets without the handler passing them
+//! (`auth`, `flash`, `errors`, `csrf_token`, `modules`, `app_title`, `is_development`).
+//!
+//! [`shared_props_middleware`] builds them once per request and stores them as the
+//! [`SharedProps`] request extension; the [`View`](crate::view::View) extractor merges
+//! them under the handler's props. An app middleware that runs inside this one can add
+//! keys by editing the extension (the Coffrebox i18n module injects the locale this way).
+
 use crate::app::AppState;
 use crate::auth::CurrentUser;
 use axum::extract::{Request, State};
@@ -54,10 +62,18 @@ pub struct ModuleNavData {
     pub nav_items: Vec<crate::module::NavItem>,
 }
 
+/// Request extension holding the shared props as a JSON object.
+///
+/// Formerly `rwfw_core::inertia::shared::InertiaSharedProps` (renamed in 0.1.0-alpha.8).
 #[derive(Clone, Debug)]
-pub struct InertiaSharedProps(pub serde_json::Value);
+pub struct SharedProps(pub serde_json::Value);
 
-pub async fn inertia_shared_middleware(
+/// Loads the current user, reads the one-shot flash and validation-error cookies,
+/// and stores the result as the [`SharedProps`] extension. Static asset paths,
+/// `/__rwfw/*` and `/health` skip it.
+///
+/// Formerly `rwfw_core::inertia::shared::inertia_shared_middleware`.
+pub async fn shared_props_middleware(
     State(state): State<AppState>,
     mut request: Request,
     next: Next,
@@ -75,7 +91,7 @@ pub async fn inertia_shared_middleware(
         match crate::auth::find_current_user(&state.db, &token).await {
             Ok(user) => user,
             Err(error) => {
-                tracing::warn!(error = %error, "Failed to load current user for Inertia props");
+                tracing::warn!(error = %error, "Failed to load current user for shared props");
                 None
             }
         }
@@ -102,7 +118,7 @@ pub async fn inertia_shared_middleware(
         .map(|token| token.0.clone())
         .unwrap_or_default();
     let shared = build_shared_props(&state, current_user, flash, validation_errors, csrf_token);
-    request.extensions_mut().insert(InertiaSharedProps(shared));
+    request.extensions_mut().insert(SharedProps(shared));
 
     let mut response = next.run(request).await;
     if validation_errors_cookie.is_some() {
@@ -175,7 +191,7 @@ fn validation_errors_from_cookie(value: &str) -> Option<HashMap<String, String>>
     serde_json::from_str(&json).ok()
 }
 
-fn flash_from_cookie(value: &str) -> Option<FlashData> {
+pub(crate) fn flash_from_cookie(value: &str) -> Option<FlashData> {
     let json = hex_decode(value)?;
     serde_json::from_str(&json).ok()
 }

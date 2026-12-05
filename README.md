@@ -1,14 +1,16 @@
 # RWFW
 
-RWFW is being shaped as a Rust web framework distributed primarily through a CLI. Current target: `0.1.0-alpha.3`.
+RWFW is a Rust web framework distributed through a CLI and [crates.io](https://crates.io/crates/rwfw-core). It is in alpha: each release may break the previous one, and [UPGRADING.md](UPGRADING.md) lists what to change.
 
 The CLI generates a runnable starter application, while the framework crates provide the reusable runtime pieces: modules, routing, migrations, auth, server-side rendering with MiniJinja templates, Hotwire (Turbo + Stimulus), flash messages, and code generation conventions — with **zero npm/Node** in the frontend.
 
 ## Documentation
 
+- [Roadmap (what RWFW is taking from Laravel Rust, in order)](docs/ROADMAP.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Frontend guide (Hotwire + MiniJinja, zero npm)](docs/FRONTEND.md)
 - [CLI contract](docs/CLI_CONTRACT.md)
+- [Auth: sessions and sign-in routes](docs/AUTH.md)
 - [SSO / OIDC](docs/SSO.md)
 - [Scaffold template contract](docs/TEMPLATE_CONTRACT.md)
 - [Distribution plan](docs/DISTRIBUTION.md)
@@ -17,7 +19,7 @@ The CLI generates a runnable starter application, while the framework crates pro
 
 - `rwfw-cli` is the product entrypoint. Developers use `rwfw new app`, `rwfw dev`, `rwfw migrate`, `rwfw seed admin`, `rwfw auth sso add`, and `rwfw generate scaffold`.
 - Generated apps are starter applications, not throwaway demos. They include Docker, PostgreSQL, pgAdmin, production build files, local scaffold templates, auth pages, and a selectable example: `--example blog` or `--example ecommerce`.
-- Framework crates are consumed by generated apps through `--rwfw-path` during local framework development, `--rwfw-git` + `--rwfw-tag` for Git/tag alpha distribution, and later through versioned crate dependencies when published.
+- Generated apps depend on the framework crates from crates.io by default, pinned to the CLI's version. `--rwfw-git` + `--rwfw-tag` pins a Git tag instead, and `--rwfw-path` a local checkout for framework development.
 - Project-local templates live in `.rwfw/templates` inside every generated app. Teams can customize scaffold output without forking the CLI.
 
 ## Local Framework Workflow
@@ -54,20 +56,30 @@ cargo run --manifest-path /home/bruno/code/rwfw/Cargo.toml -p rwfw-cli -- dev
 live reload in the browser; Rust code auto-restarts when `cargo-watch` is
 installed and falls back to plain `cargo run` otherwise.
 
-## Git Distribution Workflow
+## Install
 
-Before crates.io publishing is stable, distribute RWFW from a Git tag:
+Cargo skips pre-releases unless you name one, so ask for the version:
 
 ```bash
-git tag v0.1.0-alpha.3
-git push origin v0.1.0-alpha.3
-cargo install --git https://github.com/<org>/rwfw --tag v0.1.0-alpha.3 rwfw-cli
-rwfw new app demo-app --example ecommerce \
-  --rwfw-git https://github.com/<org>/rwfw \
-  --rwfw-tag v0.1.0-alpha.3
+cargo install rwfw-cli --version 0.1.0-alpha.8
+rwfw new app demo-app --example blog
 ```
 
-The generated app pins all RWFW framework dependencies to that Git tag. This makes the app reproducible even while the framework API is still moving.
+The generated app depends on the crates.io release that matches the CLI, pinned exactly
+(`version = "=0.1.0-alpha.8"`), because alphas break each other. To upgrade, change that pin on every
+RWFW crate and follow [UPGRADING.md](UPGRADING.md).
+
+A Git tag works too:
+
+```bash
+cargo install --git https://github.com/brunosps/rwfw --tag v0.1.0-alpha.8 rwfw-cli
+rwfw new app demo-app --example ecommerce \
+  --rwfw-git https://github.com/brunosps/rwfw \
+  --rwfw-tag v0.1.0-alpha.8
+```
+
+Published crates: `rwfw-core`, `rwfw-shared`, `rwfw-macros`, `mod-auth`, `rwfw-tauri` and `rwfw-cli`.
+How a release is cut is in [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#releasing).
 
 ## SSO / OIDC
 

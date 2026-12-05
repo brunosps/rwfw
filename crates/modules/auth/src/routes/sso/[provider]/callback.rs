@@ -2,11 +2,11 @@ use crate::config::AuthConfig;
 use crate::repositories::oauth_repo::OauthRepository;
 use crate::strategies::oidc;
 use axum::extract::{Path, Query, State};
-use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
-use rwfw_core::inertia::Inertia;
+use rwfw_core::view::RedirectExt;
 use serde::Deserialize;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
@@ -27,6 +27,10 @@ async fn get(
     headers: HeaderMap,
     Query(query): Query<CallbackQuery>,
 ) -> Response {
+    let config = AuthConfig::from_state(&state);
+    if !config.sso {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     if let Some(error) = query.error {
         tracing::warn!(
             provider = %provider,
@@ -34,19 +38,18 @@ async fn get(
             description = ?query.error_description,
             "OIDC provider returned an error"
         );
-        return Inertia::redirect_with_error("/auth/login", "SSO login was cancelled or denied");
+        return Redirect::to("/auth/login").with_error("SSO login was cancelled or denied");
     }
 
     let Some(code) = query.code else {
-        return Inertia::redirect_with_error("/auth/login", "Missing SSO authorization code");
+        return Redirect::to("/auth/login").with_error("Missing SSO authorization code");
     };
     let Some(returned_state) = query.state else {
-        return Inertia::redirect_with_error("/auth/login", "Missing SSO state");
+        return Redirect::to("/auth/login").with_error("Missing SSO state");
     };
 
-    let config = AuthConfig::from_state(&state);
     let Some(provider_config) = config.oidc.providers.get(&provider) else {
-        return Inertia::redirect_with_error("/auth/login", "Unknown SSO provider");
+        return Redirect::to("/auth/login").with_error("Unknown SSO provider");
     };
 
     let repo = OauthRepository::new(state.db.clone());
@@ -54,10 +57,10 @@ async fn get(
         Ok(saved_state) => saved_state,
         Err(error) => {
             tracing::warn!(error = %error, provider = %provider, "Failed to load OIDC state");
-            return Inertia::redirect_with_error("/auth/login", "Invalid SSO login state");
+            return Redirect::to("/auth/login").with_error("Invalid SSO login state");
         }
     }) else {
-        return Inertia::redirect_with_error("/auth/login", "Expired or invalid SSO login state");
+        return Redirect::to("/auth/login").with_error("Expired or invalid SSO login state");
     };
 
     let redirect_url = callback_url(config.oidc.redirect_base_url.as_deref(), &provider);
@@ -74,7 +77,7 @@ async fn get(
         Ok(pair) => pair,
         Err(error) => {
             tracing::warn!(error = %error, provider = %provider, "OIDC callback failed");
-            return Inertia::redirect_with_error("/auth/login", "SSO login failed");
+            return Redirect::to("/auth/login").with_error("SSO login failed");
         }
     };
 
@@ -85,7 +88,7 @@ async fn get(
         Ok(user_id) => user_id,
         Err(error) => {
             tracing::warn!(error = %error, provider = %provider, "Failed to resolve OIDC user");
-            return Inertia::redirect_with_error("/auth/login", "SSO user is not allowed");
+            return Redirect::to("/auth/login").with_error("SSO user is not allowed");
         }
     };
 
@@ -102,12 +105,12 @@ async fn get(
         Ok(token) => token,
         Err(error) => {
             tracing::warn!(error = %error, provider = %provider, "Failed to create RWFW session");
-            return Inertia::redirect_with_error("/auth/login", "Failed to create session");
+            return Redirect::to("/auth/login").with_error("Failed to create session");
         }
     };
 
     let target = saved_state.return_to.as_deref().unwrap_or("/home");
-    let mut response = Inertia::redirect_with_success(target, "Signed in with SSO");
+    let mut response = Redirect::to(target).with_success("Signed in with SSO");
     rwfw_core::auth::append_set_cookie(
         &mut response,
         rwfw_core::auth::session_cookie(&token, ttl, secure_cookie(&state, &headers)),

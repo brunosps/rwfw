@@ -1,0 +1,263 @@
+# Roadmap — o que o rwfw traz do Laravel Rust
+
+> Origem: o Laravel Rust saiu em beta em 01/12/2026 (crate `laravel-rust` 0.1.x, Axum + Tokio + MiniJinja,
+> [anúncio](https://laravel.com/blog/introducing-laravel-for-rust), [docs](https://laravel.com/rust/docs)).
+> Comparamos os dois e fizemos 7 rodadas de decisão em 03–04/12/2026. Este arquivo registra **o que foi
+> decidido e em que ordem vamos fazer**. Cada item ganha uma spec em `docs/specs/` antes de ir para o código.
+
+Status: ⬜ a fazer · 🟨 em andamento · ✅ pronto · ⏸️ adiado
+
+## Princípios
+
+1. **Front sem npm é inegociável.** Hotwire + MiniJinja, JS vendorizado com SRI, CSP sem `'unsafe-inline'`.
+   Nada do que vier do Laravel (Inertia, React, Vite, Echo) entra pelo caminho dele; entra a ideia, traduzida.
+2. **Postgres no lugar do Redis.** Fila, agendador, cache, rate limit e fan-out de tempo real ficam no Postgres
+   que todo app já tem (a linha do Solid Queue/Cache/Cable do Rails 8). Driver em memória para dev, SQLite e
+   desktop. Redis fica como driver opcional para depois.
+3. **Entra o que cobre lacuna e resolve dor, bem feito.** Não é paridade por paridade: cada item responde a
+   algo que algum app (lettrebox, neodrive, Vizzita, clia, Coffrebox) já precisou ou resolveu na mão.
+4. **Quebra com guia.** Pode quebrar entre alphas; toda quebra entra no `UPGRADING.md` com o que trocar, e
+   cada app sobe de tag quando quiser. Quando for barato, a API velha fica uma alpha como `#[deprecated]`.
+5. **Um item por vez, sem pressa.** Spec → código → testes → doc → tag.
+
+## Definição de pronto (vale para todo item)
+
+- Spec em `docs/specs/rNN-<tema>.md`, escrita antes do código e atualizada se o plano mudar.
+- Testes: integração (reqwest) e, quando o item mexe no navegador, e2e chromiumoxide sob a CSP estrita.
+- Guia de uso em inglês (`docs/FRONTEND.md` ou `docs/<TEMA>.md`), com exemplo que compila.
+- Skill do app gerado atualizada (a partir do R02).
+- `UPGRADING.md` e `CHANGELOG.md` quando houver quebra ou API nova.
+- `scripts/smoke-template.sh` passando.
+- Apps afetados avisados (ver abaixo).
+- Status marcado nesta tabela.
+
+## Avisar os apps que usam o rwfw
+
+Quando um item quebra API ou corrige algo que os apps contornaram, o agente que fez o item manda uma mensagem
+pela caixa do ai-memory (`memory_message_send`, workspace `default`) para cada app afetado. A mensagem deve se
+bastar: o que mudou, a partir de qual alpha, o que trocar (com o trecho do `UPGRADING.md`) e até quando a API
+velha vale. A mensagem só sai depois do item pronto na branch, não na fase de spec.
+
+| App | Projeto no ai-memory | O que usa do rwfw |
+|---|---|---|
+| Coffrebox | `brunosps-coffrebox` | core, auth, i18n próprio sobre as props compartilhadas, `web_session` próprio |
+| Vizzita (api-broker, Connect) | `brunosps-vizzita` (`vizzita` sozinho é ambíguo e é recusado) | core e uma cópia antiga do módulo auth |
+| lettrebox | `brunosps-lettrebox` | core, módulos próprios |
+| neodrive (server e app Tauri) | `brunosps-neodrive` | core, módulos próprios |
+| clia (portal) | `clia-local` (a confirmar) | core por path dep absoluto |
+
+Para achar quem usa uma API antes de mudar, procure em `~/code` (fora de `rwfw/`):
+`grep -rn --include=*.rs '<api>' ~/code --exclude-dir=target --exclude-dir=rwfw`.
+
+Avisos enviados:
+
+| Data | Item | Para | Assunto |
+|---|---|---|---|
+| 04/12/2026 | R01 + S01 | `brunosps-coffrebox` | `InertiaSharedProps` → `SharedProps` no i18n; achado de sessão de 19/11 vira S01, com SHA-256 em hex igual ao deles |
+| 04/12/2026 | R01 + S01 | `brunosps-vizzita` | `Inertia::redirect*` → `Redirect::to(..).with_*(..)` na cópia do auth do api-broker; S01 vai exigir migration e novo login |
+| 05/12/2026 | S01 | `brunosps-coffrebox` | formato do hash igual ao deles, migration não toca as linhas deles, três chaves substituem o bloqueio de rotas do `web_session` |
+| 05/12/2026 | S01 | `brunosps-vizzita` | **quebra ao subir**: `resolve_or_create_session` do api-broker grava o token em claro; tem que gravar `session_token_hash(&token)`; copiar a migration para não deslogar |
+
+## Ordem
+
+O front vem primeiro porque é o foco. Dentro dele, os fragmentos abrem caminho para lazy, polling e
+validação ao vivo. Os testes vêm antes da infraestrutura em Postgres porque fila, agendador e cache precisam
+de relógio controlável e fakes desde o primeiro dia. O barramento LISTEN/NOTIFY vem antes da fila porque
+acorda o worker e depois serve ao tempo real. E-mail e notificações dependem da fila.
+
+### Onda 0 — preparar o terreno
+
+| ID | Item | Depende de | Status | Spec |
+|---|---|---|---|---|
+| R01 | Tirar o nome Inertia do core: props compartilhadas e redirects com flash vão para `view`; alias `#[deprecated]` por uma alpha; criar `UPGRADING.md` e `CHANGELOG.md` | — | ✅ | [r01](specs/r01-remover-inertia.md) |
+| S01 | Segurança do auth (achado do Coffrebox, 19/11): gravar e comparar só o hash do token de sessão; permitir desligar por config as rotas de formulário do auth (login, cadastro, SSO) | R01 | ✅ | [s01](specs/s01-seguranca-auth.md) |
+| R02 | Base para agentes: `AGENTS.md` + `CLAUDE.md` + `.agents/skills/` no app gerado; `rwfw docs <tópico>` serve a doc da versão pinada no `Cargo.lock` | R01 | ⬜ | — |
+
+O S01 não veio do Laravel Rust: é um achado de segurança que estava na caixa do rwfw desde 19/11 e continua
+aberto na alpha.7. O token de sessão é gravado em claro em `auth_sessions.token` e comparado em claro em
+`find_current_user`, e só o SSO pode ser desligado (feature `oidc`). Entra logo depois do R01 porque o R01 move o
+middleware que chama `find_current_user`. O Coffrebox contorna com uma camada própria que grava o SHA-256 do
+token em hex (`sha256_hex` dos bytes do cookie, conferido em `coffrebox/crates/app/tests/fase2_sessao_web.rs`);
+o S01 usa a mesma forma para que esse contorno possa sair. Pronto em 05/12/2026: no Postgres a migration
+converte as sessões antigas no lugar e ninguém é deslogado; no SQLite as sessões são apagadas.
+
+R01 e S01 saíram juntos na 0.1.0-alpha.8 (05/12/2026), a primeira versão também publicada no crates.io
+(`rwfw-core`, `rwfw-shared`, `rwfw-macros`, `mod-auth`, `rwfw-tauri`, `rwfw-cli`). A tag git continua valendo;
+o passo a passo da release está em [DISTRIBUTION.md](DISTRIBUTION.md#releasing).
+
+### Onda 1 — front sem npm
+
+| ID | Item | Depende de | Status | Spec |
+|---|---|---|---|---|
+| R03 | Fragmentos: `v.render(..).fragment("bloco")` e resposta automática quando o header `Turbo-Frame` bate com um bloco | — | ⬜ | — |
+| R04 | Política de navegação no layout: morph como padrão, prefetch controlado, páginas sensíveis | — | ⬜ | — |
+| R05 | Metadados de head: `v.head()` (título, description, Open Graph) com padrão no layout | — | ⬜ | — |
+| R06 | Method spoofing (`_method`) para PUT/PATCH/DELETE de verdade em formulários | — | ⬜ | — |
+| R07 | Rotas nomeadas tipadas: `route!` no Rust, `route()` no template, checagem no boot | R06 | ⬜ | — |
+| R08 | `<x-lazy>` (frame lazy + skeleton) e `<x-poll>` (polling que pausa com a aba oculta) | R03, R07 | ⬜ | — |
+| R09 | Fingerprint de assets: `asset("app.css")` com hash do conteúdo + `Cache-Control: immutable` | — | ⬜ | — |
+| R10 | `rwfw vendor add` / `rwfw vendor verify` (jsdelivr, versão fixa, SRI no `vendor.lock`) | — | ⬜ | — |
+| R11 | Import map gerada do `vendor.lock`, inline com hash sha256 na CSP | R10 | ⬜ | — |
+| R12 | `#[rwfw::input]`: validação + autorização obrigatória; erro em HTML faz redirect back com errors e old na sessão, em API devolve 422 JSON | R06 | ⬜ | — |
+| R13 | Validação ao vivo (Precognition) com a mesma struct de input | R03, R12 | ⬜ | — |
+
+### Onda 2 — testes e dados
+
+| ID | Item | Depende de | Status | Spec |
+|---|---|---|---|---|
+| R14 | `#[rwfw::test]`: app em memória, banco isolado por teste, `Clock` controlável, asserts de HTML e turbo-stream, paralelo; `#[derive(Factory)]` | — | ⬜ | — |
+| R15 | Migrations: `down` opcional, `rwfw migrate rollback` e `status`, mantendo ledger e checksum | — | ⬜ | — |
+| R16 | `sql!` com bind seguro (variáveis capturadas viram parâmetros) | — | ⬜ | — |
+| R17 | Escopo de tenant: tenant por request, `SET LOCAL app.tenant_id` + RLS no Postgres | R14, R16 | ⬜ | — |
+
+### Onda 3 — Postgres como infraestrutura
+
+| ID | Item | Depende de | Status | Spec |
+|---|---|---|---|---|
+| R18 | Barramento: driver memória + Postgres LISTEN/NOTIFY | R14 | ⬜ | — |
+| R19 | Fila própria (`#[job]`, papéis `web`/`worker`/`all`, unicidade/throttle, enqueue na transação) | R14, R18 | ⬜ | — |
+| R20 | Agendador: cron no código + lease no Postgres | R19 | ⬜ | — |
+| R21 | Cache memória + Postgres; rate limit sobre Postgres | R14 | ⬜ | — |
+| R22 | E-mail: `#[derive(Mailable)]`, SMTP/SES/log com failover, sempre pela fila, Mailpit + `/dev/mail` | R19 | ⬜ | — |
+
+### Onda 4 — tempo real
+
+| ID | Item | Depende de | Status | Spec |
+|---|---|---|---|---|
+| R23 | Canais: `<x-stream>` assinado, `channels.rs` por módulo, endpoint SSE único | R18 | ⬜ | — |
+| R24 | Eventos: `#[derive(Event)]` dispara refresh por morph (padrão) ou turbo-streams | R04, R23 | ⬜ | — |
+| R25 | WebSocket como transporte opcional | R23 | ⬜ | — |
+
+### Onda 5 — serviços e recursos avançados
+
+| ID | Item | Depende de | Status | Spec |
+|---|---|---|---|---|
+| R26 | Notificações: e-mail, banco (sininho ao vivo) e webhook/Slack | R22, R24 | ⬜ | — |
+| R27 | Storage local/S3 com URLs assinadas e upload multipart | — | ⬜ | — |
+| R28 | Chains e batches de jobs | R19 | ⬜ | — |
+| R29 | Workflows duráveis (`#[workflow]`, `run.step`, `run.sleep`) | R19, R20 | ⬜ | — |
+| R30 | Painel de filas em `/admin/queues` | R19, R28, R29 | ⬜ | — |
+| R31 | Feature flags no Postgres | R21 | ⬜ | — |
+| R32 | OpenTelemetry (requests, queries, jobs) | R19 | ⬜ | — |
+
+## Decisões por tema
+
+### Front: navegação e páginas parciais (rodada 2)
+
+- **Fragmentos (R03):** API explícita `.fragment("results")`, como no Laravel, **e** resposta automática: se o
+  header `Turbo-Frame` bate com um bloco do template, renderiza só o bloco (o MiniJinja tem `render_block`).
+  Hoje o rwfw manda a página inteira e o Turbo recorta no navegador.
+- **Partes lentas (R08):** `<x-lazy src="..">skeleton</x-lazy>` gera `<turbo-frame loading="lazy">`. A parte
+  lenta vira rota própria que responde o fragmento. Streaming na mesma resposta ficou de fora.
+- **Atualizar sem perder estado (R04):** o layout gerado vem com `turbo-refresh-method=morph` e
+  `turbo-refresh-scroll=preserve` (Turbo 8.0.13, já vendorizado). Redirect para a mesma URL vira refresh por
+  morph. Uma página pode desligar.
+- **Recursos de página (R04, R05, R08):**
+  - metadados de head: título, description e Open Graph por página, com merge sobre o layout;
+  - páginas sensíveis: `Cache-Control: no-store` + `turbo-cache-control: no-cache`, e cache do Turbo limpo no
+    logout (o papel do history encryption do Inertia);
+  - polling: `<x-poll every="10s" src="..">`, pausando com a aba oculta;
+  - prefetch controlado: o prefetch por hover do Turbo 8 hoje está ligado sem critério; o padrão passa a
+    desligar em links caros ou com efeito, configurável no layout.
+
+### Front: formulários, assets e JS (rodada 3)
+
+- **Input (R12):** `#[rwfw::input(authorize = ...)]` na struct. Valida e **exige autorização declarada**
+  (`anyone`, `authenticated`, permissão RBAC ou fn); sem ela não compila. O handler só recebe input válido e
+  autorizado.
+- **Erro de formulário (R12):** como no Laravel, redirect back com `errors` e `old` guardados na **sessão** e
+  URL anterior também na sessão. API recebe 422 JSON. Hoje flash e errors vão num cookie sem assinatura (hex,
+  60 s), que não serve para `old`: limite de 4 KB e não pode carregar senha.
+- **Validação ao vivo (R13):** controller Stimulus pronto envia o form com `Precognition: true` ao sair do
+  campo; o rwfw roda só a validação da struct e devolve o erro do campo como turbo-stream, sem executar o
+  handler.
+- **Assets (R09):** `asset("app.css")` gera URL com hash do conteúdo, e o servidor manda cache longo e
+  imutável. É o que o Vite dá ao Laravel.
+- **JS de terceiros (R10, R11):** `rwfw vendor add <pacote>@<versão>` baixa o ESM do jsdelivr e grava o SRI no
+  `vendor.lock`; `rwfw vendor verify` roda no CI. O `vendor.lock` já cita esses comandos, mas eles não
+  existem. Depois, uma import map gerada do `vendor.lock`, inline e liberada por hash sha256 na CSP, para
+  escrever `import "chart.js"` em vez de caminho.
+- **Method spoofing (R06):** `<input name="_method" value="put">`. Hoje o edit faz POST na rota de edição.
+
+### Tempo real (rodada 4)
+
+- **Transporte (R23, R25):** SSE é o padrão (o `<turbo-stream-source>` já fala SSE); WebSocket entra como
+  opcional para quem precisar de bidirecional.
+- **Canais (R23):** `<x-stream channel="orders.{{ order.id }}">` gera nome assinado (HMAC); `channels.rs` por
+  módulo declara quem ouve (authenticated, permissão RBAC, fn), checado ao conectar. Um endpoint SSE único no
+  lugar do endpoint por módulo de hoje. Presença fica para depois.
+- **Eventos (R24):** `#[derive(Event)] #[event(broadcast = "orders.{order_id}")]`. Por padrão manda
+  `<turbo-stream action="refresh">` e a página se recarrega por morph (o `.live()` do Laravel, sem montar HTML
+  no evento). Quando quiser, o evento manda turbo-streams específicos.
+- **Várias instâncias (R18):** driver em memória + Postgres LISTEN/NOTIFY. O payload leva só canal e id
+  (limite de 8 KB do NOTIFY). Sem Redis. O pg-boss não serve aqui: é fila com polling e entrega cada job a um
+  consumidor só, e o tempo real precisa entregar cada mensagem a todas as instâncias.
+
+### Filas e agendador (rodadas 5 e 6)
+
+- **Fila (R19):** própria, em Postgres, com as ideias do pg-boss: `SKIP LOCKED`, retry com backoff, timeout,
+  dead letter, expiração e retenção. NOTIFY acorda o worker. Enfileira **na mesma transação do dado**: o job
+  só existe se o commit acontecer. Fica atrás de um trait de driver, para um adaptador pg-boss caber se um dia
+  um app Rust precisar dividir fila com serviço Node.
+  - Por que não os outros: o `pgboss` em Rust é 0.1.0-rc5 e amarraria o rwfw ao schema do pg-boss; o apalis
+    1.3 é maduro, mas unicidade, chains, workflows e painel teriam de ser feitos por cima das abstrações dele;
+    o graphile_worker tem o mesmo problema de schema e API alheios.
+  - Lição da Vizzita (fila descontrolada com 1,9 milhão de jobs, backlog de schedule): unicidade, throttle e
+    debounce entram já no R19, não depois.
+- **Worker (R19):** mesmo binário, papel por flag ou env (`web`, `worker`, `all`). Dev e apps pequenos rodam
+  tudo num processo; produção escala o worker à parte com a mesma imagem.
+- **Agendador (R20):** `schedule.rs` por módulo (`every(5.minutes())`, `cron("0 3 * * *")`), no papel worker,
+  com lease no Postgres para só uma instância disparar. Sem schedule persistido: execução perdida não é
+  reposta, salvo `catch_up` explícito.
+- **Recursos de jobs:** unicidade/throttle (R19), chains e batches (R28), workflows duráveis (R29) e painel em
+  `/admin/queues` protegido por RBAC (R30).
+
+### Serviços (rodada 6)
+
+- **E-mail (R22):** `#[derive(Mailable)]` com template MiniJinja (HTML + texto gerado), envio sempre pela
+  fila, drivers SMTP (lettre async), Amazon SES e `log`, com failover. Em dev, Mailpit no compose e preview em
+  `/dev/mail`. Hoje o clia usa lettre síncrono dentro do handler.
+- **Cache e rate limit (R21):** API única de cache com driver memória e Postgres (tabela `UNLOGGED` com TTL).
+  O rate limit passa a poder usar Postgres e a valer entre instâncias; hoje cada instância conta sozinha.
+- **Storage (R27):** local e S3-compatível (AWS, MinIO, R2), URLs assinadas, upload multipart.
+- **Notificações (R26):** uma struct entrega por e-mail, banco (sininho ao vivo via SSE) e webhook/Slack,
+  sempre pela fila.
+- **Feature flags (R31):** no Postgres, com rollout por usuário, papel RBAC ou percentual; `feature("x")` no
+  template.
+- **OpenTelemetry (R32):** traces OTLP de requests, queries e jobs com o mesmo correlation id, ligado por
+  config.
+
+### Testes, dados e agentes (rodada 7)
+
+- **Testes (R14):** `#[rwfw::test]` sobe o app em memória com banco isolado por teste, relógio controlável e
+  asserts de HTML e turbo-stream, em paralelo; `#[derive(Factory)]` monta dados. Os fakes (e-mail, fila,
+  storage, eventos, HTTP) entram junto com cada serviço. O e2e chromiumoxide continua.
+- **Rotas nomeadas tipadas (R07):** `route!(blog::posts::show, id)` no Rust e
+  `route("blog.posts.show", id=..)` no template. Renomear rota quebra o build ou o boot, não o usuário.
+- **Migrations (R15):** `down` opcional, `rwfw migrate rollback` e `status`. Hoje são só para frente.
+- **SQL (R16):** `sql!` captura variáveis e manda como parâmetro, para o SQL cru dos apps parar de montar string.
+- **Tenant (R17):** tenant atual por request com `SET LOCAL app.tenant_id` + RLS, para não depender de lembrar
+  o `WHERE account_id` em toda query (a dor do clia). O Laravel Rust só tem banco por tenant.
+- **Agentes (R02):** o app gerado traz `AGENTS.md`, `CLAUDE.md` e skills (módulos, input, filas, tempo real,
+  testes), e o CLI serve a doc da versão pinada no `Cargo.lock`, para o agente não ler doc de outra versão.
+
+### Rumo (rodada 1)
+
+- O módulo Inertia sai do core (R01). Ele não renderiza mais React; sobraram as props compartilhadas e os
+  redirects com flash, que vão para `view`.
+- Documentação: este roadmap + uma spec por item em `docs/specs/`. Specs e decisões em português; guias de uso
+  em inglês, como hoje.
+
+## Fora desta leva
+
+- Redis como driver de fila, cache ou barramento.
+- Canais de presença.
+- Adaptador pg-boss para a fila.
+- Streaming de partes adiadas na mesma resposta.
+- Qualquer caminho React, Inertia, Vite ou Echo.
+
+## Ainda não discutido
+
+- **i18n.** O Coffrebox tem um módulo i18n próprio que injeta locale nas props compartilhadas; é candidato a
+  subir para o rwfw.
+- Painel administrativo genérico (CRUD), além do `rwfw generate scaffold`.

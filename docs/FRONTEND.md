@@ -63,6 +63,33 @@ works the same in dev, tests, and the production container.
 
 Layouts use them, e.g. the app layout renders the sidebar from `modules` and the signed-in user from `auth`.
 
+They are built by `rwfw_core::view::shared::shared_props_middleware` and stored as the
+`rwfw_core::view::shared::SharedProps` request extension (a JSON object). To add an app-wide prop, write a
+middleware that runs inside it and edits the extension:
+
+```rust
+use axum::{extract::Request, middleware::Next, response::Response};
+use rwfw_core::view::shared::SharedProps;
+
+async fn locale_prop(mut request: Request, next: Next) -> Response {
+    if let Some(SharedProps(props)) = request.extensions_mut().get_mut::<SharedProps>() {
+        props["locale"] = serde_json::json!("pt-BR");
+    }
+    next.run(request).await
+}
+```
+
+**Redirect with a flash message.** `RedirectExt` (in the prelude) adds a one-shot message to axum's
+`Redirect`; the next page receives it as `flash` and the `<x-flash>` component renders it:
+
+```rust
+use rwfw_core::prelude::*; // Redirect + RedirectExt
+
+Redirect::to("/blog/posts").with_success("Post deleted")
+Redirect::to("/auth/login").with_error("Unknown SSO provider")
+Redirect::to("/settings").with_info("Nothing changed")
+```
+
 ---
 
 ## Forms & validation
