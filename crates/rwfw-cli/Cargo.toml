@@ -2,6 +2,13 @@
 name = "rwfw-cli"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "The `rwfw` command: create RWFW apps and modules, generate code, run migrations and the dev server."
 
 [[bin]]
 name = "rwfw"
@@ -11,7 +18,7 @@ path = "src/main.rs"
 clap = { version = "4", features = ["derive"] }
 tokio = { workspace = true }
 anyhow = { workspace = true }
-rwfw-core = { path = "../rwfw-core" }
+rwfw-core = { path = "../rwfw-core", version = "=0.1.0-alpha.7" }
 sea-orm = { workspace = true }
 serde = { workspace = true }
 serde_yaml = "0.9"

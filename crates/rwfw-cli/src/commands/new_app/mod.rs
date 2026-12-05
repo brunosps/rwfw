@@ -455,7 +455,7 @@ impl DependencySource {
             return Ok(Self::Git { repository, tag });
         }
 
-        Ok(Self::Version(env!("CARGO_PKG_VERSION").to_string()))
+        Ok(Self::Version(published_version_requirement()))
     }
 
     fn dependency(&self, crate_name: &str) -> String {
@@ -483,6 +483,18 @@ impl DependencySource {
             Self::Git { repository, tag } => format!("git = \"{repository}\", tag = \"{tag}\""),
         };
         format!("{{ {source}, default-features = false, features = [{feats}] }}")
+    }
+}
+
+/// Requirement a generated app gets for the RWFW crates on crates.io. Alphas break
+/// each other, so a pre-release is pinned exactly (`=0.1.0-alpha.8`); a plain
+/// `0.1.0-alpha.8` would let `cargo update` move the app to the next alpha.
+pub(crate) fn published_version_requirement() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    if version.contains('-') {
+        format!("={version}")
+    } else {
+        version.to_string()
     }
 }
 
@@ -619,35 +631,41 @@ fn write_binary_file(path: &Path, content: &[u8]) -> anyhow::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Embedded npm-free frontend assets (mirrors the dogfood `rwfw-app/web/*`).
-// Baked into the CLI binary so generated apps need no npm/node and no network.
+// Embedded npm-free frontend assets, baked into the CLI binary so generated apps
+// need no npm/node and no network. `template-assets/<path>` is a copy of
+// `crates/<path>` (the dogfood app and the auth module): the published crate
+// cannot read files outside its own folder. `scripts/sync-cli-template-assets.sh`
+// refreshes the copies, and `template_assets_match_their_sources` fails when
+// they drift.
 // ---------------------------------------------------------------------------
 
-const TURBO_JS: &[u8] = include_bytes!("../../../../rwfw-app/web/vendor/turbo.min.js");
-const STIMULUS_JS: &[u8] = include_bytes!("../../../../rwfw-app/web/vendor/stimulus.min.js");
-const VENDOR_LOCK: &str = include_str!("../../../../rwfw-app/web/vendor.lock");
-const APP_CSS: &str = include_str!("../../../../rwfw-app/web/assets/app.css");
-const DEV_LIVERELOAD_JS: &str = include_str!("../../../../rwfw-app/web/assets/dev-livereload.js");
-const BOOT_JS: &str = include_str!("../../../../rwfw-app/web/assets/boot.js");
-const REACTIVE_JS: &str = include_str!("../../../../rwfw-app/web/assets/reactive.js");
+const TURBO_JS: &[u8] = include_bytes!("../../../template-assets/rwfw-app/web/vendor/turbo.min.js");
+const STIMULUS_JS: &[u8] =
+    include_bytes!("../../../template-assets/rwfw-app/web/vendor/stimulus.min.js");
+const VENDOR_LOCK: &str = include_str!("../../../template-assets/rwfw-app/web/vendor.lock");
+const APP_CSS: &str = include_str!("../../../template-assets/rwfw-app/web/assets/app.css");
+const DEV_LIVERELOAD_JS: &str =
+    include_str!("../../../template-assets/rwfw-app/web/assets/dev-livereload.js");
+const BOOT_JS: &str = include_str!("../../../template-assets/rwfw-app/web/assets/boot.js");
+const REACTIVE_JS: &str = include_str!("../../../template-assets/rwfw-app/web/assets/reactive.js");
 const BASE_LAYOUT_TEMPLATE: &str =
-    include_str!("../../../../rwfw-app/web/templates/layouts/base.html.j2");
+    include_str!("../../../template-assets/rwfw-app/web/templates/layouts/base.html.j2");
 const APP_LAYOUT_TEMPLATE: &str =
-    include_str!("../../../../rwfw-app/web/templates/layouts/app.html.j2");
+    include_str!("../../../template-assets/rwfw-app/web/templates/layouts/app.html.j2");
 const AUTH_LAYOUT_TEMPLATE: &str =
-    include_str!("../../../../rwfw-app/web/templates/layouts/auth.html.j2");
+    include_str!("../../../template-assets/rwfw-app/web/templates/layouts/auth.html.j2");
 const READING_LAYOUT_TEMPLATE: &str =
-    include_str!("../../../../rwfw-app/web/templates/layouts/reading.html.j2");
+    include_str!("../../../template-assets/rwfw-app/web/templates/layouts/reading.html.j2");
 const FLASH_COMPONENT_TEMPLATE: &str =
-    include_str!("../../../../rwfw-app/web/templates/components/flash/index.html.j2");
+    include_str!("../../../template-assets/rwfw-app/web/templates/components/flash/index.html.j2");
 const FIELD_COMPONENT_TEMPLATE: &str =
-    include_str!("../../../../rwfw-app/web/templates/components/field/index.html.j2");
+    include_str!("../../../template-assets/rwfw-app/web/templates/components/field/index.html.j2");
 const COMPONENTS_CATALOG_TEMPLATE: &str =
-    include_str!("../../../../rwfw-app/web/templates/components_catalog.html.j2");
+    include_str!("../../../template-assets/rwfw-app/web/templates/components_catalog.html.j2");
 const AUTH_LOGIN_TEMPLATE: &str =
-    include_str!("../../../../modules/auth/web/templates/login.html.j2");
+    include_str!("../../../template-assets/modules/auth/web/templates/login.html.j2");
 const AUTH_REGISTER_TEMPLATE: &str =
-    include_str!("../../../../modules/auth/web/templates/register.html.j2");
+    include_str!("../../../template-assets/modules/auth/web/templates/register.html.j2");
 
 fn path_for_toml(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
@@ -921,7 +939,7 @@ fn readme_dependency_source(source: &DependencySource) -> String {
             "This app depends on RWFW crates from Git repository `{repository}` pinned to tag `{tag}`. This is the recommended alpha distribution mode before crates.io publishing."
         ),
         DependencySource::Version(version) => format!(
-            "This app depends on published RWFW crates at version `{version}`. Use this once RWFW packages are published and the API is stable enough for versioned releases."
+            "This app depends on the RWFW crates published on crates.io, at `{version}`. To move to another release, change the requirement on every RWFW crate in the Cargo.toml files and read UPGRADING.md in the RWFW repository."
         ),
     }
 }
@@ -1360,6 +1378,47 @@ fn to_title(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `template-assets/<path>` must stay a byte-for-byte copy of `crates/<path>`.
+    /// Outside the workspace (the published crate) the sources are absent and
+    /// there is nothing to compare.
+    #[test]
+    fn template_assets_match_their_sources() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let assets = manifest_dir.join("template-assets");
+        let crates_dir = manifest_dir.parent().expect("crates dir");
+        if !crates_dir.join("rwfw-app").is_dir() {
+            return;
+        }
+
+        fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(dir).expect("read template-assets") {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    files(&path, out);
+                } else {
+                    out.push(path);
+                }
+            }
+        }
+        let mut copies = Vec::new();
+        files(&assets, &mut copies);
+        assert!(copies.len() >= 16, "template-assets looks empty");
+
+        let stale: Vec<String> = copies
+            .iter()
+            .filter_map(|copy| {
+                let rel = copy.strip_prefix(&assets).expect("under template-assets");
+                let source = fs::read(crates_dir.join(rel)).ok();
+                (source.as_deref() != Some(fs::read(copy).expect("read copy").as_slice()))
+                    .then(|| rel.display().to_string())
+            })
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "template-assets differs from crates/ for {stale:?}; run scripts/sync-cli-template-assets.sh"
+        );
+    }
 
     #[test]
     fn generated_layout_ships_the_reactive_runtime_it_imports() {

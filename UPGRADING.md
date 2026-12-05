@@ -103,3 +103,16 @@ off. An app that blocked these routes with its own middleware can drop that midd
 One behavior change: an `auth:` section that does not parse used to fall back to the defaults silently.
 It now logs `Invalid auth config` and turns the three routes off until the section is fixed. After
 upgrading, sign in once and check the log.
+
+### RWFW is on crates.io (optional switch)
+
+Git tags keep working, so nothing has to change. To move to crates.io, replace
+`git = "https://github.com/brunosps/rwfw", tag = "v0.1.0-alpha.8"` with `version = "=0.1.0-alpha.8"`
+on every RWFW crate, in every `Cargo.toml` of the app, in one change; keep `default-features` and
+`features` as they are. Mixing a Git and a crates.io copy compiles RWFW twice, and the two copies do not
+share types or module registrations. Details in
+[docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#moving-an-app-from-git-to-cratesio).
+
+`rwfw_tauri::serve_in_background` is gone, because it booted the dogfood app. Call
+`rwfw_tauri::serve_in_background_with(config, my_app::build_router)`. Generated desktop shells use
+`desktop::attach` and need no change.

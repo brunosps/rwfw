@@ -3,6 +3,12 @@ name = "rwfw-shared"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Types shared by the RWFW crates and modules: the signed-in user, its id and the auth service trait."
 
 [dependencies]
 serde = { workspace = true }

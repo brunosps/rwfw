@@ -143,7 +143,10 @@ fn default_framework_dependency_line(module_dir: &Path, crate_name: &str) -> Str
         );
     }
 
-    format!("{crate_name} = \"{}\"\n", env!("CARGO_PKG_VERSION"))
+    format!(
+        "{crate_name} = \"{}\"\n",
+        super::new_app::published_version_requirement()
+    )
 }
 
 fn cargo_toml(crate_name: &str, framework_deps: &FrameworkDeps) -> String {

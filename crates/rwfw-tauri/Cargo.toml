@@ -3,7 +3,14 @@ name = "rwfw-tauri"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Boot the rwfw axum app in-process on 127.0.0.1:0 with graceful shutdown, for a Tauri desktop window."
+# The headless test needs the dogfood app, which is not published.
+exclude = ["tests/"]
 
 [lib]
 name = "rwfw_tauri"
@@ -18,9 +25,7 @@ sqlite = ["rwfw-core/sqlite"]
 desktop = ["dep:tauri"]
 
 [dependencies]
-# Reuse the app's router factory + migrations (which link the modules).
-rwfw-app = { path = "../rwfw-app" }
-rwfw-core = { path = "../rwfw-core", default-features = false }
+rwfw-core = { path = "../rwfw-core", version = "=0.1.0-alpha.7", default-features = false }
 axum = { workspace = true }
 tokio = { workspace = true }
 tokio-util = "0.7"
@@ -30,6 +35,8 @@ anyhow = { workspace = true }
 tauri = { version = "2", optional = true }
 
 [dev-dependencies]
+# The headless test boots the dogfood app; an app passes its own `build_router`.
+rwfw-app = { path = "../rwfw-app" }
 reqwest = { version = "0.12", features = ["json"] }
 serde_json = { workspace = true }
 tempfile = "3"

@@ -2,6 +2,8 @@
 name = "rwfw-app"
 version.workspace = true
 edition.workspace = true
+# Dogfood app and example modules: they live in the repository, not on crates.io.
+publish = false
 
 [[bin]]
 name = "rwfw-app"

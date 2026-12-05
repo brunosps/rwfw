@@ -1,5 +1,5 @@
 //! Headless boot test (no GUI, no external services): boot
-//! `serve_in_background` against a temp SQLite DB, hit `/health`, then shut down.
+//! the dogfood app (`rwfw-app`) through `serve_in_background_with` against a temp SQLite DB, hit `/health`, then shut down.
 //! Runs under a plain `cargo test -p rwfw-tauri` (default features, no Tauri).
 
 use rwfw_core::config::AppConfig;
@@ -13,7 +13,7 @@ async fn serves_health_then_shuts_down() {
     let config = AppConfig::for_test(&db_url).expect("test config");
 
     rwfw_app::run_migrations(&config).await.expect("migrate");
-    let handle = rwfw_tauri::serve_in_background(config)
+    let handle = rwfw_tauri::serve_in_background_with(config, rwfw_app::build_router)
         .await
         .expect("boot server");
 

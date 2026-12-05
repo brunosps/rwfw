@@ -3,6 +3,12 @@ name = "rwfw-macros"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Procedural macros of RWFW: file-based routing (`rwfw_routes!`) and reactive components."
 
 [lib]
 proc-macro = true

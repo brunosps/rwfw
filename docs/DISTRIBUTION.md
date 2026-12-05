@@ -1,54 +1,67 @@
-# Distribution Plan
+# Distribution
 
-Current target: `0.1.0-alpha.3`.
+RWFW ships on [crates.io](https://crates.io/crates/rwfw-core) and as Git tags `vX.Y.Z` on GitHub. Every
+framework crate carries the same version, and the crates pin each other exactly (`=X.Y.Z`).
 
-## Recommended Alpha Path
+| Crate | What it is | On crates.io |
+|---|---|---|
+| `rwfw-core` | config, modules, views, sessions, auth helpers, migrations, security headers | yes |
+| `rwfw-shared` | types shared by the crates and modules | yes |
+| `rwfw-macros` | file-based routing (`rwfw_routes!`) and reactive components | yes |
+| `mod-auth` | sign-in, registration and OIDC SSO module | yes |
+| `rwfw-tauri` | in-process server for a Tauri desktop window | yes |
+| `rwfw-cli` | the `rwfw` command | yes |
+| `rwfw-app`, `mod-home`, `mod-blog`, `mod-demo` | dogfood app and example modules | no (`publish = false`) |
 
-During framework development, use path-based generation:
+## Using a release
+
+### crates.io (default)
+
+Cargo skips pre-releases unless you name one:
+
+```bash
+cargo install rwfw-cli --version 0.1.0-alpha.8
+rwfw new app demo --example blog
+```
+
+Outside a RWFW checkout, `rwfw new app` depends on the crates.io release of the CLI itself, pinned
+exactly, because alphas break each other:
+
+```toml
+rwfw-core = { version = "=0.1.0-alpha.8", default-features = false, features = ["postgres"] }
+rwfw-shared = "=0.1.0-alpha.8"
+rwfw-macros = "=0.1.0-alpha.8"
+mod-auth = { version = "=0.1.0-alpha.8", default-features = false, features = ["postgres", "oidc"] }
+```
+
+### Git tag
+
+```bash
+cargo install --git https://github.com/brunosps/rwfw --tag v0.1.0-alpha.8 rwfw-cli
+rwfw new app demo --example blog \
+  --rwfw-git https://github.com/brunosps/rwfw \
+  --rwfw-tag v0.1.0-alpha.8
+```
+
+Release scripts can set `RWFW_FRAMEWORK_GIT` and `RWFW_FRAMEWORK_TAG` instead of the flags. The generated
+dependencies then read `{ git = "https://github.com/brunosps/rwfw", tag = "v0.1.0-alpha.8", ... }`.
+
+### Local checkout
+
+For framework development, `--rwfw-path /path/to/rwfw` (or running `rwfw new app` inside the checkout)
+points the app at the working tree:
 
 ```bash
 cargo run --manifest-path /path/to/rwfw/Cargo.toml -p rwfw-cli -- \
   new app demo --example blog --rwfw-path /path/to/rwfw
 ```
 
-This keeps generated apps pinned to the local checkout while the framework API and templates are still moving.
+### Moving an app from Git to crates.io
 
-## Git Tag Path
-
-For the first external alpha, cut a Git tag:
-
-```bash
-git tag v0.1.0-alpha.3
-git push origin v0.1.0-alpha.3
-```
-
-Users can then install the CLI from Git:
-
-```bash
-cargo install --git https://github.com/<org>/rwfw --tag v0.1.0-alpha.3 rwfw-cli
-rwfw new app demo --example ecommerce \
-  --rwfw-git https://github.com/<org>/rwfw \
-  --rwfw-tag v0.1.0-alpha.3
-```
-
-Generated apps should depend on the same Git tag until crates.io publishing is stable. The CLI install source does not automatically become the generated app dependency source; pass `--rwfw-git` and `--rwfw-tag` explicitly so the generated `Cargo.toml` is reproducible.
-
-Environment variables are also supported for release scripts:
-
-```bash
-RWFW_FRAMEWORK_GIT=https://github.com/<org>/rwfw \
-RWFW_FRAMEWORK_TAG=v0.1.0-alpha.7 \
-rwfw new app demo --example blog
-```
-
-The generated dependencies use this shape:
-
-```toml
-rwfw-core = { git = "https://github.com/<org>/rwfw", tag = "v0.1.0-alpha.7", default-features = false, features = ["postgres"] }
-rwfw-shared = { git = "https://github.com/<org>/rwfw", tag = "v0.1.0-alpha.7" }
-rwfw-macros = { git = "https://github.com/<org>/rwfw", tag = "v0.1.0-alpha.7" }
-mod-auth = { git = "https://github.com/<org>/rwfw", tag = "v0.1.0-alpha.7", default-features = false, features = ["postgres", "oidc"] }
-```
+Replace `git = "https://github.com/brunosps/rwfw", tag = "vX.Y.Z"` with `version = "=X.Y.Z"` on **every**
+RWFW crate, in the same change, in every `Cargo.toml` of the app. A Git `rwfw-core` and a crates.io
+`rwfw-core` are two different crates to Cargo: the app compiles both, and their types and module
+registrations do not meet.
 
 ## Cargo features
 
@@ -72,33 +85,41 @@ Without `oidc`, the `/auth/sso/*` routes answer with an error redirect to the lo
 only the local session; the OIDC tables are still migrated. A database URL whose driver was left out
 fails at connect with a message naming the missing feature.
 
-## crates.io Path
+## Releasing
 
-Use crates.io after the alpha API is less volatile:
-
-- Publish `rwfw-core`, `rwfw-shared`, `rwfw-macros`, and `rwfw-cli`.
-- Keep all framework crates on the same version.
-- Make `rwfw new app` default to versioned crate dependencies.
-- Keep `--rwfw-path` for framework contributors and local testing.
-- Keep `--rwfw-git` and `--rwfw-tag` for teams that want Git-pinned internal releases.
-
-## Release Gate
-
-Before tagging:
+Run from the release branch, with the gate green:
 
 ```bash
-cargo check --workspace
-cargo test --workspace
-scripts/smoke-template.sh
+cargo check --workspace --all-targets
+cargo test --workspace                       # SQLite
+RWFW_TEST_DATABASE_URL=postgres://... cargo test --workspace
+RWFW_SMOKE_SKIP_DOCKER=1 scripts/smoke-template.sh
 ```
 
-The smoke script is the distribution gate because it validates what users actually receive: a fresh generated app, Docker files, scaffold templates, migrations, and — when not skipped — a running server whose pages are server-rendered HTML. There is no npm/Node build step.
+The smoke script validates what users actually receive: a fresh generated app, Docker files, scaffold
+templates and migrations, and, when not skipped, a running server that renders HTML. There is no
+npm/Node build step.
 
-For Git distribution, also generate one app with Git dependencies and inspect the generated manifest:
+1. `scripts/set-version.sh X.Y.Z`: the workspace version, the `=X.Y.Z` pins between the crates and the
+   version in the install commands of the docs.
+2. `CHANGELOG.md`: rename `Unreleased` to `X.Y.Z (DD/MM/YYYY)`. `UPGRADING.md`: the section for this
+   version.
+3. Merge into `main`, tag `vX.Y.Z` and push `main` and the tag.
+4. From a clean checkout of the tag, with the maintainer's `cargo login` token (kept in
+   `~/.cargo/credentials.toml`, never in the repository or CI):
 
-```bash
-rwfw new app git-smoke --example blog \
-  --rwfw-git https://github.com/<org>/rwfw \
-  --rwfw-tag v0.1.0-alpha.3
-grep -n "git = " git-smoke/Cargo.toml git-smoke/crates/app/Cargo.toml git-smoke/crates/modules/home/Cargo.toml
-```
+   ```bash
+   cargo publish --workspace --dry-run
+   cargo publish --workspace
+   ```
+
+   Cargo publishes in dependency order and waits for each crate to reach the index. If crates.io stops
+   it midway (for example the rate limit on brand-new crates), wait and publish the rest with
+   `cargo publish -p <crate>`.
+5. A version on crates.io is never replaced. A bad one is yanked (`cargo yank --version X.Y.Z <crate>`)
+   and fixed in the next version.
+
+`rwfw-cli` embeds the dogfood layouts, components, auth templates and vendored JS from a copy in
+`crates/rwfw-cli/template-assets/`, because a published crate cannot read files outside its folder.
+After changing any of those files, run `scripts/sync-cli-template-assets.sh`; the
+`template_assets_match_their_sources` test fails until you do.

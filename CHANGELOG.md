@@ -21,6 +21,8 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 - The `auth` module and the generated `shop` example redirect with `Redirect::to(..).with_*(..)`.
 - An `auth:` config section that does not parse turns the sign-in routes off and logs an error, instead
   of falling back to the defaults silently. (S01)
+- `rwfw new app` outside a RWFW checkout makes the app depend on the crates.io release of the CLI,
+  pinned exactly (`=0.1.0-alpha.8`). `rwfw new module` falls back to the same pin.
 
 ### Added
 
@@ -30,6 +32,15 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 - `docs/AUTH.md`: sessions and the sign-in switches. Generated apps list the three switches in their
   config.
 - `docs/ROADMAP.md`: what RWFW takes from Laravel Rust, and in which order.
+- RWFW is on crates.io: `rwfw-core`, `rwfw-shared`, `rwfw-macros`, `mod-auth`, `rwfw-tauri` and
+  `rwfw-cli` (`cargo install rwfw-cli --version 0.1.0-alpha.8`). The dogfood app and the example
+  modules are `publish = false`. Release steps in `docs/DISTRIBUTION.md`.
+- `scripts/set-version.sh` and `scripts/sync-cli-template-assets.sh`.
+
+### Removed
+
+- `rwfw_tauri::serve_in_background`, which booted the dogfood app and tied `rwfw-tauri` to it. Use
+  `serve_in_background_with(config, my_app::build_router)`; `desktop::attach` is unchanged.
 
 ### Deprecated
 

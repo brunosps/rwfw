@@ -2,11 +2,18 @@
 name = "mod-auth"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Auth module of RWFW: email and password sign-in, registration and OIDC single sign-on."
 
 [dependencies]
-rwfw-core = { path = "../../rwfw-core", default-features = false }
-rwfw-shared = { path = "../../rwfw-shared" }
-rwfw-macros = { path = "../../rwfw-macros" }
+rwfw-core = { path = "../../rwfw-core", version = "=0.1.0-alpha.7", default-features = false }
+rwfw-shared = { path = "../../rwfw-shared", version = "=0.1.0-alpha.7" }
+rwfw-macros = { path = "../../rwfw-macros", version = "=0.1.0-alpha.7" }
 axum = { workspace = true }
 axum-extra = { workspace = true }
 async-trait = { workspace = true }
