@@ -102,7 +102,7 @@ npm/Node build step.
 
 1. `scripts/set-version.sh X.Y.Z`: the workspace version, the `=X.Y.Z` pins between the crates and the
    version in the install commands of the docs.
-2. `CHANGELOG.md`: rename `Unreleased` to `X.Y.Z (DD/MM/YYYY)`. `UPGRADING.md`: the section for this
+2. `CHANGELOG.md`: rename `Unreleased` to `X.Y.Z (YYYY-MM-DD)`. `UPGRADING.md`: the section for this
    version.
 3. Merge into `main`, tag `vX.Y.Z` and push `main` and the tag.
 4. From a clean checkout of the tag, with the maintainer's `cargo login` token (kept in

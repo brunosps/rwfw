@@ -1,7 +1,7 @@
 # S01 — Segurança do auth: hash do token de sessão e rotas desligáveis
 
-Status: ✅ pronto em 05/12/2026 na branch `feat/r01-remover-inertia` (ainda sem tag), para sair junto com
-o R01 na 0.1.0-alpha.8.
+Status: ✅ pronto e publicado na 0.1.0-alpha.8 (tag `v0.1.0-alpha.8` e crates.io) em 05/12/2026, junto
+com o R01.
 
 ## Por quê
 

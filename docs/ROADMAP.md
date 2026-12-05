@@ -81,6 +81,10 @@ token em hex (`sha256_hex` dos bytes do cookie, conferido em `coffrebox/crates/a
 o S01 usa a mesma forma para que esse contorno possa sair. Pronto em 05/12/2026: no Postgres a migration
 converte as sessões antigas no lugar e ninguém é deslogado; no SQLite as sessões são apagadas.
 
+R01 e S01 saíram juntos na 0.1.0-alpha.8 (05/12/2026), a primeira versão também publicada no crates.io
+(`rwfw-core`, `rwfw-shared`, `rwfw-macros`, `mod-auth`, `rwfw-tauri`, `rwfw-cli`). A tag git continua valendo;
+o passo a passo da release está em [DISTRIBUTION.md](DISTRIBUTION.md#releasing).
+
 ### Onda 1 — front sem npm
 
 | ID | Item | Depende de | Status | Spec |
@@ -256,5 +260,4 @@ converte as sessões antigas no lugar e ninguém é deslogado; no SQLite as sess
 
 - **i18n.** O Coffrebox tem um módulo i18n próprio que injeta locale nas props compartilhadas; é candidato a
   subir para o rwfw.
-- Publicação no crates.io (hoje a distribuição é por tag git).
 - Painel administrativo genérico (CRUD), além do `rwfw generate scaffold`.
