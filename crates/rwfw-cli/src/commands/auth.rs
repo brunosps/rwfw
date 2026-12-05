@@ -248,6 +248,13 @@ fn upsert_sso_provider(
         );
     }
 
+    if auth.get(Value::String("sso".to_string())) == Some(&Value::Bool(false)) {
+        eprintln!(
+            "Note: `auth.sso` is false in {}; SSO routes answer 404 until it is true.",
+            path.display()
+        );
+    }
+
     let oidc = ensure_mapping(auth, "oidc");
     if !oidc.contains_key(Value::String("redirect_base_url".to_string())) {
         oidc.insert(

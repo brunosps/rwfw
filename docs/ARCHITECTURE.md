@@ -38,7 +38,7 @@ For `0.1.0-alpha.3`, RWFW should be treated as a local-framework alpha:
   API (`/api/v1`) without renaming the module. The prefix must start with `/api/` (the CSRF check exempts
   `/api/*`), and two modules cannot share one. Mount API routes through `api_routes()` rather than merging a
   router after `build()`, or they miss the security headers, CSRF and rate-limit layers.
-- Auth identities remain local. OIDC providers link to local `auth.users` through provider+subject identity records and RWFW still issues its own session cookie.
+- Auth identities remain local. OIDC providers link to local `auth.users` through provider+subject identity records and RWFW still issues its own session cookie. The database keeps only the SHA-256 of that cookie ([AUTH.md](AUTH.md)).
 
 ## Rendering / View Layer
 

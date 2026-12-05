@@ -55,3 +55,51 @@ Then by hand:
 - make sure each touched file imports `axum::response::Redirect` (and `IntoResponse` where
   `.into_response()` appeared), or uses `rwfw_core::prelude::*`;
 - `cargo check`.
+
+### Session tokens are stored hashed (security)
+
+`auth_sessions.token` now holds the SHA-256 of the session cookie (lowercase hex), never the cookie
+itself. Before, anyone who could read the table (a dump, a leaked backup, a read-only SQL injection)
+could copy a token into a cookie and sign in as someone else. The functions in `rwfw_core::auth` keep
+their signatures and hash internally. See [docs/AUTH.md](docs/AUTH.md).
+
+The `auth` module brings migration `202612050001_hash_session_tokens`:
+
+- **Postgres:** hashes in place the rows written by alpha.7 or earlier, so nobody is signed out. Rows
+  in another shape (an app that already stored a hash) stay as they are.
+- **SQLite:** has no SHA-256 function, so the migration deletes every session and people sign in again
+  once.
+
+Replace every instance at once. An old instance does not find the converted sessions, and a session it
+creates after the migration is stored in clear text, which the new code never matches. Either way the
+person only has to sign in again.
+
+**If your app writes `auth_sessions` rows itself**, this is a breaking change: store
+`rwfw_core::auth::session_token_hash(&token)` in `token`, or the new code never finds those sessions
+and nobody can sign in. Find those writes with:
+
+```bash
+grep -rn --include=*.rs 'INSERT INTO auth_sessions\|UPDATE auth_sessions' crates
+```
+
+An app with its own copy of the `auth` module (rather than the `mod-auth` crate) does not get the
+migration either: copy both `202612050001_hash_session_tokens*.sql` files into it and list them in its
+`migrations/mod.rs`.
+
+### Sign-in routes can be turned off
+
+Three new keys under `auth:`, all `true` by default, so nothing changes unless you set them:
+
+```yaml
+auth:
+  password_login: true   # POST /auth/login
+  registration: true     # POST /auth/register
+  sso: true              # /auth/sso/*
+```
+
+A route that is off answers 404. The GET pages keep rendering, and the default templates hide what is
+off. An app that blocked these routes with its own middleware can drop that middleware and set the keys.
+
+One behavior change: an `auth:` section that does not parse used to fall back to the defaults silently.
+It now logs `Invalid auth config` and turns the three routes off until the section is fixed. After
+upgrading, sign in once and check the log.

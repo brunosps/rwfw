@@ -1,6 +1,8 @@
 {% extends "layouts/auth.html.j2" %}
 {% block title %}Create Account{% endblock %}
 {% block content %}
+{#- `registration` follows `auth.registration`; off, POST /auth/register answers 404. #}
+{% if registration | default(true) %}
 <form method="post" action="/auth/register" class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
   <input type="hidden" name="_csrf" value="{{ csrf_token }}">
   {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
@@ -45,4 +47,16 @@
     Already have an account? <a href="/auth/login{% if return_to %}?return_to={{ return_to }}{% endif %}" class="font-medium text-slate-900 underline-offset-4 hover:underline">Sign In</a>
   </p>
 </form>
+{% else %}
+<div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">Create Account</h2>
+    <p class="text-sm text-slate-500">Registration is closed.</p>
+  </div>
+
+  <p class="text-center text-sm text-slate-600">
+    Already have an account? <a href="/auth/login{% if return_to %}?return_to={{ return_to }}{% endif %}" class="font-medium text-slate-900 underline-offset-4 hover:underline">Sign In</a>
+  </p>
+</div>
+{% endif %}
 {% endblock %}

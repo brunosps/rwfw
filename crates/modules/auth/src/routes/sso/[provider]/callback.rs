@@ -2,8 +2,8 @@ use crate::config::AuthConfig;
 use crate::repositories::oauth_repo::OauthRepository;
 use crate::strategies::oidc;
 use axum::extract::{Path, Query, State};
-use axum::http::HeaderMap;
-use axum::response::{Redirect, Response};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::view::RedirectExt;
@@ -27,6 +27,10 @@ async fn get(
     headers: HeaderMap,
     Query(query): Query<CallbackQuery>,
 ) -> Response {
+    let config = AuthConfig::from_state(&state);
+    if !config.sso {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     if let Some(error) = query.error {
         tracing::warn!(
             provider = %provider,
@@ -44,7 +48,6 @@ async fn get(
         return Redirect::to("/auth/login").with_error("Missing SSO state");
     };
 
-    let config = AuthConfig::from_state(&state);
     let Some(provider_config) = config.oidc.providers.get(&provider) else {
         return Redirect::to("/auth/login").with_error("Unknown SSO provider");
     };

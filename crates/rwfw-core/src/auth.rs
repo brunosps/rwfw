@@ -9,8 +9,31 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use sea_orm::{ConnectionTrait, DatabaseConnection, Statement, Value};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 
 pub const SESSION_COOKIE: &str = "rwfw_session";
+
+/// What `auth_sessions.token` stores for a session cookie: the SHA-256 of the
+/// cookie value, in lowercase hex. The cookie value itself never reaches the
+/// database, so a copy of the table cannot be replayed as a cookie.
+///
+/// Apps that write `auth_sessions` rows themselves must store this value.
+///
+/// ```
+/// assert_eq!(
+///     rwfw_core::auth::session_token_hash("abc"),
+///     "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+/// );
+/// ```
+pub fn session_token_hash(token: &str) -> String {
+    let digest = Sha256::digest(token.as_bytes());
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Permission {
@@ -119,10 +142,12 @@ pub async fn create_session(
     let ttl_seconds = ttl_seconds.max(60);
     let expires_at = crate::sql::now_plus_seconds_iso(ttl_seconds);
     let backend = db.get_database_backend();
-    // user_id/token/oidc_provider/id_token are bound; expires_at is a
-    // framework-generated ISO literal (binding a string into a Postgres
-    // `timestamptz` column would be rejected). The OIDC columns are NULL for
-    // password logins and carry the provider name + raw id_token for SSO logins.
+    // The row keeps only the hash of the token; the token itself goes back to
+    // the caller for the cookie. user_id/token hash/oidc_provider/id_token are
+    // bound; expires_at is a framework-generated ISO literal (binding a string
+    // into a Postgres `timestamptz` column would be rejected). The OIDC columns
+    // are NULL for password logins and carry the provider name + raw id_token
+    // for SSO logins.
     let sql = format!(
         "INSERT INTO auth_sessions (user_id, token, expires_at, oidc_provider, id_token) \
          VALUES ({}, {}, '{}', {}, {})",
@@ -138,7 +163,7 @@ pub async fn create_session(
         sql,
         [
             user_id.into(),
-            token.clone().into(),
+            session_token_hash(&token).into(),
             Value::String(oidc_provider.map(|s| Box::new(s.to_string()))),
             Value::String(id_token.map(|s| Box::new(s.to_string()))),
         ],
@@ -163,7 +188,7 @@ pub async fn session_oidc(
         .query_one(Statement::from_sql_and_values(
             backend,
             sql,
-            [token.to_owned().into()],
+            [session_token_hash(token).into()],
         ))
         .await?
     else {
@@ -186,7 +211,7 @@ pub async fn delete_session(db: &DatabaseConnection, token: &str) -> anyhow::Res
     db.execute(Statement::from_sql_and_values(
         backend,
         sql,
-        [token.to_owned().into()],
+        [session_token_hash(token).into()],
     ))
     .await?;
     Ok(())
@@ -198,8 +223,10 @@ pub async fn find_current_user(
 ) -> anyhow::Result<Option<CurrentUser>> {
     let now = crate::sql::now_iso();
     let backend = db.get_database_backend();
-    // The session token comes from the request cookie (attacker-controlled), so
-    // it is bound as a parameter; `now` is a framework ISO literal.
+    // The session token comes from the request cookie (attacker-controlled).
+    // Only its hash is compared, so a value copied from the table does not work
+    // as a cookie. The hash is bound as a parameter; `now` is a framework ISO
+    // literal.
     let sql = format!(
         "SELECT u.id, u.name, u.email \
          FROM auth_sessions s \
@@ -214,7 +241,7 @@ pub async fn find_current_user(
         .query_one(Statement::from_sql_and_values(
             backend,
             sql,
-            [token.to_owned().into()],
+            [session_token_hash(token).into()],
         ))
         .await?
     else {
@@ -1022,7 +1049,8 @@ mod find_user_by_id_tests {
         .expect("ddl");
         db.execute_unprepared(&format!(
             "INSERT INTO auth_sessions (token, user_id, expires_at) \
-             VALUES ('tok', {}, '2999-01-01T00:00:00.000Z')",
+             VALUES ('{}', {}, '2999-01-01T00:00:00.000Z')",
+            session_token_hash("tok"),
             id_sql(&db, user_id)
         ))
         .await
@@ -1042,5 +1070,89 @@ mod find_user_by_id_tests {
         assert_eq!(por_id.email, por_sessao.email);
         assert_eq!(por_id.roles, por_sessao.roles);
         assert_eq!(por_id.permissions, por_sessao.permissions);
+    }
+
+    /// S01: o banco guarda so o hash do token. Quem copia a tabela e usa o valor
+    /// guardado como cookie nao entra; o token do cookie entra; o logout apaga a
+    /// linha pelo hash.
+    #[tokio::test]
+    async fn sessao_guarda_so_o_hash_do_token() {
+        let (db, user_id) = banco_com_usuario().await;
+        db.execute_unprepared(
+            "CREATE TABLE auth_sessions (token TEXT PRIMARY KEY NOT NULL, user_id TEXT NOT NULL, \
+             expires_at TEXT NOT NULL, oidc_provider TEXT, id_token TEXT)",
+        )
+        .await
+        .expect("ddl");
+
+        let token = create_session(&db, user_id, 3600, Some("kc"), Some("id.tok"))
+            .await
+            .expect("cria sessao");
+        let guardado: String = db
+            .query_one(Statement::from_string(
+                db.get_database_backend(),
+                "SELECT token FROM auth_sessions",
+            ))
+            .await
+            .expect("select")
+            .expect("linha")
+            .try_get("", "token")
+            .expect("token");
+
+        assert_eq!(guardado, session_token_hash(&token));
+        assert_ne!(guardado, token);
+        assert!(
+            find_current_user(&db, &token)
+                .await
+                .expect("cookie")
+                .is_some()
+        );
+        assert!(
+            find_current_user(&db, &guardado)
+                .await
+                .expect("copia do banco")
+                .is_none(),
+            "o valor guardado no banco nao pode servir de cookie"
+        );
+        assert_eq!(
+            session_oidc(&db, &token).await.expect("oidc"),
+            Some(("kc".to_string(), "id.tok".to_string()))
+        );
+        assert_eq!(session_oidc(&db, &guardado).await.expect("oidc"), None);
+
+        delete_session(&db, &guardado)
+            .await
+            .expect("delete pela copia");
+        assert!(
+            find_current_user(&db, &token)
+                .await
+                .expect("cookie")
+                .is_some()
+        );
+        delete_session(&db, &token).await.expect("logout");
+        assert!(
+            find_current_user(&db, &token)
+                .await
+                .expect("cookie")
+                .is_none()
+        );
+    }
+}
+
+#[cfg(test)]
+mod session_token_hash_tests {
+    use super::session_token_hash;
+
+    #[test]
+    fn hex_minusculo_do_sha256_dos_bytes_do_token() {
+        // Vetores do FIPS 180-2; o mesmo `sha256_hex(token.as_bytes())` do Coffrebox.
+        assert_eq!(
+            session_token_hash(""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            session_token_hash("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 }

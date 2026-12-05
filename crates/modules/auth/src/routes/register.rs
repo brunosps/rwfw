@@ -14,22 +14,37 @@ pub fn route() -> axum::routing::MethodRouter<AppState> {
     routing::get(get).post(post)
 }
 
-/// GET /auth/register - Show registration page.
-async fn get(Query(query): Query<HashMap<String, String>>, v: View) -> Response {
+/// GET /auth/register - Show registration page. It renders even with
+/// `auth.registration` off, so an app can override the template; the default
+/// one then says registration is closed.
+async fn get(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+    v: View,
+) -> Response {
     let return_to = query.get("return_to").and_then(|value| safe_return_to(value));
     let email = query.get("email").cloned().unwrap_or_default();
+    let config = AuthConfig::from_state(&state);
     v.render(
         "auth/register",
-        serde_json::json!({ "return_to": return_to, "old": { "email": email } }),
+        serde_json::json!({
+            "registration": config.registration,
+            "return_to": return_to,
+            "old": { "email": email }
+        }),
     )
 }
 
-/// POST /auth/register - Process registration.
+/// POST /auth/register - Process registration. 404 when `auth.registration` is off.
 async fn post(
     State(state): State<AppState>,
     v: View,
     Form(input): Form<RegisterUserInput>,
 ) -> Response {
+    let config = AuthConfig::from_state(&state);
+    if !config.registration {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let repo = UserRepository::new(state.db.clone());
     let use_case = RegisterUserUseCase;
     let should_assign_admin = rwfw_core::auth::user_count(&state.db)
@@ -52,7 +67,7 @@ async fn post(
                 }
             }
 
-            let ttl = session_ttl(&state);
+            let ttl = config.session_ttl;
             match rwfw_core::auth::create_session(&state.db, output.user.id, ttl, None, None).await {
                 Ok(token) => {
                     let mut response = Redirect::to(&target).into_response();
@@ -69,6 +84,7 @@ async fn post(
             StatusCode::UNPROCESSABLE_ENTITY,
             "auth/register",
             serde_json::json!({
+                "registration": true,
                 "errors": rwfw_core::validation::first_messages(errors),
                 "old": { "name": name, "email": email },
                 "return_to": return_to
@@ -76,10 +92,6 @@ async fn post(
         ),
         Err(error) => error.into_response(),
     }
-}
-
-fn session_ttl(state: &AppState) -> i64 {
-    AuthConfig::from_state(state).session_ttl
 }
 
 fn safe_return_to(value: &str) -> Option<String> {

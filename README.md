@@ -10,6 +10,7 @@ The CLI generates a runnable starter application, while the framework crates pro
 - [Architecture](docs/ARCHITECTURE.md)
 - [Frontend guide (Hotwire + MiniJinja, zero npm)](docs/FRONTEND.md)
 - [CLI contract](docs/CLI_CONTRACT.md)
+- [Auth: sessions and sign-in routes](docs/AUTH.md)
 - [SSO / OIDC](docs/SSO.md)
 - [Scaffold template contract](docs/TEMPLATE_CONTRACT.md)
 - [Distribution plan](docs/DISTRIBUTION.md)

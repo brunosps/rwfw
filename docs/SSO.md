@@ -49,6 +49,9 @@ auth:
 
 Client secrets are not stored in YAML. The runtime reads the env vars named by `client_id_env` and `client_secret_env`.
 
+`auth.sso: false` turns the SSO routes off (404) even with providers listed. The other sign-in routes
+have the same kind of switch; see [AUTH.md](AUTH.md#turning-sign-in-routes-off).
+
 ## Routes
 
 - `GET /auth/sso/:provider/start`: creates an OIDC state record and redirects to the provider.

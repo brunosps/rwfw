@@ -1039,6 +1039,10 @@ security:
 
 auth:
   session_ttl: 86400
+  # Turn off what the app does not use: the route answers 404 (docs/AUTH.md).
+  password_login: true
+  registration: true
+  sso: true
   oidc:
     redirect_base_url: "http://localhost:3000"
     providers: {{}}
@@ -1204,6 +1208,10 @@ security:
 
 auth:
   session_ttl: 86400
+  # Turn off what the app does not use: the route answers 404 (docs/AUTH.md).
+  password_login: true
+  registration: true
+  sso: true
   oidc:
     redirect_base_url: "http://localhost:8080"
     providers: {{}}

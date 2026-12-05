@@ -1,4 +1,4 @@
-use crate::config::{AuthConfig, login_providers};
+use crate::config::AuthConfig;
 use crate::strategies::local::LocalAuthStrategy;
 use crate::use_cases::login_user::{LoginUserInput, LoginUserUseCase};
 use axum::extract::{Form, Query, State};
@@ -14,21 +14,32 @@ pub fn route() -> axum::routing::MethodRouter<AppState> {
     routing::get(get).post(post)
 }
 
-/// GET /auth/login - Show login page.
+/// GET /auth/login - Show login page. It renders even with every sign-in route
+/// off, so an app can override the template; the default one hides what is off.
 async fn get(
     State(state): State<AppState>,
     Query(query): Query<HashMap<String, String>>,
     v: View,
 ) -> Response {
     let return_to = query.get("return_to").and_then(|value| safe_return_to(value));
+    let config = AuthConfig::from_state(&state);
     v.render(
         "auth/login",
-        serde_json::json!({ "ssoProviders": login_providers(&state), "return_to": return_to }),
+        serde_json::json!({
+            "passwordLogin": config.password_login,
+            "registration": config.registration,
+            "ssoProviders": config.login_providers(),
+            "return_to": return_to
+        }),
     )
 }
 
-/// POST /auth/login - Process login.
+/// POST /auth/login - Process login. 404 when `auth.password_login` is off.
 async fn post(State(state): State<AppState>, v: View, Form(input): Form<LoginUserInput>) -> Response {
+    let config = AuthConfig::from_state(&state);
+    if !config.password_login {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let strategy = LocalAuthStrategy::new();
     let use_case = LoginUserUseCase;
     let email = input.email.clone();
@@ -37,7 +48,7 @@ async fn post(State(state): State<AppState>, v: View, Form(input): Form<LoginUse
 
     match use_case.execute(&strategy, &state.db, input).await {
         Ok(output) => {
-            let ttl = session_ttl(&state);
+            let ttl = config.session_ttl;
             match rwfw_core::auth::create_session(&state.db, output.user_id, ttl, None, None).await {
                 Ok(token) => {
                     let mut response = Redirect::to(&target).into_response();
@@ -54,7 +65,9 @@ async fn post(State(state): State<AppState>, v: View, Form(input): Form<LoginUse
             StatusCode::UNPROCESSABLE_ENTITY,
             "auth/login",
             serde_json::json!({
-                "ssoProviders": login_providers(&state),
+                "passwordLogin": config.password_login,
+                "registration": config.registration,
+                "ssoProviders": config.clone().login_providers(),
                 "errors": rwfw_core::validation::first_messages(errors),
                 "old": { "email": email },
                 "return_to": return_to
@@ -62,10 +75,6 @@ async fn post(State(state): State<AppState>, v: View, Form(input): Form<LoginUse
         ),
         Err(error) => error.into_response(),
     }
-}
-
-fn session_ttl(state: &AppState) -> i64 {
-    AuthConfig::from_state(state).session_ttl
 }
 
 fn safe_return_to(value: &str) -> Option<String> {

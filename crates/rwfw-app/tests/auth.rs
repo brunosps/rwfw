@@ -4,6 +4,8 @@
 mod common;
 
 use common::TestApp;
+use rwfw_core::auth::session_token_hash;
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
 
 macro_rules! app_or_skip {
     ($name:literal) => {
@@ -205,4 +207,263 @@ async fn sso_unknown_provider_redirects_with_flash_error() {
         .await
         .unwrap();
     assert!(!again.contains("Unknown SSO provider"), "flash shown twice");
+}
+
+/// Value of the `rwfw_session` cookie the client holds.
+fn session_cookie_value(app: &TestApp) -> String {
+    use reqwest::cookie::CookieStore;
+    let url: reqwest::Url = app.base_url.parse().unwrap();
+    let header = app.jar.cookies(&url).expect("cookies for the app");
+    header
+        .to_str()
+        .unwrap()
+        .split(';')
+        .find_map(|cookie| cookie.trim().strip_prefix("rwfw_session="))
+        .map(str::to_string)
+        .expect("rwfw_session cookie")
+}
+
+async fn session_rows(db: &DatabaseConnection, stored: &str) -> i64 {
+    let backend = db.get_database_backend();
+    let sql = format!(
+        "SELECT COUNT(*) AS n FROM auth_sessions WHERE token = {}",
+        rwfw_core::sql::placeholder(backend, 1)
+    );
+    db.query_one(Statement::from_sql_and_values(
+        backend,
+        sql,
+        [stored.into()],
+    ))
+    .await
+    .expect("count sessions")
+    .expect("count row")
+    .try_get::<i64>("", "n")
+    .expect("n")
+}
+
+/// S01: the database keeps only the SHA-256 of the session cookie. A value
+/// copied from `auth_sessions` does not work as a cookie, and logout removes the
+/// row.
+#[tokio::test]
+async fn session_token_is_stored_hashed() {
+    let app = app_or_skip!("session_token_is_stored_hashed");
+    app.seed_user("hashed-session@test.local", "supersecret123")
+        .await;
+
+    let csrf = app.csrf_token("/auth/login").await;
+    let res = app
+        .post("/auth/login")
+        .header("x-csrf-token", &csrf)
+        .form(&[
+            ("email", "hashed-session@test.local"),
+            ("password", "supersecret123"),
+        ])
+        .send()
+        .await
+        .expect("POST /auth/login");
+    assert_eq!(res.status().as_u16(), 303);
+
+    let cookie = session_cookie_value(&app);
+    let stored = session_token_hash(&cookie);
+    assert_eq!(
+        session_rows(&app.db, &stored).await,
+        1,
+        "row keyed by the hash"
+    );
+    assert_eq!(
+        session_rows(&app.db, &cookie).await,
+        0,
+        "cookie value in clear text"
+    );
+
+    // Someone with a copy of the table tries the stored value as a cookie.
+    let thief = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let res = thief
+        .get(app.url("/home"))
+        .header("cookie", format!("rwfw_session={stored}"))
+        .send()
+        .await
+        .expect("GET /home with the stored value");
+    let status = res.status().as_u16();
+    let body = res.text().await.unwrap();
+    assert!(
+        !body.contains("Sign out"),
+        "the stored hash must not sign anyone in (status {status})"
+    );
+
+    let csrf = app.csrf_token("/home").await;
+    let res = app
+        .post("/auth/logout")
+        .header("x-csrf-token", &csrf)
+        .form(&[("_csrf", csrf.as_str())])
+        .send()
+        .await
+        .expect("POST /auth/logout");
+    assert_eq!(res.status().as_u16(), 303);
+    assert_eq!(
+        session_rows(&app.db, &stored).await,
+        0,
+        "logout deletes the row"
+    );
+}
+
+/// S01: `auth.password_login`, `auth.registration` and `auth.sso` turn the
+/// sign-in routes off. The GET pages still render (an app may override their
+/// templates); the default templates hide what is off.
+#[tokio::test]
+async fn sign_in_routes_can_be_turned_off() {
+    let Some(app) = TestApp::spawn_with(|config| {
+        config
+            .with_override("auth.password_login", false)
+            .and_then(|config| config.with_override("auth.registration", false))
+            .and_then(|config| config.with_override("auth.sso", false))
+            .expect("override auth config")
+    })
+    .await
+    else {
+        eprintln!("skipping sign_in_routes_can_be_turned_off: no test database");
+        return;
+    };
+
+    let login = app
+        .get("/auth/login")
+        .send()
+        .await
+        .expect("GET /auth/login");
+    assert_eq!(login.status().as_u16(), 200);
+    let login = login.text().await.unwrap();
+    assert!(
+        !login.contains(r#"action="/auth/login""#),
+        "password form shown"
+    );
+    assert!(
+        !login.contains(r#"href="/auth/register"#),
+        "register link shown"
+    );
+    assert!(login.contains("Sign-in is not available here."));
+
+    let register = app
+        .get("/auth/register")
+        .send()
+        .await
+        .expect("GET /auth/register");
+    assert_eq!(register.status().as_u16(), 200);
+    let register = register.text().await.unwrap();
+    assert!(
+        !register.contains(r#"action="/auth/register""#),
+        "register form shown"
+    );
+    assert!(register.contains("Registration is closed."));
+
+    let csrf = app.csrf_token("/auth/login").await;
+    let res = app
+        .post("/auth/login")
+        .header("x-csrf-token", &csrf)
+        .form(&[
+            ("email", "nobody@test.local"),
+            ("password", "supersecret123"),
+        ])
+        .send()
+        .await
+        .expect("POST /auth/login");
+    assert_eq!(res.status().as_u16(), 404, "POST /auth/login");
+
+    let res = app
+        .post("/auth/register")
+        .header("x-csrf-token", &csrf)
+        .form(&[
+            ("name", "Nobody"),
+            ("email", "nobody@test.local"),
+            ("password", "supersecret123"),
+            ("password_confirmation", "supersecret123"),
+        ])
+        .send()
+        .await
+        .expect("POST /auth/register");
+    assert_eq!(res.status().as_u16(), 404, "POST /auth/register");
+
+    for path in [
+        "/auth/sso/acme/start",
+        "/auth/sso/acme/callback?code=c&state=s",
+    ] {
+        let res = app.get(path).send().await.expect("GET sso");
+        assert_eq!(res.status().as_u16(), 404, "GET {path}");
+    }
+}
+
+/// S01 migration on the test backend, against a temporary `auth_sessions`
+/// that shadows the real one inside a rolled-back transaction. Postgres hashes
+/// the rows in the old token format and leaves an already hashed row alone;
+/// SQLite has no SHA-256 and drops every session.
+#[tokio::test]
+async fn session_hash_migration_converts_old_rows() {
+    let app = app_or_skip!("session_hash_migration_converts_old_rows");
+    let backend = app.db.get_database_backend();
+    let migration = mod_auth::migrations::migrations()
+        .into_iter()
+        .find(|migration| migration.version == "202612050001")
+        .expect("S01 migration");
+
+    let old_token = || {
+        format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        )
+    };
+    let live = old_token();
+    let expired = old_token();
+    // An app that already stored the hash (Coffrebox). This one does not match
+    // the old token pattern, so it must come out unchanged.
+    let already_hashed = session_token_hash("coffrebox-cookie");
+
+    let txn = app.db.begin().await.expect("begin");
+    txn.execute_unprepared(match backend {
+        DatabaseBackend::Postgres => {
+            "CREATE TEMP TABLE auth_sessions (token VARCHAR(255) NOT NULL UNIQUE, \
+             expires_at TIMESTAMPTZ NOT NULL)"
+        }
+        _ => {
+            "CREATE TEMP TABLE auth_sessions (token TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL)"
+        }
+    })
+    .await
+    .expect("temp table");
+    txn.execute_unprepared(&format!(
+        "INSERT INTO auth_sessions (token, expires_at) VALUES \
+         ('{live}', '2999-01-01T00:00:00Z'), \
+         ('{expired}', '2000-01-01T00:00:00Z'), \
+         ('{already_hashed}', '2999-01-01T00:00:00Z')"
+    ))
+    .await
+    .expect("seed");
+
+    txn.execute_unprepared(migration.body(backend))
+        .await
+        .expect("apply S01 migration");
+
+    let mut tokens = txn
+        .query_all(Statement::from_string(
+            backend,
+            "SELECT token FROM auth_sessions",
+        ))
+        .await
+        .expect("select")
+        .into_iter()
+        .map(|row| row.try_get::<String>("", "token").unwrap())
+        .collect::<Vec<_>>();
+    tokens.sort();
+    txn.rollback().await.expect("rollback");
+
+    match backend {
+        DatabaseBackend::Postgres => {
+            let mut expected = vec![session_token_hash(&live), already_hashed];
+            expected.sort();
+            assert_eq!(tokens, expected);
+        }
+        _ => assert!(tokens.is_empty(), "SQLite drops the clear-text sessions"),
+    }
 }

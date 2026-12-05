@@ -18,6 +18,7 @@ tower-sessions = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 anyhow = { workspace = true }
+config = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
 validator = { version = "0.20", features = ["derive"] }

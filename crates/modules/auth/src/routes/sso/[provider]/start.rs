@@ -2,6 +2,7 @@ use crate::config::AuthConfig;
 use crate::repositories::oauth_repo::{CreateLoginState, OauthRepository};
 use crate::strategies::oidc;
 use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
@@ -18,6 +19,9 @@ async fn get(
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let config = AuthConfig::from_state(&state);
+    if !config.sso {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let Some(provider_config) = config.oidc.providers.get(&provider) else {
         return Redirect::to("/auth/login").with_error("Unknown SSO provider");
     };
