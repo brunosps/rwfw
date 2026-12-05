@@ -57,6 +57,8 @@ Avisos enviados:
 | 04/12/2026 | R01 + S01 | `brunosps-vizzita` | `Inertia::redirect*` → `Redirect::to(..).with_*(..)` na cópia do auth do api-broker; S01 vai exigir migration e novo login |
 | 05/12/2026 | S01 | `brunosps-coffrebox` | formato do hash igual ao deles, migration não toca as linhas deles, três chaves substituem o bloqueio de rotas do `web_session` |
 | 05/12/2026 | S01 | `brunosps-vizzita` | **quebra ao subir**: `resolve_or_create_session` do api-broker grava o token em claro; tem que gravar `session_token_hash(&token)`; copiar a migration para não deslogar |
+| 05/12/2026 | alpha.8 | `brunosps-coffrebox` | alpha.8 no ar (tag e crates.io); trocar a tag ou ir para `=0.1.0-alpha.8` sem misturar; com crates.io o `migracoes.py` deixa de achar o commit do `mod-auth` no `Cargo.lock`; a migration do S01 precisa de dispensa |
+| 05/12/2026 | alpha.8 | `brunosps-vizzita` | alpha.8 no ar; lembrete da quebra no `resolve_or_create_session` e da cópia da migration ao trocar o `rev` |
 
 ## Ordem
 
