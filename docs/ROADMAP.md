@@ -88,6 +88,9 @@ R01 e S01 saíram juntos na 0.1.0-alpha.8 (05/12/2026), a primeira versão tamb�
 (`rwfw-core`, `rwfw-shared`, `rwfw-macros`, `mod-auth`, `rwfw-tauri`, `rwfw-cli`). A tag git continua valendo;
 o passo a passo da release está em [DISTRIBUTION.md](DISTRIBUTION.md#releasing).
 
+O R02 saiu na 0.1.0-alpha.9 (06/12/2026), junto com a remoção da casca `rwfw_core::inertia` prometida pelo R01.
+É a primeira versão em que o `rwfw-core` leva os guias e `rwfw docs` os serve no app.
+
 ### Onda 1 — front sem npm
 
 | ID | Item | Depende de | Status | Spec |

@@ -1,7 +1,7 @@
 # R02 — Base para agentes: instruções, skills e a doc da versão pinada
 
-Status: ✅ pronto em 06/12/2026 na branch `feat/r02-base-agentes`, com gates verdes (SQLite, Postgres, e2e,
-smoke e `cargo publish --workspace --dry-run`). Falta merge e release.
+Status: ✅ pronto em 06/12/2026; publicado na 0.1.0-alpha.9 (tag `v0.1.0-alpha.9` e crates.io) no mesmo dia.
+A release levou junto a remoção da casca `rwfw_core::inertia` do R01.
 
 Item R02 do [ROADMAP](../ROADMAP.md), onda 0. Decidido na rodada 7: o app gerado traz `AGENTS.md`,
 `CLAUDE.md` e skills, e o CLI serve a doc da versão pinada no `Cargo.lock`, para o agente não ler doc de
@@ -235,7 +235,8 @@ tirar nela a casca `rwfw_core::inertia` do R01. Na hora da tag há duas opções
 - soltar o R02 como alpha.9 e tirar a casca junto;
 - juntar o R02 com os próximos itens para dar mais tempo aos apps.
 
-A decisão fica para a hora da tag.
+A decisão fica para a hora da tag. **Decidido em 06/12/2026:** R02 e a remoção da casca saíram juntos na
+alpha.9.
 
 ## Testes
 
