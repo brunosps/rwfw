@@ -42,10 +42,14 @@ velha vale. A mensagem só sai depois do item pronto na branch, não na fase de 
 | App | Projeto no ai-memory | O que usa do rwfw |
 |---|---|---|
 | Coffrebox | `brunosps-coffrebox` | core, auth, i18n próprio sobre as props compartilhadas, `web_session` próprio |
-| Vizzita (api-broker, Connect) | `brunosps-vizzita` (`vizzita` sozinho é ambíguo e é recusado) | core e uma cópia antiga do módulo auth |
-| lettrebox | `brunosps-lettrebox` | core, módulos próprios |
-| neodrive (server e app Tauri) | `brunosps-neodrive` | core, módulos próprios |
-| clia (portal) | `clia-local` (a confirmar) | core por path dep absoluto |
+| Vizzita: `services/api-broker` | `brunosps-vizzita` (`vizzita` sozinho é ambíguo e é recusado) | app web; core e uma cópia antiga do módulo auth |
+| Vizzita: `agent/vizzita-connect` (`edge-agent`) | `brunosps-vizzita` | serviço local (systemd/Windows) que serve a página do instalador em `127.0.0.1:18194`; usa do core só `view::{ViewRenderer, Layers, TemplateEmbed}` e `auth::{hash_password, verify_password}`, por `rev` |
+| lettrebox | `brunosps-lettrebox` | app web; core, módulos próprios |
+| neodrive | `brunosps-neodrive` | `server/` é app web (core, módulos próprios); o app Tauri (`app/`) é React/Vite e só usa core e `mod-auth` nos testes |
+| clia (portal) | sem caixa no ai-memory (o `clia-wks` não existe lá; o conhecimento antigo está em `clia-local`) | app web; core por path dep absoluto. O app Tauri (`clia-wks/app`) e o `clia-local` não usam o rwfw |
+
+Nenhum app usa o `rwfw-tauri` (levantamento de 06/12/2026): os apps desktop que existem (neodrive, clia) são
+Tauri com React/Vite, fora do rwfw. Item pensado para desktop ainda não tem usuário real para validar.
 
 Para achar quem usa uma API antes de mudar, procure em `~/code` (fora de `rwfw/`):
 `grep -rn --include=*.rs '<api>' ~/code --exclude-dir=target --exclude-dir=rwfw`.
@@ -64,6 +68,7 @@ Avisos enviados:
 | 06/12/2026 | alpha.9 | `brunosps-vizzita` | alpha.9 no ar; **quebra**: `Inertia` em `logout.rs` e nas rotas SSO da cópia do auth vira `Redirect::to(..).with_*(..)`; S01 segue pendente; `rwfw agents sync` em `services/api-broker` ou `--dir .` na raiz |
 | 06/12/2026 | alpha.9 | `brunosps-lettrebox` | alpha.9 no ar; app na alpha.3, sem `inertia`; salto grande, UPGRADING só cobre alpha.7 em diante; `agents sync` e `docs` já funcionam no pino atual |
 | 06/12/2026 | alpha.9 | `brunosps-neodrive` | alpha.9 no ar; `server/` na alpha.7, sem `inertia`; S01 e `serve_in_background_with` da alpha.8; sem `rwfw.toml`, `agents sync` precisa de `--dir` |
+| 06/12/2026 | alpha.9 | `brunosps-vizzita` | complemento sobre o Connect (`edge-agent`): só usa `ViewRenderer`/`Layers`/`TemplateEmbed` e `hash_password`/`verify_password`; compila e passa nos testes de `connect_auth` e `connect_host` com a alpha.9; nada a fazer |
 | 06/12/2026 | alpha.9 | clia-wks | **não enviado**: o clia-wks não tem inbox no ai-memory. O portal usa path dep para `~/code/rwfw`, já está na alpha.9 e não usa `inertia` |
 
 ## Ordem
