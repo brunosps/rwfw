@@ -16,7 +16,7 @@ pub mod shared;
 pub mod tags;
 pub mod turbo;
 
-pub use extractor::View;
+pub use extractor::{TURBO_FRAME, View};
 pub use overlay::exe_overlay_root;
 pub use redirect::RedirectExt;
 pub use renderer::{

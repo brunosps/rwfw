@@ -196,12 +196,207 @@ impl ViewRenderer {
 
     /// Render the logical template `name` (e.g. `"blog/index"`) with `ctx`.
     pub fn render_to_string(&self, name: &str, ctx: minijinja::Value) -> Result<String, MjError> {
-        let env = self
-            .reloader
-            .acquire_env()
-            .map_err(|e| MjError::new(ErrorKind::InvalidOperation, e.to_string()))?;
+        let env = self.env()?;
         let template = env.get_template(&template_name(name))?;
         template.render(ctx)
+    }
+
+    /// Render only `block` of the logical template `name`, exactly as it
+    /// appears in the full page rendered with the same `ctx`.
+    ///
+    /// MiniJinja renders a block from the evaluated page, so the whole page runs
+    /// first and needs the page's data. A block whose HTML is not part of that
+    /// page is an error: rendered on its own, a block ignores the `if` or `for`
+    /// around it, so a block inside a false `if` would leak and one inside a loop
+    /// would render without the loop variable.
+    pub fn render_block(
+        &self,
+        name: &str,
+        block: &str,
+        ctx: minijinja::Value,
+    ) -> Result<String, MjError> {
+        let env = self.env()?;
+        let template = env.get_template(&template_name(name))?;
+        let mut captured = template.render_captured(ctx)?;
+        let html = captured.with_state_mut(|state| state.render_block(block))?;
+        if !captured.output().contains(&html) {
+            return Err(MjError::new(
+                ErrorKind::InvalidOperation,
+                format!(
+                    "block `{block}` is not part of the rendered page; \
+                     is it inside a false `if` or a `for` loop?"
+                ),
+            ));
+        }
+        Ok(html)
+    }
+
+    /// Render the logical template `name` for a Turbo Frame request whose
+    /// `Turbo-Frame` header is `frame`.
+    ///
+    /// Returns only the block named like the frame when it qualifies (see
+    /// [`frame_fragment`]); otherwise the full page, which Turbo trims in the
+    /// browser as before.
+    pub fn render_for_frame(
+        &self,
+        name: &str,
+        frame: &str,
+        ctx: minijinja::Value,
+    ) -> Result<String, MjError> {
+        let env = self.env()?;
+        let template = env.get_template(&template_name(name))?;
+        if !is_block_name(frame) {
+            return template.render(ctx);
+        }
+        let mut captured = template.render_captured(ctx)?;
+        let block = captured.with_state_mut(|state| state.render_block(frame));
+        let page = captured.into_output();
+        match block {
+            Ok(html) => match frame_fragment(&page, &html, frame) {
+                Ok(()) => Ok(html),
+                Err(reason) => {
+                    tracing::debug!(template = %name, frame = %frame, reason, "full page for Turbo Frame request");
+                    Ok(page)
+                }
+            },
+            Err(error) => {
+                tracing::debug!(template = %name, frame = %frame, error = %error, "full page for Turbo Frame request");
+                Ok(page)
+            }
+        }
+    }
+
+    fn env(&self) -> Result<minijinja_autoreload::EnvironmentGuard<'_>, MjError> {
+        self.reloader
+            .acquire_env()
+            .map_err(|e| MjError::new(ErrorKind::InvalidOperation, e.to_string()))
+    }
+}
+
+/// Whether `name` can be a MiniJinja block name, the only `Turbo-Frame` ids that
+/// can match a block.
+fn is_block_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Decide whether the rendered `block` can answer a Turbo Frame request for
+/// `frame` in place of the full `page`; `Err` carries the reason it cannot.
+///
+/// - The block must contain `<turbo-frame id="frame">`: Turbo looks for exactly
+///   that element in the response.
+/// - The block must appear verbatim in the page: the header comes from the
+///   client, and a block inside a false `if` or a `for` loop renders on its own
+///   as it never would in the page.
+/// - The page must not ask for a reload with `turbo-visit-control`: Turbo reads
+///   that meta from the response's `<head>`, which a fragment does not have.
+fn frame_fragment(page: &str, block: &str, frame: &str) -> Result<(), &'static str> {
+    let has_frame = start_tags(block, "turbo-frame")
+        .iter()
+        .any(|attrs| attr(attrs, "id") == Some(frame));
+    if !has_frame {
+        return Err("block has no <turbo-frame> with the frame id");
+    }
+    if !page.contains(block) {
+        return Err("block is not part of the rendered page");
+    }
+    let reloads = start_tags(page, "meta").iter().any(|attrs| {
+        attr(attrs, "name") == Some("turbo-visit-control")
+            && attr(attrs, "content") == Some("reload")
+    });
+    if reloads {
+        return Err("page sets turbo-visit-control to reload");
+    }
+    Ok(())
+}
+
+fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    attrs
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+}
+
+/// The attributes of every `<tag ...>` start tag in `html`. Tag and attribute
+/// names are matched ASCII case-insensitively and returned lowercase; values are
+/// returned as written (no entity decoding).
+fn start_tags(html: &str, tag: &str) -> Vec<Vec<(String, String)>> {
+    let bytes = html.as_bytes();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(offset) = html[at..].find('<') {
+        let start = at + offset + 1;
+        at = start;
+        let end = start + tag.len();
+        let named = html
+            .get(start..end)
+            .is_some_and(|name| name.eq_ignore_ascii_case(tag));
+        let delimited = matches!(bytes.get(end), Some(b) if b.is_ascii_whitespace() || *b == b'>' || *b == b'/');
+        if !(named && delimited) {
+            continue;
+        }
+        let (attrs, next) = parse_attrs(html, end);
+        found.push(attrs);
+        at = next;
+    }
+    found
+}
+
+/// Parse attributes from `html[at..]` up to the closing `>` of a start tag.
+/// Returns the attributes and the index just past the tag.
+fn parse_attrs(html: &str, mut at: usize) -> (Vec<(String, String)>, usize) {
+    let bytes = html.as_bytes();
+    let mut attrs = Vec::new();
+    loop {
+        while at < bytes.len() && (bytes[at].is_ascii_whitespace() || bytes[at] == b'/') {
+            at += 1;
+        }
+        if at >= bytes.len() {
+            return (attrs, at);
+        }
+        if bytes[at] == b'>' {
+            return (attrs, at + 1);
+        }
+        let name_start = at;
+        while at < bytes.len()
+            && !bytes[at].is_ascii_whitespace()
+            && !matches!(bytes[at], b'=' | b'>' | b'/')
+        {
+            at += 1;
+        }
+        let name = html[name_start..at].to_ascii_lowercase();
+        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        let mut value = String::new();
+        if bytes.get(at) == Some(&b'=') {
+            at += 1;
+            while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+                at += 1;
+            }
+            match bytes.get(at) {
+                Some(&quote) if quote == b'"' || quote == b'\'' => {
+                    let value_start = at + 1;
+                    let value_end = html[value_start..]
+                        .find(quote as char)
+                        .map_or(bytes.len(), |len| value_start + len);
+                    value = html[value_start..value_end].to_string();
+                    at = (value_end + 1).min(bytes.len());
+                }
+                _ => {
+                    let value_start = at;
+                    while at < bytes.len() && !bytes[at].is_ascii_whitespace() && bytes[at] != b'>'
+                    {
+                        at += 1;
+                    }
+                    value = html[value_start..at].to_string();
+                }
+            }
+        }
+        if !name.is_empty() {
+            attrs.push((name, value));
+        }
     }
 }
 
@@ -481,5 +676,150 @@ mod tests {
         assert!(sanitize("../secret").is_none());
         assert!(sanitize("a/../../b").is_none());
         assert!(sanitize("").is_none());
+    }
+
+    /// A layout plus pages exercising the Turbo Frame rules. `user` gates an
+    /// admin frame; `items` feeds a loop.
+    fn frame_renderer() -> ViewRenderer {
+        let dir = temp_dir();
+        std::fs::create_dir_all(dir.join("layouts")).unwrap();
+        std::fs::write(
+            dir.join("layouts/base.html.j2"),
+            "<html><head><title>{% block title %}T{% endblock %}</title>{% block head %}{% endblock %}</head>\
+             <body><nav>MENU</nav>{% block content %}{% endblock %}</body></html>",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("page.html.j2"),
+            r#"{% extends "layouts/base.html.j2" %}{% block content %}<h1>Posts</h1>
+{% block results %}<turbo-frame id="results" target="_top"><p>{{ items | join(",") }}</p></turbo-frame>{% endblock %}
+{% if user %}{% block admin %}<turbo-frame id="admin">SECRET</turbo-frame>{% endblock %}{% endif %}
+<ul>{% for item in items %}{% block row %}<turbo-frame id="row"><li>{{ item }}</li></turbo-frame>{% endblock %}{% endfor %}</ul>
+<turbo-frame id="outer">{% block outer %}<p>inside</p>{% endblock %}</turbo-frame>
+{% block plain %}<p>no frame</p>{% endblock %}{% endblock %}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("reload.html.j2"),
+            r#"{% extends "layouts/base.html.j2" %}{% block head %}<meta name="turbo-visit-control" content="reload">{% endblock %}
+{% block content %}{% block results %}<turbo-frame id="results">R</turbo-frame>{% endblock %}{% endblock %}"#,
+        )
+        .unwrap();
+        ViewRenderer::new(vec![TemplateRoot::app(&dir)])
+    }
+
+    fn page_ctx() -> minijinja::Value {
+        minijinja::context! { items => vec!["a", "b"] }
+    }
+
+    #[test]
+    fn frame_request_gets_only_the_matching_block() {
+        let html = frame_renderer()
+            .render_for_frame("page", "results", page_ctx())
+            .unwrap();
+        assert_eq!(
+            html,
+            r#"<turbo-frame id="results" target="_top"><p>a,b</p></turbo-frame>"#
+        );
+    }
+
+    #[test]
+    fn frame_request_falls_back_to_the_full_page() {
+        let renderer = frame_renderer();
+        let full = renderer.render_to_string("page", page_ctx()).unwrap();
+        assert!(full.starts_with("<html>") && full.contains("MENU"));
+        for (frame, why) in [
+            ("post-form", "not a block name"),
+            ("missing", "no such block"),
+            ("plain", "block has no turbo-frame"),
+            ("outer", "the frame wraps the block"),
+            ("title", "layout block without a frame"),
+            ("admin", "block inside a false if"),
+            ("row", "block inside a for loop"),
+        ] {
+            let html = renderer
+                .render_for_frame("page", frame, page_ctx())
+                .unwrap();
+            assert_eq!(html, full, "{frame}: {why}");
+        }
+        assert!(!full.contains("SECRET"));
+    }
+
+    #[test]
+    fn frame_block_inside_a_true_if_is_served() {
+        let ctx = minijinja::context! { items => vec!["a"], user => "ana" };
+        let html = frame_renderer()
+            .render_for_frame("page", "admin", ctx)
+            .unwrap();
+        assert_eq!(html, r#"<turbo-frame id="admin">SECRET</turbo-frame>"#);
+    }
+
+    #[test]
+    fn frame_request_keeps_the_page_when_it_asks_for_a_reload() {
+        let renderer = frame_renderer();
+        let html = renderer
+            .render_for_frame("reload", "results", page_ctx())
+            .unwrap();
+        assert!(html.contains("turbo-visit-control"), "{html}");
+    }
+
+    #[test]
+    fn frame_request_still_reports_template_errors() {
+        let error = frame_renderer()
+            .render_for_frame("does-not-exist", "results", page_ctx())
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::TemplateNotFound);
+    }
+
+    #[test]
+    fn explicit_block_renders_as_in_the_page() {
+        let renderer = frame_renderer();
+        let html = renderer.render_block("page", "plain", page_ctx()).unwrap();
+        assert_eq!(html, "<p>no frame</p>");
+        let html = renderer
+            .render_block("page", "results", page_ctx())
+            .unwrap();
+        assert!(html.starts_with(r#"<turbo-frame id="results""#));
+    }
+
+    #[test]
+    fn explicit_block_must_exist_and_be_part_of_the_page() {
+        let renderer = frame_renderer();
+        let missing = renderer
+            .render_block("page", "missing", page_ctx())
+            .unwrap_err();
+        assert_eq!(missing.kind(), ErrorKind::UnknownBlock);
+        for block in ["admin", "row"] {
+            let error = renderer
+                .render_block("page", block, page_ctx())
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("not part of the rendered page"),
+                "{block}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn start_tags_reads_attributes() {
+        let html = r#"<p>x</p><TURBO-FRAME ID='a' data-x=1 disabled/><turbo-frames id="b"><turbo-frame
+            id = "c" title="a > b">"#;
+        let tags = start_tags(html, "turbo-frame");
+        assert_eq!(tags.len(), 2);
+        assert_eq!(attr(&tags[0], "id"), Some("a"));
+        assert_eq!(attr(&tags[0], "data-x"), Some("1"));
+        assert_eq!(attr(&tags[0], "disabled"), Some(""));
+        assert_eq!(attr(&tags[1], "id"), Some("c"));
+        assert_eq!(attr(&tags[1], "title"), Some("a > b"));
+    }
+
+    #[test]
+    fn block_names_follow_minijinja_identifiers() {
+        assert!(is_block_name("results"));
+        assert!(is_block_name("_post_42"));
+        assert!(!is_block_name(""));
+        assert!(!is_block_name("42"));
+        assert!(!is_block_name("post-form"));
+        assert!(!is_block_name("a b"));
     }
 }
