@@ -60,6 +60,11 @@ Avisos enviados:
 | 05/12/2026 | S01 | `brunosps-vizzita` | **quebra ao subir**: `resolve_or_create_session` do api-broker grava o token em claro; tem que gravar `session_token_hash(&token)`; copiar a migration para não deslogar |
 | 05/12/2026 | alpha.8 | `brunosps-coffrebox` | alpha.8 no ar (tag e crates.io); trocar a tag ou ir para `=0.1.0-alpha.8` sem misturar; com crates.io o `migracoes.py` deixa de achar o commit do `mod-auth` no `Cargo.lock`; a migration do S01 precisa de dispensa |
 | 05/12/2026 | alpha.8 | `brunosps-vizzita` | alpha.8 no ar; lembrete da quebra no `resolve_or_create_session` e da cópia da migration ao trocar o `rev` |
+| 06/12/2026 | alpha.9 | `brunosps-coffrebox` | alpha.9 no ar; **quebra**: `InertiaSharedProps` no `i18n` (src e dois testes) vira `view::shared::SharedProps`; avisos da alpha.8 seguem valendo; `rwfw agents sync` na raiz convive com o dev-workflow |
+| 06/12/2026 | alpha.9 | `brunosps-vizzita` | alpha.9 no ar; **quebra**: `Inertia` em `logout.rs` e nas rotas SSO da cópia do auth vira `Redirect::to(..).with_*(..)`; S01 segue pendente; `rwfw agents sync` em `services/api-broker` ou `--dir .` na raiz |
+| 06/12/2026 | alpha.9 | `brunosps-lettrebox` | alpha.9 no ar; app na alpha.3, sem `inertia`; salto grande, UPGRADING só cobre alpha.7 em diante; `agents sync` e `docs` já funcionam no pino atual |
+| 06/12/2026 | alpha.9 | `brunosps-neodrive` | alpha.9 no ar; `server/` na alpha.7, sem `inertia`; S01 e `serve_in_background_with` da alpha.8; sem `rwfw.toml`, `agents sync` precisa de `--dir` |
+| 06/12/2026 | alpha.9 | clia-wks | **não enviado**: o clia-wks não tem inbox no ai-memory. O portal usa path dep para `~/code/rwfw`, já está na alpha.9 e não usa `inertia` |
 
 ## Ordem
 
