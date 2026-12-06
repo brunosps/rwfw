@@ -196,6 +196,70 @@ MiniJinja include.
 
 ---
 
+## Turbo Frames and fragments
+
+A link or form inside `<turbo-frame id="results">` makes Turbo send the request with the header
+`Turbo-Frame: results`, look for `turbo-frame#results` in the response and swap only that frame. Name a
+template block like the frame and put the frame **inside** the block:
+
+```jinja
+{% extends "layouts/app.html.j2" %}
+{% block content %}
+  <h1>Posts</h1>
+  {% block results %}
+  <turbo-frame id="results">
+    {% for post in posts %}{% include "blog/posts/_card.html.j2" %}{% endfor %}
+    <a href="?page={{ next_page }}">Next</a>
+  </turbo-frame>
+  {% endblock %}
+{% endblock %}
+```
+
+The handler does not change: `v.render("blog/posts/index", props)` answers a request from that frame with
+the `results` block alone, and any other request with the full page. The view sends only the block when
+all of these hold, and the full page otherwise (Turbo then trims it in the browser, as it always could):
+
+- the frame id is a valid block name (`results`, `post_form`; a hyphen, as in `post-form`, never matches);
+- the template, layouts included, has that block;
+- the block's HTML contains `<turbo-frame id="results">` (a frame *around* the block does not count);
+- the block's HTML appears verbatim in the full page rendered with the same props;
+- the page does not set `<meta name="turbo-visit-control" content="reload">`, which Turbo reads from the
+  `<head>` a fragment does not have.
+
+The fourth rule is a safety rule. The header comes from the client, and a block rendered on its own ignores
+the `if` or `for` around it: a block inside `{% if user.is_admin %}` would otherwise be served to anyone
+who asks for it. Keep the condition inside the block. A block inside a `for` loop never qualifies.
+
+`render_status` works the same way, so a form inside a frame that fails validation gets its block back with
+status 422. Every response from `render` and `render_status` carries `Vary: Turbo-Frame`, so no cache hands
+a fragment to a normal page load.
+
+**Pick a block yourself** with `v.fragment(..)`, which also works for Turbo Stream payloads:
+
+```rust
+v.fragment("results").render("blog/posts/index", props)          // Response with the block only
+let html = v.fragment("results").render_fragment("blog/posts/index", props); // String
+```
+
+The whole page is rendered first, so pass the page's props, not just the block's. A block that is not part
+of the rendered page (inside a false `if`, inside a `for`) is a template error. For a payload built from
+partial data, such as one new card in a list, keep a partial template and use `render_fragment` on it (see
+the next section).
+
+`v.turbo_frame()` returns the `Turbo-Frame` header. Use it when the frame id cannot be a block name, for
+example a per-record frame `post_{{ post.id }}`:
+
+```rust
+if v.turbo_frame().is_some() {
+    return v.fragment("form").render("blog/posts/edit", props);
+}
+v.render("blog/posts/edit", props)
+```
+
+A working example is the demo module's `/demo/frames` page (`crates/modules/demo`).
+
+---
+
 ## Real-time (Turbo Streams over SSE)
 
 `AppState` carries a broadcast channel. An SSE endpoint streams `<turbo-stream>` fragments; the page

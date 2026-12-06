@@ -1,0 +1,30 @@
+{% extends "layouts/app.html.j2" %}
+
+{% block title %}Turbo Frames{% endblock %}
+
+{% block content %}
+<section class="mx-auto flex max-w-xl flex-col gap-6 px-4 py-12">
+  <div>
+    <h1 class="text-2xl font-semibold text-slate-950">Turbo Frames</h1>
+    <p class="mt-2 text-sm text-slate-600">
+      Paging happens inside the frame. Turbo sends <code>Turbo-Frame: results</code> and the server answers
+      with the template's <code>results</code> block only.
+    </p>
+    <p id="page-render" class="mt-1 text-xs text-slate-500">Page render #{{ render }}</p>
+  </div>
+
+  {#- The block holds the frame, so the block's HTML is what Turbo looks for. #}
+  {% block results %}
+  <turbo-frame id="results" class="block rounded-lg border border-slate-200 bg-white p-4">
+    <ul class="space-y-1 text-sm text-slate-700">
+      {% for item in items %}<li class="item">{{ item }}</li>{% endfor %}
+    </ul>
+    <nav class="mt-4 flex items-center justify-between text-sm">
+      {% if prev_page %}<a id="prev" href="/demo/frames?page={{ prev_page }}" class="font-medium text-indigo-600">Previous</a>{% else %}<span></span>{% endif %}
+      <span id="page-number" class="text-slate-500">Page {{ page }} of {{ pages }}</span>
+      {% if next_page %}<a id="next" href="/demo/frames?page={{ next_page }}" class="font-medium text-indigo-600">Next</a>{% else %}<span></span>{% endif %}
+    </nav>
+  </turbo-frame>
+  {% endblock %}
+</section>
+{% endblock %}

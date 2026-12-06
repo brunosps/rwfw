@@ -4,6 +4,22 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## Unreleased
+
+### Added
+
+- Turbo Frame requests get only the template block named like the frame (`Turbo-Frame: results` →
+  `{% block results %}`) when the block holds `<turbo-frame id="results">` and appears verbatim in the
+  rendered page; otherwise the full page, as before. (R03)
+- `View::fragment("block")` renders one block of a template as it appears in the page, for `render`,
+  `render_status` and `render_fragment`. `View::turbo_frame()` returns the `Turbo-Frame` header, and
+  `rwfw_core::view::TURBO_FRAME` names it. (R03)
+- Demo page `/demo/frames`. (R03)
+
+### Changed
+
+- Responses from `View::render` and `View::render_status` carry `Vary: Turbo-Frame`. (R03)
+
 ## 0.1.0-alpha.9 (2026-12-06)
 
 ### Added

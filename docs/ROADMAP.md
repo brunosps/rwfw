@@ -105,7 +105,7 @@ O R02 saiu na 0.1.0-alpha.9 (06/12/2026), junto com a remoção da casca `rwfw_c
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R03 | Fragmentos: `v.render(..).fragment("bloco")` e resposta automática quando o header `Turbo-Frame` bate com um bloco | — | ⬜ | — |
+| R03 | Fragmentos: `v.fragment("bloco").render(..)` e resposta automática quando o header `Turbo-Frame` bate com um bloco | — | ✅ | [r03](specs/r03-fragmentos.md) |
 | R04 | Política de navegação no layout: morph como padrão, prefetch controlado, páginas sensíveis | — | ⬜ | — |
 | R05 | Metadados de head: `v.head()` (título, description, Open Graph) com padrão no layout | — | ⬜ | — |
 | R06 | Method spoofing (`_method`) para PUT/PATCH/DELETE de verdade em formulários | — | ⬜ | — |
@@ -162,7 +162,10 @@ O R02 saiu na 0.1.0-alpha.9 (06/12/2026), junto com a remoção da casca `rwfw_c
 
 - **Fragmentos (R03):** API explícita `.fragment("results")`, como no Laravel, **e** resposta automática: se o
   header `Turbo-Frame` bate com um bloco do template, renderiza só o bloco (o MiniJinja tem `render_block`).
-  Hoje o rwfw manda a página inteira e o Turbo recorta no navegador.
+  Até a alpha.9 o rwfw mandava a página inteira e o Turbo recortava no navegador. Na spec (06/12/2026) a API
+  virou `v.fragment("results").render(..)`, porque `render` devolve `Response` e cerca de 170 handlers
+  retornam isso direto; e o bloco só sai sozinho se aparecer igual na página, porque um bloco pedido sozinho
+  ignora o `if` em volta e o header vem do cliente.
 - **Partes lentas (R08):** `<x-lazy src="..">skeleton</x-lazy>` gera `<turbo-frame loading="lazy">`. A parte
   lenta vira rota própria que responde o fragmento. Streaming na mesma resposta ficou de fora.
 - **Atualizar sem perder estado (R04):** o layout gerado vem com `turbo-refresh-method=morph` e

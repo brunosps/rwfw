@@ -1,7 +1,7 @@
 use axum::extract::{FromRequestParts, OriginalUri};
-use axum::http::header::ACCEPT;
+use axum::http::header::{ACCEPT, VARY};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use serde_json::{Map, Value};
 use std::convert::Infallible;
@@ -10,16 +10,27 @@ use super::renderer::ViewRenderer;
 use super::shared::SharedProps;
 use crate::app::AppState;
 
+/// Header Turbo sends with every request made by a `<turbo-frame>`, carrying
+/// the frame's id.
+pub const TURBO_FRAME: HeaderName = HeaderName::from_static("turbo-frame");
+
 /// Axum extractor for rendering server-side HTML views.
 ///
 /// Renders MiniJinja templates to HTML. Shared props
 /// (`auth`/`flash`/`errors`/`csrf_token`/`modules`) are injected automatically
 /// from the [`SharedProps`] request extension.
+///
+/// A request from a Turbo Frame (header `Turbo-Frame: results`) gets only the
+/// template's `results` block when that block holds `<turbo-frame
+/// id="results">` and appears in the page as rendered; otherwise the full page.
+/// [`View::fragment`] picks a block explicitly.
 #[derive(Clone)]
 pub struct View {
     renderer: ViewRenderer,
     shared: Value,
     reactive_secret_key: Option<Vec<u8>>,
+    fragment: Option<String>,
+    turbo_frame: Option<String>,
     pub url: String,
     pub is_turbo_stream: bool,
     pub headers: HeaderMap,
@@ -33,15 +44,25 @@ impl View {
     }
 
     /// Render with an explicit status (e.g. `422` to re-render a form with errors).
+    ///
+    /// Every response carries `Vary: Turbo-Frame`, because the same URL answers
+    /// a frame request with a fragment and a normal request with the page.
     pub fn render_status(&self, status: StatusCode, template: &str, props: Value) -> Response {
-        let ctx = self.merge(props);
-        match self
-            .renderer
-            .render_to_string(template, minijinja::Value::from_serialize(&ctx))
-        {
+        let ctx = minijinja::Value::from_serialize(self.merge(props));
+        let rendered = match (&self.fragment, &self.turbo_frame) {
+            (Some(block), _) => self.renderer.render_block(template, block, ctx),
+            (None, Some(frame)) => self.renderer.render_for_frame(template, frame, ctx),
+            (None, None) => self.renderer.render_to_string(template, ctx),
+        };
+        let mut response = match rendered {
             Ok(html) => (status, Html(html)).into_response(),
             Err(error) => {
-                tracing::error!(template = %template, error = %error, "view render failed");
+                tracing::error!(
+                    template = %template,
+                    block = self.fragment.as_deref(),
+                    error = %error,
+                    "view render failed"
+                );
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Html(format!(
@@ -51,19 +72,54 @@ impl View {
                 )
                     .into_response()
             }
-        }
+        };
+        response
+            .headers_mut()
+            .append(VARY, HeaderValue::from_static("Turbo-Frame"));
+        response
     }
 
     /// Render a template fragment (no surrounding layout) to a raw HTML string,
-    /// e.g. for Turbo Stream payloads.
+    /// e.g. for Turbo Stream payloads. With [`View::fragment`], only that block.
     pub fn render_fragment(&self, template: &str, props: Value) -> String {
-        let ctx = self.merge(props);
-        self.renderer
-            .render_to_string(template, minijinja::Value::from_serialize(&ctx))
-            .unwrap_or_else(|error| {
-                tracing::error!(template = %template, error = %error, "view fragment render failed");
-                String::new()
-            })
+        let ctx = minijinja::Value::from_serialize(self.merge(props));
+        let rendered = match &self.fragment {
+            Some(block) => self.renderer.render_block(template, block, ctx),
+            None => self.renderer.render_to_string(template, ctx),
+        };
+        rendered.unwrap_or_else(|error| {
+            tracing::error!(
+                template = %template,
+                block = self.fragment.as_deref(),
+                error = %error,
+                "view fragment render failed"
+            );
+            String::new()
+        })
+    }
+
+    /// A copy of this view that renders only `block` of the template, as the
+    /// block appears in the full page:
+    ///
+    /// ```ignore
+    /// v.fragment("results").render("blog/posts/index", props)
+    /// ```
+    ///
+    /// The whole page is rendered first, so `props` must be the page's data. A
+    /// block that is not part of the rendered page (inside a false `if` or a
+    /// `for` loop) is a template error. Takes precedence over the automatic
+    /// Turbo Frame response.
+    pub fn fragment(&self, block: &str) -> View {
+        View {
+            fragment: Some(block.to_string()),
+            ..self.clone()
+        }
+    }
+
+    /// The `Turbo-Frame` request header: the id of the frame that made the
+    /// request, if any.
+    pub fn turbo_frame(&self) -> Option<&str> {
+        self.turbo_frame.as_deref()
     }
 
     /// Render a stateless reactive component and return its signed root HTML.
@@ -138,13 +194,120 @@ impl FromRequestParts<AppState> for View {
             .map(|accept| accept.contains("text/vnd.turbo-stream.html"))
             .unwrap_or(false);
 
+        let turbo_frame = parts
+            .headers
+            .get(TURBO_FRAME)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|frame| !frame.is_empty())
+            .map(str::to_string);
+
         Ok(View {
             renderer: state.view.clone(),
             shared,
             reactive_secret_key: state.reactive_secret_key.clone(),
+            fragment: None,
+            turbo_frame,
             url,
             is_turbo_stream,
             headers: parts.headers.clone(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::TemplateRoot;
+    use axum::http::header::CONTENT_TYPE;
+
+    fn view(turbo_frame: Option<&str>) -> View {
+        let dir = std::env::temp_dir().join(format!(
+            "rwfw_view_extractor_{}_{}",
+            std::process::id(),
+            turbo_frame.unwrap_or("none")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("page.html.j2"),
+            r#"<html><body><h1>{{ title }}</h1>{% block results %}<turbo-frame id="results">{{ csrf_token }}</turbo-frame>{% endblock %}{% block note %}<p>note</p>{% endblock %}{% if false %}{% block hidden %}<p>hidden</p>{% endblock %}{% endif %}</body></html>"#,
+        )
+        .unwrap();
+        View {
+            renderer: ViewRenderer::new(vec![TemplateRoot::app(&dir)]),
+            shared: serde_json::json!({ "csrf_token": "tok" }),
+            reactive_secret_key: None,
+            fragment: None,
+            turbo_frame: turbo_frame.map(str::to_string),
+            url: "/page".to_string(),
+            is_turbo_stream: false,
+            headers: HeaderMap::new(),
+        }
+    }
+
+    async fn body(response: Response) -> String {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    fn props() -> Value {
+        serde_json::json!({ "title": "Posts" })
+    }
+
+    #[tokio::test]
+    async fn plain_request_gets_the_page_with_vary() {
+        let response = view(None).render("page", props());
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[VARY], "Turbo-Frame");
+        assert!(
+            response.headers()[CONTENT_TYPE]
+                .to_str()
+                .unwrap()
+                .starts_with("text/html")
+        );
+        let html = body(response).await;
+        assert!(html.starts_with("<html>") && html.contains("<h1>Posts</h1>"));
+    }
+
+    #[tokio::test]
+    async fn frame_request_gets_the_block_and_keeps_the_status() {
+        let response =
+            view(Some("results")).render_status(StatusCode::UNPROCESSABLE_ENTITY, "page", props());
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(response.headers()[VARY], "Turbo-Frame");
+        assert_eq!(
+            body(response).await,
+            r#"<turbo-frame id="results">tok</turbo-frame>"#
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_fragment_wins_over_the_frame_header() {
+        let v = view(Some("results"));
+        assert_eq!(v.turbo_frame(), Some("results"));
+        let response = v.fragment("note").render("page", props());
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[VARY], "Turbo-Frame");
+        assert_eq!(body(response).await, "<p>note</p>");
+        assert_eq!(
+            v.fragment("note").render_fragment("page", props()),
+            "<p>note</p>"
+        );
+        assert_eq!(view(None).turbo_frame(), None);
+    }
+
+    #[tokio::test]
+    async fn explicit_fragment_outside_the_page_is_a_template_error() {
+        let v = view(None);
+        let response = v.fragment("hidden").render("page", props());
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.headers()[VARY], "Turbo-Frame");
+        let html = body(response).await;
+        assert!(html.contains("not part of the rendered page"), "{html}");
+        assert!(!html.contains("<p>hidden</p>"));
+        assert_eq!(v.fragment("hidden").render_fragment("page", props()), "");
+        assert_eq!(v.fragment("missing").render_fragment("page", props()), "");
     }
 }

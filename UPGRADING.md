@@ -3,6 +3,15 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## Unreleased
+
+### Turbo Frame requests can get a fragment (no action needed)
+
+Nothing breaks. A template block named like a `<turbo-frame>` id, holding that frame, is now sent alone to
+a request from the frame, instead of the full page. Turbo handles both answers the same way. Before you
+upgrade, `grep -rn "<turbo-frame" crates/` shows the frames an app has; a frame whose block is inside an
+`if` or a `for` keeps getting the full page. See "Turbo Frames and fragments" in `rwfw docs frontend`.
+
 ## 0.1.0-alpha.8 → 0.1.0-alpha.9
 
 ### `rwfw_core::inertia` is gone (breaking)

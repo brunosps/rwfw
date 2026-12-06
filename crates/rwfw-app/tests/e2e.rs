@@ -224,6 +224,100 @@ async fn reactive_counter_updates_without_reload_and_rejects_tampering() {
     handler_task.abort();
 }
 
+#[tokio::test]
+async fn turbo_frame_pages_with_a_fragment_response() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let Some(app) = TestApp::spawn_with(strict_csp).await else {
+        eprintln!("skipping e2e: RWFW_TEST_DATABASE_URL not set");
+        return;
+    };
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+
+    let page = browser.new_page("about:blank").await.expect("new page");
+    page.goto(app.url("/demo/frames"))
+        .await
+        .expect("goto /demo/frames");
+    page.wait_for_navigation().await.expect("frames loaded");
+    wait_for_text(&page, "#page-number", "Page 1 of 3").await;
+    let rendered = text_of(&page, "#page-render").await;
+
+    // Record what Turbo sends and receives, and any missing-frame error.
+    page.evaluate(
+        "window.__rwfw_marker = 'kept';
+         window.__frame = { requests: [], fragments: [], missing: false };
+         document.addEventListener('turbo:before-fetch-request', (e) => {
+           window.__frame.requests.push(e.detail.fetchOptions.headers['Turbo-Frame'] || null);
+         });
+         document.addEventListener('turbo:before-fetch-response', async (e) => {
+           const html = await e.detail.fetchResponse.responseHTML;
+           window.__frame.fragments.push(!html.includes('<html'));
+         });
+         document.addEventListener('turbo:frame-missing', () => { window.__frame.missing = true; });",
+    )
+    .await
+    .expect("install listeners");
+
+    page.find_element("#next")
+        .await
+        .expect("next link")
+        .click()
+        .await
+        .expect("click next");
+    wait_for_text(&page, "#page-number", "Page 2 of 3").await;
+
+    let items = text_of(&page, "turbo-frame#results ul").await;
+    assert!(
+        items.contains("Item 5") && !items.contains("Item 1"),
+        "{items}"
+    );
+    // Outside the frame nothing changed: same render stamp, same window, same URL.
+    assert_eq!(text_of(&page, "#page-render").await, rendered);
+    let state: serde_json::Value = page
+        .evaluate(
+            "({ marker: window.__rwfw_marker || null, path: location.pathname + location.search,
+                frame: window.__frame })",
+        )
+        .await
+        .expect("eval state")
+        .into_value()
+        .expect("state");
+    assert_eq!(state["marker"], "kept", "the page reloaded");
+    assert_eq!(state["path"], "/demo/frames");
+    assert_eq!(state["frame"]["requests"], serde_json::json!(["results"]));
+    assert_eq!(state["frame"]["fragments"], serde_json::json!([true]));
+    assert_eq!(state["frame"]["missing"], false);
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+async fn wait_for_text(page: &chromiumoxide::Page, selector: &str, expected: &str) {
+    for _ in 0..50 {
+        if text_of(page, selector).await == expected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{selector} never read {expected:?}");
+}
+
+async fn text_of(page: &chromiumoxide::Page, selector: &str) -> String {
+    let script = format!(
+        "(document.querySelector({}) || {{ textContent: '' }}).textContent.trim()",
+        serde_json::to_string(selector).unwrap()
+    );
+    page.evaluate(script)
+        .await
+        .ok()
+        .and_then(|value| value.into_value().ok())
+        .unwrap_or_default()
+}
+
 async fn wait_for_count(page: &chromiumoxide::Page, expected: i64) {
     for _ in 0..50 {
         if count_value(page).await == expected {
