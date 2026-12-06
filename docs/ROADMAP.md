@@ -74,7 +74,7 @@ acorda o worker e depois serve ao tempo real. E-mail e notificações dependem d
 |---|---|---|---|---|
 | R01 | Tirar o nome Inertia do core: props compartilhadas e redirects com flash vão para `view`; alias `#[deprecated]` por uma alpha; criar `UPGRADING.md` e `CHANGELOG.md` | — | ✅ | [r01](specs/r01-remover-inertia.md) |
 | S01 | Segurança do auth (achado do Coffrebox, 19/11): gravar e comparar só o hash do token de sessão; permitir desligar por config as rotas de formulário do auth (login, cadastro, SSO) | R01 | ✅ | [s01](specs/s01-seguranca-auth.md) |
-| R02 | Base para agentes: `AGENTS.md` + `CLAUDE.md` + `.agents/skills/` no app gerado; `rwfw docs <tópico>` serve a doc da versão pinada no `Cargo.lock` | R01 | 🟨 | [r02](specs/r02-base-agentes.md) |
+| R02 | Base para agentes: `AGENTS.md` + `CLAUDE.md` + `.agents/skills/` no app gerado; `rwfw docs <tópico>` serve a doc da versão pinada no `Cargo.lock` | R01 | ✅ | [r02](specs/r02-base-agentes.md) |
 
 O S01 não veio do Laravel Rust: é um achado de segurança que estava na caixa do rwfw desde 19/11 e continua
 aberto na alpha.7. O token de sessão é gravado em claro em `auth_sessions.token` e comparado em claro em

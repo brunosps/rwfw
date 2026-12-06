@@ -1,6 +1,7 @@
 # R02 — Base para agentes: instruções, skills e a doc da versão pinada
 
-Status: 🟨 spec em revisão (05/12/2026), branch `feat/r02-base-agentes`.
+Status: ✅ pronto em 06/12/2026 na branch `feat/r02-base-agentes`, com gates verdes (SQLite, Postgres, e2e,
+smoke e `cargo publish --workspace --dry-run`). Falta merge e release.
 
 Item R02 do [ROADMAP](../ROADMAP.md), onda 0. Decidido na rodada 7: o app gerado traz `AGENTS.md`,
 `CLAUDE.md` e skills, e o CLI serve a doc da versão pinada no `Cargo.lock`, para o agente não ler doc de
