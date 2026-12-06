@@ -3,6 +3,25 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.8 → Unreleased
+
+### Agent instructions and the guides of your RWFW version (optional)
+
+Nothing breaks. Install the new CLI and, in the app root, run:
+
+```bash
+rwfw agents sync
+```
+
+It writes the RWFW block to `AGENTS.md` and `CLAUDE.md` (creating them when missing, appending to them
+otherwise) and the `rwfw-*` skills to `.agents/skills/` and `.claude/skills/`. Text outside the
+`<!-- rwfw:start -->` / `<!-- rwfw:end -->` markers, the `dev-workflow` block and other skills stay as they
+are. Review the diff and commit it; run it again after each upgrade.
+
+`rwfw docs` serves the guides from the `rwfw-core` in `Cargo.lock`. An app still on `0.1.0-alpha.8` from a
+Git tag or a local path gets the guides from that checkout; from crates.io, `rwfw docs` points at the tag
+on GitHub until the app moves to the release that carries the guides.
+
 ## 0.1.0-alpha.7 → 0.1.0-alpha.8
 
 ### The `inertia` module is now `view::shared` + `RedirectExt`

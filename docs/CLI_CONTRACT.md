@@ -49,6 +49,38 @@ rwfw generate model Product --module billing --fields "name:string price:decimal
 rwfw generate scaffold Product --module billing name:string summary:text? price:decimal active:bool
 ```
 
+## Guides and Coding Agents
+
+```bash
+rwfw docs                 # list the guides of the RWFW version in Cargo.lock
+rwfw docs modules         # print one guide as Markdown
+rwfw docs --path          # print the folder that holds them
+rwfw agents sync          # write or refresh AGENTS.md, CLAUDE.md and the rwfw-* skills
+rwfw agents sync --dir path/to/app
+```
+
+`rwfw docs` runs `cargo metadata` in the current folder and reads the guides packaged in the `rwfw-core`
+it resolved (`<rwfw-core>/docs/`), so they match the version in `Cargo.lock` whatever the source and
+whatever `rwfw-cli` binary runs. A topic is the guide's file name in lowercase with `_` turned into `-`
+(`CLI_CONTRACT.md` is `cli-contract`); an unknown topic lists the valid ones. The listing starts with the
+version and its source, for example `RWFW 0.1.0-alpha.9 (crates.io)`; a guide prints with nothing around
+it. It fails when the project resolves more than one `rwfw-core` (listing each, with its source) and when
+it resolves none. A release older than the guides in the crate (up to `0.1.0-alpha.8`) is read from the
+Git or path checkout; from crates.io, the error links the release tag on GitHub.
+
+`rwfw agents sync` works in the nearest folder with `rwfw.toml` (or `--dir`):
+
+- `AGENTS.md` and `CLAUDE.md`: created with the RWFW block when missing; otherwise the block between
+  `<!-- rwfw:start -->` and `<!-- rwfw:end -->` is appended or replaced, and nothing outside the markers
+  changes. Broken markers (one without the other, or two blocks) are an error.
+- `.agents/skills/rwfw-*/SKILL.md` and `.claude/skills/rwfw-*/SKILL.md`: written when missing or when they
+  carry `<!-- rwfw:generated -->`. A `rwfw-*` skill without the marker is the user's and is skipped; a
+  generated one RWFW no longer ships is removed. Other skills are never touched.
+- A second run changes nothing. Each file is listed as `created`, `updated`, `unchanged`, `removed` or
+  `skipped`.
+
+`rwfw new app` runs the same code, so a new app starts with the block and the skills.
+
 ## Auth and SSO
 
 ```bash

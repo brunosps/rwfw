@@ -89,8 +89,8 @@ line per module:
 extern crate mod_blog;
 ```
 
-A module missing from that list compiles but never mounts: its pages answer 404 and its migrations never
-run.
+Without that line the linker may drop the crate: the app still compiles, but the module's pages answer 404
+and its migrations never run.
 
 Optional methods:
 

@@ -119,7 +119,18 @@ npm/Node build step.
 5. A version on crates.io is never replaced. A bad one is yanked (`cargo yank --version X.Y.Z <crate>`)
    and fixed in the next version.
 
-`rwfw-cli` embeds the dogfood layouts, components, auth templates and vendored JS from a copy in
-`crates/rwfw-cli/template-assets/`, because a published crate cannot read files outside its folder.
-After changing any of those files, run `scripts/sync-cli-template-assets.sh`; the
-`template_assets_match_their_sources` test fails until you do.
+## Files the crates carry by symlink
+
+A published crate cannot read files outside its own folder, so two crates reach the repository's files
+through symlinks, and `cargo package` stores the file each link points at:
+
+- `crates/rwfw-core/docs/` links to the guides (`docs/*.md`, `UPGRADING.md`, `CHANGELOG.md`). Each release
+  of `rwfw-core` carries the guides of that release, and `rwfw docs` serves them from the version an app
+  has in `Cargo.lock`. A new guide meant for apps gets a link there (`ln -sr docs/NEW.md
+  crates/rwfw-core/docs/NEW.md`). The roadmap, the specs and `FRONTEND_NPM_FREE.md` stay out.
+- `crates/rwfw-cli/template-assets/` links to the dogfood layouts, components, auth templates and vendored
+  JS that `rwfw new app` embeds.
+
+Tests check that every link resolves to a non-empty file. On Windows, a Git clone without
+`core.symlinks` turns each link into a text file holding the path, and those builds break; the crates on
+crates.io carry real files and are not affected.

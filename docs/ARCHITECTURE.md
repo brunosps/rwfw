@@ -23,6 +23,9 @@ A generated app is a real starter application, not a temporary demo. It includes
 - Hotwire frontend: server-rendered MiniJinja templates with Turbo Drive (SPA-like navigation) and Stimulus, vendored Turbo/Stimulus loaded as ES modules from files (no inline script, so the CSP needs no `'unsafe-inline'`), and Tailwind CSS compiled by the standalone binary — **zero npm/Node**.
 - A protected-write example flow. The blog template has public posts and authenticated admin post management; the ecommerce template has public storefront and checkout flow.
 - Optional OIDC SSO providers configured by `rwfw auth sso add`.
+- `AGENTS.md` and `CLAUDE.md` with the RWFW block, and the `rwfw-*` skills in `.agents/skills/` and
+  `.claude/skills/`, kept by `rwfw agents sync`. They send agents to `rwfw docs`, the guides of the
+  pinned RWFW version. Modules end to end: [MODULES.md](MODULES.md).
 
 ## Current Alpha Shape
 
