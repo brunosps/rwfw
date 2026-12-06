@@ -1,0 +1,33 @@
+<!-- rwfw:start -->
+## RWFW
+
+This app runs on RWFW, a Rust web framework (axum, MiniJinja templates, Hotwire, no npm). RWFW is in
+alpha and its API changes between releases, so do not rely on memory or on the web for it:
+
+- `rwfw docs` lists the guides of the exact RWFW version in `Cargo.lock`; `rwfw docs <topic>` prints one,
+  and `rwfw docs --path` prints their folder for grep.
+- Read the guide before using an RWFW API you have not seen in this codebase.
+- No `rwfw` command? `cargo install rwfw-cli --version <the rwfw-core version in Cargo.lock>`.
+
+Layout:
+- `crates/app`: the binary, layouts (`web/templates/layouts`), CSS and vendored JS (`web/vendor`,
+  `web/vendor.lock`).
+- `crates/modules/<name>`: one crate per feature, with file-based routes (`src/routes/`), its own
+  migrations (`src/migrations/`) and templates (`web/templates/`). `rwfw new module <name>` creates one.
+- `config/<env>.yaml`: settings. Secrets come from `RWFW__SECTION__KEY` environment variables, never from
+  these files.
+- `.rwfw/templates`: the templates `rwfw generate scaffold` uses.
+
+Rules:
+- No npm, Node or bundler. Third-party JS is vendored, with its SRI hash in `web/vendor.lock`.
+- No inline `<script>` and no `on*=` attributes: the Content Security Policy blocks them. Behavior goes in
+  Stimulus controllers.
+- Never edit a migration that already ran: its checksum is checked and a changed one is refused. Add a
+  new migration.
+- Sign-in, sessions and users go through `rwfw_core::auth`; never write `auth_sessions` yourself.
+- Every RWFW crate, in every `Cargo.toml`, uses the same version from the same source.
+
+Before you finish: `cargo check --workspace` and `cargo test --workspace`; `rwfw dev` serves the app.
+
+This block is managed by `rwfw agents sync`. Write your own instructions outside the markers.
+<!-- rwfw:end -->

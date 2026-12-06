@@ -1,0 +1,18 @@
+---
+name: rwfw-frontend
+description: "Build RWFW pages: MiniJinja templates, layouts, forms and validation errors, components, Turbo, Stimulus controllers and real-time updates. Use for any HTML, CSS or browser-side behavior in an RWFW app."
+---
+<!-- rwfw:generated -->
+
+1. Run `rwfw docs frontend` and read the whole guide; it is the version of RWFW this app uses. For
+   server-driven interactive components, also read `rwfw docs reactive`.
+2. Follow an existing page and layout in this app before inventing a pattern.
+3. Rules that matter here:
+   - no npm, Node or bundler; a third-party script is vendored under `web/vendor` with its SRI hash in
+     `web/vendor.lock`;
+   - no inline `<script>` and no `on*=` attributes, because the Content Security Policy blocks them;
+     behavior goes in a Stimulus controller;
+   - every form carries `<input type="hidden" name="_csrf" value="{{ csrf_token }}">`; a failed
+     validation re-renders the same template with status 422, `errors` and `old`.
+4. Verify: `cargo check --workspace`, then load the page under `rwfw dev` with the browser console open:
+   a CSP violation shows there.

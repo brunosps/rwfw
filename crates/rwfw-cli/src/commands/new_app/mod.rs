@@ -296,6 +296,7 @@ pub fn run(
     if context.tauri {
         write_tauri_shell(app_dir, &context)?;
     }
+    crate::commands::agents::sync(app_dir)?;
 
     println!(
         "Created RWFW {example} app `{app_name}` at {}",
@@ -322,6 +323,11 @@ pub fn run(
         println!("  # production-style run (Postgres + app in containers):");
         println!("  docker compose up --build");
     }
+    println!();
+    println!(
+        "Coding agents: AGENTS.md and CLAUDE.md point them at `rwfw docs`, the guides of this"
+    );
+    println!("app's RWFW version; `rwfw agents sync` refreshes them after an upgrade.");
     println!();
     println!("If the CLI is not installed globally yet:");
     println!("  cargo run --manifest-path <rwfw-repo>/Cargo.toml -p rwfw-cli -- dev");
@@ -632,11 +638,10 @@ fn write_binary_file(path: &Path, content: &[u8]) -> anyhow::Result<()> {
 
 // ---------------------------------------------------------------------------
 // Embedded npm-free frontend assets, baked into the CLI binary so generated apps
-// need no npm/node and no network. `template-assets/<path>` is a copy of
+// need no npm/node and no network. `template-assets/<path>` is a symlink to
 // `crates/<path>` (the dogfood app and the auth module): the published crate
-// cannot read files outside its own folder. `scripts/sync-cli-template-assets.sh`
-// refreshes the copies, and `template_assets_match_their_sources` fails when
-// they drift.
+// cannot read files outside its own folder, and `cargo package` stores the file
+// the link points at. `template_assets_resolve` checks every link.
 // ---------------------------------------------------------------------------
 
 const TURBO_JS: &[u8] = include_bytes!("../../../template-assets/rwfw-app/web/vendor/turbo.min.js");
@@ -724,6 +729,27 @@ Example selected: `{example}` ({example_title}).
 - `crates/modules/home`: minimal example module with one page.
 - `crates/modules/{example_module}`: generated `{example}` example module.
 - `crates/app/web/templates/auth`: login and register pages for the framework auth module. The app template root is searched before module templates, so edits here replace the framework pages.
+- `AGENTS.md`, `CLAUDE.md`, `.agents/skills/rwfw-*` and `.claude/skills/rwfw-*`: instructions for coding agents (see below).
+
+## Working with Coding Agents
+
+`AGENTS.md` (Codex, OpenCode and others) and `CLAUDE.md` (Claude Code) carry the same RWFW block: what the
+project is, where things live and the rules that are easy to break (no npm, no inline scripts, migrations
+that already ran stay as they are). The `rwfw-*` skills in `.agents/skills/` and `.claude/skills/` walk an
+agent through modules, pages, auth, scaffolding and upgrades.
+
+RWFW is in alpha and its API changes between releases, so the block and the skills send agents to the
+guides of the exact RWFW version in `Cargo.lock`:
+
+```bash
+rwfw docs            # list the guides
+rwfw docs modules    # print one
+rwfw docs --path     # the folder that holds them, for grep
+```
+
+Write your own instructions outside the `<!-- rwfw:start -->` / `<!-- rwfw:end -->` markers.
+`rwfw agents sync` rewrites only the block and the skills marked `<!-- rwfw:generated -->`; run it after
+upgrading RWFW.
 
 {local_dev_section}
 
@@ -759,7 +785,7 @@ Use `--provider azure-b2c` for Azure AD B2C or `--provider oidc` for any standar
 - Module migrations live under `crates/modules/<module>/src/migrations`.
 - Each migration should be one SQL file registered from `mod.rs` with `include_str!`.
 - RWFW executes migration SQL through the SeaORM database connection.
-- The central migration ledger is `rwfw.migrations`.
+- The central migration ledger is `rwfw_migrations`; `rwfw docs modules` explains the rules.
 
 ## Code Generation
 
@@ -1057,7 +1083,7 @@ security:
 
 auth:
   session_ttl: 86400
-  # Turn off what the app does not use: the route answers 404 (docs/AUTH.md).
+  # Turn off what the app does not use: the route answers 404 (`rwfw docs auth`).
   password_login: true
   registration: true
   sso: true
@@ -1226,7 +1252,7 @@ security:
 
 auth:
   session_ttl: 86400
-  # Turn off what the app does not use: the route answers 404 (docs/AUTH.md).
+  # Turn off what the app does not use: the route answers 404 (`rwfw docs auth`).
   password_login: true
   registration: true
   sso: true
@@ -1379,45 +1405,45 @@ fn to_title(value: &str) -> String {
 mod tests {
     use super::*;
 
-    /// `template-assets/<path>` must stay a byte-for-byte copy of `crates/<path>`.
-    /// Outside the workspace (the published crate) the sources are absent and
-    /// there is nothing to compare.
+    /// `template-assets/<path>` links to `crates/<path>`; a link that does not
+    /// resolve (a moved source, or a Git checkout without symlink support) would
+    /// break the build or ship an empty file.
     #[test]
-    fn template_assets_match_their_sources() {
+    fn template_assets_resolve() {
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let assets = manifest_dir.join("template-assets");
-        let crates_dir = manifest_dir.parent().expect("crates dir");
-        if !crates_dir.join("rwfw-app").is_dir() {
-            return;
-        }
 
         fn files(dir: &Path, out: &mut Vec<PathBuf>) {
             for entry in fs::read_dir(dir).expect("read template-assets") {
                 let path = entry.expect("dir entry").path();
-                if path.is_dir() {
+                if fs::symlink_metadata(&path).expect("stat").is_dir() {
                     files(&path, out);
                 } else {
                     out.push(path);
                 }
             }
         }
-        let mut copies = Vec::new();
-        files(&assets, &mut copies);
-        assert!(copies.len() >= 16, "template-assets looks empty");
+        let mut links = Vec::new();
+        files(&assets, &mut links);
+        assert!(links.len() >= 16, "template-assets looks empty");
 
-        let stale: Vec<String> = copies
-            .iter()
-            .filter_map(|copy| {
-                let rel = copy.strip_prefix(&assets).expect("under template-assets");
-                let source = fs::read(crates_dir.join(rel)).ok();
-                (source.as_deref() != Some(fs::read(copy).expect("read copy").as_slice()))
-                    .then(|| rel.display().to_string())
-            })
-            .collect();
-        assert!(
-            stale.is_empty(),
-            "template-assets differs from crates/ for {stale:?}; run scripts/sync-cli-template-assets.sh"
-        );
+        let crates_dir = manifest_dir.parent().expect("crates dir");
+        for link in &links {
+            let content = fs::read(link)
+                .unwrap_or_else(|error| panic!("{} does not resolve: {error}", link.display()));
+            assert!(!content.is_empty(), "{} is empty", link.display());
+            // In the workspace, each one is the very file it mirrors.
+            let rel = link.strip_prefix(&assets).expect("under template-assets");
+            if let Ok(source) = fs::read(crates_dir.join(rel)) {
+                assert_eq!(
+                    source,
+                    content,
+                    "{} is not crates/{}",
+                    link.display(),
+                    rel.display()
+                );
+            }
+        }
     }
 
     #[test]

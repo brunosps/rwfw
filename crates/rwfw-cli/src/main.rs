@@ -43,6 +43,29 @@ enum Commands {
         #[command(subcommand)]
         what: AuthCommands,
     },
+    /// Read the guides of the RWFW version this app is pinned to (Cargo.lock)
+    Docs {
+        /// Guide to print, e.g. modules, frontend, auth, upgrading. Omit to list them
+        topic: Option<String>,
+        /// Print the folder that holds the guides
+        #[arg(long, conflicts_with = "topic")]
+        path: bool,
+    },
+    /// Manage the instructions and skills coding agents read in this app
+    Agents {
+        #[command(subcommand)]
+        what: AgentsCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum AgentsCommands {
+    /// Write or refresh the RWFW block in AGENTS.md and CLAUDE.md and the rwfw-* skills
+    Sync {
+        /// App root. Default: the nearest folder, from here up, with rwfw.toml
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -284,6 +307,10 @@ async fn main() -> anyhow::Result<()> {
                 commands::rbac::grant(&role, &permission).await?
             }
             RbacCommands::Assign { email, role } => commands::rbac::assign(&email, &role).await?,
+        },
+        Commands::Docs { topic, path } => commands::docs::run(topic.as_deref(), path)?,
+        Commands::Agents { what } => match what {
+            AgentsCommands::Sync { dir } => commands::agents::run(dir.as_deref())?,
         },
         Commands::Auth { what } => match what {
             AuthCommands::CreateAdmin {

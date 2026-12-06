@@ -1,0 +1,17 @@
+---
+name: rwfw-auth
+description: "Work on sign-in, registration, sessions, users, roles and permissions, or SSO/OIDC in an RWFW app. Use before touching anything about who the user is or what they may do."
+---
+<!-- rwfw:generated -->
+
+1. Run `rwfw docs auth` and read the whole guide; it is the version of RWFW this app uses. For an OIDC
+   provider, also read `rwfw docs sso`.
+2. Rules that matter here:
+   - sign-in, sessions and users go through `rwfw_core::auth`; never read or write `auth_sessions` or the
+     session cookie yourself;
+   - a route that needs a user takes `CurrentUser`; permission checks use `user.can("<permission>")`;
+   - OIDC client ids and secrets come from the environment variables the provider names
+     (`client_id_env`, `client_secret_env`), never from the YAML files;
+   - to drop password login, registration or SSO, switch it off in the `auth:` section of
+     `config/<env>.yaml` instead of deleting routes.
+3. Verify: `cargo test --workspace`, then sign in, sign out and hit a protected page under `rwfw dev`.
