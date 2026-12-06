@@ -105,7 +105,7 @@ O R02 saiu na 0.1.0-alpha.9 (06/12/2026), junto com a remoção da casca `rwfw_c
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R03 | Fragmentos: `v.render(..).fragment("bloco")` e resposta automática quando o header `Turbo-Frame` bate com um bloco | — | ⬜ | — |
+| R03 | Fragmentos: `v.fragment("bloco").render(..)` e resposta automática quando o header `Turbo-Frame` bate com um bloco | — | 🟨 | [r03](specs/r03-fragmentos.md) |
 | R04 | Política de navegação no layout: morph como padrão, prefetch controlado, páginas sensíveis | — | ⬜ | — |
 | R05 | Metadados de head: `v.head()` (título, description, Open Graph) com padrão no layout | — | ⬜ | — |
 | R06 | Method spoofing (`_method`) para PUT/PATCH/DELETE de verdade em formulários | — | ⬜ | — |
