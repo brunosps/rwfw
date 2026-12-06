@@ -30,11 +30,13 @@ manifests=$(git ls-files 'crates/*Cargo.toml' 'crates/**/Cargo.toml')
 # shellcheck disable=SC2086
 sed -i "s/version = \"=$old\"/version = \"=$new\"/g" $manifests
 
-# Install commands and dependency examples in the docs name the current release.
+# Install commands, Git tags (`vX.Y.Z`) and dependency examples in the docs name
+# the current release. Text about older releases in these files must not spell
+# the full version (write "alpha.8 and older"), or it moves too.
 docs="README.md docs/DISTRIBUTION.md docs/CLI_CONTRACT.md"
 old_re="${old//./\\.}"
 # shellcheck disable=SC2086
-sed -i "s/\b$old_re\b/$new/g" $docs
+sed -E -i "s/\b(v?)$old_re\b/\1$new/g" $docs
 
 # shellcheck disable=SC2086
 if grep -n "version = \"=" $manifests | grep -v "=$new\""; then

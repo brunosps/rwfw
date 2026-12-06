@@ -4,7 +4,7 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
-## Unreleased
+## 0.1.0-alpha.9 (2026-12-06)
 
 ### Added
 
@@ -27,6 +27,9 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
 ### Removed
 
+- `rwfw_core::inertia`, the compatibility shim kept for one alpha: `Inertia`, `inertia::shared` and
+  `prelude::Inertia`. Use `rwfw_core::view::shared` and `RedirectExt`, as in the 0.1.0-alpha.8 notes of
+  `UPGRADING.md`. (R01)
 - `scripts/sync-cli-template-assets.sh`, which the symlinks made unnecessary.
 
 ## 0.1.0-alpha.8 (2026-12-05)

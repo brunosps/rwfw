@@ -3,7 +3,14 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
-## 0.1.0-alpha.8 → Unreleased
+## 0.1.0-alpha.8 → 0.1.0-alpha.9
+
+### `rwfw_core::inertia` is gone (breaking)
+
+The shim announced in alpha.8 is removed: `Inertia`, `rwfw_core::inertia::shared::*` and the `Inertia`
+re-export in the prelude no longer exist. If the app still compiles on alpha.8 without deprecation warnings
+and has no `inertia` left in its code (`grep -rn inertia crates/`), there is nothing to do. Otherwise apply
+the table in the alpha.7 → alpha.8 section below.
 
 ### Agent instructions and the guides of your RWFW version (optional)
 
@@ -20,7 +27,7 @@ are. Review the diff and commit it; run it again after each upgrade.
 
 `rwfw docs` serves the guides from the `rwfw-core` in `Cargo.lock`. An app still on `0.1.0-alpha.8` from a
 Git tag or a local path gets the guides from that checkout; from crates.io, `rwfw docs` points at the tag
-on GitHub until the app moves to the release that carries the guides.
+on GitHub until the app moves to 0.1.0-alpha.9, the first release that carries the guides.
 
 ## 0.1.0-alpha.7 → 0.1.0-alpha.8
 
