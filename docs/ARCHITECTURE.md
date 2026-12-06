@@ -23,6 +23,9 @@ A generated app is a real starter application, not a temporary demo. It includes
 - Hotwire frontend: server-rendered MiniJinja templates with Turbo Drive (SPA-like navigation) and Stimulus, vendored Turbo/Stimulus loaded as ES modules from files (no inline script, so the CSP needs no `'unsafe-inline'`), and Tailwind CSS compiled by the standalone binary — **zero npm/Node**.
 - A protected-write example flow. The blog template has public posts and authenticated admin post management; the ecommerce template has public storefront and checkout flow.
 - Optional OIDC SSO providers configured by `rwfw auth sso add`.
+- `AGENTS.md` and `CLAUDE.md` with the RWFW block, and the `rwfw-*` skills in `.agents/skills/` and
+  `.claude/skills/`, kept by `rwfw agents sync`. They send agents to `rwfw docs`, the guides of the
+  pinned RWFW version. Modules end to end: [MODULES.md](MODULES.md).
 
 ## Current Alpha Shape
 
@@ -51,8 +54,8 @@ client bundler, no React, and no V8 SSR. See the [Frontend guide](FRONTEND.md) f
   are injected automatically by `rwfw_core::view::shared::shared_props_middleware`, which stores them as the
   `SharedProps` request extension. Template roots are discovered per crate via `web_root()`.
 - **Flash redirects**: `rwfw_core::view::RedirectExt` adds `with_success` / `with_error` / `with_info` to
-  axum's `Redirect`; the message reaches the next page as the `flash` shared prop. (These used to live in the
-  `rwfw_core::inertia` module, now a compatibility shim removed in 0.1.0-alpha.9.)
+  axum's `Redirect`; the message reaches the next page as the `flash` shared prop. (Until 0.1.0-alpha.8 they
+  lived in `rwfw_core::inertia`, removed in 0.1.0-alpha.9.)
 - **Components** (`<x-...>`): a compiler in `rwfw_core::view::tags` rewrites `<x-name prop=…>…</x-name>` tags
   into MiniJinja includes. A component is a folder `web/templates/components/<name>/index.html.j2` with a
   `{#def … #}` prop declaration, a default slot (`{{ content }}`) + named slots, and an attribute bag (the

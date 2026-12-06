@@ -25,7 +25,8 @@ Status: ⬜ a fazer · 🟨 em andamento · ✅ pronto · ⏸️ adiado
 - Spec em `docs/specs/rNN-<tema>.md`, escrita antes do código e atualizada se o plano mudar.
 - Testes: integração (reqwest) e, quando o item mexe no navegador, e2e chromiumoxide sob a CSP estrita.
 - Guia de uso em inglês (`docs/FRONTEND.md` ou `docs/<TEMA>.md`), com exemplo que compila.
-- Skill do app gerado atualizada (a partir do R02).
+- Skill do app gerado atualizada (a partir do R02): guia novo ganha link em `crates/rwfw-core/docs/`, e a
+  skill `rwfw-*` correspondente é criada ou ajustada em `crates/rwfw-cli/agent-files/`.
 - `UPGRADING.md` e `CHANGELOG.md` quando houver quebra ou API nova.
 - `scripts/smoke-template.sh` passando.
 - Apps afetados avisados (ver abaixo).
@@ -57,6 +58,8 @@ Avisos enviados:
 | 04/12/2026 | R01 + S01 | `brunosps-vizzita` | `Inertia::redirect*` → `Redirect::to(..).with_*(..)` na cópia do auth do api-broker; S01 vai exigir migration e novo login |
 | 05/12/2026 | S01 | `brunosps-coffrebox` | formato do hash igual ao deles, migration não toca as linhas deles, três chaves substituem o bloqueio de rotas do `web_session` |
 | 05/12/2026 | S01 | `brunosps-vizzita` | **quebra ao subir**: `resolve_or_create_session` do api-broker grava o token em claro; tem que gravar `session_token_hash(&token)`; copiar a migration para não deslogar |
+| 05/12/2026 | alpha.8 | `brunosps-coffrebox` | alpha.8 no ar (tag e crates.io); trocar a tag ou ir para `=0.1.0-alpha.8` sem misturar; com crates.io o `migracoes.py` deixa de achar o commit do `mod-auth` no `Cargo.lock`; a migration do S01 precisa de dispensa |
+| 05/12/2026 | alpha.8 | `brunosps-vizzita` | alpha.8 no ar; lembrete da quebra no `resolve_or_create_session` e da cópia da migration ao trocar o `rev` |
 
 ## Ordem
 
@@ -71,7 +74,7 @@ acorda o worker e depois serve ao tempo real. E-mail e notificações dependem d
 |---|---|---|---|---|
 | R01 | Tirar o nome Inertia do core: props compartilhadas e redirects com flash vão para `view`; alias `#[deprecated]` por uma alpha; criar `UPGRADING.md` e `CHANGELOG.md` | — | ✅ | [r01](specs/r01-remover-inertia.md) |
 | S01 | Segurança do auth (achado do Coffrebox, 19/11): gravar e comparar só o hash do token de sessão; permitir desligar por config as rotas de formulário do auth (login, cadastro, SSO) | R01 | ✅ | [s01](specs/s01-seguranca-auth.md) |
-| R02 | Base para agentes: `AGENTS.md` + `CLAUDE.md` + `.agents/skills/` no app gerado; `rwfw docs <tópico>` serve a doc da versão pinada no `Cargo.lock` | R01 | ⬜ | — |
+| R02 | Base para agentes: `AGENTS.md` + `CLAUDE.md` + `.agents/skills/` no app gerado; `rwfw docs <tópico>` serve a doc da versão pinada no `Cargo.lock` | R01 | ✅ | [r02](specs/r02-base-agentes.md) |
 
 O S01 não veio do Laravel Rust: é um achado de segurança que estava na caixa do rwfw desde 19/11 e continua
 aberto na alpha.7. O token de sessão é gravado em claro em `auth_sessions.token` e comparado em claro em
@@ -84,6 +87,9 @@ converte as sessões antigas no lugar e ninguém é deslogado; no SQLite as sess
 R01 e S01 saíram juntos na 0.1.0-alpha.8 (05/12/2026), a primeira versão também publicada no crates.io
 (`rwfw-core`, `rwfw-shared`, `rwfw-macros`, `mod-auth`, `rwfw-tauri`, `rwfw-cli`). A tag git continua valendo;
 o passo a passo da release está em [DISTRIBUTION.md](DISTRIBUTION.md#releasing).
+
+O R02 saiu na 0.1.0-alpha.9 (06/12/2026), junto com a remoção da casca `rwfw_core::inertia` prometida pelo R01.
+É a primeira versão em que o `rwfw-core` leva os guias e `rwfw docs` os serve no app.
 
 ### Onda 1 — front sem npm
 

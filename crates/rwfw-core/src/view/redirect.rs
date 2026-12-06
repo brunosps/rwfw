@@ -18,7 +18,7 @@ use super::shared::{FlashData, flash_cookie};
 /// assert_eq!(response.status(), axum::http::StatusCode::SEE_OTHER);
 /// ```
 ///
-/// Replaces the `Inertia::redirect_with_*` helpers (removed in 0.1.0-alpha.9).
+/// Replaces the `Inertia::redirect_with_*` helpers, removed in 0.1.0-alpha.9.
 pub trait RedirectExt: Sized {
     /// Redirect with any combination of `success` / `error` / `info` messages.
     fn with_flash(self, flash: FlashData) -> Response;

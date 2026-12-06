@@ -1,6 +1,6 @@
 # CLI Contract
 
-Version target: `0.1.0-alpha.8`.
+Version target: `0.1.0-alpha.9`.
 
 ## App Lifecycle
 
@@ -34,12 +34,12 @@ dependencies use `default-features = false` with that feature, plus `oidc` for `
 Dependency source flags are mutually exclusive:
 
 - `--rwfw-path /path/to/rwfw`: local framework checkout, preferred for framework development.
-- `--rwfw-git https://github.com/brunosps/rwfw --rwfw-tag v0.1.0-alpha.8`: a Git tag.
-- `--rwfw-version =0.1.0-alpha.8`: a crates.io version requirement, written as given.
+- `--rwfw-git https://github.com/brunosps/rwfw --rwfw-tag v0.1.0-alpha.9`: a Git tag.
+- `--rwfw-version =0.1.0-alpha.9`: a crates.io version requirement, written as given.
 
 With none of them, `rwfw new app` uses `RWFW_FRAMEWORK_PATH`, then the RWFW checkout it runs inside, then
 `RWFW_FRAMEWORK_GIT` + `RWFW_FRAMEWORK_TAG`, and otherwise the crates.io release of the CLI itself, pinned
-exactly (`=0.1.0-alpha.8`).
+exactly (`=0.1.0-alpha.9`).
 
 ## Module and Scaffold
 
@@ -48,6 +48,38 @@ rwfw new module billing
 rwfw generate model Product --module billing --fields "name:string price:decimal"
 rwfw generate scaffold Product --module billing name:string summary:text? price:decimal active:bool
 ```
+
+## Guides and Coding Agents
+
+```bash
+rwfw docs                 # list the guides of the RWFW version in Cargo.lock
+rwfw docs modules         # print one guide as Markdown
+rwfw docs --path          # print the folder that holds them
+rwfw agents sync          # write or refresh AGENTS.md, CLAUDE.md and the rwfw-* skills
+rwfw agents sync --dir path/to/app
+```
+
+`rwfw docs` runs `cargo metadata` in the current folder and reads the guides packaged in the `rwfw-core`
+it resolved (`<rwfw-core>/docs/`), so they match the version in `Cargo.lock` whatever the source and
+whatever `rwfw-cli` binary runs. A topic is the guide's file name in lowercase with `_` turned into `-`
+(`CLI_CONTRACT.md` is `cli-contract`); an unknown topic lists the valid ones. The listing starts with the
+version and its source, for example `RWFW 0.1.0-alpha.9 (crates.io)`; a guide prints with nothing around
+it. It fails when the project resolves more than one `rwfw-core` (listing each, with its source) and when
+it resolves none. A release from before the guides moved into the crate (alpha.8 and older) is read from the
+Git or path checkout; from crates.io, the error links the release tag on GitHub.
+
+`rwfw agents sync` works in the nearest folder with `rwfw.toml` (or `--dir`):
+
+- `AGENTS.md` and `CLAUDE.md`: created with the RWFW block when missing; otherwise the block between
+  `<!-- rwfw:start -->` and `<!-- rwfw:end -->` is appended or replaced, and nothing outside the markers
+  changes. Broken markers (one without the other, or two blocks) are an error.
+- `.agents/skills/rwfw-*/SKILL.md` and `.claude/skills/rwfw-*/SKILL.md`: written when missing or when they
+  carry `<!-- rwfw:generated -->`. A `rwfw-*` skill without the marker is the user's and is skipped; a
+  generated one RWFW no longer ships is removed. Other skills are never touched.
+- A second run changes nothing. Each file is listed as `created`, `updated`, `unchanged`, `removed` or
+  `skipped`.
+
+`rwfw new app` runs the same code, so a new app starts with the block and the skills.
 
 ## Auth and SSO
 

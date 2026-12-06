@@ -162,14 +162,6 @@ fn build_shared_props(
     })
 }
 
-pub(crate) fn validation_errors_cookie(errors: &HashMap<String, String>) -> Option<String> {
-    let json = serde_json::to_string(errors).ok()?;
-    Some(format!(
-        "{VALIDATION_ERRORS_COOKIE}={}; Path=/; Max-Age=60; SameSite=Lax",
-        hex_encode(&json)
-    ))
-}
-
 pub(crate) fn flash_cookie(flash: &FlashData) -> Option<String> {
     let json = serde_json::to_string(flash).ok()?;
     Some(format!(

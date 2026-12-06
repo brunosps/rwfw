@@ -4,6 +4,34 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.9 (2026-12-06)
+
+### Added
+
+- `rwfw docs [<topic>] [--path]` prints the guides of the RWFW version in `Cargo.lock`, read from the
+  `rwfw-core` that `cargo metadata` resolves. Two `rwfw-core` in one app are now an error that names
+  both, instead of a type mismatch far from the cause. (R02)
+- `rwfw agents sync` writes the RWFW block in `AGENTS.md` and `CLAUDE.md` and the `rwfw-module`,
+  `rwfw-frontend`, `rwfw-auth`, `rwfw-scaffold` and `rwfw-upgrade` skills in `.agents/skills/` and
+  `.claude/skills/`, leaving everything else (the `dev-workflow` block and skills included) alone. (R02)
+- Generated apps ship those files and a README section, "Working with Coding Agents". (R02)
+- `rwfw-core` packages its guides under `docs/`. (R02)
+- `docs/MODULES.md`: a module end to end (registration, file-based routes, migrations, permissions,
+  templates, `rwfw new module`). (R02)
+
+### Changed
+
+- The generated config points at `rwfw docs auth` instead of `docs/AUTH.md`, a file the app does not
+  have. The generated README names the migration ledger correctly (`rwfw_migrations`).
+- `crates/rwfw-cli/template-assets/` holds symlinks instead of copies.
+
+### Removed
+
+- `rwfw_core::inertia`, the compatibility shim kept for one alpha: `Inertia`, `inertia::shared` and
+  `prelude::Inertia`. Use `rwfw_core::view::shared` and `RedirectExt`, as in the 0.1.0-alpha.8 notes of
+  `UPGRADING.md`. (R01)
+- `scripts/sync-cli-template-assets.sh`, which the symlinks made unnecessary.
+
 ## 0.1.0-alpha.8 (2026-12-05)
 
 ### Security

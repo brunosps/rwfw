@@ -1,6 +1,7 @@
 # Spec — R01: tirar o nome Inertia do core
 
-> ✅ Pronto em 04/12/2026; publicado na 0.1.0-alpha.8 (tag `v0.1.0-alpha.8` e crates.io) em 05/12/2026.
+> ✅ Pronto em 04/12/2026; publicado na 0.1.0-alpha.8 (tag `v0.1.0-alpha.8` e crates.io) em 05/12/2026. A
+> casca `rwfw_core::inertia` saiu na 0.1.0-alpha.9 (06/12/2026).
 >
 > Item R01 do [ROADMAP](../ROADMAP.md), onda 0. Quebra com guia: entra no `UPGRADING.md` e a API velha fica
 > uma alpha (0.1.0-alpha.8) como alias, saindo na alpha.9.

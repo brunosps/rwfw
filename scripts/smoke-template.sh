@@ -78,6 +78,28 @@ test -f docker/entrypoint.sh
 test -f .rwfw/templates/page_show.html.j2.tera
 grep -q "rwfw seed admin" README.md
 
+# Agent instructions and the guides of the pinned RWFW (R02).
+for file in AGENTS.md CLAUDE.md; do
+  grep -q "<!-- rwfw:start -->" "$file"
+done
+for skill in rwfw-module rwfw-frontend rwfw-auth rwfw-scaffold rwfw-upgrade; do
+  test -f ".agents/skills/$skill/SKILL.md"
+  test -f ".claude/skills/$skill/SKILL.md"
+done
+run_rwfw agents sync >"$TMP_DIR/agents-sync.log"
+if grep -Eq "^ +(created|updated|removed) " "$TMP_DIR/agents-sync.log"; then
+  echo "rwfw agents sync changed a freshly generated app:" >&2
+  cat "$TMP_DIR/agents-sync.log" >&2
+  exit 1
+fi
+run_rwfw docs >"$TMP_DIR/docs.txt"
+for topic in architecture auth changelog cli-contract distribution frontend modules reactive sso \
+  template-contract upgrading; do
+  grep -Eq "^  $topic " "$TMP_DIR/docs.txt"
+done
+run_rwfw docs auth | cmp - "$ROOT_DIR/docs/AUTH.md"
+test "$(run_rwfw docs --path)" -ef "$ROOT_DIR/crates/rwfw-core/docs"
+
 cargo check
 
 run_rwfw new module billing

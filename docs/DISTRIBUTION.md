@@ -20,7 +20,7 @@ framework crate carries the same version, and the crates pin each other exactly 
 Cargo skips pre-releases unless you name one:
 
 ```bash
-cargo install rwfw-cli --version 0.1.0-alpha.8
+cargo install rwfw-cli --version 0.1.0-alpha.9
 rwfw new app demo --example blog
 ```
 
@@ -28,23 +28,23 @@ Outside a RWFW checkout, `rwfw new app` depends on the crates.io release of the 
 exactly, because alphas break each other:
 
 ```toml
-rwfw-core = { version = "=0.1.0-alpha.8", default-features = false, features = ["postgres"] }
-rwfw-shared = "=0.1.0-alpha.8"
-rwfw-macros = "=0.1.0-alpha.8"
-mod-auth = { version = "=0.1.0-alpha.8", default-features = false, features = ["postgres", "oidc"] }
+rwfw-core = { version = "=0.1.0-alpha.9", default-features = false, features = ["postgres"] }
+rwfw-shared = "=0.1.0-alpha.9"
+rwfw-macros = "=0.1.0-alpha.9"
+mod-auth = { version = "=0.1.0-alpha.9", default-features = false, features = ["postgres", "oidc"] }
 ```
 
 ### Git tag
 
 ```bash
-cargo install --git https://github.com/brunosps/rwfw --tag v0.1.0-alpha.8 rwfw-cli
+cargo install --git https://github.com/brunosps/rwfw --tag v0.1.0-alpha.9 rwfw-cli
 rwfw new app demo --example blog \
   --rwfw-git https://github.com/brunosps/rwfw \
-  --rwfw-tag v0.1.0-alpha.8
+  --rwfw-tag v0.1.0-alpha.9
 ```
 
 Release scripts can set `RWFW_FRAMEWORK_GIT` and `RWFW_FRAMEWORK_TAG` instead of the flags. The generated
-dependencies then read `{ git = "https://github.com/brunosps/rwfw", tag = "v0.1.0-alpha.8", ... }`.
+dependencies then read `{ git = "https://github.com/brunosps/rwfw", tag = "v0.1.0-alpha.9", ... }`.
 
 ### Local checkout
 
@@ -119,7 +119,18 @@ npm/Node build step.
 5. A version on crates.io is never replaced. A bad one is yanked (`cargo yank --version X.Y.Z <crate>`)
    and fixed in the next version.
 
-`rwfw-cli` embeds the dogfood layouts, components, auth templates and vendored JS from a copy in
-`crates/rwfw-cli/template-assets/`, because a published crate cannot read files outside its folder.
-After changing any of those files, run `scripts/sync-cli-template-assets.sh`; the
-`template_assets_match_their_sources` test fails until you do.
+## Files the crates carry by symlink
+
+A published crate cannot read files outside its own folder, so two crates reach the repository's files
+through symlinks, and `cargo package` stores the file each link points at:
+
+- `crates/rwfw-core/docs/` links to the guides (`docs/*.md`, `UPGRADING.md`, `CHANGELOG.md`). Each release
+  of `rwfw-core` carries the guides of that release, and `rwfw docs` serves them from the version an app
+  has in `Cargo.lock`. A new guide meant for apps gets a link there (`ln -sr docs/NEW.md
+  crates/rwfw-core/docs/NEW.md`). The roadmap, the specs and `FRONTEND_NPM_FREE.md` stay out.
+- `crates/rwfw-cli/template-assets/` links to the dogfood layouts, components, auth templates and vendored
+  JS that `rwfw new app` embeds.
+
+Tests check that every link resolves to a non-empty file. On Windows, a Git clone without
+`core.symlinks` turns each link into a text file holding the path, and those builds break; the crates on
+crates.io carry real files and are not affected.

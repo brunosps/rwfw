@@ -1,0 +1,1 @@
+../../../docs/CLI_CONTRACT.md

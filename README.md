@@ -8,6 +8,7 @@ The CLI generates a runnable starter application, while the framework crates pro
 
 - [Roadmap (what RWFW is taking from Laravel Rust, in order)](docs/ROADMAP.md)
 - [Architecture](docs/ARCHITECTURE.md)
+- [Modules (routes, migrations, permissions, templates)](docs/MODULES.md)
 - [Frontend guide (Hotwire + MiniJinja, zero npm)](docs/FRONTEND.md)
 - [CLI contract](docs/CLI_CONTRACT.md)
 - [Auth: sessions and sign-in routes](docs/AUTH.md)
@@ -61,25 +62,29 @@ installed and falls back to plain `cargo run` otherwise.
 Cargo skips pre-releases unless you name one, so ask for the version:
 
 ```bash
-cargo install rwfw-cli --version 0.1.0-alpha.8
+cargo install rwfw-cli --version 0.1.0-alpha.9
 rwfw new app demo-app --example blog
 ```
 
 The generated app depends on the crates.io release that matches the CLI, pinned exactly
-(`version = "=0.1.0-alpha.8"`), because alphas break each other. To upgrade, change that pin on every
+(`version = "=0.1.0-alpha.9"`), because alphas break each other. To upgrade, change that pin on every
 RWFW crate and follow [UPGRADING.md](UPGRADING.md).
 
 A Git tag works too:
 
 ```bash
-cargo install --git https://github.com/brunosps/rwfw --tag v0.1.0-alpha.8 rwfw-cli
+cargo install --git https://github.com/brunosps/rwfw --tag v0.1.0-alpha.9 rwfw-cli
 rwfw new app demo-app --example ecommerce \
   --rwfw-git https://github.com/brunosps/rwfw \
-  --rwfw-tag v0.1.0-alpha.8
+  --rwfw-tag v0.1.0-alpha.9
 ```
 
 Published crates: `rwfw-core`, `rwfw-shared`, `rwfw-macros`, `mod-auth`, `rwfw-tauri` and `rwfw-cli`.
 How a release is cut is in [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#releasing).
+
+Inside an app, `rwfw docs` lists the guides of the RWFW version in its `Cargo.lock` and `rwfw docs <topic>`
+prints one. Generated apps carry `AGENTS.md`, `CLAUDE.md` and `rwfw-*` skills that point coding agents
+there; `rwfw agents sync` adds or refreshes them in an existing app.
 
 ## SSO / OIDC
 

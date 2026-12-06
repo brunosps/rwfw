@@ -1,7 +1,9 @@
+pub mod agents;
 pub mod app;
 pub mod auth;
 pub mod build;
 pub mod dev;
+pub mod docs;
 pub mod generate;
 pub mod migrate;
 pub mod new_app;
