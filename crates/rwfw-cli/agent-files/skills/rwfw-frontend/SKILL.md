@@ -13,6 +13,9 @@ description: "Build RWFW pages: MiniJinja templates, layouts, forms and validati
    - no inline `<script>` and no `on*=` attributes, because the Content Security Policy blocks them;
      behavior goes in a Stimulus controller;
    - every form carries `<input type="hidden" name="_csrf" value="{{ csrf_token }}">`; a failed
-     validation re-renders the same template with status 422, `errors` and `old`.
+     validation re-renders the same template with status 422, `errors` and `old`;
+   - a `<turbo-frame id="x">` goes inside a template block named `x`, so a request from the frame gets
+     only that block; keep any `if` that guards the frame inside the block (section "Turbo Frames and
+     fragments" of the guide).
 4. Verify: `cargo check --workspace`, then load the page under `rwfw dev` with the browser console open:
    a CSP violation shows there.

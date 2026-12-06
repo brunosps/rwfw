@@ -1,6 +1,8 @@
 # R03 — Fragmentos: só o bloco que o Turbo Frame pediu
 
-Status: 🟨 spec em revisão (06/12/2026).
+Status: ✅ pronto em 06/12/2026 na branch `feat/r03-fragmentos`; sai na próxima alpha. Spec aprovada no mesmo
+dia com as duas mudanças sobre o roadmap: `v.fragment("bloco").render(..)` no lugar de
+`v.render(..).fragment("bloco")`, e a trava de o bloco ter que aparecer na página.
 
 Item R03 do [ROADMAP](../ROADMAP.md), onda 1. Decidido na rodada 2: API explícita para devolver um bloco do
 template, como o `fragment()` do Laravel, **e** resposta automática quando o header `Turbo-Frame` bate com um
@@ -100,8 +102,8 @@ Regras:
   pedir o bloco do card com só `post` no contexto quebrou em `posts | length` (`cannot calculate length of
   value of type undefined`). É o mesmo comportamento do `fragment()` do Laravel, que renderiza a view e recorta.
 - **Vale a mesma trava da condição 4.** Bloco dentro de `if` falso ou de `for` é erro: em `render` e
-  `render_status` vira a página "Template error" com status 500, como um erro de template hoje, e a mensagem diz
-  `bloco "x" não aparece na página renderizada; ele está dentro de um if falso ou de um for?`; em
+  `render_status` vira a página "Template error" com status 500, como um erro de template hoje, com a mensagem
+  ``block `x` is not part of the rendered page; is it inside a false `if` or a `for` loop?``; em
   `render_fragment` devolve `""` e loga, como hoje.
 - Não exige `<turbo-frame>`: serve para payload de turbo-stream e para qualquer recorte.
 - Bloco que não existe é erro, com a mesma saída.
@@ -111,7 +113,8 @@ arquivo próprio (`blog/posts/_card`) com `render_fragment`, como o `FRONTEND.md
 
 ### 3. `v.turbo_frame()`
 
-`View::turbo_frame(&self) -> Option<&str>` devolve o header `Turbo-Frame`. Serve para o handler decidir algo
+`View::turbo_frame(&self) -> Option<&str>` devolve o header `Turbo-Frame`, e `rwfw_core::view::TURBO_FRAME`
+dá o nome do header. Serve para o handler decidir algo
 quando o pedido veio de um frame, por exemplo usar `v.fragment(..)` num frame de id dinâmico
 (`post_{{ post.id }}`), que nunca bate com nome de bloco.
 
