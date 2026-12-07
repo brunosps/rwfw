@@ -41,7 +41,10 @@ fn web_root_with(template: &str) -> PathBuf {
 fn render(template: &str, ctx: minijinja::Value) -> Result<String, minijinja::Error> {
     let app_templates = Path::new(env!("CARGO_MANIFEST_DIR")).join("web/templates");
     let probe = web_root_with(template).join("templates");
-    let view = ViewRenderer::new(vec![TemplateRoot::app(app_templates), TemplateRoot::app(probe)]);
+    let view = ViewRenderer::new(vec![
+        TemplateRoot::app(app_templates),
+        TemplateRoot::app(probe),
+    ]);
     view.render_to_string("probe", ctx)
 }
 
@@ -121,9 +124,8 @@ fn lazy_without_an_error_slot_has_a_default_and_takes_eager_and_classes() {
 
 #[test]
 fn poll_with_a_body_comes_disabled_with_its_controller_inside() {
-    let html = render_ok(
-        r#"<x-poll id="job" every="5s" src="/exports/7" class="block">40%</x-poll>"#,
-    );
+    let html =
+        render_ok(r#"<x-poll id="job" every="5s" src="/exports/7" class="block">40%</x-poll>"#);
     let frame = start_tag(&html, "<turbo-frame");
     for attr in [
         r#"id="job""#,
@@ -137,7 +139,9 @@ fn poll_with_a_body_comes_disabled_with_its_controller_inside() {
     assert!(!frame.contains("data-controller"), "{frame}");
     assert!(!frame.contains("loading="), "{frame}");
     assert!(
-        html.contains(r#"<span hidden data-controller="poll" data-poll-every-value="5000"></span>40%"#),
+        html.contains(
+            r#"<span hidden data-controller="poll" data-poll-every-value="5000"></span>40%"#
+        ),
         "{html}"
     );
 }
@@ -173,7 +177,10 @@ fn in_their_own_frame_answer_lazy_and_poll_leave_src_out() {
         let own = render(template, minijinja::context! { turbo_frame => "job" }).unwrap();
         assert!(!start_tag(&own, "<turbo-frame").contains("src="), "{own}");
         let other = render(template, minijinja::context! { turbo_frame => "sidebar" }).unwrap();
-        assert!(start_tag(&other, "<turbo-frame").contains("src="), "{other}");
+        assert!(
+            start_tag(&other, "<turbo-frame").contains("src="),
+            "{other}"
+        );
     }
 }
 
@@ -209,7 +216,10 @@ async fn the_lazy_demo_loads_each_panel_from_its_route() {
         );
         assert!(frame.contains(r#"data-controller="lazy""#), "{frame}");
     }
-    assert!(!page.contains("Load #"), "the page does not wait for the panels");
+    assert!(
+        !page.contains("Load #"),
+        "the page does not wait for the panels"
+    );
 
     // The frame gets the `stats` block alone; a direct visit gets a page.
     let frame = app
@@ -222,12 +232,27 @@ async fn the_lazy_demo_loads_each_panel_from_its_route() {
         .await
         .unwrap();
     assert!(
-        frame.trim_start().starts_with(r#"<turbo-frame id="stats">"#),
+        frame
+            .trim_start()
+            .starts_with(r#"<turbo-frame id="stats">"#),
         "{frame}"
     );
-    assert!(frame.contains("Load #") && !frame.contains("<html"), "{frame}");
-    let direct = app.get("/demo/lazy/stats").send().await.unwrap().text().await.unwrap();
-    assert!(direct.contains("<html") && direct.contains("Load #"), "{direct}");
+    assert!(
+        frame.contains("Load #") && !frame.contains("<html"),
+        "{frame}"
+    );
+    let direct = app
+        .get("/demo/lazy/stats")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        direct.contains("<html") && direct.contains("Load #"),
+        "{direct}"
+    );
 
     let broken = app.get("/demo/lazy/broken").send().await.unwrap();
     assert_eq!(broken.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
@@ -249,7 +274,14 @@ async fn the_poll_demo_answers_a_poll_with_the_job_block() {
     let location = started.headers()["location"].to_str().unwrap().to_string();
     assert!(location.starts_with("/demo/poll?job="), "{location}");
 
-    let page = app.get(&location).send().await.unwrap().text().await.unwrap();
+    let page = app
+        .get(&location)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
     let frame = start_tag(&page, r#"<turbo-frame id="job""#);
     assert!(
         frame.contains(&format!(r#"src="{location}""#)),

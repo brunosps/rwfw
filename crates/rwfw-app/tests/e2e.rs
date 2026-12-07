@@ -820,7 +820,9 @@ async fn lazy_parts_load_after_the_page_and_fail_into_their_error_slot() {
     let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
 
     let page = browser.new_page("about:blank").await.expect("new page");
-    page.goto(app.url("/demo/lazy")).await.expect("goto /demo/lazy");
+    page.goto(app.url("/demo/lazy"))
+        .await
+        .expect("goto /demo/lazy");
     page.wait_for_navigation().await.expect("lazy page loaded");
 
     // The stats route takes 400 ms: the skeleton is there first, then the panel.
@@ -830,12 +832,19 @@ async fn lazy_parts_load_after_the_page_and_fail_into_their_error_slot() {
         "the skeleton shows while the slow part loads"
     );
     wait_until(&page, "document.querySelector('#stats-load')").await;
-    assert_eq!(eval(&page, "!!document.querySelector('#stats .skeleton')").await, false);
+    assert_eq!(
+        eval(&page, "!!document.querySelector('#stats .skeleton')").await,
+        false
+    );
 
     // The failing route answers JSON 503: the error slot replaces the skeleton.
     wait_until(&page, "document.querySelector('#broken-error')").await;
     assert_eq!(
-        eval(&page, "document.querySelector('#broken').querySelectorAll('.skeleton, template').length").await,
+        eval(
+            &page,
+            "document.querySelector('#broken').querySelectorAll('.skeleton, template').length"
+        )
+        .await,
         0
     );
 
@@ -912,7 +921,9 @@ async fn polling_pauses_with_the_tab_hidden_and_stops_when_the_job_is_done() {
     let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
 
     let page = browser.new_page("about:blank").await.expect("new page");
-    page.goto(app.url("/demo/poll")).await.expect("goto /demo/poll");
+    page.goto(app.url("/demo/poll"))
+        .await
+        .expect("goto /demo/poll");
     page.wait_for_navigation().await.expect("poll page loaded");
     wait_until(&page, "window.Stimulus").await;
 
@@ -952,7 +963,9 @@ async fn polling_pauses_with_the_tab_hidden_and_stops_when_the_job_is_done() {
     // turns it on marked loaded, so nothing is requested at entry, and the first poll
     // comes about a second later.
     page.goto(app.url(&job_url)).await.expect("goto the export");
-    page.wait_for_navigation().await.expect("export page loaded");
+    page.wait_for_navigation()
+        .await
+        .expect("export page loaded");
     wait_until(&page, "window.Stimulus").await;
     let started = eval(&page, "performance.now()").await.as_f64().unwrap();
     page.evaluate(
@@ -990,9 +1003,17 @@ async fn polling_pauses_with_the_tab_hidden_and_stops_when_the_job_is_done() {
         first - entry >= 900.0,
         "the frame was requested at entry: {timing}"
     );
-    wait_until(&page, "Number(document.querySelector('#job-polls').textContent) >= 2").await;
+    wait_until(
+        &page,
+        "Number(document.querySelector('#job-polls').textContent) >= 2",
+    )
+    .await;
     assert_eq!(
-        eval(&page, "window.__logs.filter((l) => !l.includes('x-poll id=\"flaky\"'))").await,
+        eval(
+            &page,
+            "window.__logs.filter((l) => !l.includes('x-poll id=\"flaky\"'))"
+        )
+        .await,
         serde_json::json!([]),
         "the job poll logged a problem"
     );
@@ -1021,7 +1042,11 @@ async fn polling_pauses_with_the_tab_hidden_and_stops_when_the_job_is_done() {
     )
     .await;
     assert_eq!(
-        eval(&page, "!!document.querySelector('#job [data-controller=poll]')").await,
+        eval(
+            &page,
+            "!!document.querySelector('#job [data-controller=poll]')"
+        )
+        .await,
         false
     );
     let done_at = eval(&page, "performance.now()").await;
@@ -1035,7 +1060,9 @@ async fn polling_pauses_with_the_tab_hidden_and_stops_when_the_job_is_done() {
     // The route that always fails: the content stays and the waits grow.
     let flaky = eval(
         &page,
-        &format!("window.__polls.filter((p) => p.id === 'flaky' && p.at >= {started}).map((p) => p.at)"),
+        &format!(
+            "window.__polls.filter((p) => p.id === 'flaky' && p.at >= {started}).map((p) => p.at)"
+        ),
     )
     .await;
     let times: Vec<f64> = flaky
@@ -1053,7 +1080,9 @@ async fn polling_pauses_with_the_tab_hidden_and_stops_when_the_job_is_done() {
         );
     }
     assert!(
-        text_of(&page, "#flaky-content").await.starts_with("This panel polls a route that always fails."),
+        text_of(&page, "#flaky-content")
+            .await
+            .starts_with("This panel polls a route that always fails."),
         "the failing poll replaced the content"
     );
 

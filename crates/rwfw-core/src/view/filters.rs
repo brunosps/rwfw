@@ -409,7 +409,9 @@ mod tests {
 
     #[test]
     fn duration_ms_rejects_what_is_not_a_duration() {
-        for bad in ["'10'", "'fast'", "'1.5s'", "'-1s'", "' 10s'", "'s'", "10", "nothing"] {
+        for bad in [
+            "'10'", "'fast'", "'1.5s'", "'-1s'", "' 10s'", "'s'", "10", "nothing",
+        ] {
             let err = render_err(&format!("{{{{ {bad} | duration_ms }}}}"));
             assert!(err.contains("is not a duration"), "{bad}: {err}");
             assert!(err.contains("500ms, 10s or 2m"), "{bad}: {err}");
@@ -418,7 +420,10 @@ mod tests {
 
     #[test]
     fn duration_ms_enforces_the_minimum() {
-        assert_eq!(render("{{ '1s' | duration_ms(min='1s') }}", context! {}), "1000");
+        assert_eq!(
+            render("{{ '1s' | duration_ms(min='1s') }}", context! {}),
+            "1000"
+        );
         let err = render_err("{{ '500ms' | duration_ms(min='1s') }}");
         assert!(err.contains("shorter than the minimum, 1s"), "{err}");
     }
