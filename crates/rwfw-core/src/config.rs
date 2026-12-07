@@ -158,6 +158,15 @@ impl AppConfig {
             .unwrap_or_else(|_| "RWFW".to_string())
     }
 
+    /// The app's public URL (`app.url`, or `RWFW__APP__URL`), without the trailing
+    /// slash: what a link outside the app points at, such as `og:image` and the
+    /// canonical URL in the layout. `None` when unset or empty.
+    pub fn app_url(&self) -> Option<String> {
+        let url = self.inner.get::<String>("app.url").ok()?;
+        let url = url.trim().trim_end_matches('/');
+        (!url.is_empty()).then(|| url.to_string())
+    }
+
     pub fn module_config<T: DeserializeOwned>(&self, module: &str) -> anyhow::Result<T> {
         Ok(self.inner.get::<T>(module)?)
     }
@@ -273,6 +282,30 @@ mod tests {
     fn referrer_policy_reads_from_yaml() {
         let security = security_from_yaml("security:\n  referrer_policy: \"no-referrer\"\n");
         assert_eq!(security.referrer_policy, "no-referrer");
+    }
+
+    #[test]
+    fn app_url_drops_the_trailing_slash_and_ignores_empty() {
+        let url = |value: &str| {
+            AppConfig::for_test("sqlite::memory:")
+                .unwrap()
+                .with_override("app.url", value)
+                .unwrap()
+                .app_url()
+        };
+        assert_eq!(
+            url("https://example.com/"),
+            Some("https://example.com".into())
+        );
+        assert_eq!(
+            url(" https://example.com/app// "),
+            Some("https://example.com/app".into())
+        );
+        assert_eq!(url("  "), None);
+        assert_eq!(
+            AppConfig::for_test("sqlite::memory:").unwrap().app_url(),
+            None
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@
 //! - [`no_prefetch`] and [`sensitive`] set the navigation policy of a route.
 
 mod extractor;
+pub mod filters;
 mod navigation;
 mod overlay;
 pub mod redirect;

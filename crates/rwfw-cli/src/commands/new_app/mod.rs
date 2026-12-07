@@ -195,7 +195,10 @@ pub fn run(
         &app_dir.join("config/development.yaml"),
         development_yaml(&context),
     )?;
-    write_file(&app_dir.join("config/production.yaml"), production_yaml())?;
+    write_file(
+        &app_dir.join("config/production.yaml"),
+        production_yaml(&context),
+    )?;
 
     write_file(
         &app_dir.join("crates/app/Cargo.toml"),
@@ -1093,6 +1096,8 @@ auth:
 
 app:
   title: "{app_title}"
+  # Public URL: og:image and the canonical link in the layout get it in front.
+  url: "http://localhost:3000"
 "#,
         db_url = dev_database_url(context),
         app_title = context.app_title,
@@ -1224,7 +1229,7 @@ fn tauri_conf_json(context: &AppTemplateContext) -> String {
     )
 }
 
-fn production_yaml() -> String {
+fn production_yaml(context: &AppTemplateContext) -> String {
     format!(
         r#"database:
   url: "${{RWFW__DATABASE__URL}}"
@@ -1259,7 +1264,14 @@ auth:
   oidc:
     redirect_base_url: "http://localhost:8080"
     providers: {{}}
+
+app:
+  title: "{app_title}"
+  # Public URL, for og:image and the canonical link (or RWFW__APP__URL). Link
+  # previews need it: without it those URLs stay relative.
+  # url: "https://app.example.com"
 "#,
+        app_title = context.app_title,
         csp = STRICT_CONTENT_SECURITY_POLICY,
     )
 }
@@ -1515,7 +1527,10 @@ mod tests {
 
     #[test]
     fn generated_config_uses_a_csp_without_inline_scripts() {
-        for yaml in [development_yaml(&test_context()), production_yaml()] {
+        for yaml in [
+            development_yaml(&test_context()),
+            production_yaml(&test_context()),
+        ] {
             let value: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
             let csp = value["security"]["content_security_policy"]
                 .as_str()
@@ -1523,7 +1538,25 @@ mod tests {
             assert_eq!(csp, STRICT_CONTENT_SECURITY_POLICY);
         }
         // format! must keep the env placeholder literal.
-        assert!(production_yaml().contains(r#"url: "${RWFW__DATABASE__URL}""#));
+        assert!(production_yaml(&test_context()).contains(r#"url: "${RWFW__DATABASE__URL}""#));
+    }
+
+    #[test]
+    fn generated_config_names_the_app_in_every_environment() {
+        let context = test_context();
+        for yaml in [development_yaml(&context), production_yaml(&context)] {
+            let value: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+            assert_eq!(
+                value["app"]["title"].as_str(),
+                Some(context.app_title.as_str())
+            );
+        }
+        let dev: serde_yaml::Value = serde_yaml::from_str(&development_yaml(&context)).unwrap();
+        assert_eq!(dev["app"]["url"].as_str(), Some("http://localhost:3000"));
+        // Production has no right default: the line is there, commented.
+        let prod: serde_yaml::Value = serde_yaml::from_str(&production_yaml(&context)).unwrap();
+        assert!(prod["app"]["url"].is_null());
+        assert!(production_yaml(&context).contains("# url: "));
     }
 
     #[test]

@@ -1,5 +1,8 @@
 {% extends "layouts/app.html.j2" %}
 {% block title %}{{ post.title }}{% endblock %}
+{% block description %}{{ post.body | striptags | truncate(160) }}{% endblock %}
+{% block og_type %}article{% endblock %}
+{% block canonical %}/blog/posts/{{ post.id }}{% endblock %}
 {% block content %}
 <div class="max-w-3xl">
   <div class="mb-6">

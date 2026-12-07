@@ -11,7 +11,7 @@
 
     <div class="relative">
       <p class="text-xs font-semibold uppercase tracking-[0.35em] text-slate-400">Welcome to</p>
-      <h1 class="mt-4 font-serif text-5xl font-semibold leading-tight text-white">{{ app_title | default(value="RWFW") }}</h1>
+      <h1 class="mt-4 font-serif text-5xl font-semibold leading-tight text-white">{{ app_title | default("RWFW") }}</h1>
     </div>
 
     <div class="relative max-w-sm">
@@ -19,7 +19,7 @@
     </div>
 
     <div class="relative text-sm text-slate-500">
-      &copy; {{ app_title | default(value="RWFW") }}
+      &copy; {{ app_title | default("RWFW") }}
     </div>
   </div>
 
@@ -27,7 +27,7 @@
     <div class="w-full max-w-md">
       <div class="mb-8 text-center lg:hidden">
         <p class="text-xs font-semibold uppercase tracking-[0.3em] text-slate-500">Welcome to</p>
-        <h1 class="mt-2 font-serif text-3xl font-semibold text-slate-900">{{ app_title | default(value="RWFW") }}</h1>
+        <h1 class="mt-2 font-serif text-3xl font-semibold text-slate-900">{{ app_title | default("RWFW") }}</h1>
       </div>
       <x-flash :flash="flash" />
       {% block content %}{% endblock %}

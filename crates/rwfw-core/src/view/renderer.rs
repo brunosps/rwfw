@@ -160,6 +160,8 @@ impl ViewRenderer {
 
             let registry = super::tags::ComponentRegistry::scan_layered(&layers);
             env.add_filter("attrs", super::tags::attrs_filter);
+            env.add_filter("striptags", super::filters::striptags);
+            env.add_filter("truncate", super::filters::truncate);
 
             let layers = layers.clone();
             env.set_loader(move |name| match load_template_layered(&layers, name) {
