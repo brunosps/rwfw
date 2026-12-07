@@ -54,3 +54,7 @@ Each field exposes:
 - Create/update/delete routes redirect with flash confirmations.
 - Update is `PUT /<module>/<table>/{id}` and delete is `DELETE /<module>/<table>/{id}`. The edit form and
   the delete buttons post with a `_method` field (FRONTEND.md, "PUT, PATCH and DELETE from a form").
+- Links and form actions use `route('/<module>/<table>/{id}', id=item.id)`, and redirects use
+  `route!("/<module>/<table>")`, so the boot checks them against the route table (FRONTEND.md, "Links and
+  redirects"). The edit page sets `action` with `route(..)`, and pagination passes `page` and `q` to
+  `route(..)`, which leaves out an empty search.

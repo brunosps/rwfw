@@ -9,6 +9,7 @@ use rwfw_core::app::AppState;
 use rwfw_core::auth::CurrentUser;
 use rwfw_core::error::AppError;
 use rwfw_core::view::View;
+use rwfw_macros::route;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
     routing::get(get).put(put).delete(delete)
@@ -50,7 +51,7 @@ async fn delete(
     let use_case = DeletePostUseCase;
 
     match use_case.execute(&repo, id).await {
-        Ok(()) => Redirect::to("/blog/posts").into_response(),
+        Ok(()) => Redirect::to(&route!("/blog/posts")).into_response(),
         Err(error) => error.into_response(),
     }
 }
@@ -75,7 +76,7 @@ async fn put(
     let body = input.body.clone();
 
     match use_case.execute(&repo, id, input).await {
-        Ok(output) => Redirect::to(&format!("/blog/posts/{}", output.post.id)).into_response(),
+        Ok(output) => Redirect::to(&route!("/blog/posts/{id}", id = output.post.id)).into_response(),
         Err(AppError::Validation(errors)) => v.render_status(
             StatusCode::UNPROCESSABLE_ENTITY,
             "blog/posts/edit",

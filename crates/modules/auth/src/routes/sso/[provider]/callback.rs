@@ -8,6 +8,7 @@ use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::view::RedirectExt;
 use serde::Deserialize;
+use rwfw_macros::route;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
     routing::get(get)
@@ -38,18 +39,18 @@ async fn get(
             description = ?query.error_description,
             "OIDC provider returned an error"
         );
-        return Redirect::to("/auth/login").with_error("SSO login was cancelled or denied");
+        return Redirect::to(&route!("/auth/login")).with_error("SSO login was cancelled or denied");
     }
 
     let Some(code) = query.code else {
-        return Redirect::to("/auth/login").with_error("Missing SSO authorization code");
+        return Redirect::to(&route!("/auth/login")).with_error("Missing SSO authorization code");
     };
     let Some(returned_state) = query.state else {
-        return Redirect::to("/auth/login").with_error("Missing SSO state");
+        return Redirect::to(&route!("/auth/login")).with_error("Missing SSO state");
     };
 
     let Some(provider_config) = config.oidc.providers.get(&provider) else {
-        return Redirect::to("/auth/login").with_error("Unknown SSO provider");
+        return Redirect::to(&route!("/auth/login")).with_error("Unknown SSO provider");
     };
 
     let repo = OauthRepository::new(state.db.clone());
@@ -57,10 +58,10 @@ async fn get(
         Ok(saved_state) => saved_state,
         Err(error) => {
             tracing::warn!(error = %error, provider = %provider, "Failed to load OIDC state");
-            return Redirect::to("/auth/login").with_error("Invalid SSO login state");
+            return Redirect::to(&route!("/auth/login")).with_error("Invalid SSO login state");
         }
     }) else {
-        return Redirect::to("/auth/login").with_error("Expired or invalid SSO login state");
+        return Redirect::to(&route!("/auth/login")).with_error("Expired or invalid SSO login state");
     };
 
     let redirect_url = callback_url(config.oidc.redirect_base_url.as_deref(), &provider);
@@ -77,7 +78,7 @@ async fn get(
         Ok(pair) => pair,
         Err(error) => {
             tracing::warn!(error = %error, provider = %provider, "OIDC callback failed");
-            return Redirect::to("/auth/login").with_error("SSO login failed");
+            return Redirect::to(&route!("/auth/login")).with_error("SSO login failed");
         }
     };
 
@@ -88,7 +89,7 @@ async fn get(
         Ok(user_id) => user_id,
         Err(error) => {
             tracing::warn!(error = %error, provider = %provider, "Failed to resolve OIDC user");
-            return Redirect::to("/auth/login").with_error("SSO user is not allowed");
+            return Redirect::to(&route!("/auth/login")).with_error("SSO user is not allowed");
         }
     };
 
@@ -105,7 +106,7 @@ async fn get(
         Ok(token) => token,
         Err(error) => {
             tracing::warn!(error = %error, provider = %provider, "Failed to create RWFW session");
-            return Redirect::to("/auth/login").with_error("Failed to create session");
+            return Redirect::to(&route!("/auth/login")).with_error("Failed to create session");
         }
     };
 

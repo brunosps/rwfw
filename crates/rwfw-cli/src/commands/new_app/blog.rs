@@ -432,12 +432,12 @@ impl Module for BlogModule {
         vec![
             NavItem {
                 label: "Blog".to_string(),
-                href: "/blog".to_string(),
+                href: rwfw_macros::route!("/blog"),
                 icon: Some("newspaper".to_string()),
             },
             NavItem {
                 label: "Blog Admin".to_string(),
-                href: "/blog/admin/posts".to_string(),
+                href: rwfw_macros::route!("/blog/admin/posts"),
                 icon: Some("edit".to_string()),
             },
         ]
@@ -1008,6 +1008,7 @@ use rwfw_core::app::AppState;
 use rwfw_core::auth::CurrentUser;
 use rwfw_core::error::AppError;
 use rwfw_core::view::View;
+use rwfw_macros::route;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
     routing::get(get).post(post)
@@ -1054,7 +1055,7 @@ async fn post(
     let repo = PostRepository::new(state.db.clone());
     let use_case = SavePostUseCase;
     match use_case.create(&repo, user.id, input).await {
-        Ok(post) => Redirect::to(&format!("/blog/admin/posts/{}/edit", post.id)).into_response(),
+        Ok(post) => Redirect::to(&route!("/blog/admin/posts/{id}/edit", id = post.id)).into_response(),
         Err(AppError::Validation(errors)) => v.render_status(
             StatusCode::UNPROCESSABLE_ENTITY,
             "blog/admin/posts/new",
@@ -1110,6 +1111,7 @@ use rwfw_core::app::AppState;
 use rwfw_core::auth::CurrentUser;
 use rwfw_core::error::AppError;
 use rwfw_core::view::View;
+use rwfw_macros::route;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
     routing::put(put).delete(delete)
@@ -1126,7 +1128,7 @@ async fn delete(
 
     let repo = PostRepository::new(state.db.clone());
     match repo.delete(id).await {
-        Ok(()) => Redirect::to("/blog/admin/posts").into_response(),
+        Ok(()) => Redirect::to(&route!("/blog/admin/posts")).into_response(),
         Err(error) => AppError::Internal(error).into_response(),
     }
 }
@@ -1156,7 +1158,7 @@ async fn put(
     let repo = PostRepository::new(state.db.clone());
     let use_case = SavePostUseCase;
     match use_case.update(&repo, id, user.id, input).await {
-        Ok(post) => Redirect::to(&format!("/blog/admin/posts/{}/edit", post.id)).into_response(),
+        Ok(post) => Redirect::to(&route!("/blog/admin/posts/{id}/edit", id = post.id)).into_response(),
         Err(AppError::Validation(errors)) => v.render_status(
             StatusCode::UNPROCESSABLE_ENTITY,
             "blog/admin/posts/edit",
@@ -1219,7 +1221,7 @@ pub(super) fn blog_index_page_template() -> String {
 {% block title %}Blog{% endblock %}
 {% block content %}
 {% if posts | length > 0 and posts[0].cover_image_url %}
-<a href="/blog/posts/{{ posts[0].slug }}" class="group relative block h-[60vh] w-full overflow-hidden">
+<a href="{{ route('/blog/posts/{slug}', slug=posts[0].slug) }}" class="group relative block h-[60vh] w-full overflow-hidden">
   <img src="{{ posts[0].cover_image_url }}" alt="" class="absolute inset-0 h-full w-full object-cover transition-transform duration-700 group-hover:scale-105">
   <div class="absolute inset-0 bg-gradient-to-t from-stone-900/85 via-stone-900/30 to-transparent"></div>
   <div class="absolute inset-x-0 bottom-0">
@@ -1236,7 +1238,7 @@ pub(super) fn blog_index_page_template() -> String {
   <div class="flex items-end justify-between pt-16 pb-10 border-b border-stone-200">
     <h1 class="font-serif text-4xl sm:text-5xl tracking-tight text-stone-900">The Journal</h1>
     {% if auth and auth.user %}
-    <a href="/blog/admin/posts" class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 hover:text-indigo-800">Manage posts</a>
+    <a href="{{ route('/blog/admin/posts') }}" class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 hover:text-indigo-800">Manage posts</a>
     {% endif %}
   </div>
 
@@ -1247,7 +1249,7 @@ pub(super) fn blog_index_page_template() -> String {
       {% for post in posts %}
       <article class="py-12">
         <p class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 mb-4">{{ post.published_at | default(post.created_at) }}</p>
-        <a href="/blog/posts/{{ post.slug }}" class="group block">
+        <a href="{{ route('/blog/posts/{slug}', slug=post.slug) }}" class="group block">
           <h2 class="font-serif text-2xl sm:text-3xl leading-snug tracking-tight text-stone-900 group-hover:text-indigo-700 transition-colors">{{ post.title }}</h2>
         </a>
         <p class="mt-3 text-stone-600 leading-relaxed">{{ post.excerpt }}</p>
@@ -1269,7 +1271,7 @@ pub(super) fn blog_posts_index_page_template() -> String {
   <div class="flex items-end justify-between pt-16 pb-10 border-b border-stone-200">
     <h1 class="font-serif text-4xl sm:text-5xl tracking-tight text-stone-900">All Posts</h1>
     {% if auth and auth.user %}
-    <a href="/blog/admin/posts/new" class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 hover:text-indigo-800">New post</a>
+    <a href="{{ route('/blog/admin/posts/new') }}" class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 hover:text-indigo-800">New post</a>
     {% endif %}
   </div>
 
@@ -1280,7 +1282,7 @@ pub(super) fn blog_posts_index_page_template() -> String {
       {% for post in posts %}
       <article class="py-12">
         <p class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 mb-4">{{ post.published_at | default(post.created_at) }}</p>
-        <a href="/blog/posts/{{ post.slug }}" class="group block">
+        <a href="{{ route('/blog/posts/{slug}', slug=post.slug) }}" class="group block">
           <h2 class="font-serif text-2xl sm:text-3xl leading-snug tracking-tight text-stone-900 group-hover:text-indigo-700 transition-colors">{{ post.title }}</h2>
         </a>
         <p class="mt-3 text-stone-600 leading-relaxed">{{ post.excerpt }}</p>
@@ -1300,7 +1302,7 @@ pub(super) fn blog_post_show_page_template() -> String {
 {% block content %}
 <article class="max-w-2xl mx-auto px-6 pt-16 pb-24">
   <div class="mb-10">
-    <a href="/blog/posts" class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 hover:text-indigo-800">&larr; Back to posts</a>
+    <a href="{{ route('/blog/posts') }}" class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 hover:text-indigo-800">&larr; Back to posts</a>
   </div>
 
   <header class="text-center">
@@ -1319,7 +1321,7 @@ pub(super) fn blog_post_show_page_template() -> String {
 
   {% if auth and auth.user %}
   <div class="mt-16 pt-8 border-t border-stone-200 text-center">
-    <a href="/blog/admin/posts/{{ post.id }}/edit" class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 hover:text-indigo-800">Edit this post</a>
+    <a href="{{ route('/blog/admin/posts/{id}/edit', id=post.id) }}" class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 hover:text-indigo-800">Edit this post</a>
   </div>
   {% endif %}
 </article>
@@ -1338,7 +1340,7 @@ pub(super) fn blog_admin_posts_index_page_template() -> String {
       <h1 class="font-serif text-3xl tracking-tight text-stone-900">Manage Posts</h1>
       <p class="mt-1 text-sm text-stone-500">Drafts, publishing, and editing.</p>
     </div>
-    <a href="/blog/admin/posts/new" class="inline-flex items-center rounded-md bg-indigo-700 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-800">New Post</a>
+    <a href="{{ route('/blog/admin/posts/new') }}" class="inline-flex items-center rounded-md bg-indigo-700 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-800">New Post</a>
   </div>
 
   {% if posts | length == 0 %}
@@ -1359,7 +1361,7 @@ pub(super) fn blog_admin_posts_index_page_template() -> String {
         {% for post in posts %}
         <tr class="hover:bg-stone-50/60">
           <td class="px-5 py-4">
-            <a href="/blog/admin/posts/{{ post.id }}/edit" class="font-medium text-stone-900 hover:text-indigo-700">{{ post.title }}</a>
+            <a href="{{ route('/blog/admin/posts/{id}/edit', id=post.id) }}" class="font-medium text-stone-900 hover:text-indigo-700">{{ post.title }}</a>
           </td>
           <td class="px-5 py-4">
             {% if post.status == 'published' %}
@@ -1369,8 +1371,8 @@ pub(super) fn blog_admin_posts_index_page_template() -> String {
             {% endif %}
           </td>
           <td class="px-5 py-4 text-right">
-            <a href="/blog/admin/posts/{{ post.id }}/edit" class="text-sm font-medium text-indigo-700 hover:text-indigo-800">Edit</a>
-            <form method="post" action="/blog/admin/posts/{{ post.id }}" data-turbo-confirm="Delete this post?" class="ml-4 inline">
+            <a href="{{ route('/blog/admin/posts/{id}/edit', id=post.id) }}" class="text-sm font-medium text-indigo-700 hover:text-indigo-800">Edit</a>
+            <form method="post" action="{{ route('/blog/admin/posts/{id}', id=post.id) }}" data-turbo-confirm="Delete this post?" class="ml-4 inline">
               <input type="hidden" name="_csrf" value="{{ csrf_token }}">
               <input type="hidden" name="_method" value="delete">
               <button type="submit" class="text-sm font-medium text-stone-400 hover:text-red-600">Delete</button>
@@ -1409,7 +1411,7 @@ pub(super) fn blog_admin_post_form_template() -> String {
   </div>
   <div class="flex gap-3 pt-2 border-t border-stone-100">
     <button type="submit" data-turbo-submits-with="Saving..." class="rounded-md bg-indigo-700 px-6 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-800 disabled:opacity-50">{{ submit_label }}</button>
-    <a href="/blog/admin/posts" class="rounded-md border border-stone-300 px-6 py-2 text-sm font-medium text-stone-700 hover:bg-stone-50">Cancel</a>
+    <a href="{{ route('/blog/admin/posts') }}" class="rounded-md border border-stone-300 px-6 py-2 text-sm font-medium text-stone-700 hover:bg-stone-50">Cancel</a>
   </div>
 </form>
 "#
@@ -1422,10 +1424,10 @@ pub(super) fn blog_admin_post_new_page_template() -> String {
 {% block content %}
 <div class="max-w-3xl">
   <div class="mb-6">
-    <a href="/blog/admin/posts" class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 hover:text-indigo-800">&larr; Back to posts</a>
+    <a href="{{ route('/blog/admin/posts') }}" class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 hover:text-indigo-800">&larr; Back to posts</a>
   </div>
   <h1 class="font-serif text-3xl tracking-tight text-stone-900 mb-8">New Post</h1>
-  {% set action = "/blog/admin/posts" %}
+  {% set action = route('/blog/admin/posts') %}
   {% set submit_label = "Create Post" %}
   {% include "blog/admin/posts/_form.html.j2" %}
 </div>
@@ -1440,10 +1442,10 @@ pub(super) fn blog_admin_post_edit_page_template() -> String {
 {% block content %}
 <div class="max-w-3xl">
   <div class="mb-6">
-    <a href="/blog/admin/posts" class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 hover:text-indigo-800">&larr; Back to posts</a>
+    <a href="{{ route('/blog/admin/posts') }}" class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 hover:text-indigo-800">&larr; Back to posts</a>
   </div>
   <h1 class="font-serif text-3xl tracking-tight text-stone-900 mb-8">Edit Post</h1>
-  {% set action = "/blog/admin/posts/" ~ post.id %}
+  {% set action = route('/blog/admin/posts/{id}', id=post.id) %}
   {% set method = "put" %}
   {% set submit_label = "Save Changes" %}
   {% include "blog/admin/posts/_form.html.j2" %}

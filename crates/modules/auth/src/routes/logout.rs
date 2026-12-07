@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
 use std::time::Duration;
+use rwfw_macros::route;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
     routing::post(post)
@@ -71,7 +72,7 @@ async fn logout(state: &AppState, headers: &HeaderMap) -> Response {
         }
     }
 
-    let mut response = Redirect::to("/auth/login").into_response();
+    let mut response = Redirect::to(&route!("/auth/login")).into_response();
     rwfw_core::auth::append_set_cookie(&mut response, rwfw_core::auth::expired_session_cookie());
     response
 }

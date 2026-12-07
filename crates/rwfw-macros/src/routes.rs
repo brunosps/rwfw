@@ -67,8 +67,9 @@ pub fn rwfw_routes_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
         .map(|(axum_path, entry)| {
             let mod_name = Ident::new(&entry.flat_mod_name, Span::call_site());
             let path_str = axum_path.as_str();
+            // `declare` puts the path in the app's route table, for `route()` and `route!`.
             quote! {
-                .route(#path_str, routes::#mod_name::route())
+                .route(::rwfw_core::routes::declare(#path_str), routes::#mod_name::route())
             }
         })
         .collect();

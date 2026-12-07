@@ -8,6 +8,7 @@ use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::view::RedirectExt;
 use std::collections::HashMap;
+use rwfw_macros::route;
 
 /// `no_prefetch`: starting a login calls the IdP and stores an OIDC state row,
 /// so a hover over the link must not do it.
@@ -25,7 +26,7 @@ async fn get(
         return StatusCode::NOT_FOUND.into_response();
     }
     let Some(provider_config) = config.oidc.providers.get(&provider) else {
-        return Redirect::to("/auth/login").with_error("Unknown SSO provider");
+        return Redirect::to(&route!("/auth/login")).with_error("Unknown SSO provider");
     };
 
     let redirect_url = callback_url(config.oidc.redirect_base_url.as_deref(), &provider);
@@ -33,7 +34,7 @@ async fn get(
         Ok(auth) => auth,
         Err(error) => {
             tracing::warn!(error = %error, provider = %provider, "Failed to start OIDC login");
-            return Redirect::to("/auth/login").with_error("Failed to start SSO login");
+            return Redirect::to(&route!("/auth/login")).with_error("Failed to start SSO login");
         }
     };
 
@@ -51,7 +52,7 @@ async fn get(
         .await
     {
         tracing::warn!(error = %error, provider = %provider, "Failed to persist OIDC state");
-        return Redirect::to("/auth/login").with_error("Failed to start SSO login");
+        return Redirect::to(&route!("/auth/login")).with_error("Failed to start SSO login");
     }
 
     axum::response::Redirect::to(&auth.authorization_url).into_response()

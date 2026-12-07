@@ -26,7 +26,7 @@
   {% endif %}
 
   {% if password_login %}
-  <form method="post" action="/auth/login" class="space-y-6">
+  <form method="post" action="{{ route('/auth/login') }}" class="space-y-6">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
 
@@ -53,7 +53,7 @@
 
   {% if registration | default(true) %}
   <p class="text-center text-sm text-slate-600">
-    Don't have an account? <a href="/auth/register{% if return_to %}?return_to={{ return_to }}{% endif %}" class="font-medium text-slate-900 underline-offset-4 hover:underline">Register</a>
+    Don't have an account? <a href="{{ route('/auth/register', return_to=return_to) }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">Register</a>
   </p>
   {% endif %}
 </div>

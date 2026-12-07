@@ -11,6 +11,9 @@ description: "Create or change an RWFW module: its routes (src/routes), migratio
 3. Rules that matter here:
    - one route file per URL, exposing `pub fn route()`; `[id].rs` is a path parameter, `index.rs` the
      folder's root;
+   - link and redirect to a route by its full path with `route()` in templates and `route!` in Rust; a
+     route written by hand in `routes()` wraps its path in `rwfw_core::routes::declare(..)` so the boot
+     knows it (`rwfw docs modules`, "Routes");
    - never edit a migration that already ran, on any machine; append a new one, with a `.sqlite.sql` body
      when the app supports SQLite;
    - prefix table names with the module name;

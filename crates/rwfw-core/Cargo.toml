@@ -29,6 +29,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 # The `_csrf` field of a form posted without Turbo (already in the tree through axum).
 serde_urlencoded = "0.7"
+# Values `route()` and `route!` put in a URL path (already in the tree through url).
+percent-encoding = "2"
 sea-orm = { workspace = true }
 async-trait = { workspace = true }
 inventory = { workspace = true }

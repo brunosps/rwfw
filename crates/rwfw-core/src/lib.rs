@@ -16,11 +16,18 @@ pub mod query;
 pub mod rate_limit;
 pub mod reactive;
 pub mod repository;
+pub mod routes;
 pub mod security;
 pub mod sql;
 pub mod use_case;
 pub mod validation;
 pub mod view;
+
+/// Not public API: what the `rwfw-macros` expansions name.
+#[doc(hidden)]
+pub mod __private {
+    pub use inventory;
+}
 
 pub mod prelude {
     pub use crate::app::{AppContext, AppState};

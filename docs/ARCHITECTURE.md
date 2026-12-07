@@ -49,6 +49,19 @@ For `0.1.0-alpha.3`, RWFW should be treated as a local-framework alpha:
   replaces the whole app, and merging a router that has a fallback panics at boot. The app's 404 page goes
   to `RwfwApp::fallback(handler)`, which runs it inside the layers, so it gets the CSRF token, the shared
   props and the security headers.
+- `RwfwApp::build()` builds the app's route table (`rwfw_core::routes`), one full path pattern per route.
+  - **What goes in.**
+    - Each module's file routes, under its prefix: the `rwfw_routes` macro passes every path through
+      `rwfw_core::routes::declare`.
+    - Hand-written routes wrapped in `declare(..)`, in `routes()` or `api_routes()`.
+    - The framework's own routes.
+    - The paths given to `RwfwApp::declare_route`, for routes the app mounts after `build()`.
+  - **The check.** Before it returns, `build()` checks every `route!` linked into the binary (the macro
+    registers each with `inventory`) and every `route('…')` with a literal path in the templates of every
+    layer against the table. A link to no route, or a literal call missing a parameter, fails the boot with
+    the full list.
+  - **Limit.** `declare` inside a router nested within `routes()` (`.nest("/admin", sub)`) records the path
+    without the nest prefix.
 - Auth identities remain local. OIDC providers link to local `auth.users` through provider+subject identity records and RWFW still issues its own session cookie. The database keeps only the SHA-256 of that cookie ([AUTH.md](AUTH.md)).
 
 ## Rendering / View Layer
@@ -61,6 +74,9 @@ client bundler, no React, and no V8 SSR. See the [Frontend guide](FRONTEND.md) f
   `crates/<app>/web/templates/layouts/`. Shared props (`auth`, `flash`, `errors`, `csrf_token`, `modules`)
   are injected automatically by `rwfw_core::view::shared::shared_props_middleware`, which stores them as the
   `SharedProps` request extension. Template roots are discovered per crate via `web_root()`.
+- **Links**: `route('/blog/posts/{id}', id=post.id)` in templates and `rwfw_macros::route!` in Rust build
+  internal URLs from the route table, percent-encoding the values; the boot checks them (FRONTEND.md,
+  "Links and redirects").
 - **Flash redirects**: `rwfw_core::view::RedirectExt` adds `with_success` / `with_error` / `with_info` to
   axum's `Redirect`; the message reaches the next page as the `flash` shared prop. (Until 0.1.0-alpha.8 they
   lived in `rwfw_core::inertia`, removed in 0.1.0-alpha.9.)

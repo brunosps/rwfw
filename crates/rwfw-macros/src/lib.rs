@@ -1,6 +1,7 @@
 use proc_macro::TokenStream;
 
 mod reactive;
+mod route;
 mod routes;
 
 /// Proc macro that generates an Axum Router from the file structure in `src/routes/`.
@@ -18,6 +19,24 @@ mod routes;
 #[proc_macro_attribute]
 pub fn rwfw_routes(attr: TokenStream, item: TokenStream) -> TokenStream {
     routes::rwfw_routes_impl(attr, item)
+}
+
+/// The URL of a route: `route!("/blog/posts/{id}", id = post.id)`.
+///
+/// - The path is the route's full pattern, as `RwfwApp` mounts it (`/blog/posts/{id}`).
+/// - Every parameter must be given, as `name = expr` or just `name`; this is checked at compile
+///   time. The values are `impl Display`, percent-encoded.
+/// - Any other name goes to the query string, sorted by name:
+///   `route!("/auth/login", return_to = target)`.
+/// - `RwfwApp::build` checks every `route!` in the binary against the route table, and stops the
+///   boot when one names no route.
+///
+/// ```ignore
+/// Redirect::to(&route!("/blog/posts/{id}", id = post.id))
+/// ```
+#[proc_macro]
+pub fn route(input: TokenStream) -> TokenStream {
+    route::route_impl(input)
 }
 
 #[proc_macro_derive(ReactiveComponent, attributes(reactive))]

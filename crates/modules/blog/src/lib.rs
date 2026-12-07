@@ -33,7 +33,7 @@ impl Module for BlogModule {
     fn nav_items(&self) -> Vec<NavItem> {
         vec![NavItem {
             label: "Posts".to_string(),
-            href: "/blog/posts".to_string(),
+            href: rwfw_macros::route!("/blog/posts"),
             icon: Some("file-text".to_string()),
         }]
     }

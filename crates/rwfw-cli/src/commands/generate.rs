@@ -990,6 +990,7 @@ use rwfw_core::app::AppState;
 use rwfw_core::auth::CurrentUser;
 use rwfw_core::error::AppError;
 use rwfw_core::view::View;
+use rwfw_macros::route;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -1054,7 +1055,7 @@ async fn post(
     let use_case = Create{{ name_pascal }}UseCase;
 
     match use_case.execute(&repo, input).await {
-        Ok(_) => Redirect::to("/{{ module }}/{{ table }}").into_response(),
+        Ok(_) => Redirect::to(&route!("/{{ module }}/{{ table }}")).into_response(),
         Err(AppError::Validation(errors)) => v.render_status(
             StatusCode::UNPROCESSABLE_ENTITY,
             "{{ module }}/{{ table }}/create",
@@ -1138,6 +1139,7 @@ use rwfw_core::app::AppState;
 use rwfw_core::auth::CurrentUser;
 use rwfw_core::error::AppError;
 use rwfw_core::view::View;
+use rwfw_macros::route;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
     routing::get(get).put(put).delete(delete)
@@ -1177,7 +1179,7 @@ async fn delete(State(state): State<AppState>, user: CurrentUser, Path(id): Path
     let use_case = Delete{{ name_pascal }}UseCase;
 
     match use_case.execute(&repo, id).await {
-        Ok(()) => Redirect::to("/{{ module }}/{{ table }}").into_response(),
+        Ok(()) => Redirect::to(&route!("/{{ module }}/{{ table }}")).into_response(),
         Err(error) => error.into_response(),
     }
 }
@@ -1202,7 +1204,7 @@ async fn put(
     let use_case = Update{{ name_pascal }}UseCase;
 
     match use_case.execute(&repo, id, input).await {
-        Ok(_) => Redirect::to("/{{ module }}/{{ table }}").into_response(),
+        Ok(_) => Redirect::to(&route!("/{{ module }}/{{ table }}")).into_response(),
         Err(AppError::Validation(errors)) => v.render_status(
             StatusCode::UNPROCESSABLE_ENTITY,
             "{{ module }}/{{ table }}/edit",
@@ -1227,14 +1229,14 @@ pub(crate) const BUILTIN_PAGE_INDEX_TEMPLATE: &str = r#"{{ "{%" }} extends "layo
 <div class="max-w-5xl">
   <div class="mb-8 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
     <h1 class="text-3xl font-bold text-gray-900">{{ name_pascal }}</h1>
-    <a href="/{{ module }}/{{ table }}/create" class="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">New {{ name_pascal }}</a>
+    <a href="{{ "{{" }} route('/{{ module }}/{{ table }}/create') {{ "}}" }}" class="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">New {{ name_pascal }}</a>
   </div>
 
-  <form method="get" action="/{{ module }}/{{ table }}" class="mb-4 flex gap-3 rounded-lg border bg-white p-4 shadow-sm">
+  <form method="get" action="{{ "{{" }} route('/{{ module }}/{{ table }}') {{ "}}" }}" class="mb-4 flex gap-3 rounded-lg border bg-white p-4 shadow-sm">
     <input name="q" type="search" value="{{ "{{" }} filters.q | default('') {{ "}}" }}" placeholder="Search {{ table }}..."
            class="min-w-0 flex-1 rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none">
     <button type="submit" class="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">Search</button>
-    {{ "{%" }} if filters.q {{ "%}" }}<a href="/{{ module }}/{{ table }}" class="rounded-md border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">Clear</a>{{ "{%" }} endif {{ "%}" }}
+    {{ "{%" }} if filters.q {{ "%}" }}<a href="{{ "{{" }} route('/{{ module }}/{{ table }}') {{ "}}" }}" class="rounded-md border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">Clear</a>{{ "{%" }} endif {{ "%}" }}
   </form>
 
   <div class="overflow-hidden rounded-lg border bg-white shadow-sm">
@@ -1250,9 +1252,9 @@ pub(crate) const BUILTIN_PAGE_INDEX_TEMPLATE: &str = r#"{{ "{%" }} extends "layo
         <tr>
 {% for field in fields %}          <td class="px-4 py-2">{{ "{{" }} item.{{ field.name }} | default('') {{ "}}" }}</td>
 {% endfor %}          <td class="px-4 py-2 text-right">
-            <a href="/{{ module }}/{{ table }}/{{ "{{" }} item.id {{ "}}" }}" class="text-blue-600 hover:underline">View</a>
-            <a href="/{{ module }}/{{ table }}/{{ "{{" }} item.id {{ "}}" }}/edit" class="ml-3 text-blue-600 hover:underline">Edit</a>
-            <form method="post" action="/{{ module }}/{{ table }}/{{ "{{" }} item.id {{ "}}" }}" data-turbo-confirm="Delete this {{ name_pascal }}?" class="ml-3 inline">
+            <a href="{{ "{{" }} route('/{{ module }}/{{ table }}/{id}', id=item.id) {{ "}}" }}" class="text-blue-600 hover:underline">View</a>
+            <a href="{{ "{{" }} route('/{{ module }}/{{ table }}/{id}/edit', id=item.id) {{ "}}" }}" class="ml-3 text-blue-600 hover:underline">Edit</a>
+            <form method="post" action="{{ "{{" }} route('/{{ module }}/{{ table }}/{id}', id=item.id) {{ "}}" }}" data-turbo-confirm="Delete this {{ name_pascal }}?" class="ml-3 inline">
               <input type="hidden" name="_csrf" value="{{ "{{" }} csrf_token {{ "}}" }}">
               <input type="hidden" name="_method" value="delete">
               <button type="submit" class="text-red-600 hover:underline">Delete</button>
@@ -1269,9 +1271,9 @@ pub(crate) const BUILTIN_PAGE_INDEX_TEMPLATE: &str = r#"{{ "{%" }} extends "layo
 
   {{ "{%" }} if pagination.total_pages > 1 {{ "%}" }}
   <div class="mt-6 flex items-center justify-between text-sm">
-    {{ "{%" }} if pagination.page > 1 {{ "%}" }}<a href="/{{ module }}/{{ table }}?page={{ "{{" }} pagination.page - 1 {{ "}}" }}{{ "{%" }} if filters.q {{ "%}" }}&q={{ "{{" }} filters.q {{ "}}" }}{{ "{%" }} endif {{ "%}" }}" class="rounded-md border border-gray-300 px-3 py-2 font-semibold text-gray-700 hover:bg-gray-50">Previous</a>{{ "{%" }} else {{ "%}" }}<span></span>{{ "{%" }} endif {{ "%}" }}
+    {{ "{%" }} if pagination.page > 1 {{ "%}" }}<a href="{{ "{{" }} route('/{{ module }}/{{ table }}', page=pagination.page - 1, q=filters.q or none) {{ "}}" }}" class="rounded-md border border-gray-300 px-3 py-2 font-semibold text-gray-700 hover:bg-gray-50">Previous</a>{{ "{%" }} else {{ "%}" }}<span></span>{{ "{%" }} endif {{ "%}" }}
     <span class="text-gray-500">Page {{ "{{" }} pagination.page {{ "}}" }} of {{ "{{" }} pagination.total_pages {{ "}}" }}</span>
-    {{ "{%" }} if pagination.page < pagination.total_pages {{ "%}" }}<a href="/{{ module }}/{{ table }}?page={{ "{{" }} pagination.page + 1 {{ "}}" }}{{ "{%" }} if filters.q {{ "%}" }}&q={{ "{{" }} filters.q {{ "}}" }}{{ "{%" }} endif {{ "%}" }}" class="rounded-md border border-gray-300 px-3 py-2 font-semibold text-gray-700 hover:bg-gray-50">Next</a>{{ "{%" }} else {{ "%}" }}<span></span>{{ "{%" }} endif {{ "%}" }}
+    {{ "{%" }} if pagination.page < pagination.total_pages {{ "%}" }}<a href="{{ "{{" }} route('/{{ module }}/{{ table }}', page=pagination.page + 1, q=filters.q or none) {{ "}}" }}" class="rounded-md border border-gray-300 px-3 py-2 font-semibold text-gray-700 hover:bg-gray-50">Next</a>{{ "{%" }} else {{ "%}" }}<span></span>{{ "{%" }} endif {{ "%}" }}
   </div>
   {{ "{%" }} endif {{ "%}" }}
 </div>
@@ -1299,7 +1301,7 @@ pub(crate) const BUILTIN_FORM_TEMPLATE: &str = r#"<form method="post" action="{{
   </div>
 {% endif %}{% endfor %}  <div class="flex items-center gap-3 pt-2">
     <button type="submit" data-turbo-submits-with="Saving..." class="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">{{ "{{" }} submit_label {{ "}}" }}</button>
-    <a href="/{{ module }}/{{ table }}" class="rounded-md border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">Cancel</a>
+    <a href="{{ "{{" }} route('/{{ module }}/{{ table }}') {{ "}}" }}" class="rounded-md border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">Cancel</a>
   </div>
 </form>
 "#;
@@ -1311,7 +1313,7 @@ pub(crate) const BUILTIN_PAGE_CREATE_TEMPLATE: &str = r#"{{ "{%" }} extends "lay
   <div class="mb-8">
     <h1 class="text-3xl font-bold text-gray-900">New {{ name_pascal }}</h1>
   </div>
-  {{ "{%" }} set action = "/{{ module }}/{{ table }}" {{ "%}" }}
+  {{ "{%" }} set action = route('/{{ module }}/{{ table }}') {{ "%}" }}
   {{ "{%" }} set submit_label = "Create {{ name_pascal }}" {{ "%}" }}
   {{ "{%" }} include "{{ module }}/{{ table }}/_form.html.j2" {{ "%}" }}
 </div>
@@ -1325,7 +1327,7 @@ pub(crate) const BUILTIN_PAGE_EDIT_TEMPLATE: &str = r#"{{ "{%" }} extends "layou
   <div class="mb-8">
     <h1 class="text-3xl font-bold text-gray-900">Edit {{ name_pascal }}</h1>
   </div>
-  {{ "{%" }} set action = "/{{ module }}/{{ table }}/" ~ item.id {{ "%}" }}
+  {{ "{%" }} set action = route('/{{ module }}/{{ table }}/{id}', id=item.id) {{ "%}" }}
   {{ "{%" }} set method = "put" {{ "%}" }}
   {{ "{%" }} set submit_label = "Save {{ name_pascal }}" {{ "%}" }}
   {{ "{%" }} include "{{ module }}/{{ table }}/_form.html.j2" {{ "%}" }}
@@ -1340,8 +1342,8 @@ pub(crate) const BUILTIN_PAGE_SHOW_TEMPLATE: &str = r#"{{ "{%" }} extends "layou
   <div class="mb-8 flex items-start justify-between gap-4">
     <h1 class="text-3xl font-bold text-gray-900">{{ name_pascal }} #{{ "{{" }} item.id {{ "}}" }}</h1>
     <div class="flex gap-3">
-      <a href="/{{ module }}/{{ table }}" class="rounded-md border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">Back</a>
-      <a href="/{{ module }}/{{ table }}/{{ "{{" }} item.id {{ "}}" }}/edit" class="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">Edit</a>
+      <a href="{{ "{{" }} route('/{{ module }}/{{ table }}') {{ "}}" }}" class="rounded-md border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">Back</a>
+      <a href="{{ "{{" }} route('/{{ module }}/{{ table }}/{id}/edit', id=item.id) {{ "}}" }}" class="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">Edit</a>
     </div>
   </div>
 
@@ -1352,7 +1354,7 @@ pub(crate) const BUILTIN_PAGE_SHOW_TEMPLATE: &str = r#"{{ "{%" }} extends "layou
     </div>
 {% endfor %}  </dl>
 
-  <form method="post" action="/{{ module }}/{{ table }}/{{ "{{" }} item.id {{ "}}" }}" data-turbo-confirm="Delete this {{ name_pascal }}?" class="mt-6">
+  <form method="post" action="{{ "{{" }} route('/{{ module }}/{{ table }}/{id}', id=item.id) {{ "}}" }}" data-turbo-confirm="Delete this {{ name_pascal }}?" class="mt-6">
     <input type="hidden" name="_csrf" value="{{ "{{" }} csrf_token {{ "}}" }}">
     <input type="hidden" name="_method" value="delete">
     <button type="submit" class="rounded-md border border-red-200 px-4 py-2 text-sm font-semibold text-red-600 hover:bg-red-50">Delete {{ name_pascal }}</button>
