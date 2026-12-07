@@ -149,6 +149,36 @@ To move an update or delete of your own to the real method: give the route `.put
 `<input type="hidden" name="_method" value="put">`. See "PUT, PATCH and DELETE from a form" in
 `rwfw docs frontend`.
 
+### Links checked at boot: `route()` and `route!` (no action needed)
+
+Nothing breaks: the check only covers links written with `route()` or `route!`, and URLs written by hand
+keep working. After the upgrade:
+
+- A template can write `{{ route('/blog/posts/{id}', id=post.id) }}`, and Rust code can write
+  `route!("/blog/posts/{id}", id = post.id)` (`rwfw_macros::route`). The path is the route's full pattern,
+  as the app mounts it.
+- `RwfwApp::build()` fails when one of them names no route, and lists every such link. A variable or
+  macro named `route` in a template hides the function there, and the check would read the calls to the
+  macro; none of the known apps has one.
+- Every file route is in the table. A route written by hand in `Module::routes()` joins it with
+  `.route(declare("/x"), ..)` (`rwfw_core::routes::declare`). A route the app adds after `build()` joins it
+  with `RwfwApp::declare_route("/x")` before `build()`.
+
+To adopt it, change one link at a time. `grep -rn 'href="/\|action="/' crates/` finds the template links,
+and `grep -rn 'Redirect::to(' crates/` the redirects. Values that may hold `&`, `?` or `#`, such as a
+`return_to`, are the ones to move first.
+
+**The scaffold templates in `.rwfw/templates`** changed again: seven of them, eight counting the six of
+"PUT, PATCH and DELETE from forms". If the app never edited them, delete all eight so `rwfw generate` uses
+the built-in ones:
+
+```bash
+cd .rwfw/templates && rm route_index.rs.tera route_edit.rs.tera route_item.rs.tera form.html.j2.tera \
+  page_index.html.j2.tera page_create.html.j2.tera page_edit.html.j2.tera page_show.html.j2.tera
+```
+
+See "Links and redirects" in `rwfw docs frontend`.
+
 ## 0.1.0-alpha.8 → 0.1.0-alpha.9
 
 ### `rwfw_core::inertia` is gone (breaking)

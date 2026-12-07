@@ -157,6 +157,28 @@ Extractors you will see in route files:
 The macro reads the folder when the crate compiles. A route file that is only added, with no other change
 in the crate, may not trigger a rebuild; if a new page answers 404, touch the module's `src/lib.rs`.
 
+**Linking to a route.** The URL in the table is the route's name: `route('/blog/posts/{slug}',
+slug=post.slug)` in a template, `route!("/blog/posts/{slug}", slug = post.slug)` in Rust (`rwfw-macros`). The
+app checks every one at boot, so renaming a route file stops the boot with the links to fix
+([FRONTEND.md](FRONTEND.md), "Links and redirects").
+
+**Routes written by hand.** A module can return a router built by hand from `routes()` or `api_routes()`.
+Wrap each path in `rwfw_core::routes::declare` so `route()` and `route!` can link to it:
+
+```rust
+use rwfw_core::routes::declare;
+
+fn routes(&self) -> Router<AppState> {
+    Router::new()
+        .route(declare("/counter"), get(counter))
+        .route(declare("/refresh"), get(refresh).post(add_one))
+}
+```
+
+`declare` returns the path it is given, relative to where the router is mounted (`/demo/counter` here). It
+does not see a `.nest(..)` inside `routes()`: a route in a nested router is recorded without the nest
+prefix. Mount those routes on the module's router itself, or link to them by hand.
+
 ## Migrations
 
 Each module owns its SQL. A migration is one file per backend, listed in `src/migrations/mod.rs`:

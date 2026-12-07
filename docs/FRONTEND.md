@@ -94,6 +94,83 @@ Redirect::to("/settings").with_info("Nothing changed")
 
 ---
 
+## Links and redirects
+
+Write internal links with `route()` in templates and redirects with `route!` in Rust. Both take the route's
+full path pattern, as the app mounts it, and fill its parameters:
+
+```jinja
+<a href="{{ route('/blog/posts/{id}', id=post.id) }}">{{ post.title }}</a>
+<a href="{{ route('/auth/register', return_to=return_to) }}">Register</a>
+<x-button :href="route('/blog/posts/{id}/edit', id=post.id)">Edit</x-button>
+```
+
+```rust
+use rwfw_macros::route;
+
+Redirect::to(&route!("/blog/posts/{id}", id = post.id))
+Redirect::to(&route!("/auth/login", return_to = target)).with_error("Sign in first")
+```
+
+**The boot checks every link.** `RwfwApp::build()` builds the app's route table and fails when a link names
+no route, with the whole list:
+
+```text
+route check failed: 2 links to fix
+  crates/modules/blog/web/templates/posts/show.html.j2:12  route("/blog/post/{id}")
+      no such route; did you mean "/blog/posts/{id}"?
+  crates/modules/blog/src/routes/posts/index.rs:67  route!("/blog/posts/{post_id}")
+      no such route; did you mean "/blog/posts/{id}"?
+```
+
+- It reads every `route!` linked into the binary.
+- It reads every `route('…')` whose path is a string literal, in the templates of every layer: the disk
+  overlay, the app, the modules and the embedded copy, components and `:attr` expressions included.
+  `{# … #}` and `{% raw %}` are skipped.
+- A literal call must also give every parameter.
+
+Renaming a route file or a module stops the boot with the links to fix, instead of a user getting a 404. The
+test suite catches it too, because the tests build the app. A path held in a variable (`route(path)`) is
+checked when it renders, and so is a template edited while the dev server runs. Hand-written URLs keep
+working; the check only covers `route()` and `route!`.
+
+**Parameters, query and encoding.**
+
+- **Parameters.**
+  - The keyword named after a parameter fills it (`id=`).
+  - A catch-all `{*path}` takes `path=` and keeps its slashes.
+  - In Rust, write `id = expr`, or just `id`; a missing parameter is a compile error.
+- **Query.** Any other keyword becomes the query string, sorted by name. In a template, an undefined or
+  `none` value is left out, so `return_to=return_to` replaces
+  `{% if return_to %}?return_to={{ return_to }}{% endif %}`.
+- **Encoding.** Values are percent-encoded:
+  - in the path, only `A-Z a-z 0-9 - . _ ~` stay as they are;
+  - the query is form-encoded.
+
+  A hand-written `?return_to={{ return_to }}` is escaped for HTML, not for the URL, so a `return_to`
+  holding `&` loses everything after it.
+- **Errors.** In a template, a parameter that is missing, undefined, `none` or empty is a render error, and
+  so is a path the table does not have.
+- **Output.** In an `.html.j2` template the URL comes out marked safe, with `&` written `&amp;`, so the HTML
+  reads `href="/blog/posts/42"` (MiniJinja's escaping would write each `/` as `&#x2f;`).
+
+**What the table holds.**
+
+- **Module file routes**, under `/<module>`: `posts/[id].rs` is `/blog/posts/{id}`, and `index.rs` at the
+  module root is `/blog`. The `rwfw_routes` macro declares them.
+- **Routes a module writes by hand**, wrapped in `declare`: `.route(declare("/counter"), get(counter))`
+  (MODULES.md). Without it the route works, but `route()` does not know it.
+- **API routes**, under the module's `api_prefix`, the same way.
+- **The framework's own:** `/health`, `/favicon.ico`, `/components`, `/vendor/{*path}`, `/assets/{*path}`
+  and `/__rwfw/…`.
+- **Routes the app mounts after `build()`** (`.route("/install.sh", ..)`, a `.merge(..)`), declared with
+  `RwfwApp::declare_route("/install.sh")`.
+
+The layouts keep `href="/"` and the `/auth/…` links written by hand. They cannot know whether the app mounts a
+root route and `mod-auth`.
+
+---
+
 ## Forms & validation
 
 HTML forms post normally; the handler takes the `Form` extractor (not JSON). On validation failure the same
@@ -151,7 +228,7 @@ HTML forms send only GET and POST. Keep `method="post"` and put the real method 
 
 ```jinja
 {# edit page: PUT /blog/posts/{id} #}
-<form method="post" action="/blog/posts/{{ post.id }}">
+<form method="post" action="{{ route('/blog/posts/{id}', id=post.id) }}">
   <input type="hidden" name="_csrf" value="{{ csrf_token }}">
   <input type="hidden" name="_method" value="put">
   <x-field name="title" label="Title" :value="post.title" />
@@ -159,7 +236,7 @@ HTML forms send only GET and POST. Keep `method="post"` and put the real method 
 </form>
 
 {# post page: DELETE /blog/posts/{id} #}
-<form method="post" action="/blog/posts/{{ post.id }}" data-turbo-confirm="Delete this post?">
+<form method="post" action="{{ route('/blog/posts/{id}', id=post.id) }}" data-turbo-confirm="Delete this post?">
   <input type="hidden" name="_csrf" value="{{ csrf_token }}">
   <input type="hidden" name="_method" value="delete">
   <button type="submit">Delete</button>

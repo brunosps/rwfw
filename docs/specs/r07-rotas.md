@@ -1,6 +1,8 @@
 # R07 — Rotas verificadas: `route!` no Rust, `route()` no template, checagem no boot
 
-Status: 🟨 spec em revisão em 07/12/2026, branch `feat/r07-rotas`.
+Status: ✅ pronto em 07/12/2026 na branch `feat/r07-rotas`; sai na próxima alpha. Spec aprovada no mesmo dia.
+A implementação achou o `:attr` dos componentes, que a leitura dos templates também cobre, e converteu os
+`href` do menu dos módulos; estão em "Achados na implementação".
 
 Item R07 do [ROADMAP](../ROADMAP.md), onda 1: "`route!(blog::posts::show, id)` no Rust e
 `route("blog.posts.show", id=..)` no template. Renomear rota quebra o build ou o boot, não o usuário." O R08
@@ -174,6 +176,30 @@ route check failed: 2 links point to no route
 - **`docs/TEMPLATE_CONTRACT.md`:** `route()` entre as funções globais dos templates, e o scaffold usando
   `route()`.
 - **Skill `rwfw-frontend`:** link interno com `route()`, e redirect com `route!`.
+
+## Achados na implementação
+
+- **Componente recebe expressão em `:attr`, não em `{{ }}`.** No `<x-button href="{{ … }}">` o compilador de
+  tags passa o atributo como texto literal. O jeito de pôr um `route()` num componente é
+  `<x-button :href="route('/blog/posts')">`. A leitura do boot também olha os `:attr="…"`.
+- **As rotas do rwfw entram por `declare`.** `/health`, `/assets/{*path}` e as outras saíram para uma função
+  `framework_routes()` que monta cada uma com `declare(..)`, sob a mesma coleta dos módulos. Assim a lista da
+  tabela não diverge do que o router monta.
+- **O `route!` de uma função que nunca roda também é conferido.** O teste do `route!` velho fica numa função
+  morta, e o boot falha do mesmo jeito: o `inventory` registra o uso na ligação, não na execução.
+- **O renderer recebe a tabela por `ViewRenderer::layered_with_routes`.** `Layers` não mudou, porque o
+  edge-agent do vizzita-connect monta a struct à mão. `ViewRenderer::routes()` devolve a tabela.
+- **Menus.** O `href` dos `NavItem` do `mod-blog`, do `demo` e dos exemplos `blog` e `shop` usa `route!`.
+- **Paginação do scaffold.** Ela passa `q=filters.q or none`: o índice manda `q` vazio quando não há busca, e o
+  `none` some da query como antes fazia o `{% if filters.q %}`.
+- **A query sai em ordem alfabética nos dois lados.** O MiniJinja entrega os kwargs ordenados (sem a feature
+  `preserve_order`), e o `route!` segue a mesma regra, então a mesma chamada dá a mesma URL no template e no
+  Rust.
+- **A mensagem do boot diz "N links to fix".** Ela também lista parâmetro faltando num `route()` literal, não
+  só rota inexistente. A sugestão vem de rota com a mesma forma ou, na falta dela, de uma a até três
+  caracteres de distância.
+- **Os exemplos ganharam codificação de graça.** O redirect do `shop` para `/shop/orders/{number}` e o link
+  de SSO do `mod-auth` (`/auth/sso/{provider}/start`) passam a codificar o valor.
 
 ## Alternativas descartadas
 

@@ -40,6 +40,15 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
   `RwfwApp::build()` installs it. (R06)
 - `RwfwApp::fallback(handler)`: the app's 404 page, run inside the CSRF, shared-props and security-header
   layers. (R06)
+- `route('/blog/posts/{id}', id=post.id)` in templates and `rwfw_macros::route!("/blog/posts/{id}", id = ..)`
+  in Rust build an internal URL from the route's full path: parameters fill the path, other names become
+  the query string, values are percent-encoded. `route!` checks its parameters at compile time. (R07)
+- `RwfwApp::build()` builds the app's route table and checks, before it returns, every `route!` in the
+  binary and every `route('…')` with a literal path in the templates: a link to no route stops the boot,
+  with the file, the line and a suggestion. (R07)
+- `rwfw_core::routes`: `RouteTable`, `Pattern`, and `declare`, which puts a hand-written route in the
+  table (`.route(declare("/counter"), get(counter))`). `RwfwApp::declare_route` does the same for a route
+  the app mounts after `build()`. `ViewRenderer::layered_with_routes` and `ViewRenderer::routes`. (R07)
 
 ### Changed
 
@@ -60,9 +69,14 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 - The blog updates with `PUT /blog/posts/{id}` and deletes with a form that posts `_method=delete`;
   `POST /blog/posts/{id}/edit` is gone. `rwfw generate scaffold` and the `blog` and `shop` examples of
   `rwfw new` generate update and delete the same way. (R06)
+- `mod-blog`, `mod-auth` and the demo module link and redirect with `route()` and `route!`, and so do
+  `rwfw generate scaffold` and the `blog` and `shop` examples of `rwfw new`. The `rwfw_routes` macro
+  declares every file route. (R07)
 
 ### Fixed
 
+- The links between the login and register pages lost the part of `return_to` after its first `&`: they
+  wrote `?return_to={{ return_to }}`, escaped for HTML but not for the URL. They use `route()`. (R07)
 - A form posted without Turbo got `403 CSRF token missing or invalid` even with its `_csrf` field: the
   middleware read only the `X-CSRF-Token` header. Without the header it now checks the field of a
   form-encoded body. (R04)

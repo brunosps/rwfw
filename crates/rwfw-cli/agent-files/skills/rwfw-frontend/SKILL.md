@@ -18,6 +18,10 @@ description: "Build RWFW pages: MiniJinja templates, layouts, forms and validati
      value="put">` (or `patch`, `delete`) to the resource URL, whose route has `.put(..)` or `.delete(..)`;
      never `<form method="put">`, which becomes a GET without Turbo (section "PUT, PATCH and DELETE from a
      form" of the guide);
+   - an internal link or form action is `{{ route('/blog/posts/{id}', id=post.id) }}`, and a redirect
+     `Redirect::to(&route!("/blog/posts/{id}", id = post.id))` (`rwfw_macros::route`), with the route's
+     full path; never a URL built by hand. The values come out URL-encoded, other keywords become the
+     query, and the boot fails when a link names no route (section "Links and redirects" of the guide);
    - a `<turbo-frame id="x">` goes inside a template block named `x`, so a request from the frame gets
      only that block; keep any `if` that guards the frame inside the block (section "Turbo Frames and
      fragments" of the guide);
