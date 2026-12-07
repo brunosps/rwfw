@@ -251,22 +251,22 @@ impl Module for ShopModule {
         vec![
             NavItem {
                 label: "Shop".to_string(),
-                href: "/shop".to_string(),
+                href: rwfw_macros::route!("/shop"),
                 icon: Some("store".to_string()),
             },
             NavItem {
                 label: "Cart".to_string(),
-                href: "/shop/cart".to_string(),
+                href: rwfw_macros::route!("/shop/cart"),
                 icon: Some("cart".to_string()),
             },
             NavItem {
                 label: "Shop Admin".to_string(),
-                href: "/shop/admin/products".to_string(),
+                href: rwfw_macros::route!("/shop/admin/products"),
                 icon: Some("dashboard".to_string()),
             },
             NavItem {
                 label: "Orders".to_string(),
-                href: "/shop/admin/orders".to_string(),
+                href: rwfw_macros::route!("/shop/admin/orders"),
                 icon: Some("receipt".to_string()),
             },
         ]
@@ -1534,6 +1534,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
 use serde::Deserialize;
+use rwfw_macros::route;
 
 #[derive(Debug, Deserialize)]
 struct AddToCartInput {
@@ -1554,7 +1555,7 @@ async fn post(headers: HeaderMap, Form(input): Form<AddToCartInput>) -> Response
     let cart = cart::parse(&headers);
     let cart = cart::add(cart, input.product_id, input.quantity);
 
-    let mut response = Redirect::to("/shop/cart").into_response();
+    let mut response = Redirect::to(&route!("/shop/cart")).into_response();
     cart::apply(&mut response, &cart);
     response
 }
@@ -1570,6 +1571,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
 use serde::Deserialize;
+use rwfw_macros::route;
 
 #[derive(Debug, Deserialize)]
 struct UpdateCartInput {
@@ -1585,7 +1587,7 @@ async fn post(headers: HeaderMap, Form(input): Form<UpdateCartInput>) -> Respons
     let cart = cart::parse(&headers);
     let cart = cart::set_quantity(cart, input.product_id, input.quantity);
 
-    let mut response = Redirect::to("/shop/cart").into_response();
+    let mut response = Redirect::to(&route!("/shop/cart")).into_response();
     cart::apply(&mut response, &cart);
     response
 }
@@ -1605,6 +1607,7 @@ use rwfw_core::app::AppState;
 use rwfw_core::error::AppError;
 use rwfw_core::view::RedirectExt;
 use rwfw_core::view::View;
+use rwfw_macros::route;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
     routing::get(get).post(post)
@@ -1653,7 +1656,7 @@ async fn post(
     match use_case.execute(&repo, input, &cart).await {
         Ok(order) => {
             // Clear the cart cookie and redirect to the confirmation page.
-            let mut response = Redirect::to(&format!("/shop/orders/{}", order.number))
+            let mut response = Redirect::to(&route!("/shop/orders/{number}", number = order.number))
                 .with_success("Fake checkout completed");
             cart::apply(&mut response, &std::collections::BTreeMap::new());
             response
@@ -1678,7 +1681,7 @@ async fn post(
             )
         }
         Err(AppError::BadRequest(message)) => {
-            Redirect::to("/shop/cart").with_error(message)
+            Redirect::to(&route!("/shop/cart")).with_error(message)
         }
         Err(error) => error.into_response(),
     }
@@ -1764,6 +1767,7 @@ use rwfw_core::app::AppState;
 use rwfw_core::auth::CurrentUser;
 use rwfw_core::error::AppError;
 use rwfw_core::view::View;
+use rwfw_macros::route;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
     routing::get(get).post(post)
@@ -1818,7 +1822,7 @@ async fn post(
     let use_case = SaveProductUseCase;
     match use_case.create(&repo, input).await {
         Ok(product) => {
-            Redirect::to(&format!("/shop/admin/products/{}/edit", product.id)).into_response()
+            Redirect::to(&route!("/shop/admin/products/{id}/edit", id = product.id)).into_response()
         }
         Err(AppError::Validation(errors)) => v.render_status(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1883,6 +1887,7 @@ use rwfw_core::app::AppState;
 use rwfw_core::auth::CurrentUser;
 use rwfw_core::error::AppError;
 use rwfw_core::view::View;
+use rwfw_macros::route;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
     routing::put(put).delete(delete)
@@ -1900,7 +1905,7 @@ async fn delete(
 
     let repo = ShopRepository::new(state.db.clone());
     match repo.delete_product(id).await {
-        Ok(()) => Redirect::to("/shop/admin/products").into_response(),
+        Ok(()) => Redirect::to(&route!("/shop/admin/products")).into_response(),
         Err(error) => AppError::Internal(error).into_response(),
     }
 }
@@ -1937,7 +1942,7 @@ async fn put(
     let use_case = SaveProductUseCase;
     match use_case.update(&repo, id, input).await {
         Ok(product) => {
-            Redirect::to(&format!("/shop/admin/products/{}/edit", product.id)).into_response()
+            Redirect::to(&route!("/shop/admin/products/{id}/edit", id = product.id)).into_response()
         }
         Err(AppError::Validation(errors)) => v.render_status(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -2101,7 +2106,7 @@ pub(super) fn shop_index_page_template() -> String {
       <p class="mt-3 text-base sm:text-lg text-indigo-100">Curated essentials shipped fast. Discover featured drops and shop the full catalog below.</p>
       <div class="mt-6 flex flex-wrap gap-3">
         <a href="#all-products" class="inline-flex items-center rounded-lg bg-white px-5 py-2.5 text-sm font-semibold text-indigo-700 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md">Shop the catalog</a>
-        <a href="/shop/cart" class="inline-flex items-center rounded-lg bg-white/10 px-5 py-2.5 text-sm font-semibold text-white ring-1 ring-inset ring-white/25 transition hover:bg-white/20">View cart</a>
+        <a href="{{ route('/shop/cart') }}" class="inline-flex items-center rounded-lg bg-white/10 px-5 py-2.5 text-sm font-semibold text-white ring-1 ring-inset ring-white/25 transition hover:bg-white/20">View cart</a>
       </div>
     </div>
     <div class="pointer-events-none absolute -right-16 -top-16 h-64 w-64 rounded-full bg-white/10 blur-2xl"></div>
@@ -2109,7 +2114,7 @@ pub(super) fn shop_index_page_template() -> String {
   </section>
 
   <div class="sticky top-0 z-10 -mx-2 mb-8 rounded-xl bg-slate-50/90 px-2 py-3 backdrop-blur supports-[backdrop-filter]:bg-slate-50/75">
-    <form method="get" action="/shop" class="flex flex-wrap gap-3 items-end">
+    <form method="get" action="{{ route('/shop') }}" class="flex flex-wrap gap-3 items-end">
       <div class="flex-1 min-w-[200px]">
         <label for="q" class="block text-sm font-semibold text-slate-700">Search</label>
         <input id="q" name="q" type="search" value="{{ filters.q }}" placeholder="Search products"
@@ -2127,7 +2132,7 @@ pub(super) fn shop_index_page_template() -> String {
       </div>
       <button type="submit" class="rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700">Filter</button>
       {% if filters.q or filters.category %}
-      <a href="/shop" class="px-4 py-2 text-sm font-medium text-slate-500 hover:text-slate-700 hover:underline">Reset</a>
+      <a href="{{ route('/shop') }}" class="px-4 py-2 text-sm font-medium text-slate-500 hover:text-slate-700 hover:underline">Reset</a>
       {% endif %}
     </form>
   </div>
@@ -2163,7 +2168,7 @@ pub(super) fn shop_index_page_template() -> String {
 
 pub(super) fn shop_product_card_template() -> String {
     r#"<article class="group rounded-xl border border-slate-200 bg-white overflow-hidden hover:shadow-lg hover:-translate-y-0.5 transition font-sans">
-  <a href="/shop/products/{{ product.slug }}" class="relative block aspect-square overflow-hidden bg-slate-100">
+  <a href="{{ route('/shop/products/{slug}', slug=product.slug) }}" class="relative block aspect-square overflow-hidden bg-slate-100">
     <img src="{{ product.image_url }}" alt="{{ product.name }}" class="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300">
     <div class="absolute top-2 left-2 flex flex-col gap-1.5">
       {% if product.featured %}
@@ -2175,13 +2180,13 @@ pub(super) fn shop_product_card_template() -> String {
     </div>
   </a>
   <div class="flex flex-1 flex-col p-4">
-    <a href="/shop/products/{{ product.slug }}">
+    <a href="{{ route('/shop/products/{slug}', slug=product.slug) }}">
       <h3 class="text-base font-semibold text-slate-900 group-hover:text-indigo-600 transition-colors">{{ product.name }}</h3>
     </a>
     <p class="mt-1 text-sm text-slate-500 line-clamp-2 flex-1">{{ product.description }}</p>
     <div class="mt-4 flex items-end justify-between gap-3">
       <span class="text-2xl font-bold text-slate-900">{{ "%.2f" | format(product.price_cents / 100) }} <span class="text-sm font-medium text-slate-400">{{ product.currency }}</span></span>
-      <form method="post" action="/shop/cart/add">
+      <form method="post" action="{{ route('/shop/cart/add') }}">
         <input type="hidden" name="_csrf" value="{{ csrf_token }}">
         <input type="hidden" name="product_id" value="{{ product.id }}">
         <input type="hidden" name="quantity" value="1">
@@ -2201,7 +2206,7 @@ pub(super) fn shop_product_show_page_template() -> String {
 {% block content %}
 <div class="font-sans text-slate-900">
   <div class="mb-6">
-    <a href="/shop" class="inline-flex items-center text-sm font-medium text-indigo-600 hover:text-indigo-700 hover:underline">&larr; Back to shop</a>
+    <a href="{{ route('/shop') }}" class="inline-flex items-center text-sm font-medium text-indigo-600 hover:text-indigo-700 hover:underline">&larr; Back to shop</a>
   </div>
 
   <div class="grid grid-cols-1 md:grid-cols-2 gap-8 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm">
@@ -2224,7 +2229,7 @@ pub(super) fn shop_product_show_page_template() -> String {
       </div>
       <p class="text-slate-600 leading-relaxed mb-8">{{ product.description }}</p>
       {% if product.inventory > 0 %}
-      <form method="post" action="/shop/cart/add" class="mt-auto flex items-end gap-4">
+      <form method="post" action="{{ route('/shop/cart/add') }}" class="mt-auto flex items-end gap-4">
         <input type="hidden" name="_csrf" value="{{ csrf_token }}">
         <input type="hidden" name="product_id" value="{{ product.id }}">
         <div>
@@ -2251,11 +2256,11 @@ pub(super) fn shop_cart_page_template() -> String {
 <div class="font-sans text-slate-900">
   <div class="flex justify-between items-center mb-8">
     <h1 class="text-3xl font-extrabold tracking-tight text-slate-900">Your cart</h1>
-    <a href="/shop" class="text-sm font-medium text-indigo-600 hover:text-indigo-700 hover:underline">Continue shopping</a>
+    <a href="{{ route('/shop') }}" class="text-sm font-medium text-indigo-600 hover:text-indigo-700 hover:underline">Continue shopping</a>
   </div>
 
   {% if lines | length == 0 %}
-    <p class="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center text-slate-500">Your cart is empty. <a href="/shop" class="font-medium text-indigo-600 hover:underline">Browse products</a>.</p>
+    <p class="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center text-slate-500">Your cart is empty. <a href="{{ route('/shop') }}" class="font-medium text-indigo-600 hover:underline">Browse products</a>.</p>
   {% else %}
   <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
     <table class="min-w-full divide-y divide-slate-200">
@@ -2271,11 +2276,11 @@ pub(super) fn shop_cart_page_template() -> String {
         {% for line in lines %}
         <tr class="hover:bg-slate-50/60 transition-colors">
           <td class="px-5 py-4">
-            <a href="/shop/products/{{ line.product.slug }}" class="font-semibold text-slate-900 hover:text-indigo-600">{{ line.product.name }}</a>
+            <a href="{{ route('/shop/products/{slug}', slug=line.product.slug) }}" class="font-semibold text-slate-900 hover:text-indigo-600">{{ line.product.name }}</a>
           </td>
           <td class="px-5 py-4 text-sm text-slate-500">{{ "%.2f" | format(line.product.price_cents / 100) }} {{ line.product.currency }}</td>
           <td class="px-5 py-4">
-            <form method="post" action="/shop/cart/update" class="flex items-center gap-2">
+            <form method="post" action="{{ route('/shop/cart/update') }}" class="flex items-center gap-2">
               <input type="hidden" name="_csrf" value="{{ csrf_token }}">
               <input type="hidden" name="product_id" value="{{ line.product.id }}">
               <input name="quantity" type="number" min="0" max="20" value="{{ line.quantity }}"
@@ -2297,7 +2302,7 @@ pub(super) fn shop_cart_page_template() -> String {
   </div>
 
   <div class="mt-6 flex justify-end">
-    <a href="/shop/checkout" class="rounded-lg bg-indigo-600 px-6 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 hover:-translate-y-0.5">Proceed to checkout</a>
+    <a href="{{ route('/shop/checkout') }}" class="rounded-lg bg-indigo-600 px-6 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 hover:-translate-y-0.5">Proceed to checkout</a>
   </div>
   {% endif %}
 </div>
@@ -2312,15 +2317,15 @@ pub(super) fn shop_checkout_page_template() -> String {
 {% block content %}
 <div class="font-sans text-slate-900">
   <div class="mb-6">
-    <a href="/shop/cart" class="inline-flex items-center text-sm font-medium text-indigo-600 hover:text-indigo-700 hover:underline">&larr; Back to cart</a>
+    <a href="{{ route('/shop/cart') }}" class="inline-flex items-center text-sm font-medium text-indigo-600 hover:text-indigo-700 hover:underline">&larr; Back to cart</a>
   </div>
   <h1 class="text-3xl font-extrabold tracking-tight text-slate-900 mb-8">Checkout</h1>
 
   {% if lines | length == 0 %}
-    <p class="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center text-slate-500">Your cart is empty. <a href="/shop" class="font-medium text-indigo-600 hover:underline">Browse products</a>.</p>
+    <p class="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center text-slate-500">Your cart is empty. <a href="{{ route('/shop') }}" class="font-medium text-indigo-600 hover:underline">Browse products</a>.</p>
   {% else %}
   <div class="grid grid-cols-1 lg:grid-cols-3 gap-8 items-start">
-    <form method="post" action="/shop/checkout" class="lg:col-span-2 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm space-y-6">
+    <form method="post" action="{{ route('/shop/checkout') }}" class="lg:col-span-2 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm space-y-6">
       <input type="hidden" name="_csrf" value="{{ csrf_token }}">
       <h2 class="text-lg font-bold text-slate-900">Shipping details</h2>
       <x-field name="customer_name" label="Full name" :value="old.customer_name | default('')" />
@@ -2364,7 +2369,7 @@ pub(super) fn shop_order_show_page_template() -> String {
 {% block content %}
 <div class="font-sans text-slate-900">
   <div class="mb-6">
-    <a href="/shop" class="inline-flex items-center text-sm font-medium text-indigo-600 hover:text-indigo-700 hover:underline">&larr; Back to shop</a>
+    <a href="{{ route('/shop') }}" class="inline-flex items-center text-sm font-medium text-indigo-600 hover:text-indigo-700 hover:underline">&larr; Back to shop</a>
   </div>
 
   <div class="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm">
@@ -2436,7 +2441,7 @@ pub(super) fn shop_admin_products_index_template() -> String {
       <h1 class="text-2xl font-bold tracking-tight text-gray-900">Products</h1>
       <p class="mt-1 text-sm text-gray-500">Manage your catalog: pricing, stock and visibility.</p>
     </div>
-    <a href="/shop/admin/products/new"
+    <a href="{{ route('/shop/admin/products/new') }}"
        class="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2">
       + New product
     </a>
@@ -2467,7 +2472,7 @@ pub(super) fn shop_admin_products_index_template() -> String {
               <img src="{{ product.image_url }}" alt="" class="h-10 w-10 flex-none rounded-md object-cover ring-1 ring-gray-200">
               {% endif %}
               <div>
-                <a href="/shop/admin/products/{{ product.id }}/edit" class="font-medium text-gray-900 hover:text-indigo-600">{{ product.name }}</a>
+                <a href="{{ route('/shop/admin/products/{id}/edit', id=product.id) }}" class="font-medium text-gray-900 hover:text-indigo-600">{{ product.name }}</a>
                 <p class="text-xs text-gray-400">{{ product.slug }}</p>
               </div>
             </div>
@@ -2491,8 +2496,8 @@ pub(super) fn shop_admin_products_index_template() -> String {
             </div>
           </td>
           <td class="px-6 py-4 text-right text-sm">
-            <a href="/shop/admin/products/{{ product.id }}/edit" class="font-medium text-indigo-600 hover:underline">Edit</a>
-            <form method="post" action="/shop/admin/products/{{ product.id }}" data-turbo-confirm="Delete this product?" class="ml-4 inline">
+            <a href="{{ route('/shop/admin/products/{id}/edit', id=product.id) }}" class="font-medium text-indigo-600 hover:underline">Edit</a>
+            <form method="post" action="{{ route('/shop/admin/products/{id}', id=product.id) }}" data-turbo-confirm="Delete this product?" class="ml-4 inline">
               <input type="hidden" name="_csrf" value="{{ csrf_token }}">
               <input type="hidden" name="_method" value="delete">
               <button type="submit" class="font-medium text-red-600 hover:underline">Delete</button>
@@ -2552,7 +2557,7 @@ pub(super) fn shop_admin_products_form_template() -> String {
   <div class="flex gap-4 pt-2">
     <button type="submit" data-turbo-submits-with="Saving..."
             class="rounded-lg bg-indigo-600 px-6 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50">{{ submit_label }}</button>
-    <a href="/shop/admin/products" class="rounded-lg bg-gray-100 px-6 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-200">Cancel</a>
+    <a href="{{ route('/shop/admin/products') }}" class="rounded-lg bg-gray-100 px-6 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-200">Cancel</a>
   </div>
 </form>
 "##
@@ -2565,10 +2570,10 @@ pub(super) fn shop_admin_products_new_template() -> String {
 {% block content %}
 <div class="max-w-3xl font-sans">
   <div class="mb-6">
-    <a href="/shop/admin/products" class="text-sm font-medium text-indigo-600 hover:underline">&larr; Back to products</a>
+    <a href="{{ route('/shop/admin/products') }}" class="text-sm font-medium text-indigo-600 hover:underline">&larr; Back to products</a>
   </div>
   <h1 class="mb-8 text-2xl font-bold tracking-tight text-gray-900">New Product</h1>
-  {% set action = "/shop/admin/products" %}
+  {% set action = route('/shop/admin/products') %}
   {% set submit_label = "Create Product" %}
   {% include "shop/admin/products/_form.html.j2" %}
 </div>
@@ -2583,10 +2588,10 @@ pub(super) fn shop_admin_products_edit_template() -> String {
 {% block content %}
 <div class="max-w-3xl font-sans">
   <div class="mb-6">
-    <a href="/shop/admin/products" class="text-sm font-medium text-indigo-600 hover:underline">&larr; Back to products</a>
+    <a href="{{ route('/shop/admin/products') }}" class="text-sm font-medium text-indigo-600 hover:underline">&larr; Back to products</a>
   </div>
   <h1 class="mb-8 text-2xl font-bold tracking-tight text-gray-900">Edit Product</h1>
-  {% set action = "/shop/admin/products/" ~ product.id %}
+  {% set action = route('/shop/admin/products/{id}', id=product.id) %}
   {% set method = "put" %}
   {% set submit_label = "Save Changes" %}
   {% include "shop/admin/products/_form.html.j2" %}
@@ -2637,7 +2642,7 @@ pub(super) fn shop_admin_orders_index_template() -> String {
         {% for order in orders %}
         <tr class="hover:bg-gray-50">
           <td class="px-6 py-4">
-            <a href="/shop/admin/orders/{{ order.id }}" class="font-medium text-gray-900 hover:text-indigo-600">{{ order.number }}</a>
+            <a href="{{ route('/shop/admin/orders/{id}', id=order.id) }}" class="font-medium text-gray-900 hover:text-indigo-600">{{ order.number }}</a>
           </td>
           <td class="px-6 py-4">
             <p class="text-sm font-medium text-gray-900">{{ order.customer_name }}</p>
@@ -2654,7 +2659,7 @@ pub(super) fn shop_admin_orders_index_template() -> String {
           </td>
           <td class="px-6 py-4 text-right text-sm font-semibold text-gray-900">{{ "%.2f" | format(order.total_cents / 100) }} {{ order.currency }}</td>
           <td class="px-6 py-4 text-right text-sm">
-            <a href="/shop/admin/orders/{{ order.id }}" class="font-medium text-indigo-600 hover:underline">View</a>
+            <a href="{{ route('/shop/admin/orders/{id}', id=order.id) }}" class="font-medium text-indigo-600 hover:underline">View</a>
           </td>
         </tr>
         {% endfor %}
@@ -2674,7 +2679,7 @@ pub(super) fn shop_admin_orders_show_template() -> String {
 {% block content %}
 <div class="font-sans">
   <div class="mb-6">
-    <a href="/shop/admin/orders" class="text-sm font-medium text-indigo-600 hover:underline">&larr; Back to orders</a>
+    <a href="{{ route('/shop/admin/orders') }}" class="text-sm font-medium text-indigo-600 hover:underline">&larr; Back to orders</a>
   </div>
 
   <div class="rounded-xl border border-gray-200 bg-white p-6 shadow-sm sm:p-8">

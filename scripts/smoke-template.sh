@@ -123,6 +123,9 @@ grep -q "DATE NOT NULL" crates/modules/blog/src/migrations/*_create_products.sql
 grep -q "routing::get(get).put(put).delete(delete)" 'crates/modules/blog/src/routes/products/[id].rs'
 grep -q 'set method = "put"' crates/modules/blog/web/templates/products/edit.html.j2
 grep -q 'name="_method" value="delete"' crates/modules/blog/web/templates/products/show.html.j2
+# Links and redirects name their route; the boot checks them (R07).
+grep -q "route('/blog/products/{id}', id=item.id)" crates/modules/blog/web/templates/products/show.html.j2
+grep -q 'route!("/blog/products")' 'crates/modules/blog/src/routes/products/[id].rs'
 cargo check
 
 # Generated apps are npm-free (Hotwire + MiniJinja). RWFW_SMOKE_SKIP_NPM is kept
