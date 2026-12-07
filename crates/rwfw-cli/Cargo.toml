@@ -24,7 +24,12 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = "0.9"
 tera = "1.20.1"
-
-[dev-dependencies]
+# `rwfw vendor`: jsDelivr over HTTPS (the same reqwest and rustls rwfw-core uses for OIDC), the
+# vendor.lock in document order, and the SHA-384 of each file.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+toml = { version = "0.8", features = ["preserve_order"] }
 base64 = { workspace = true }
 sha2 = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }

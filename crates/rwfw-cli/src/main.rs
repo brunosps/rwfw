@@ -56,6 +56,43 @@ enum Commands {
         #[command(subcommand)]
         what: AgentsCommands,
     },
+    /// Vendor third-party JavaScript and CSS from jsDelivr, pinned in web/vendor.lock
+    Vendor {
+        #[command(subcommand)]
+        what: VendorCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum VendorCommands {
+    /// Download a package's ESM build, with what it imports, into web/vendor and pin it
+    Add {
+        /// npm package, with an optional version or range: chart.js, chart.js@4.4, @hotwired/turbo@8.0.20
+        package: String,
+        /// Take this file of the package as it is (CSS, or JS that imports nothing) instead of the ESM build
+        #[arg(long)]
+        file: Option<String>,
+        /// The app's web folder (default: crates/app/web)
+        #[arg(long)]
+        web: Option<PathBuf>,
+    },
+    /// Remove a vendored package, and the files of its imports nothing else needs
+    Remove {
+        /// npm package: chart.js, @hotwired/turbo
+        package: String,
+        /// The app's web folder (default: crates/app/web)
+        #[arg(long)]
+        web: Option<PathBuf>,
+    },
+    /// Check web/vendor and the templates' integrity against vendor.lock (run it in CI)
+    Verify {
+        /// Also download each package file again from jsDelivr and compare it
+        #[arg(long)]
+        remote: bool,
+        /// The app's web folder (default: crates/app/web)
+        #[arg(long)]
+        web: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -311,6 +348,17 @@ async fn main() -> anyhow::Result<()> {
         Commands::Docs { topic, path } => commands::docs::run(topic.as_deref(), path)?,
         Commands::Agents { what } => match what {
             AgentsCommands::Sync { dir } => commands::agents::run(dir.as_deref())?,
+        },
+        Commands::Vendor { what } => match what {
+            VendorCommands::Add { package, file, web } => {
+                commands::vendor::add(&package, file.as_deref(), web.as_deref()).await?
+            }
+            VendorCommands::Remove { package, web } => {
+                commands::vendor::remove(&package, web.as_deref())?
+            }
+            VendorCommands::Verify { remote, web } => {
+                commands::vendor::verify(remote, web.as_deref()).await?
+            }
         },
         Commands::Auth { what } => match what {
             AuthCommands::CreateAdmin {

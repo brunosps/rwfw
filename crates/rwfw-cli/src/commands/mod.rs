@@ -10,3 +10,4 @@ pub mod new_app;
 pub mod new_module;
 pub mod rbac;
 pub mod seed;
+pub mod vendor;
