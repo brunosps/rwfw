@@ -1,6 +1,8 @@
 # R04 — Política de navegação: morph, prefetch controlado e páginas sensíveis
 
-Status: 🟨 spec em revisão (06/12/2026).
+Status: ✅ pronto em 06/12/2026 na branch `feat/r04-navegacao`; sai na próxima alpha. Spec aprovada no mesmo
+dia. A implementação achou um defeito de CSRF que o logout sem Turbo expunha; está em "Achados na
+implementação".
 
 Item R04 do [ROADMAP](../ROADMAP.md), onda 1. Decidido na rodada 2:
 
@@ -35,7 +37,9 @@ Lido no Turbo 8.0.13 vendorizado (`crates/rwfw-app/web/vendor/turbo.min.js`) e n
    local, o Turbo segue o 303 para `/auth/login` e limpa o próprio cache (ele faz isso depois de todo POST que
    volta com HTML). No logout com SSO, o 303 vai para o `end_session_endpoint` do IdP, outro domínio, e o
    `fetch` falha pelo mesmo motivo do item 3. A sessão local já foi apagada, mas a tela continua a de logado e o
-   IdP não desloga. A confirmar no e2e, com um segundo servidor local fazendo o papel do outro domínio.
+   IdP não desloga. Confirmado no e2e, com um segundo servidor local fazendo o papel do IdP: o `fetch` falha
+   (`turbo:fetch-request-error`), a tela continua com o botão de sair e o IdP não recebe nada. Com a CSP
+   estrita há um segundo motivo: `connect-src` herda o `'self'` do `default-src`.
 5. **Frame que cai no login mostra "Content missing".** Um frame cujo pedido é redirecionado para o login
    recebe a página de login, que não tem o frame.
 6. **Nenhuma página é marcada como sensível.** O rwfw não manda `Cache-Control` em HTML. O Turbo guarda um
@@ -140,7 +144,9 @@ O formulário de logout do `app.html.j2` ganha `data-turbo="false"`. O POST vira
 
 ### 5. Login recarrega a página
 
-`layouts/auth.html.j2` ganha `<meta name="turbo-visit-control" content="reload">`. Uma visita do Turbo que
+`layouts/auth.html.j2` ganha `<meta name="turbo-visit-control" content="reload">`, posta num bloco `head`
+vazio que o `base.html.j2` passa a ter no fim do `<head>` (não havia como um layout filho pôr nada ali). Uma
+visita do Turbo que
 termina no login, vinda de um frame ou de um link, vira carga completa da página: o frame não mostra "Content
 missing" e nada do estado anterior sobra. O R03 já devolve a página inteira quando ela tem essa meta.
 
@@ -159,6 +165,23 @@ No `mod-demo`:
 - `/demo/refresh`: página alta com um contador e um formulário que soma um e redireciona para a própria página;
 - `/demo/report`: página "cara" protegida por `no_prefetch`, que mostra quantas vezes o handler rodou;
 - link de uma para a outra.
+
+## Achados na implementação
+
+- **CSRF de formulário sem Turbo.** O middleware de CSRF só lia o header `X-CSRF-Token`, que o Turbo põe a
+  partir da meta. O campo `_csrf` que todo formulário leva era ignorado: um formulário com
+  `data-turbo="false"`, ou enviado antes do Turbo carregar, levava `403 CSRF token missing or invalid`.
+  O logout da parte 4 caiu nisso no e2e. Correção: sem o header, num corpo
+  `application/x-www-form-urlencoded`, o middleware lê o `_csrf` do corpo (até 2 MiB, o limite padrão do
+  axum) e repassa os mesmos bytes ao handler. `multipart/form-data` sem Turbo continua recusado; o rwfw não
+  tem formulário assim.
+- **Prefetch nos testes de frame.** Depois que o frame troca de página, o ponteiro fica parado sobre um
+  link novo e o Turbo faz o prefetch dele. O e2e de frames do R03 passou a contar só os pedidos do próprio
+  frame (o alvo do evento é o `<turbo-frame>`; no prefetch é o link).
+- **`turbo-visit-control` também cobre o logout local pelo Turbo.** A visita a `/auth/login` já vira carga
+  completa por causa da parte 5. Por isso o e2e do logout guarda no `sessionStorage` se houve
+  `turbo:submit-start`, e a parte 5 tem um e2e próprio (o `turbo:reload` sai com o motivo
+  `turbo_visit_control_is_reload`).
 
 ## Alternativas descartadas
 
@@ -205,7 +228,10 @@ dos logins próprios (lettrebox, clia portal, api-broker). O aviso aos apps sai 
   - logout: depois de entrar, "Sign out" leva a `/auth/login` por carga completa (o `window` é novo);
   - redirect para outro domínio num formulário: um segundo servidor local, noutra porta, faz o papel do IdP;
     pelo Turbo o navegador não chega lá, com `data-turbo="false"` chega. É a prova do item 4 de "O que acontece
-    hoje".
+    hoje";
+  - uma visita do Turbo ao login vira carga completa (`turbo:reload` com `turbo_visit_control_is_reload`).
+- **Mutação:** sem a meta de morph, sem `no_prefetch` no relatório, com o logout pelo Turbo e sem a meta de
+  recarga no login, o e2e correspondente falha.
 - `scripts/smoke-template.sh` passando.
 
 ## Pronto quando

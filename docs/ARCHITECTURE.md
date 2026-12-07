@@ -62,7 +62,9 @@ client bundler, no React, and no V8 SSR. See the [Frontend guide](FRONTEND.md) f
   `attrs` filter merges classes). A dev-only `/components` catalog lists them.
 - **Interactivity**: Hotwire — vendored Turbo + Stimulus loaded as ES modules from `/vendor` with SRI (no npm, no inline script). Turbo Drive gives
   SPA-like navigation; HTML forms post normally and re-render at `422` on validation errors; CSRF uses a
-  double-submit token (`X-CSRF-Token`, echoed by Turbo from the `<meta>` tag). Real-time updates use Turbo
+  double-submit token (`X-CSRF-Token`, echoed by Turbo from the `<meta>` tag, or the `_csrf` field of a form
+  posted without Turbo). Morph on refresh, prefetch, sensitive pages and the links that leave Turbo are
+  set by the layouts and two middlewares (FRONTEND.md, "Navigation policy"). Real-time updates use Turbo
   Streams broadcast over an SSE endpoint.
 - **Styling**: Tailwind CSS compiled by the standalone binary into `web/assets/app.css` (no PostCSS/npm).
 - **Static assets**: served from the app's `web/` dir — `/vendor/*` (Turbo/Stimulus) and `/assets/*` (CSS).

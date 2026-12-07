@@ -205,7 +205,7 @@ Os `<a>` comuns são interceptados pelo Turbo Drive (navegação sem reload) —
   {% if ssoProviders | length > 0 %}
   <div class="space-y-3">
     {% for p in ssoProviders %}
-      <a href="{{ p.loginUrl }}" class="block w-full rounded-md border border-gray-300 px-4 py-2 text-center text-sm font-semibold text-gray-800 hover:bg-gray-50">
+      <a href="{{ p.loginUrl }}" data-turbo="false" class="block w-full rounded-md border border-gray-300 px-4 py-2 text-center text-sm font-semibold text-gray-800 hover:bg-gray-50">
         Continue with {{ p.displayName }}
       </a>
     {% endfor %}
