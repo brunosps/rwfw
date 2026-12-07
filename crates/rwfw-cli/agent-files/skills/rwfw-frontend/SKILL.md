@@ -21,6 +21,9 @@ description: "Build RWFW pages: MiniJinja templates, layouts, forms and validati
      the `rwfw_core::view::no_prefetch` middleware; a link or form whose answer redirects to another site
      (an identity provider) gets `data-turbo="false"`; a route with personal data that must not stay in
      the browser after logout gets the `rwfw_core::view::sensitive` middleware (section "Navigation
-     policy" of the guide).
+     policy" of the guide);
+   - a page names itself in `{% block title %}` without the app's name, which the layout adds; a public
+     page also fills `description` (`| striptags | truncate(160)`) and `image`, and `app.url` must be set
+     for previews to find the image (section "Page metadata" of the guide).
 4. Verify: `cargo check --workspace`, then load the page under `rwfw dev` with the browser console open:
    a CSP violation shows there.

@@ -1,6 +1,8 @@
 # R05 — Metadados de head: título, description e Open Graph por página
 
-Status: 🟨 spec em revisão (06/12/2026).
+Status: ✅ pronto em 07/12/2026 na branch `feat/r05-head`; sai na próxima alpha. Spec aprovada no mesmo dia.
+A implementação foi além da spec em três pontos pequenos (`canonical` no post do blog, `app.title` na config
+de produção gerada, `default(...)` nos layouts); estão em "Achados na implementação".
 
 Item R05 do [ROADMAP](../ROADMAP.md), onda 1. O roadmap previa `v.head()` (título, description, Open Graph)
 com padrão no layout; a rodada 2 pediu "título, description e Open Graph por página, com merge sobre o
@@ -120,6 +122,32 @@ do cliente.
   que o Turbo troca o head a cada visita.
 - Skill `rwfw-frontend`: um item para página pública declarar `title`, `description` e `image`.
 - O app gerado já recebe o layout novo por `template-assets`; a config gerada ganha `app.url`.
+
+## Achados na implementação
+
+- **Os `{% set %}` do layout vazam para os blocos da página.** No MiniJinja, uma variável definida no topo
+  do `base.html.j2` é vista pelos blocos que a página preenche depois, como `content`, e esconde a prop de
+  mesmo nome: um `page_title` passado pelo handler virava o título capturado. O layout monta o head dentro
+  de um `{% with %}`; o teste `the_layout_names_do_not_reach_the_page` cobre. O `render_block` do R03
+  continua funcionando com os blocos dentro do `with`.
+- **`default(value="RWFW")` imprimia `{"value": "RWFW"}`.** O `default` do MiniJinja recebe o valor
+  reserva por posição; com nome, recebe um mapa. Nunca apareceu porque o `app_title` sempre vem nos shared
+  props, mas um teste de layout sem eles mostrou. Os quatro layouts passaram a `default("RWFW")`.
+- **A config de produção gerada não tinha `app.title`.** Um app gerado se chamava "RWFW" em produção. Com o
+  nome do app em todo título e no `og:site_name`, isso passaria a aparecer; o `production.yaml` gerado
+  ganhou a seção `app:` com o título e um `url` comentado (não há valor certo para produção).
+- **`canonical` no post do blog.** A spec previa só `title`, `description` e `og_type`. O post tem uma URL
+  só, sem variação de query string, e o `canonical` faz o teste de integração cobrir `app.url` de ponta a
+  ponta (config → `app_url` → `og:url`).
+- **O post do blog exige login.** `GET /blog/posts/{id}` pede a permissão `blog.posts.view`; só a lista é
+  pública. O robô do preview recebe a tela de login, então no demo do rwfw os blocos aparecem mas o preview
+  não. O guia diz que metadados valem em página pública, e o e2e entra logado.
+- **`truncate` recebe `leeway` só por nome.** Filtro do MiniJinja aceita no máximo cinco parâmetros; com o
+  valor e os quatro do Jinja2 seriam seis. Os exemplos do Jinja2 já passam `leeway` por nome.
+- **O corte do `truncate` tira a última palavra mesmo inteira.** É o `rsplit(" ", 1)` do Jinja2:
+  `truncate(40)` em "… well past forty characters" dá "… well past...". O rwfw segue o Jinja2.
+- **URLs com `&#x2f;`.** O autoescape do MiniJinja escapa `/` nos atributos, como em todo `href` do rwfw.
+  É HTML válido: um parser de HTML decodifica a entidade antes de ler a URL.
 
 ## Alternativas descartadas
 

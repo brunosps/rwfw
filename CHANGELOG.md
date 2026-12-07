@@ -26,6 +26,15 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
   `turbo_refresh_method` and `turbo_refresh_scroll`), `turbo-prefetch` (block `turbo_prefetch`), and an
   empty `head` block. (R04)
 - Demo pages `/demo/refresh` (morph on a form that redirects back) and `/demo/report` (`no_prefetch`). (R04)
+- Page metadata in `layouts/base.html.j2`: blocks `title`, `description`, `image`, `og_type`, `canonical`
+  and `robots` become `<title>Page · App</title>`, `<meta name="description">`, `og:*`, `twitter:card`,
+  `<link rel="canonical">` and `<meta name="robots">`. An app sets defaults in its own base layout; a page
+  replaces them or extends them with `{{ super() }}`. (R05)
+- Template filters `striptags` and `truncate`, with Jinja2's semantics. (R05)
+- `app.url` in the config (`RWFW__APP__URL`), the app's public URL, reaches templates as `app_url`; the
+  layout makes `image` and `canonical` paths absolute with it. Generated apps set it in
+  `config/development.yaml`. (R05)
+- The blog post page fills `title`, `description`, `og_type` and `canonical`. (R05)
 
 ### Changed
 
@@ -36,6 +45,10 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 - `GET /auth/sso/{provider}/start` is behind `no_prefetch`. (R04)
 - `layouts/auth.html.j2` sets `turbo-visit-control=reload`: a Turbo visit or frame request that ends on
   the login page becomes a full page load. (R04)
+- A page's title carries the app's name: `Sign In · RWFW` instead of `Sign In`. The home page shows the
+  app's name alone. (R05)
+- The generated `config/production.yaml` has an `app:` section with the app's title and a commented
+  `url`; before, a generated app was called "RWFW" in production. (R05)
 
 ### Fixed
 
@@ -46,6 +59,8 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
   `end_session_endpoint`, so the screen stayed signed in and the provider kept its session. (R04)
 - The SSO start ran on hover (prefetch) and up to three times per click (prefetch, Turbo's failed
   `fetch` of the provider, reload), calling the provider and storing an OIDC state row each time. (R04)
+- The layouts wrote `{"value": "RWFW"}` where `app_title` was missing: MiniJinja's `default` takes its
+  fallback by position, and `default(value="RWFW")` passed it a map. They use `default("RWFW")`. (R05)
 
 ## 0.1.0-alpha.9 (2026-12-06)
 
