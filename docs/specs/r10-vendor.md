@@ -1,6 +1,7 @@
 # R10 — `rwfw vendor add`, `remove` e `verify`
 
-Status: 🟨 spec em revisão (07/12/2026), branch `feat/r10-vendor`.
+Status: ✅ pronto em 07/12/2026 na branch `feat/r10-vendor`; sai na próxima alpha. Spec aprovada no mesmo
+dia. A implementação seguiu a spec, com os ajustes que estão em "Achados na implementação".
 
 Item R10 do [ROADMAP](../ROADMAP.md), onda 1. Decidido na rodada 3: `rwfw vendor add <pacote>@<versão>` baixa
 o ESM do jsdelivr e grava o SRI no `vendor.lock`, e `rwfw vendor verify` roda no CI. A import map que deixa
@@ -341,3 +342,54 @@ O aviso aos apps sai junto com o da release.
 
 - As partes 1 a 10 estão no código e na doc, com os testes passando em SQLite e Postgres.
 - O R10 está ✅ no roadmap.
+
+## Achados na implementação
+
+1. **Duas cópias de uma dependência são a regra no Lit, e o app não tem como evitar.** O jsdelivr resolve as
+   faixas de dependência de cada build na hora em que monta aquele build. Pacotes montados em datas diferentes
+   importam versões diferentes da mesma dependência:
+   - `lit@3.2.1` traz o `lit-html` 3.2.0 e 3.3.3;
+   - o `lit@3.3.3`, o mais novo, traz o `lit-html` 3.3.1 e 3.3.2, e o `@lit/reactive-element` 2.1.1 e 2.1.2.
+
+   O aviso dizia para fixar a versão que os outros importam. Isso não muda nada, porque o import está dentro
+   do build do jsdelivr. O texto agora diz a causa: `lit-html loads twice, 3.3.1 and 3.3.2: jsDelivr built
+   the packages that import it against different versions, so the page downloads both`. No navegador o Lit
+   funciona com as duas cópias. O guia explica o caso e avisa que uma biblioteca com estado no módulo pode
+   quebrar. A import map do R11 resolve isso: ela pode apontar a URL de uma versão para a outra, e o
+   navegador carrega uma só.
+2. **`add` e `remove` lidam com um pacote que já é dependência.**
+   - `rwfw vendor add @kurkle/color` quando o `chart.js` já trouxe a mesma versão não baixa nada. A entrada
+     deixa de ser `dependency` e passa a ser pedida pelo app, e a saída diz `(it was already here, imported
+     by another package)`.
+   - `rwfw vendor remove chart.js` quando outro pacote importa o `chart.js` mantém o arquivo como dependência
+     e diz `Kept chart.js (imported by …)`.
+   - `remove` de algo que só existe como dependência falha com `X is not vendored on its own: Y imports
+     it`.
+3. **A saída do `add` mudou um pouco em relação à spec.** O upgrade mostra as duas versões
+   (`chart.js 4.4.7 → 4.4.9 → crates/app/web/vendor/chart.js@4.4.9.js`), e os arquivos de templates e
+   assets trocados saem como `Updated <arquivo>`. No fim vem `Import it from "/vendor/chart.js@4.4.7.js".`,
+   ou `Link it as "…"` para um arquivo que não é JS. A spec mostrava um `import { Chart } from …` inteiro, e
+   o CLI não sabe o que o pacote exporta.
+4. **Rede.** Um redirecionamento só é seguido no mesmo host. Com base `https`, o cliente recusa `http`. Os
+   testes trocam a origem com `RWFW_VENDOR_CDN` e `RWFW_VENDOR_API`, e o `source` gravado no lock é sempre a
+   URL do `https://cdn.jsdelivr.net`.
+5. **Reescrita do lock.** Campos que o rwfw não conhece são mantidos na entrada. Comentários além do
+   cabeçalho se perdem na primeira reescrita, e o `UPGRADING.md` avisa.
+
+Verificado também:
+
+- **No navegador.** No app gerado, com `chart.js@4.4.7` e `lit@3.2.1` vendorizados, um módulo de
+  `web/assets` importa os dois pelo caminho com versão e roda sob a CSP estrita (`script-src 'self'`):
+  - o Chart.js desenha o gráfico;
+  - o `<hello-lit>` renderiza `lit ok` na shadow root, mesmo com o `lit-html` em duas versões;
+  - o console só mostra a linha que o próprio script escreve. A captura do console funciona, então a
+    ausência de erro vale.
+- **Contra o jsdelivr de verdade** (`RWFW_VENDOR_NETWORK=1`):
+  - `add chart.js@4.4.7` e `add lit@3.2.1` seguidos de `verify`;
+  - `verify --remote` no lock do `rwfw-app`: o Turbo e o Stimulus batem com o `source`.
+- **Upgrade numa pasta de app.**
+  - `chart.js` 4.4.7 → 4.4.9 trocou o import em `web/assets`, apagou o arquivo velho e manteve o
+    `@kurkle/color`, que não mudou.
+  - O `remove` seguinte avisou do import que ficou citando o arquivo apagado.
+- **O `vendor.lock` do `rwfw-app`** passa no `verify` (2 arquivos) e sai igual na reescrita, menos o
+  cabeçalho.

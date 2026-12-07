@@ -9,6 +9,9 @@ use super::jsdelivr::{self, Cdn};
 use super::lock::{Entry, Lock, Source, Target, integrity_of};
 use super::refs;
 
+/// An entry the app asked for: its key in the lock, the entry and its parsed `source`.
+type AskedEntry = (String, Entry, Source);
+
 pub async fn add(spec: &str, file: Option<&str>, web: &Path) -> Result<()> {
     let (package, specifier) = jsdelivr::parse_spec(spec)?;
     let asked = jsdelivr::asked_target(file)?;
@@ -17,7 +20,7 @@ pub async fn add(spec: &str, file: Option<&str>, web: &Path) -> Result<()> {
 
     // The entries of this package the app asked for before: an upgrade keeps their kind and path
     // inside the package.
-    let existing: Vec<(String, Entry, Source)> = lock
+    let existing: Vec<AskedEntry> = lock
         .entries
         .iter()
         .filter(|(_, entry)| !entry.dependency)
@@ -26,7 +29,7 @@ pub async fn add(spec: &str, file: Option<&str>, web: &Path) -> Result<()> {
             (source.package == package).then(|| (key.clone(), entry.clone(), source))
         })
         .collect();
-    let targets: Vec<(Option<(String, Entry, Source)>, Target)> = match &asked {
+    let targets: Vec<(Option<AskedEntry>, Target)> = match &asked {
         Target::File(_) => {
             let old = existing
                 .into_iter()
@@ -381,7 +384,9 @@ fn shown(web: &Path, file: &str) -> String {
     web.join(file).display().to_string()
 }
 
-/// Two versions of one package among the ESM builds load two copies of it.
+/// Two versions of one package among the ESM builds load two copies of it. jsDelivr resolves each
+/// build's dependency ranges when it builds it, so packages built at different times import different
+/// versions, and the app cannot change what a build imports.
 fn warn_twice(lock: &Lock) {
     let mut versions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (_, entry) in &lock.entries {
@@ -398,7 +403,8 @@ fn warn_twice(lock: &Lock) {
         if versions.len() > 1 {
             let list: Vec<String> = versions.into_iter().collect();
             eprintln!(
-                "  warning: {package} loads twice, {}: pin the version the others import to load it once",
+                "  warning: {package} loads twice, {}: jsDelivr built the packages that import it \
+                 against different versions, so the page downloads both",
                 list.join(" and ")
             );
         }

@@ -67,6 +67,17 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
   `/assets` URL whose `v` is the file's version is cached with `public, max-age=31536000, immutable`; any
   other request gets `no-cache`. `rwfw_core::assets::AssetStore` finds the file for the handlers,
   `asset()` and the boot check, and `AppState::assets` holds it. (R09)
+- `rwfw vendor add <package>[@<version>]` vendors jsDelivr's ESM build of an npm package and the builds it
+  imports into `web/vendor`, as `<package>@<version>.js` with each import pointing at the local copy, and
+  pins each file in `vendor.lock` with the SHA-384 of that copy. `--file <path>` takes one file of the
+  package byte for byte. On a package the lock has, `add` upgrades it, deletes the files nothing imports
+  any more, and replaces the old path and integrity in the app's and modules' templates and `web/assets`
+  scripts. `rwfw vendor remove <package>` takes a package and its unused dependencies out. (R10)
+- `rwfw vendor verify` checks, without network, that each vendored file matches its lock entry and that
+  every `integrity` the templates give a vendored file is the lock's; `--remote` also compares the package
+  files with jsDelivr. (R10)
+- `vendor.lock` entries can have `requires`, the entries the file imports, and `dependency = true`, for
+  an entry that came in with another package. (R10)
 
 ### Changed
 
@@ -96,6 +107,8 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 - In production `/assets` and `/vendor` used to answer without `Cache-Control` or a validator, so the
   browser downloaded every file again on each full page load; they now send `no-cache` with an `ETag`.
   (R09)
+- The `vendor.lock` header of `rwfw-app` and of `rwfw new app` names `rwfw vendor add`, `remove` and
+  `verify`; it used to name `rwfw add component`, which never existed. (R10)
 
 ### Fixed
 
