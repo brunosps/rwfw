@@ -22,6 +22,10 @@ description: "Build RWFW pages: MiniJinja templates, layouts, forms and validati
      `Redirect::to(&route!("/blog/posts/{id}", id = post.id))` (`rwfw_macros::route`), with the route's
      full path; never a URL built by hand. The values come out URL-encoded, other keywords become the
      query, and the boot fails when a link names no route (section "Links and redirects" of the guide);
+   - a file of `web/assets` (CSS, JS, image) is linked as `{{ asset('app.css') }}`, never as
+     `/assets/app.css` written by hand: the URL carries the file's hash and is cached for a year, and the
+     boot fails when the file is not there. A module that `boot.js` imports keeps its plain path (section
+     "Assets & the shell" of the guide);
    - a `<turbo-frame id="x">` goes inside a template block named `x`, so a request from the frame gets
      only that block; keep any `if` that guards the frame inside the block (section "Turbo Frames and
      fragments" of the guide);

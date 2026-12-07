@@ -48,7 +48,7 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
   with the file, the line and a suggestion. (R07)
 - `rwfw_core::routes`: `RouteTable`, `Pattern`, and `declare`, which puts a hand-written route in the
   table (`.route(declare("/counter"), get(counter))`). `RwfwApp::declare_route` does the same for a route
-  the app mounts after `build()`. `ViewRenderer::layered_with_routes` and `ViewRenderer::routes`. (R07)
+  the app mounts after `build()`. `ViewRenderer::layered_for_app` and `ViewRenderer::routes`. (R07, R09)
 - `<x-lazy id src>`: a `<turbo-frame loading="lazy">` that loads a slow part of the page from its own
   route, with the body as skeleton and an `error` slot shown when the load fails. `<x-poll id src every
   until>`: a frame that reloads from `src` while the tab is visible, one request at a time, waiting longer
@@ -59,6 +59,14 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
   `min=`, is a template error. (R08)
 - Templates see the request's `Turbo-Frame` header as `turbo_frame`. (R08)
 - Demo pages `/demo/lazy` and `/demo/poll`. (R08)
+- `asset('app.css')` in templates gives `/assets/app.css?v=<hash>`, the first 16 hex digits of the SHA-256
+  of the file `/assets/app.css` serves. A file that is not there is a template error, and
+  `RwfwApp::build()` checks every `asset('…')` with a literal path, with the file, the line and a
+  suggestion. (R09)
+- `/assets` and `/vendor` answer with a strong `ETag` and a `304` to a matching `If-None-Match`. An
+  `/assets` URL whose `v` is the file's version is cached with `public, max-age=31536000, immutable`; any
+  other request gets `no-cache`. `rwfw_core::assets::AssetStore` finds the file for the handlers,
+  `asset()` and the boot check, and `AppState::assets` holds it. (R09)
 
 ### Changed
 
@@ -82,6 +90,12 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 - `mod-blog`, `mod-auth` and the demo module link and redirect with `route()` and `route!`, and so do
   `rwfw generate scaffold` and the `blog` and `shop` examples of `rwfw new`. The `rwfw_routes` macro
   declares every file route. (R07)
+- The base layout of `rwfw-app` and of `rwfw new app` links `app.css`, `boot.js` and `dev-livereload.js`
+  with `asset()`, and marks them `data-turbo-track="reload"`: after a deploy changes one of them, the next
+  Turbo visit loads the whole page. (R09)
+- In production `/assets` and `/vendor` used to answer without `Cache-Control` or a validator, so the
+  browser downloaded every file again on each full page load; they now send `no-cache` with an `ETag`.
+  (R09)
 
 ### Fixed
 

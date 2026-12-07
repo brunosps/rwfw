@@ -15,6 +15,7 @@
 mod scan;
 mod template;
 
+pub(crate) use scan::scan_template;
 pub(crate) use template::route_function;
 
 use std::cell::RefCell;
@@ -263,7 +264,8 @@ impl RouteTable {
     }
 }
 
-fn distance(a: &str, b: &str) -> usize {
+/// The edit distance between `a` and `b`.
+pub(crate) fn distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
     let mut previous: Vec<usize> = (0..=b.len()).collect();
     for (i, ca) in a.chars().enumerate() {
@@ -419,7 +421,7 @@ pub(crate) fn check<'a>(
 ) -> Result<(), RouteCheckError> {
     let mut problems = Vec::new();
     for template in templates {
-        for call in scan::scan_template(&template.source) {
+        for call in scan::scan_template(&template.source, "route") {
             let location = format!("{}:{}", template.location, call.line);
             let text = format!("route(\"{}\")", call.pattern);
             let Some(route) = table.get(&call.pattern) else {

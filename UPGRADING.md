@@ -211,6 +211,37 @@ The two `import` lines go with the other imports, and the two `register` lines a
 `grep -rn 'setInterval\|loading="lazy"' crates/` finds polling and lazy frames written by hand. See "Slow
 parts and polling" in `rwfw docs frontend`.
 
+### Asset cache: `asset()` and `ETag` (recommended)
+
+Nothing breaks, and one thing improves with no change to the app: `/assets/*` and `/vendor/*` now answer
+with an `ETag` and `Cache-Control: no-cache`, so the browser asks again and gets a `304` instead of
+downloading each file on every full page load. In production they used to come with neither.
+
+To have the browser keep the CSS and `boot.js` for a year without asking, link them with `asset()` in the
+base layout and mark them `data-turbo-track="reload"`:
+
+```jinja
+<link rel="stylesheet" href="{{ asset('app.css') }}" data-turbo-track="reload">
+<script type="module" src="{{ asset('boot.js') }}" data-turbo-track="reload"></script>
+{% if is_development %}<script src="{{ asset('dev-livereload.js') }}" defer data-turbo-track="reload"></script>{% endif %}
+```
+
+- `asset('app.css')` gives `/assets/app.css?v=<hash of the file>`, cached as immutable. With
+  `data-turbo-track`, a tab opened before a deploy loads the whole page on its next Turbo visit instead of
+  showing the new HTML with the old CSS and JS.
+- Put `data-turbo-track` only in the layout every page shares: a tracked tag that some pages have and
+  others do not turns every visit between them into a full page load.
+- Leave the `modulepreload` links and the `import` lines of `boot.js` as they are: a module imported by
+  path keeps its plain URL, revalidated by its `ETag`.
+- Once a template uses `asset('…')` with a literal path, `RwfwApp::build()` fails when the file is not in
+  `web/assets` (or in the overlay or the embed), with the file, the line and a suggestion. A file the
+  build generates, such as a Tailwind output that is not committed, has to exist before the app starts.
+- A variable or macro named `asset` in a template hides the function there, and the check would read the
+  calls to the macro. None of the known apps has one.
+
+`grep -rn '"/assets/' crates/*/web/templates` finds the paths written by hand. See "Assets & the shell" in
+`rwfw docs frontend`.
+
 ## 0.1.0-alpha.8 → 0.1.0-alpha.9
 
 ### `rwfw_core::inertia` is gone (breaking)

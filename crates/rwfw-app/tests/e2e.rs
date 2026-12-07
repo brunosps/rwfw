@@ -151,6 +151,84 @@ async fn turbo_drive_navigates_without_full_reload() {
 }
 
 #[tokio::test]
+async fn a_turbo_visit_after_a_deploy_loads_the_whole_page() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let Some(app) = TestApp::spawn_with(strict_csp).await else {
+        eprintln!("skipping e2e: RWFW_TEST_DATABASE_URL not set");
+        return;
+    };
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+
+    let page = browser.new_page("about:blank").await.expect("new page");
+    page.goto(app.url("/home")).await.expect("goto /home");
+    page.wait_for_navigation().await.expect("home loaded");
+    wait_until(&page, "window.Turbo && window.Stimulus").await;
+
+    let stylesheet = "document.querySelector('link[rel=stylesheet][data-turbo-track=reload]')";
+    let css = eval(&page, &format!("{stylesheet}.getAttribute('href')")).await;
+    let css = css.as_str().expect("a tracked stylesheet").to_string();
+    assert!(css.starts_with("/assets/app.css?v="), "{css}");
+
+    // The same CSS and JS on both pages: Turbo swaps the body and keeps the window.
+    eval(
+        &page,
+        "(window.__rwfw_marker = 'kept', Turbo.visit('/demo/poll'), true)",
+    )
+    .await;
+    wait_until(
+        &page,
+        "location.pathname === '/demo/poll' && document.querySelector('form#start')",
+    )
+    .await;
+    assert_eq!(
+        eval(&page, "window.__rwfw_marker").await,
+        "kept",
+        "a visit between pages with the same assets stays a Turbo visit"
+    );
+
+    // The tab was opened before a deploy changed app.css: its link names the old version.
+    eval(
+        &page,
+        &format!(
+            "({stylesheet}.setAttribute('href', '/assets/app.css?v=0000000000000000'), \
+             Turbo.visit('/home'), true)"
+        ),
+    )
+    .await;
+    wait_until(
+        &page,
+        "location.pathname === '/home' && window.__rwfw_marker === undefined \
+         && document.readyState === 'complete'",
+    )
+    .await;
+    assert_eq!(
+        eval(&page, &format!("{stylesheet}.getAttribute('href')")).await,
+        css.as_str(),
+        "the whole page loaded again, with the current CSS"
+    );
+    // That load took app.css from the browser's cache, without asking the server: the URL
+    // with the version is cached as immutable.
+    assert_eq!(
+        eval(
+            &page,
+            "performance.getEntriesByType('resource')\
+             .filter(e => e.name.includes('/assets/app.css?v='))\
+             .map(e => e.transferSize)",
+        )
+        .await,
+        serde_json::json!([0]),
+    );
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[tokio::test]
 async fn reactive_counter_updates_without_reload_and_rejects_tampering() {
     if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
         eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");

@@ -25,6 +25,8 @@ pub struct AppState {
     pub app_web_root: Option<PathBuf>,
     /// Embedded static assets (vendor + assets); packaged fallback.
     pub asset_embed: Option<crate::view::AssetEmbed>,
+    /// The files of `/assets` and `/vendor`, found in the layers above, with their version.
+    pub assets: Arc<crate::assets::AssetStore>,
     /// HMAC key for stateless reactive component tokens.
     pub reactive_secret_key: Option<Vec<u8>>,
     modules_nav: Arc<Vec<ModuleNav>>,
@@ -216,15 +218,20 @@ impl RwfwApp {
             embed: self.template_embed.clone(),
         };
 
+        let assets = Arc::new(crate::assets::AssetStore::new(
+            overlay_root.clone(),
+            self.app_web_root.clone(),
+            self.asset_embed.clone(),
+        ));
+
         // Every `route!` in the binary and every `route('…')` with a literal path in the
-        // templates must name a route: a broken link stops the boot, not the user.
-        crate::routes::check(
-            &routes,
-            &crate::view::template_sources(&layers),
-            crate::routes::route_uses(),
-        )?;
+        // templates must name a route, and every `asset('…')` with a literal path a file: a
+        // broken link stops the boot, not the user.
+        let templates = crate::view::template_sources(&layers);
+        crate::routes::check(&routes, &templates, crate::routes::route_uses())?;
         tracing::debug!(routes = routes.len(), "Route table checked");
-        let view = ViewRenderer::layered_with_routes(layers, Arc::new(routes));
+        crate::assets::check(&assets, &templates)?;
+        let view = ViewRenderer::layered_for_app(layers, Arc::new(routes), assets.clone());
 
         let shared_data = Arc::new(SharedData::default());
         let (broadcaster, _rx) = tokio::sync::broadcast::channel::<String>(256);
@@ -240,6 +247,7 @@ impl RwfwApp {
             overlay_root,
             app_web_root: self.app_web_root.clone(),
             asset_embed: self.asset_embed.clone(),
+            assets,
             reactive_secret_key,
             modules_nav: Arc::new(modules_nav),
         };
@@ -369,72 +377,36 @@ async fn favicon_handler() -> axum::http::StatusCode {
     axum::http::StatusCode::NO_CONTENT
 }
 
-/// `/vendor/*` — locked JS. Served from the app web root (dev) or the embedded
-/// baseline (packaged); never from the disk overlay.
+/// `/vendor/*` — locked JS: the app web root, then the embed; never the disk overlay. With an
+/// `ETag` and `no-cache` (see [`crate::assets`]).
 async fn vendor_handler(
     axum::extract::State(state): axum::extract::State<AppState>,
     axum::extract::Path(path): axum::extract::Path<String>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+    headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    use axum::response::IntoResponse;
-    if let Some(root) = &state.app_web_root
-        && let Some(fp) = crate::view::safe_join(&root.join("vendor"), &path)
-        && let Ok(bytes) = std::fs::read(&fp)
-    {
-        return bytes_response(&path, bytes.into(), state.config.is_development());
-    }
-    if let Some(embed) = &state.asset_embed
-        && let Some(bytes) = embed.vendor(&path)
-    {
-        return bytes_response(&path, bytes, state.config.is_development());
-    }
-    axum::http::StatusCode::NOT_FOUND.into_response()
+    state.assets.respond(
+        crate::assets::AssetDir::Vendor,
+        &path,
+        query.as_deref(),
+        &headers,
+    )
 }
 
-/// `/assets/*` — disk overlay (`<exe>/web/assets`) → app web root (dev) → embed.
+/// `/assets/*` — disk overlay (`<exe>/web/assets`), app web root, embed. With an `ETag`, and an
+/// immutable cache when `v` is the file's version (see [`crate::assets`]).
 async fn asset_handler(
     axum::extract::State(state): axum::extract::State<AppState>,
     axum::extract::Path(path): axum::extract::Path<String>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+    headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    use axum::response::IntoResponse;
-    if let Some(overlay) = &state.overlay_root
-        && let Some(fp) = crate::view::safe_join(&overlay.join("assets"), &path)
-        && let Ok(bytes) = std::fs::read(&fp)
-    {
-        return bytes_response(&path, bytes.into(), state.config.is_development());
-    }
-    if let Some(root) = &state.app_web_root
-        && let Some(fp) = crate::view::safe_join(&root.join("assets"), &path)
-        && let Ok(bytes) = std::fs::read(&fp)
-    {
-        return bytes_response(&path, bytes.into(), state.config.is_development());
-    }
-    if let Some(embed) = &state.asset_embed
-        && let Some(bytes) = embed.asset(&path)
-    {
-        return bytes_response(&path, bytes, state.config.is_development());
-    }
-    axum::http::StatusCode::NOT_FOUND.into_response()
-}
-
-fn bytes_response(
-    rel: &str,
-    bytes: std::borrow::Cow<'static, [u8]>,
-    is_dev: bool,
-) -> axum::response::Response {
-    use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
-    use axum::http::{HeaderMap, HeaderValue};
-    use axum::response::IntoResponse;
-    let mime = mime_guess::from_path(rel).first_or_octet_stream();
-    let ctype = HeaderValue::from_str(mime.as_ref())
-        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
-    let mut headers = HeaderMap::new();
-    headers.insert(CONTENT_TYPE, ctype);
-    if is_dev {
-        // Live reload swaps `app.css?v=...`, but `no-cache` also keeps `.js`,
-        // templates and other dev assets from going stale between reloads.
-        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    }
-    (headers, bytes.into_owned()).into_response()
+    state.assets.respond(
+        crate::assets::AssetDir::Assets,
+        &path,
+        query.as_deref(),
+        &headers,
+    )
 }
 
 // Builds a real app on in-memory SQLite.

@@ -111,7 +111,7 @@ O R02 saiu na 0.1.0-alpha.9 (06/12/2026), junto com a remoção da casca `rwfw_c
 | R06 | Method spoofing (`_method`) para PUT/PATCH/DELETE de verdade em formulários | — | ✅ | [r06](specs/r06-method-spoofing.md) |
 | R07 | Rotas verificadas: `route!` no Rust, `route()` no template, checagem no boot | R06 | ✅ | [r07](specs/r07-rotas.md) |
 | R08 | `<x-lazy>` (frame lazy + skeleton) e `<x-poll>` (polling que pausa com a aba oculta) | R03, R07 | ✅ | [r08](specs/r08-lazy-poll.md) |
-| R09 | Fingerprint de assets: `asset("app.css")` com hash do conteúdo + `Cache-Control: immutable` | — | ⬜ | — |
+| R09 | Fingerprint de assets: `asset("app.css")` com hash do conteúdo + `Cache-Control: immutable` | — | ✅ | [r09](specs/r09-assets.md) |
 | R10 | `rwfw vendor add` / `rwfw vendor verify` (jsdelivr, versão fixa, SRI no `vendor.lock`) | — | ⬜ | — |
 | R11 | Import map gerada do `vendor.lock`, inline com hash sha256 na CSP | R10 | ⬜ | — |
 | R12 | `#[rwfw::input]`: validação + autorização obrigatória; erro em HTML faz redirect back com errors e old na sessão, em API devolve 422 JSON | R06 | ⬜ | — |
@@ -195,7 +195,8 @@ O R02 saiu na 0.1.0-alpha.9 (06/12/2026), junto com a remoção da casca `rwfw_c
 - **JS de terceiros (R10, R11):** `rwfw vendor add <pacote>@<versão>` baixa o ESM do jsdelivr e grava o SRI no
   `vendor.lock`; `rwfw vendor verify` roda no CI. O `vendor.lock` já cita esses comandos, mas eles não
   existem. Depois, uma import map gerada do `vendor.lock`, inline e liberada por hash sha256 na CSP, para
-  escrever `import "chart.js"` em vez de caminho.
+  escrever `import "chart.js"` em vez de caminho. A import map também leva o `?v=` do R09 ao `/vendor` e aos
+  módulos importados por outros, que hoje ficam só com `ETag`.
 - **Method spoofing (R06):** `<input name="_method" value="put">`. Hoje o edit faz POST na rota de edição.
 
 ### Tempo real (rodada 4)
