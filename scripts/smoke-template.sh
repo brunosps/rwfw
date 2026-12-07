@@ -137,6 +137,9 @@ test -f crates/app/web/assets/poll.js
 # reloads the page when they change (R09).
 grep -q "href=\"{{ asset('app.css') }}\" data-turbo-track=\"reload\"" crates/app/web/templates/layouts/base.html.j2
 grep -q "src=\"{{ asset('boot.js') }}\" data-turbo-track=\"reload\"" crates/app/web/templates/layouts/base.html.j2
+# The vendored files, their lock and the integrity in the layout agree (R10).
+grep -q "rwfw vendor verify" crates/app/web/vendor.lock
+run_rwfw vendor verify
 cargo check
 
 # Generated apps are npm-free (Hotwire + MiniJinja). RWFW_SMOKE_SKIP_NPM is kept

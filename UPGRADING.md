@@ -242,6 +242,25 @@ base layout and mark them `data-turbo-track="reload"`:
 `grep -rn '"/assets/' crates/*/web/templates` finds the paths written by hand. See "Assets & the shell" in
 `rwfw docs frontend`.
 
+### Third-party JavaScript: `rwfw vendor` (optional)
+
+Nothing breaks: the `vendor.lock` an app has is read as it is. Three things it can use:
+
+- **Check the lock in CI.** `rwfw vendor verify`, run in the app's folder, needs no network and fails when
+  a vendored file, the lock and the `integrity` in the layout disagree. Before, an old `integrity` in the
+  layout only showed up in the browser console.
+- **Upgrade Turbo and Stimulus in one command.** `rwfw vendor add @hotwired/turbo@<version>` and
+  `rwfw vendor add @hotwired/stimulus@<version>` write over `web/vendor/turbo.min.js` and
+  `web/vendor/stimulus.min.js`, update the lock and replace the `integrity` in the layout. Read the
+  library's release notes before moving a major version.
+- **Add a library.** `rwfw vendor add chart.js` brings it and its dependencies into `web/vendor`; import
+  the path it prints. See "Third-party JavaScript" in `rwfw docs frontend`.
+
+The first `add` or `remove` rewrites `vendor.lock`: it gets the new header, keeps every entry and field,
+and drops any other comment. A script that reads the lock keeps working, since it is still TOML with the
+same four fields; only entries `add` creates have the new optional fields `requires` and `dependency`.
+A folder of the app's own files under `web/vendor` stays as it is, and `verify` lists it as a note.
+
 ## 0.1.0-alpha.8 → 0.1.0-alpha.9
 
 ### `rwfw_core::inertia` is gone (breaking)

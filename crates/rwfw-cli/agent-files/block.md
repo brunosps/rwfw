@@ -19,7 +19,8 @@ Layout:
 - `.rwfw/templates`: the templates `rwfw generate scaffold` uses.
 
 Rules:
-- No npm, Node or bundler. Third-party JS is vendored, with its SRI hash in `web/vendor.lock`.
+- No npm, Node or bundler. Third-party JS comes in with `rwfw vendor add <package>`, which pins it in
+  `web/vendor.lock`; never with `curl` or a CDN URL in the HTML.
 - No inline `<script>` and no `on*=` attributes: the Content Security Policy blocks them. Behavior goes in
   Stimulus controllers.
 - Never edit a migration that already ran: its checksum is checked and a changed one is refused. Add a
@@ -27,7 +28,8 @@ Rules:
 - Sign-in, sessions and users go through `rwfw_core::auth`; never write `auth_sessions` yourself.
 - Every RWFW crate, in every `Cargo.toml`, uses the same version from the same source.
 
-Before you finish: `cargo check --workspace` and `cargo test --workspace`; `rwfw dev` serves the app.
+Before you finish: `cargo check --workspace`, `cargo test --workspace` and `rwfw vendor verify`;
+`rwfw dev` serves the app.
 
 This block is managed by `rwfw agents sync`. Write your own instructions outside the markers.
 <!-- rwfw:end -->

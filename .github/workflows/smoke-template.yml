@@ -40,6 +40,9 @@ jobs:
       - name: Test framework (with Postgres)
         run: cargo test --workspace
 
+      - name: Vendored JS matches vendor.lock and the layout
+        run: cargo run -p rwfw-cli -- vendor verify --web crates/rwfw-app/web
+
       - name: Install Chromium for browser e2e
         uses: browser-actions/setup-chrome@v1
 

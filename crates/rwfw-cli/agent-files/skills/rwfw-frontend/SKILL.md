@@ -8,8 +8,12 @@ description: "Build RWFW pages: MiniJinja templates, layouts, forms and validati
    server-driven interactive components, also read `rwfw docs reactive`.
 2. Follow an existing page and layout in this app before inventing a pattern.
 3. Rules that matter here:
-   - no npm, Node or bundler; a third-party script is vendored under `web/vendor` with its SRI hash in
-     `web/vendor.lock`;
+   - no npm, Node or bundler; a third-party library comes in with `rwfw vendor add <package>[@<version>]`
+     (or `--file <path>` for one file of the package, such as a stylesheet), never with `curl` or a CDN
+     URL in the HTML. Import the path the command prints, with its version
+     (`import { Chart } from "/vendor/chart.js@4.4.9.js"`); `rwfw vendor add` on the same package
+     upgrades it and rewrites those paths, and `rwfw vendor remove <package>` takes it out. Never edit
+     `web/vendor` or `web/vendor.lock` by hand (section "Third-party JavaScript" of the guide);
    - no inline `<script>` and no `on*=` attributes, because the Content Security Policy blocks them;
      behavior goes in a Stimulus controller;
    - every form carries `<input type="hidden" name="_csrf" value="{{ csrf_token }}">`; a failed
@@ -42,5 +46,5 @@ description: "Build RWFW pages: MiniJinja templates, layouts, forms and validati
    - a page names itself in `{% block title %}` without the app's name, which the layout adds; a public
      page also fills `description` (`| striptags | truncate(160)`) and `image`, and `app.url` must be set
      for previews to find the image (section "Page metadata" of the guide).
-4. Verify: `cargo check --workspace`, then load the page under `rwfw dev` with the browser console open:
-   a CSP violation shows there.
+4. Verify: `cargo check --workspace` and `rwfw vendor verify`, then load the page under `rwfw dev` with the
+   browser console open: a CSP violation shows there.

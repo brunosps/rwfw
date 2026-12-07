@@ -323,8 +323,8 @@ MiniJinja include.
 - **Stimulus** is started in the shell (`window.Stimulus = Application.start()`). For custom behaviour, add
   a controller (a small JS file under the app's `web/`), register it in the shell's `<script type="module">`,
   and wire it in HTML with `data-controller="..."` / `data-action="..."`.
-- For third-party Web Components (e.g. a date picker), vendor the single ESM file and add it to the import
-  map — still no npm.
+- For a third-party library or Web Component (a chart, a date picker), `rwfw vendor add <package>` copies
+  it into `web/vendor`, pinned — still no npm. See [Third-party JavaScript](#third-party-javascript-rwfw-vendor).
 
 ---
 
@@ -734,10 +734,11 @@ window.Stimulus.register("poll", PollController)
 - **Import by path.** There is no import map, so modules import the served path, not a bare specifier:
   `import { Controller } from "/vendor/stimulus.min.js"`. Register app controllers from `boot.js` (or from
   another module it imports).
-- **Vendored JS** — `web/vendor/turbo.min.js` and `web/vendor/stimulus.min.js`, pinned with SHA-384
-  integrity in `web/vendor.lock`. Served at `/vendor/*`. The layout's `modulepreload` links carry the same
-  integrity values, so a modified file is refused by the browser; update `vendor.lock` and the layout
-  together when a vendored file changes.
+- **Vendored JS** — `web/vendor/turbo.min.js`, `web/vendor/stimulus.min.js` and whatever
+  `rwfw vendor add` brings, pinned with SHA-384 integrity in `web/vendor.lock`. Served at `/vendor/*`. The
+  layout's `modulepreload` links carry the same integrity values, so a modified file is refused by the
+  browser; `rwfw vendor add` updates the file, the lock and the layout together, and `rwfw vendor verify`
+  checks that they agree.
 - **CSS** — `web/assets/app.css`, compiled by the **Tailwind standalone binary** (no PostCSS/npm). Served
   at `/assets/*`.
 
@@ -791,6 +792,101 @@ a cookie, so a shared cache can keep them.
   must name the same URL, and a second URL for the same module would load a second copy of Turbo or
   Stimulus. Those files, the vendored JS and anything a CSS `url()` names are revalidated with their `ETag`
   instead. An import map, planned for a later release, will let those carry a version too.
+
+### Third-party JavaScript: `rwfw vendor`
+
+A library from npm enters the app as files in `web/vendor`, pinned in `web/vendor.lock`. The CLI fetches
+them from jsDelivr: there is no npm, no `node_modules` and no CDN in the HTML.
+
+```bash
+rwfw vendor add chart.js              # the latest version
+rwfw vendor add chart.js@4.4          # the latest 4.4.x
+rwfw vendor add flatpickr@4.6.13 --file dist/flatpickr.min.css
+rwfw vendor remove chart.js
+rwfw vendor verify                    # no network: run it before a commit and in CI
+rwfw vendor verify --remote           # also downloads the package files again and compares
+```
+
+Run them in the app's folder. They work on `crates/app/web`, or on the folder `--web <folder>` names.
+
+**`add <package>`** downloads jsDelivr's ESM build of the package (`/npm/chart.js@4.4.7/+esm`) and every
+build it imports, points each import at the local copy and drops the source-map line:
+
+```text
+$ rwfw vendor add chart.js@4.4.7
+chart.js 4.4.7 → crates/app/web/vendor/chart.js@4.4.7.js
+  @kurkle/color 0.3.4 → crates/app/web/vendor/@kurkle/color@0.3.4.js
+
+Import it from "/vendor/chart.js@4.4.7.js".
+```
+
+```js
+// crates/app/web/assets/chart_controller.js
+import { Controller } from "/vendor/stimulus.min.js"
+import { Chart, registerables } from "/vendor/chart.js@4.4.7.js"
+```
+
+Import the path with the version: there is no import map yet. Each file gets an entry in `vendor.lock`
+with the SHA-384 of the copy in the repository. An entry that came in with another one says
+`dependency = true`, and `requires` lists the entries a file imports. Nothing is written until every file
+has downloaded and passed the checks, so a failure leaves the app as it was.
+
+The copy in the repository is the reference, not the URL: jsDelivr builds `+esm` files on request and may
+build them again. Commit the files in `web/vendor` with the lock.
+
+**`add --file <path>`** copies one file of the package byte for byte, such as a stylesheet or an ES module
+with no imports, to `web/vendor/<package>@<version>/<path>`. When a `.js` file imports a bare name
+(`from "x"`) or a relative path, `add` warns that it will not load from `/vendor` on its own: the ESM
+build, without `--file`, brings its imports along.
+
+**Upgrading.** `add` on a package the lock already has keeps the kind of entry it had and moves it to the
+new version:
+
+```text
+$ rwfw vendor add chart.js@4.4
+chart.js 4.4.7 → 4.4.9 → crates/app/web/vendor/chart.js@4.4.9.js
+Updated crates/app/web/assets/chart_controller.js
+```
+
+The old path and the old integrity are replaced with the new ones, as exact text, in
+`web/templates/**/*.j2` and `web/assets/**/*.js` of the app and of each module (`crates/modules/*/web`).
+Review the files listed after `Updated` in `git diff`. The files of the old version that no other package
+imports are deleted. Turbo and Stimulus keep their fixed names, because `boot.js` and the controllers
+import them: `rwfw vendor add @hotwired/turbo@8.0.20` writes over `vendor/turbo.min.js` and replaces its
+integrity in the layout.
+
+**`remove <package>`** removes what the app asked for, then the dependencies nothing else imports, and
+lists any template or script that still names a deleted file. A package that another one imports stays,
+as a dependency.
+
+**Two copies of a dependency.** jsDelivr resolves a build's dependency ranges when it builds it, so
+packages built at different times can import different versions of the same dependency. Both versions are
+vendored, and `add` warns:
+
+```text
+  warning: lit-html loads twice, 3.3.1 and 3.3.2: jsDelivr built the packages that import it against different versions, so the page downloads both
+```
+
+The app cannot change what a build imports. Most libraries work with two copies, at the cost of the
+download. A library that keeps state in its module (a registry, a singleton) can break, so check its
+notes. Lit is one where this happens today, and it renders.
+
+**`verify`** reads no network. It fails (exit code 1) when a file is missing or its SHA-384 is not the
+lock's, when an entry's `source` is not a `https://cdn.jsdelivr.net/npm/` URL or its `file` is not under
+`vendor/`, when a `requires` names an entry the lock does not have, or when a `<link>` or `<script>` in a
+template gives a vendored file an `integrity` that is not the lock's:
+
+```text
+vendor check failed: 2 problems to fix
+  crates/app/web/vendor/lit@3.3.3.js
+      its sha384 is sha384-7aAhF2F4…, vendor.lock says sha384-MZ79PjFo…
+  crates/app/web/templates/base.html.j2:2  /vendor/lit@3.3.3.js
+      integrity sha384-old, vendor.lock says sha384-MZ79PjFo…
+```
+
+A file in `web/vendor` that the lock does not list is a note, not a failure, so an app can keep its own
+build output there. `--remote` downloads each package file again (the `--file` entries, Turbo and
+Stimulus) and compares it with the lock. It skips the ESM builds, which jsDelivr builds on request.
 
 ---
 
