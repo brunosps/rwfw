@@ -12,7 +12,9 @@
   {% if ssoProviders | length > 0 %}
   <div class="space-y-3">
     {% for p in ssoProviders %}
-      <a href="{{ p.loginUrl }}" class="block w-full rounded-lg border border-slate-300 px-4 py-2.5 text-center text-sm font-semibold text-slate-800 transition hover:bg-slate-50">Continue with {{ p.displayName }}</a>
+      {#- data-turbo="false": the link ends at the IdP, another site, which
+          Turbo cannot follow; it also keeps Turbo from prefetching it. #}
+      <a href="{{ p.loginUrl }}" data-turbo="false" class="block w-full rounded-lg border border-slate-300 px-4 py-2.5 text-center text-sm font-semibold text-slate-800 transition hover:bg-slate-50">Continue with {{ p.displayName }}</a>
     {% endfor %}
     {% if password_login %}
     <div class="relative py-1">

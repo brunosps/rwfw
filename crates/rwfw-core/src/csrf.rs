@@ -5,11 +5,14 @@
 //! tag plus a hidden `_csrf` form field. Turbo automatically echoes the meta
 //! value back as the `X-CSRF-Token` header on form submissions; the middleware
 //! verifies that header against the cookie for mutating, form-encoded requests.
+//! A form posted without Turbo (`data-turbo="false"`, or before Turbo loads)
+//! has no header: then the `_csrf` field of a form-encoded body is checked.
 //!
 //! JSON bodies, `/api/*`, and SSO callbacks are exempt (they rely on
 //! SameSite cookies, not a double-submit token); browser-driven form posts are
 //! always verified.
 
+use axum::body::Body;
 use axum::extract::Request;
 use axum::http::header::{CONTENT_TYPE, COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, Method, StatusCode};
@@ -18,6 +21,12 @@ use axum::response::{IntoResponse, Response};
 
 pub const CSRF_COOKIE: &str = "rwfw_csrf";
 pub const CSRF_HEADER: &str = "x-csrf-token";
+/// Name of the hidden form field that carries the token.
+pub const CSRF_FIELD: &str = "_csrf";
+
+/// Largest form body read for its `_csrf` field, the same as axum's default
+/// body limit. A bigger form posted without the header is refused.
+const FORM_FIELD_LIMIT: usize = 2 * 1024 * 1024;
 
 /// The current request's CSRF token, inserted into request extensions by
 /// [`csrf_middleware`] and read by the shared-props middleware.
@@ -67,12 +76,10 @@ pub async fn csrf_middleware(mut request: Request, next: Next) -> Response {
         && method != Method::OPTIONS
         && method != Method::TRACE;
     if mutating && requires_csrf(&path, request.headers()) {
-        let submitted = request
-            .headers()
-            .get(CSRF_HEADER)
-            .and_then(|value| value.to_str().ok());
+        let (submitted, checked) = submitted_token(request).await;
+        request = checked;
         let valid = matches!(
-            (cookie_token.as_deref(), submitted),
+            (cookie_token.as_deref(), submitted.as_deref()),
             (Some(cookie), Some(sent)) if verify_token(sent, cookie)
         );
         if !valid {
@@ -92,6 +99,45 @@ pub async fn csrf_middleware(mut request: Request, next: Next) -> Response {
         }
     }
     response
+}
+
+/// The token the request carries: the `X-CSRF-Token` header, or else the
+/// `_csrf` field of a form-encoded body. Reading the field buffers the body;
+/// the returned request carries the same bytes on to the handler.
+async fn submitted_token(request: Request) -> (Option<String>, Request) {
+    if let Some(sent) = request
+        .headers()
+        .get(CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+    {
+        return (Some(sent.to_string()), request);
+    }
+    if !is_form_urlencoded(request.headers()) {
+        return (None, request);
+    }
+    let (parts, body) = request.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, FORM_FIELD_LIMIT).await else {
+        return (None, Request::from_parts(parts, Body::empty()));
+    };
+    let field = serde_urlencoded::from_bytes::<Vec<(String, String)>>(&bytes)
+        .ok()
+        .and_then(|pairs| {
+            pairs
+                .into_iter()
+                .find_map(|(key, value)| (key == CSRF_FIELD).then_some(value))
+        });
+    (field, Request::from_parts(parts, Body::from(bytes)))
+}
+
+fn is_form_urlencoded(headers: &HeaderMap) -> bool {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|mime| {
+            mime.trim()
+                .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        })
 }
 
 /// True when running outside the `development` environment (mirrors
@@ -158,5 +204,73 @@ mod tests {
         assert!(requires_csrf("/blog/posts", &form));
         assert!(!requires_csrf("/auth/sso/google/callback", &form));
         assert!(!requires_csrf("/api/blog/posts", &form));
+    }
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+    /// A form post through the middleware; the handler echoes the body it got.
+    async fn post(content_type: &str, header: Option<&str>, body: &str) -> (StatusCode, String) {
+        use tower::ServiceExt;
+        let router = axum::Router::new()
+            .route(
+                "/auth/logout",
+                axum::routing::post(|body: String| async move { body }),
+            )
+            .layer(axum::middleware::from_fn(csrf_middleware));
+        let mut request = axum::http::Request::post("/auth/logout")
+            .header(CONTENT_TYPE, content_type)
+            .header(COOKIE, format!("{CSRF_COOKIE}={TOKEN}"));
+        if let Some(header) = header {
+            request = request.header(CSRF_HEADER, header);
+        }
+        let response = router
+            .oneshot(request.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_form_posted_without_turbo_passes_with_its_field() {
+        let form = "application/x-www-form-urlencoded";
+        let body = format!("name=a%20b&{CSRF_FIELD}={TOKEN}&x=1");
+        // The handler still gets the whole body.
+        assert_eq!(
+            post(form, None, &body).await,
+            (StatusCode::OK, body.clone())
+        );
+        assert_eq!(
+            post(
+                "application/x-www-form-urlencoded; charset=UTF-8",
+                None,
+                &body
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+
+        let wrong = format!("{CSRF_FIELD}=ffff{}", &TOKEN[4..]);
+        assert_eq!(post(form, None, &wrong).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(post(form, None, "name=a").await.0, StatusCode::FORBIDDEN);
+        // The header, when present, is what counts.
+        assert_eq!(
+            post(form, Some("bad"), &body).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(post(form, Some(TOKEN), "name=a").await.0, StatusCode::OK);
+        // Only form-encoded bodies are read for the field.
+        assert_eq!(
+            post("multipart/form-data; boundary=x", None, &body).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post("text/plain", None, &body).await.0,
+            StatusCode::FORBIDDEN
+        );
     }
 }

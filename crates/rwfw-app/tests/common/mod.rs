@@ -92,6 +92,17 @@ impl TestApp {
     /// Seed an admin user (role "admin" => all permissions) and inject its
     /// session cookie into the jar. Returns the admin user id.
     pub async fn login_admin(&self) -> uuid::Uuid {
+        let (user_id, token) = self.admin_session(None).await;
+        let url: reqwest::Url = self.base_url.parse().unwrap();
+        self.jar
+            .add_cookie_str(&format!("rwfw_session={token}; Path=/"), &url);
+        user_id
+    }
+
+    /// Seed an admin user and a session for it, without touching the jar (for
+    /// a browser test to set the cookie). `oidc` is the provider name and the
+    /// id_token of an SSO session. Returns the user id and the session token.
+    pub async fn admin_session(&self, oidc: Option<(&str, &str)>) -> (uuid::Uuid, String) {
         use rwfw_core::auth::{EnsureAdminUserInput, create_session, ensure_admin_user};
         use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -111,15 +122,17 @@ impl TestApp {
         .await
         .expect("ensure admin user");
 
-        let token = create_session(&self.db, report.user_id, 3600, None, None)
-            .await
-            .expect("create session");
+        let token = create_session(
+            &self.db,
+            report.user_id,
+            3600,
+            oidc.map(|(provider, _)| provider),
+            oidc.map(|(_, id_token)| id_token),
+        )
+        .await
+        .expect("create session");
 
-        let url: reqwest::Url = self.base_url.parse().unwrap();
-        self.jar
-            .add_cookie_str(&format!("rwfw_session={token}; Path=/"), &url);
-
-        report.user_id
+        (report.user_id, token)
     }
 
     /// Seed a user with a known password (for exercising the login flow).
@@ -181,4 +194,102 @@ async fn test_db_url() -> String {
     })
     .await
     .clone()
+}
+
+/// A minimal OIDC provider on its own local port, so a test has a second site:
+/// discovery, an empty JWKS, and `/authorize` and `/logout` pages. It counts
+/// discovery fetches and logout visits.
+pub struct MockIdp {
+    pub base_url: String,
+    pub discovery_hits: Arc<std::sync::atomic::AtomicUsize>,
+    pub logout_hits: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl MockIdp {
+    pub async fn spawn() -> MockIdp {
+        use axum::response::Html;
+        use axum::routing::get;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock IdP");
+        let base_url = format!("http://{}", listener.local_addr().expect("mock IdP addr"));
+        let discovery_hits = Arc::new(AtomicUsize::new(0));
+        let logout_hits = Arc::new(AtomicUsize::new(0));
+
+        let document = serde_json::json!({
+            "issuer": base_url,
+            "authorization_endpoint": format!("{base_url}/authorize"),
+            "token_endpoint": format!("{base_url}/token"),
+            "jwks_uri": format!("{base_url}/jwks"),
+            "end_session_endpoint": format!("{base_url}/logout"),
+            "response_types_supported": ["code"],
+            "subject_types_supported": ["public"],
+            "id_token_signing_alg_values_supported": ["RS256"],
+        });
+        let discovery = {
+            let hits = discovery_hits.clone();
+            move || {
+                let hits = hits.clone();
+                let document = document.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(document)
+                }
+            }
+        };
+        let logout = {
+            let hits = logout_hits.clone();
+            move || {
+                let hits = hits.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Html("<h1 id=\"idp-logout\">Signed out at the IdP</h1>")
+                }
+            }
+        };
+        let router = axum::Router::new()
+            .route("/.well-known/openid-configuration", get(discovery))
+            .route(
+                "/jwks",
+                get(|| async { axum::Json(serde_json::json!({ "keys": [] })) }),
+            )
+            .route(
+                "/authorize",
+                get(|| async { Html("<h1 id=\"idp-authorize\">Sign in at the IdP</h1>") }),
+            )
+            .route("/logout", get(logout));
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.expect("serve mock IdP");
+        });
+
+        MockIdp {
+            base_url,
+            discovery_hits,
+            logout_hits,
+        }
+    }
+
+    /// Add `auth.oidc.providers.<name>` pointing at this IdP. The client id and
+    /// secret are read from env vars named in the config; `CARGO_PKG_NAME` is
+    /// one cargo sets for every test run.
+    pub fn configure(&self, config: AppConfig, name: &str) -> AppConfig {
+        let key = format!("auth.oidc.providers.{name}");
+        config
+            .with_override(&format!("{key}.issuer_url"), self.base_url.as_str())
+            .and_then(|c| c.with_override(&format!("{key}.display_name"), "Mock IdP"))
+            .and_then(|c| c.with_override(&format!("{key}.client_id_env"), "CARGO_PKG_NAME"))
+            .and_then(|c| c.with_override(&format!("{key}.client_secret_env"), "CARGO_PKG_NAME"))
+            .expect("configure mock IdP provider")
+    }
+
+    pub fn discovery_hits(&self) -> usize {
+        self.discovery_hits
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn logout_hits(&self) -> usize {
+        self.logout_hits.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }

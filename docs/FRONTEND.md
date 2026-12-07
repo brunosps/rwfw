@@ -131,9 +131,12 @@ async fn post(
 </form>
 ```
 
-- **CSRF** — every form includes `<input type="hidden" name="_csrf" value="{{ csrf_token }}">`. Turbo also
-  echoes the `<meta name="csrf-token">` token as the `X-CSRF-Token` header, which the middleware verifies
-  (double-submit) on `POST`/`PUT`/`PATCH`/`DELETE`. JSON requests and SSO callbacks are exempt.
+- **CSRF** — every form includes `<input type="hidden" name="_csrf" value="{{ csrf_token }}">`. Turbo
+  echoes the `<meta name="csrf-token">` token as the `X-CSRF-Token` header; a form posted without Turbo
+  (`data-turbo="false"`, or before Turbo loads) sends the field instead. The middleware checks the header,
+  or else the field of a form-encoded body, against the cookie (double-submit) on
+  `POST`/`PUT`/`PATCH`/`DELETE`. A `multipart/form-data` form without Turbo has no header and its field is
+  not read, so it is refused. JSON requests, `/api/*` and SSO callbacks are exempt.
 - **Edit** — HTML can't issue `PUT`, so edit forms `POST` to the edit route (the handler maps it to update).
 - **Delete** — use a Turbo link: `<a href="/blog/posts/{{ post.id }}" data-turbo-method="delete"
   data-turbo-confirm="Are you sure?">Delete</a>` (Turbo sends a real `DELETE` with the CSRF header).
@@ -257,6 +260,93 @@ v.render("blog/posts/edit", props)
 ```
 
 A working example is the demo module's `/demo/frames` page (`crates/modules/demo`).
+
+---
+
+## Navigation policy
+
+The layouts decide how Turbo navigates: morph on refresh, prefetch on hover, which pages stay out of
+Turbo's cache, and which links and forms leave Turbo. The demo module shows the first two at
+`/demo/refresh` and `/demo/report`.
+
+**Morph on refresh.** `layouts/base.html.j2` sets:
+
+```html
+<meta name="turbo-refresh-method" content="morph">
+<meta name="turbo-refresh-scroll" content="preserve">
+```
+
+For Turbo, a form that redirects back to the exact URL the user is on (query string included) is a refresh
+of the page. With these tags it morphs the page, changing only what differs, and keeps the scroll. A
+redirect anywhere else is a normal visit. Each value is a block, so a page that wants the whole `<body>`
+replaced and the scroll reset overrides them:
+
+```jinja
+{% block turbo_refresh_method %}replace{% endblock %}
+{% block turbo_refresh_scroll %}reset{% endblock %}
+```
+
+An element that the morph must leave alone (a playing video, a third-party widget) gets an `id` and
+`data-turbo-permanent`.
+
+**Prefetch.** Turbo fetches a link after the pointer rests on it for 100 ms, sending
+`X-Sec-Purpose: prefetch`, and uses that response if the user clicks within 10 s. It already skips links to
+another origin, links with `target` or `download`, links to the current page, and links with
+`data-turbo="false"`, a `data-turbo-method` other than GET, `data-turbo-confirm` or `data-turbo-stream`.
+
+- One link, or every link inside an element: `data-turbo-prefetch="false"`.
+- The whole app: `{% block turbo_prefetch %}false{% endblock %}` in the app's base layout (or in one page),
+  which renders `<meta name="turbo-prefetch" content="false">`.
+- A GET route that is expensive or changes something on the server: `rwfw_core::view::no_prefetch`.
+
+```rust
+pub fn route() -> MethodRouter<AppState> {
+    routing::get(get).layer(axum::middleware::from_fn(rwfw_core::view::no_prefetch))
+}
+```
+
+A prefetch (Turbo's `X-Sec-Purpose: prefetch`, or the browser's own `Sec-Purpose: prefetch`) gets
+`204 No Content` with `Cache-Control: no-store`, and the handler does not run. On the click Turbo finds no
+HTML in that answer and reloads the URL, so the page opens by a normal page load. Mark the link with
+`data-turbo-prefetch="false"` as well, which saves the wasted request; the middleware covers a link someone
+forgot to mark. `mod-auth` guards the start of an SSO login this way, because it calls the identity
+provider and stores the login state.
+
+**Sensitive pages.** A page whose data must not stay in the browser after logout (a statement, a medical
+record) goes behind `rwfw_core::view::sensitive`, on the route or on the whole module:
+
+```rust
+// one route
+routing::get(get).layer(axum::middleware::from_fn(rwfw_core::view::sensitive))
+// every route of the module, in Module::routes
+Router::new().route(..).route(..).layer(axum::middleware::from_fn(rwfw_core::view::sensitive))
+```
+
+Every response of those routes (pages, redirects, JSON) gets `Cache-Control: no-store`, so the browser
+does not store it. The `View` also passes `sensitive: true` to the template, whatever the handler passes
+under that name, and the base layout then renders `<meta name="turbo-cache-control" content="no-cache">`:
+Turbo keeps no snapshot of the page to show as a preview when the user comes back to it. The cost is that
+coming back fetches the page again. No rwfw page is sensitive by default; mark the ones with personal data.
+
+**Leaving Turbo.** Some links and forms need a normal browser navigation, which `data-turbo="false"` gives:
+
+- **A link or form whose answer redirects to another site**, such as an identity provider. Turbo follows
+  redirects with `fetch`, which cannot reach another origin (CORS, and `connect-src 'self'` in the CSP):
+  the request fails and the page stays as it was. The SSO buttons of the login template use it, and so
+  does the layout's logout form, because an SSO logout redirects to the provider's `end_session_endpoint`.
+- **Logout.** A normal page load also drops what Turbo keeps in the page's memory: page snapshots and
+  prefetched responses. The logout response carries `Cache-Control: no-store`.
+
+A form posted without Turbo still carries its `_csrf` field, which the middleware checks when the
+`X-CSRF-Token` header is missing.
+
+**The login page reloads.** `layouts/auth.html.j2` sets `<meta name="turbo-visit-control" content="reload">`.
+A Turbo visit or frame request that ends on the login page, for example after the session expired, becomes
+a full page load, instead of drawing the login form inside the old page or "Content missing" in a frame.
+
+The base layout has an empty `{% block head %}` at the end of `<head>` for a layout's or a page's extra
+tags; the auth layout puts the reload tag there. A page that extends the auth layout and fills `head` calls
+`{{ super() }}` to keep it.
 
 ---
 

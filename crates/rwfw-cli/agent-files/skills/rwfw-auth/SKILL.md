@@ -14,4 +14,7 @@ description: "Work on sign-in, registration, sessions, users, roles and permissi
      (`client_id_env`, `client_secret_env`), never from the YAML files;
    - to drop password login, registration or SSO, switch it off in the `auth:` section of
      `config/<env>.yaml` instead of deleting routes.
+   - a logout form and an SSO button in the app's own templates carry `data-turbo="false"`, because
+     their answer can redirect to the identity provider, which Turbo cannot follow (section "SSO
+     buttons and the logout form" of the auth guide).
 3. Verify: `cargo test --workspace`, then sign in, sign out and hit a protected page under `rwfw dev`.

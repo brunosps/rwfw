@@ -6,6 +6,7 @@ use axum::response::{Html, IntoResponse, Response};
 use serde_json::{Map, Value};
 use std::convert::Infallible;
 
+use super::navigation::Sensitive;
 use super::renderer::ViewRenderer;
 use super::shared::SharedProps;
 use crate::app::AppState;
@@ -24,6 +25,9 @@ pub const TURBO_FRAME: HeaderName = HeaderName::from_static("turbo-frame");
 /// template's `results` block when that block holds `<turbo-frame
 /// id="results">` and appears in the page as rendered; otherwise the full page.
 /// [`View::fragment`] picks a block explicitly.
+///
+/// On a route behind the [`sensitive`](super::sensitive) middleware the
+/// template also gets `sensitive: true`, whatever the handler passes.
 #[derive(Clone)]
 pub struct View {
     renderer: ViewRenderer,
@@ -31,6 +35,7 @@ pub struct View {
     reactive_secret_key: Option<Vec<u8>>,
     fragment: Option<String>,
     turbo_frame: Option<String>,
+    sensitive: bool,
     pub url: String,
     pub is_turbo_stream: bool,
     pub headers: HeaderMap,
@@ -148,7 +153,7 @@ impl View {
     }
 
     fn merge(&self, props: Value) -> Value {
-        match (&self.shared, props) {
+        let mut merged = match (&self.shared, props) {
             (Value::Object(shared), Value::Object(page)) => {
                 let mut merged = shared.clone();
                 for (key, value) in page {
@@ -157,7 +162,13 @@ impl View {
                 Value::Object(merged)
             }
             (_, page) => page,
+        };
+        if self.sensitive
+            && let Value::Object(map) = &mut merged
+        {
+            map.insert("sensitive".to_string(), Value::Bool(true));
         }
+        merged
     }
 }
 
@@ -208,6 +219,7 @@ impl FromRequestParts<AppState> for View {
             reactive_secret_key: state.reactive_secret_key.clone(),
             fragment: None,
             turbo_frame,
+            sensitive: parts.extensions.get::<Sensitive>().is_some(),
             url,
             is_turbo_stream,
             headers: parts.headers.clone(),
@@ -233,12 +245,18 @@ mod tests {
             r#"<html><body><h1>{{ title }}</h1>{% block results %}<turbo-frame id="results">{{ csrf_token }}</turbo-frame>{% endblock %}{% block note %}<p>note</p>{% endblock %}{% if false %}{% block hidden %}<p>hidden</p>{% endblock %}{% endif %}</body></html>"#,
         )
         .unwrap();
+        std::fs::write(
+            dir.join("flag.html.j2"),
+            "{% if sensitive %}sensitive{% else %}normal{% endif %}",
+        )
+        .unwrap();
         View {
             renderer: ViewRenderer::new(vec![TemplateRoot::app(&dir)]),
             shared: serde_json::json!({ "csrf_token": "tok" }),
             reactive_secret_key: None,
             fragment: None,
             turbo_frame: turbo_frame.map(str::to_string),
+            sensitive: false,
             url: "/page".to_string(),
             is_turbo_stream: false,
             headers: HeaderMap::new(),
@@ -296,6 +314,23 @@ mod tests {
             "<p>note</p>"
         );
         assert_eq!(view(None).turbo_frame(), None);
+    }
+
+    #[tokio::test]
+    async fn a_sensitive_request_tells_the_template_whatever_the_handler_passes() {
+        let normal = view(None);
+        let sensitive = View {
+            sensitive: true,
+            ..view(None)
+        };
+        let render = |v: &View, props: Value| v.render_fragment("flag", props);
+        assert_eq!(render(&normal, props()), "normal");
+        assert_eq!(render(&sensitive, props()), "sensitive");
+        assert_eq!(
+            render(&sensitive, serde_json::json!({ "sensitive": false })),
+            "sensitive"
+        );
+        assert_eq!(body(sensitive.render("flag", props())).await, "sensitive");
     }
 
     #[tokio::test]

@@ -54,3 +54,22 @@ auth:
 An `auth:` section that does not parse (for example `session_ttl: "one day"`) logs
 `Invalid auth config` and turns all three routes off until it is fixed. A typo must not turn back on a
 route the app meant to disable. An app with no `auth:` section gets the defaults.
+
+## SSO buttons and the logout form
+
+Both can end on the identity provider, another site: the SSO start redirects to its login page, and the
+logout of an SSO session to its `end_session_endpoint`. Turbo follows redirects with `fetch`, which cannot
+reach another origin, so both use a normal browser navigation:
+
+```jinja
+<a href="{{ p.loginUrl }}" data-turbo="false">Continue with {{ p.displayName }}</a>
+
+<form method="post" action="/auth/logout" data-turbo="false">
+  <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+  <button type="submit">Sign out</button>
+</form>
+```
+
+The default login template and `layouts/app.html.j2` already do this; an app with its own login template
+or logout form adds the attribute. The SSO start ignores a prefetch (`204`, nothing stored), and the
+logout response carries `Cache-Control: no-store`. See "Navigation policy" in `rwfw docs frontend`.

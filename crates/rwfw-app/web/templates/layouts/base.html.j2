@@ -5,6 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="csrf-token" content="{{ csrf_token }}">
   <title>{% block title %}{{ app_title | default(value="RWFW") }}{% endblock %}</title>
+  {#- Navigation policy (docs/FRONTEND.md, "Navigation policy"). A form that
+      redirects back to the same URL refreshes the page by morphing it and keeps
+      the scroll; a page opts out with {% block turbo_refresh_method %}replace{% endblock %}.
+      Turbo prefetches a link on hover; `false` here turns that off for the app,
+      `data-turbo-prefetch="false"` for one link. `sensitive` comes from the
+      `rwfw_core::view::sensitive` middleware: Turbo keeps no snapshot of the page. #}
+  <meta name="turbo-refresh-method" content="{% block turbo_refresh_method %}morph{% endblock %}">
+  <meta name="turbo-refresh-scroll" content="{% block turbo_refresh_scroll %}preserve{% endblock %}">
+  <meta name="turbo-prefetch" content="{% block turbo_prefetch %}true{% endblock %}">
+  {% if sensitive %}<meta name="turbo-cache-control" content="no-cache">{% endif %}
+  {% block head %}{% endblock %}
   <link rel="stylesheet" href="/assets/app.css">
   {#- No inline scripts: everything loads from a file, so the CSP can use
       script-src 'self' without 'unsafe-inline'. The integrity values come from

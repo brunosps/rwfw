@@ -12,6 +12,49 @@ a request from the frame, instead of the full page. Turbo handles both answers t
 upgrade, `grep -rn "<turbo-frame" crates/` shows the frames an app has; a frame whose block is inside an
 `if` or a `for` keeps getting the full page. See "Turbo Frames and fragments" in `rwfw docs frontend`.
 
+### Navigation policy: logout and SSO without Turbo, morph, prefetch guard (recommended)
+
+Nothing breaks. On its own, `mod-auth` now ignores a prefetch of the SSO start and marks the logout
+response `no-store`, and a form posted without Turbo passes the CSRF check with its `_csrf` field. The rest
+lives in the app's layouts, which `rwfw new` copied into the app; apply it by hand.
+`grep -rn 'auth/logout\|loginUrl' crates/` finds the forms and links.
+
+1. **Logout form** (`layouts/app.html.j2` and any other): add `data-turbo="false"`. With SSO this is what
+   lets the logout reach the identity provider; Turbo's `fetch` cannot follow that redirect, so today the
+   screen stays signed in and the provider keeps its session.
+
+   ```html
+   <form method="post" action="/auth/logout" data-turbo="false">
+   ```
+
+2. **A login template of the app's own with SSO buttons**: add `data-turbo="false"` to each
+   `<a href="{{ p.loginUrl }}">`, for the same reason.
+
+3. **`layouts/base.html.j2`**, inside `<head>` after `<title>`:
+
+   ```jinja
+   <meta name="turbo-refresh-method" content="{% block turbo_refresh_method %}morph{% endblock %}">
+   <meta name="turbo-refresh-scroll" content="{% block turbo_refresh_scroll %}preserve{% endblock %}">
+   <meta name="turbo-prefetch" content="{% block turbo_prefetch %}true{% endblock %}">
+   {% if sensitive %}<meta name="turbo-cache-control" content="no-cache">{% endif %}
+   {% block head %}{% endblock %}
+   ```
+
+   The first two lines change how a form that redirects back to the same page renders: Turbo morphs the
+   page and keeps the scroll. Try the app's forms after adding them; a page that misbehaves overrides
+   `{% block turbo_refresh_method %}replace{% endblock %}`, and a widget that must stay untouched gets an
+   `id` and `data-turbo-permanent`.
+
+4. **`layouts/auth.html.j2`**, after the `extends` line (it needs the `head` block of step 3):
+
+   ```jinja
+   {% block head %}<meta name="turbo-visit-control" content="reload">{% endblock %}
+   ```
+
+Then look for GET routes that are expensive or change something and put `rwfw_core::view::no_prefetch` on
+them, and `rwfw_core::view::sensitive` on routes with personal data. See "Navigation policy" in
+`rwfw docs frontend`.
+
 ## 0.1.0-alpha.8 → 0.1.0-alpha.9
 
 ### `rwfw_core::inertia` is gone (breaking)

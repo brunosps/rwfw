@@ -9,8 +9,10 @@ use rwfw_core::app::AppState;
 use rwfw_core::view::RedirectExt;
 use std::collections::HashMap;
 
+/// `no_prefetch`: starting a login calls the IdP and stores an OIDC state row,
+/// so a hover over the link must not do it.
 pub fn route() -> axum::routing::MethodRouter<AppState> {
-    routing::get(get)
+    routing::get(get).layer(axum::middleware::from_fn(rwfw_core::view::no_prefetch))
 }
 
 async fn get(

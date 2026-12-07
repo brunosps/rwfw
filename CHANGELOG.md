@@ -15,10 +15,37 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
   `render_status` and `render_fragment`. `View::turbo_frame()` returns the `Turbo-Frame` header, and
   `rwfw_core::view::TURBO_FRAME` names it. (R03)
 - Demo page `/demo/frames`. (R03)
+- `rwfw_core::view::no_prefetch` middleware: a prefetch (Turbo's `X-Sec-Purpose: prefetch`, the browser's
+  `Sec-Purpose: prefetch`) gets `204 No Content` with `Cache-Control: no-store`, and the handler does not
+  run; on the click Turbo reloads the URL. `is_prefetch`, `X_SEC_PURPOSE` and `SEC_PURPOSE` come with it.
+  (R04)
+- `rwfw_core::view::sensitive` middleware: `Cache-Control: no-store` on every response of the route or
+  module, and `sensitive: true` in the template, which the base layout turns into
+  `<meta name="turbo-cache-control" content="no-cache">`. (R04)
+- `layouts/base.html.j2`: `turbo-refresh-method=morph` and `turbo-refresh-scroll=preserve` (blocks
+  `turbo_refresh_method` and `turbo_refresh_scroll`), `turbo-prefetch` (block `turbo_prefetch`), and an
+  empty `head` block. (R04)
+- Demo pages `/demo/refresh` (morph on a form that redirects back) and `/demo/report` (`no_prefetch`). (R04)
 
 ### Changed
 
 - Responses from `View::render` and `View::render_status` carry `Vary: Turbo-Frame`. (R03)
+- The logout form of `layouts/app.html.j2` and the SSO buttons of the login template use
+  `data-turbo="false"`: a normal browser navigation, which can follow a redirect to the identity provider
+  and drops Turbo's in-memory caches. `POST /auth/logout` answers with `Cache-Control: no-store`. (R04)
+- `GET /auth/sso/{provider}/start` is behind `no_prefetch`. (R04)
+- `layouts/auth.html.j2` sets `turbo-visit-control=reload`: a Turbo visit or frame request that ends on
+  the login page becomes a full page load. (R04)
+
+### Fixed
+
+- A form posted without Turbo got `403 CSRF token missing or invalid` even with its `_csrf` field: the
+  middleware read only the `X-CSRF-Token` header. Without the header it now checks the field of a
+  form-encoded body. (R04)
+- SSO logout from the default layout: the Turbo form post could not follow the redirect to the provider's
+  `end_session_endpoint`, so the screen stayed signed in and the provider kept its session. (R04)
+- The SSO start ran on hover (prefetch) and up to three times per click (prefetch, Turbo's failed
+  `fetch` of the provider, reload), calling the provider and storing an OIDC state row each time. (R04)
 
 ## 0.1.0-alpha.9 (2026-12-06)
 

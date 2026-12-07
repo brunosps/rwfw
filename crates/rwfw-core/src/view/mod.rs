@@ -7,8 +7,10 @@
 //! - [`turbo`] builds Turbo Stream fragments for partial / real-time updates.
 //! - [`shared`] holds the props every template gets (`auth`, `flash`, `errors`, ...).
 //! - [`RedirectExt`] adds flash messages to axum's `Redirect`.
+//! - [`no_prefetch`] and [`sensitive`] set the navigation policy of a route.
 
 mod extractor;
+mod navigation;
 mod overlay;
 pub mod redirect;
 mod renderer;
@@ -17,6 +19,7 @@ pub mod tags;
 pub mod turbo;
 
 pub use extractor::{TURBO_FRAME, View};
+pub use navigation::{SEC_PURPOSE, Sensitive, X_SEC_PURPOSE, is_prefetch, no_prefetch, sensitive};
 pub use overlay::exe_overlay_root;
 pub use redirect::RedirectExt;
 pub use renderer::{
