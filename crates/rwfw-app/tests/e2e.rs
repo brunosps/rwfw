@@ -12,7 +12,7 @@ mod common;
 use std::time::Duration;
 
 use chromiumoxide::{Browser, BrowserConfig};
-use common::TestApp;
+use common::{MockIdp, TestApp};
 use futures::StreamExt;
 use rwfw_core::config::{AppConfig, STRICT_CONTENT_SECURITY_POLICY};
 
@@ -246,14 +246,19 @@ async fn turbo_frame_pages_with_a_fragment_response() {
     wait_for_text(&page, "#page-number", "Page 1 of 3").await;
     let rendered = text_of(&page, "#page-render").await;
 
-    // Record what Turbo sends and receives, and any missing-frame error.
+    // Record what the frame sends and receives, and any missing-frame error.
+    // Only the frame's own requests: once the new page is in, the pointer rests
+    // on a link of it and Turbo prefetches that link (the event target is then
+    // the link, not the frame).
     page.evaluate(
         "window.__rwfw_marker = 'kept';
          window.__frame = { requests: [], fragments: [], missing: false };
          document.addEventListener('turbo:before-fetch-request', (e) => {
+           if (e.target.tagName !== 'TURBO-FRAME') return;
            window.__frame.requests.push(e.detail.fetchOptions.headers['Turbo-Frame'] || null);
          });
          document.addEventListener('turbo:before-fetch-response', async (e) => {
+           if (e.target.tagName !== 'TURBO-FRAME') return;
            const html = await e.detail.fetchResponse.responseHTML;
            window.__frame.fragments.push(!html.includes('<html'));
          });
@@ -294,6 +299,362 @@ async fn turbo_frame_pages_with_a_fragment_response() {
 
     let _ = browser.close().await;
     handler_task.abort();
+}
+
+/// R04: a form that redirects back to the same URL refreshes the page by
+/// morphing it (`turbo-refresh-method=morph`) and keeps the scroll
+/// (`turbo-refresh-scroll=preserve`).
+#[tokio::test]
+async fn a_form_redirect_to_the_same_page_morphs_and_keeps_the_scroll() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let Some(app) = TestApp::spawn_with(strict_csp).await else {
+        eprintln!("skipping e2e: RWFW_TEST_DATABASE_URL not set");
+        return;
+    };
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+
+    let page = browser.new_page("about:blank").await.expect("new page");
+    page.goto(app.url("/demo/refresh"))
+        .await
+        .expect("goto /demo/refresh");
+    page.wait_for_navigation().await.expect("refresh loaded");
+    let count: i64 = text_of(&page, "#count").await.parse().expect("count");
+
+    page.evaluate(
+        "window.__rwfw_marker = 'kept';
+         window.__morphs = 0;
+         document.addEventListener('turbo:morph', () => { window.__morphs += 1; });
+         window.scrollTo(0, document.documentElement.scrollHeight);",
+    )
+    .await
+    .expect("install listeners");
+    let button = page
+        .find_element("#increment button")
+        .await
+        .expect("add one button");
+    button.scroll_into_view().await.expect("button in view");
+    let scrolled = eval(&page, "window.scrollY").await.as_f64().unwrap();
+    assert!(scrolled > 100.0, "the page is not tall enough: {scrolled}");
+
+    button.click().await.expect("click add one");
+    wait_for_text(&page, "#count", &(count + 1).to_string()).await;
+    wait_until(&page, "window.__morphs > 0").await;
+
+    let state = eval(
+        &page,
+        "({ marker: window.__rwfw_marker || null, morphs: window.__morphs,
+            scroll: window.scrollY, path: location.pathname })",
+    )
+    .await;
+    assert_eq!(state["marker"], "kept", "the page reloaded");
+    assert_eq!(state["path"], "/demo/refresh");
+    let scroll = state["scroll"].as_f64().unwrap();
+    assert!(
+        (scroll - scrolled).abs() < 2.0,
+        "scroll moved from {scrolled} to {scroll}"
+    );
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+/// R04: Turbo prefetches the report link on hover, `no_prefetch` answers 204
+/// without running the handler, and the click reloads the URL, which runs it
+/// once.
+#[tokio::test]
+async fn hovering_a_no_prefetch_link_does_not_run_its_handler() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let Some(app) = TestApp::spawn_with(strict_csp).await else {
+        eprintln!("skipping e2e: RWFW_TEST_DATABASE_URL not set");
+        return;
+    };
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+
+    let page = browser.new_page("about:blank").await.expect("new page");
+    page.goto(app.url("/demo/report"))
+        .await
+        .expect("goto /demo/report");
+    page.wait_for_navigation().await.expect("report loaded");
+    let runs: u64 = text_of(&page, "#report-runs").await.parse().expect("runs");
+
+    page.goto(app.url("/demo/refresh"))
+        .await
+        .expect("goto /demo/refresh");
+    page.wait_for_navigation().await.expect("refresh loaded");
+    page.evaluate(
+        "window.__rwfw_marker = 'kept';
+         window.__nav = { prefetches: [], statuses: [] };
+         document.addEventListener('turbo:before-fetch-request', (e) => {
+           if (e.detail.fetchOptions.headers['X-Sec-Purpose'] === 'prefetch') {
+             window.__nav.prefetches.push(e.detail.url.pathname);
+           }
+         });
+         document.addEventListener('turbo:before-fetch-response', (e) => {
+           window.__nav.statuses.push(e.detail.fetchResponse.statusCode);
+         });",
+    )
+    .await
+    .expect("install listeners");
+
+    let link = page
+        .find_element("#report-link")
+        .await
+        .expect("report link");
+    link.hover().await.expect("hover report link");
+    wait_until(&page, "window.__nav.statuses.length > 0").await;
+    let nav = eval(&page, "window.__nav").await;
+    assert_eq!(nav["prefetches"], serde_json::json!(["/demo/report"]));
+    assert_eq!(nav["statuses"], serde_json::json!([204]));
+
+    link.click().await.expect("click report link");
+    wait_for_text(&page, "#report-runs", &(runs + 1).to_string()).await;
+    let marker = eval(&page, "window.__rwfw_marker || null").await;
+    assert!(marker.is_null(), "the click did not reload the page");
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+/// R04: the layout's logout form posts without Turbo, so the login page after
+/// it loads from scratch (a new `window`, no Turbo caches). `sessionStorage`
+/// outlives the page load and records whether Turbo took the submission.
+#[tokio::test]
+async fn logout_loads_the_login_page_from_scratch() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let Some(app) = TestApp::spawn_with(strict_csp).await else {
+        eprintln!("skipping e2e: RWFW_TEST_DATABASE_URL not set");
+        return;
+    };
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+
+    let page = browser.new_page("about:blank").await.expect("new page");
+    let (_, token) = app.admin_session(None).await;
+    sign_in(&page, &app, &token).await;
+
+    page.evaluate(
+        "window.__rwfw_marker = 'kept';
+         document.addEventListener('turbo:submit-start', () => {
+           sessionStorage.setItem('rwfw-turbo-submit', 'yes');
+         });",
+    )
+    .await
+    .expect("install listeners");
+    page.find_element("form[action='/auth/logout'] button")
+        .await
+        .expect("sign out button")
+        .click()
+        .await
+        .expect("click sign out");
+    wait_until(
+        &page,
+        "location.pathname === '/auth/login' && !!document.querySelector('#email')",
+    )
+    .await;
+    let state = eval(
+        &page,
+        "({ marker: window.__rwfw_marker || null,
+            turbo: sessionStorage.getItem('rwfw-turbo-submit') })",
+    )
+    .await;
+    assert!(
+        state["marker"].is_null(),
+        "the login page did not load from scratch"
+    );
+    assert!(state["turbo"].is_null(), "logout went through Turbo");
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+/// R04: the login layout has `turbo-visit-control=reload`, so a Turbo visit
+/// that ends on the login page turns into a full page load.
+#[tokio::test]
+async fn a_turbo_visit_to_the_login_page_reloads_it() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let Some(app) = TestApp::spawn_with(strict_csp).await else {
+        eprintln!("skipping e2e: RWFW_TEST_DATABASE_URL not set");
+        return;
+    };
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+
+    let page = browser.new_page("about:blank").await.expect("new page");
+    page.goto(app.url("/demo/frames"))
+        .await
+        .expect("goto /demo/frames");
+    page.wait_for_navigation().await.expect("frames loaded");
+    page.evaluate(
+        "window.__rwfw_marker = 'kept';
+         document.addEventListener('turbo:reload', (e) => {
+           sessionStorage.setItem('rwfw-reload', e.detail.reason);
+         });",
+    )
+    .await
+    .expect("install listeners");
+    page.find_element("aside a[href='/auth/login']")
+        .await
+        .expect("sign in link")
+        .click()
+        .await
+        .expect("click sign in");
+    wait_until(
+        &page,
+        "location.pathname === '/auth/login' && !!document.querySelector('#email')",
+    )
+    .await;
+    let state = eval(
+        &page,
+        "({ marker: window.__rwfw_marker || null, reason: sessionStorage.getItem('rwfw-reload') })",
+    )
+    .await;
+    assert!(
+        state["marker"].is_null(),
+        "Turbo rendered the login page in place"
+    );
+    assert_eq!(state["reason"], "turbo_visit_control_is_reload");
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+/// R04: the SSO logout redirects to the IdP, another origin. Through Turbo the
+/// browser never gets there (Turbo's `fetch` cannot follow the redirect), the
+/// screen stays signed in and the IdP keeps its session. As a normal form post,
+/// which the layout now uses, the browser lands on the IdP.
+#[tokio::test]
+async fn sso_logout_reaches_the_idp_only_without_turbo() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let idp = MockIdp::spawn().await;
+    let Some(app) =
+        TestApp::spawn_with(|config| idp.configure(strict_csp(config), "mock-logout")).await
+    else {
+        eprintln!("skipping e2e: RWFW_TEST_DATABASE_URL not set");
+        return;
+    };
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    let sso = Some(("mock-logout", "mock.id.token"));
+
+    // The form as it was before R04: a Turbo form post.
+    let (_, token) = app.admin_session(sso).await;
+    sign_in(&page, &app, &token).await;
+    page.evaluate(
+        "window.__rwfw_marker = 'kept';
+         window.__fetch_errors = 0;
+         document.addEventListener('turbo:fetch-request-error', () => { window.__fetch_errors += 1; });
+         document.querySelector(\"form[action='/auth/logout']\").removeAttribute('data-turbo');",
+    )
+    .await
+    .expect("install listeners");
+    page.find_element("form[action='/auth/logout'] button")
+        .await
+        .expect("sign out button")
+        .click()
+        .await
+        .expect("click sign out");
+    wait_until(&page, "window.__fetch_errors > 0").await;
+    let state = eval(
+        &page,
+        "({ marker: window.__rwfw_marker || null, origin: location.origin,
+            signed_in: !!document.querySelector(\"form[action='/auth/logout']\") })",
+    )
+    .await;
+    assert_eq!(state["marker"], "kept");
+    assert_eq!(state["origin"], app.base_url.as_str());
+    assert_eq!(
+        state["signed_in"], true,
+        "the screen should still look signed in"
+    );
+    assert_eq!(idp.logout_hits(), 0, "Turbo reached the IdP");
+
+    // The layout's form: a normal post that follows the redirect to the IdP.
+    let (_, token) = app.admin_session(sso).await;
+    sign_in(&page, &app, &token).await;
+    page.find_element("form[action='/auth/logout'] button")
+        .await
+        .expect("sign out button")
+        .click()
+        .await
+        .expect("click sign out");
+    wait_until(&page, "!!document.querySelector('#idp-logout')").await;
+    let origin = eval(&page, "location.origin").await;
+    assert_eq!(origin, idp.base_url.as_str());
+    assert_eq!(idp.logout_hits(), 1);
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+/// Put the session cookie in the browser and open `/home` signed in.
+async fn sign_in(page: &chromiumoxide::Page, app: &TestApp, token: &str) {
+    use chromiumoxide::cdp::browser_protocol::network::CookieParam;
+    let mut cookie = CookieParam::new("rwfw_session", token);
+    cookie.url = Some(app.url("/"));
+    page.set_cookie(cookie).await.expect("set session cookie");
+    page.goto(app.url("/home")).await.expect("goto /home");
+    page.wait_for_navigation().await.expect("home loaded");
+    wait_until(
+        page,
+        "!!document.querySelector(\"form[action='/auth/logout']\")",
+    )
+    .await;
+}
+
+/// Evaluate `script` and return its value as JSON (`null` included).
+async fn eval(page: &chromiumoxide::Page, script: &str) -> serde_json::Value {
+    let json: String = page
+        .evaluate(format!("JSON.stringify(({script}) ?? null)"))
+        .await
+        .unwrap_or_else(|error| panic!("evaluate {script}: {error}"))
+        .into_value()
+        .unwrap_or_else(|error| panic!("value of {script}: {error}"));
+    serde_json::from_str(&json).unwrap()
+}
+
+async fn wait_until(page: &chromiumoxide::Page, condition: &str) {
+    let script = format!("Boolean({condition})");
+    for _ in 0..50 {
+        let met = page
+            .evaluate(script.as_str())
+            .await
+            .ok()
+            .and_then(|value| value.into_value::<bool>().ok())
+            .unwrap_or(false);
+        if met {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let at = eval(
+        page,
+        "({ url: location.href, text: document.body ? document.body.innerText.slice(0, 300) : '' })",
+    )
+    .await;
+    panic!("never true: {condition}; page: {at}");
 }
 
 async fn wait_for_text(page: &chromiumoxide::Page, selector: &str, expected: &str) {
