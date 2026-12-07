@@ -108,7 +108,7 @@ O R02 saiu na 0.1.0-alpha.9 (06/12/2026), junto com a remoção da casca `rwfw_c
 | R03 | Fragmentos: `v.fragment("bloco").render(..)` e resposta automática quando o header `Turbo-Frame` bate com um bloco | — | ✅ | [r03](specs/r03-fragmentos.md) |
 | R04 | Política de navegação no layout: morph como padrão, prefetch controlado, páginas sensíveis | — | ✅ | [r04](specs/r04-navegacao.md) |
 | R05 | Metadados de head: blocos no layout (título, description, Open Graph) com padrão por app | — | ✅ | [r05](specs/r05-head.md) |
-| R06 | Method spoofing (`_method`) para PUT/PATCH/DELETE de verdade em formulários | — | 🟨 | [r06](specs/r06-method-spoofing.md) |
+| R06 | Method spoofing (`_method`) para PUT/PATCH/DELETE de verdade em formulários | — | ✅ | [r06](specs/r06-method-spoofing.md) |
 | R07 | Rotas nomeadas tipadas: `route!` no Rust, `route()` no template, checagem no boot | R06 | ⬜ | — |
 | R08 | `<x-lazy>` (frame lazy + skeleton) e `<x-poll>` (polling que pausa com a aba oculta) | R03, R07 | ⬜ | — |
 | R09 | Fingerprint de assets: `asset("app.css")` com hash do conteúdo + `Cache-Control: immutable` | — | ⬜ | — |

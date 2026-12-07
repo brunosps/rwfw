@@ -674,6 +674,134 @@ async fn a_turbo_visit_swaps_the_title_and_the_description() {
     handler_task.abort();
 }
 
+/// Create a blog post over HTTP as an admin; returns its URL.
+async fn create_post(app: &TestApp, title: &str) -> String {
+    app.login_admin().await;
+    let token = app.csrf_token("/blog/posts/create").await;
+    let res = app
+        .post("/blog/posts")
+        .header("x-csrf-token", &token)
+        .form(&[
+            ("title", title),
+            ("body", "A body long enough to pass validation."),
+        ])
+        .send()
+        .await
+        .expect("create post");
+    assert_eq!(res.status().as_u16(), 303);
+    res.headers()["location"].to_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn the_edit_form_saves_with_and_without_turbo() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let Some(app) = TestApp::spawn_with(strict_csp).await else {
+        eprintln!("skipping e2e: RWFW_TEST_DATABASE_URL not set");
+        return;
+    };
+    let location = create_post(&app, "Edit me").await;
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    let (_, session) = app.admin_session(None).await;
+    sign_in(&page, &app, &session).await;
+
+    let save = format!("form[action='{location}'] button[type=submit]");
+    for (turbo, title) in [(true, "Saved by Turbo"), (false, "Saved without Turbo")] {
+        page.goto(app.url(&format!("{location}/edit")))
+            .await
+            .expect("goto edit");
+        page.wait_for_navigation().await.expect("edit loaded");
+        wait_until(
+            &page,
+            "!!window.Turbo && !!document.querySelector('input[name=title]')",
+        )
+        .await;
+        let setup = format!(
+            "window.__rwfw_marker = 'kept';
+             Turbo.session.drive = {turbo};
+             document.querySelector('input[name=title]').value = {};",
+            serde_json::to_string(title).unwrap()
+        );
+        page.evaluate(setup).await.expect("fill the form");
+        page.find_element(save.as_str())
+            .await
+            .expect("save button")
+            .click()
+            .await
+            .expect("click save");
+
+        let expected = serde_json::to_string(&format!("{title} · RWFW")).unwrap();
+        wait_until(
+            &page,
+            &format!("location.pathname === '{location}' && document.title === {expected}"),
+        )
+        .await;
+        // With Turbo the window survives; without it the browser loaded a new page.
+        let marker = eval(&page, "window.__rwfw_marker").await;
+        if turbo {
+            assert_eq!(marker, "kept");
+        } else {
+            assert_eq!(marker, serde_json::Value::Null);
+        }
+    }
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[tokio::test]
+async fn the_delete_button_asks_and_deletes() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let Some(app) = TestApp::spawn_with(strict_csp).await else {
+        eprintln!("skipping e2e: RWFW_TEST_DATABASE_URL not set");
+        return;
+    };
+    let location = create_post(&app, "Delete me").await;
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    let (_, session) = app.admin_session(None).await;
+    sign_in(&page, &app, &session).await;
+
+    page.goto(app.url(&location)).await.expect("goto post");
+    page.wait_for_navigation().await.expect("post loaded");
+    wait_until(&page, "!!window.Turbo").await;
+    page.evaluate(
+        "Turbo.config.forms.confirm = (message) => {
+           window.__asked = message;
+           return Promise.resolve(true);
+         }",
+    )
+    .await
+    .expect("answer the confirmation");
+    page.find_element(format!("form[action='{location}'] button[type=submit]"))
+        .await
+        .expect("delete button")
+        .click()
+        .await
+        .expect("click delete");
+
+    wait_until(&page, "location.pathname === '/blog/posts'").await;
+    assert_eq!(
+        eval(&page, "window.__asked").await,
+        "Are you sure you want to delete this post?"
+    );
+    let res = app.get(&location).send().await.unwrap();
+    assert_eq!(res.status().as_u16(), 404);
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
 /// Put the session cookie in the browser and open `/home` signed in.
 async fn sign_in(page: &chromiumoxide::Page, app: &TestApp, token: &str) {
     use chromiumoxide::cdp::browser_protocol::network::CookieParam;

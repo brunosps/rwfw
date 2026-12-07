@@ -139,10 +139,60 @@ async fn post(
   or else the field of a form-encoded body, against the cookie (double-submit) on
   `POST`/`PUT`/`PATCH`/`DELETE`. A `multipart/form-data` form without Turbo has no header and its field is
   not read, so it is refused. JSON requests, `/api/*` and SSO callbacks are exempt.
-- **Edit** — HTML can't issue `PUT`, so edit forms `POST` to the edit route (the handler maps it to update).
-- **Delete** — use a Turbo link: `<a href="/blog/posts/{{ post.id }}" data-turbo-method="delete"
-  data-turbo-confirm="Are you sure?">Delete</a>` (Turbo sends a real `DELETE` with the CSRF header).
+- **Edit and delete** — a form with a `_method` field reaches the route's `PUT` or `DELETE` handler; see
+  below.
 - `data-turbo-submits-with="..."` gives the submit button a busy label with no JS.
+
+### PUT, PATCH and DELETE from a form
+
+HTML forms send only GET and POST. Keep `method="post"` and put the real method in a hidden `_method` field:
+`rwfw_core::method_override` turns the request into that method before routing, so it reaches the route's
+`.put(..)`, `.patch(..)` or `.delete(..)` handler.
+
+```jinja
+{# edit page: PUT /blog/posts/{id} #}
+<form method="post" action="/blog/posts/{{ post.id }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+  <input type="hidden" name="_method" value="put">
+  <x-field name="title" label="Title" :value="post.title" />
+  <button type="submit">Save</button>
+</form>
+
+{# post page: DELETE /blog/posts/{id} #}
+<form method="post" action="/blog/posts/{{ post.id }}" data-turbo-confirm="Delete this post?">
+  <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+  <input type="hidden" name="_method" value="delete">
+  <button type="submit">Delete</button>
+</form>
+```
+
+```rust
+// crates/modules/blog/src/routes/posts/[id].rs
+pub fn route() -> axum::routing::MethodRouter<AppState> {
+    routing::get(get).put(put).delete(delete)
+}
+```
+
+The same form works with Turbo, which posts it with `fetch` and `_method` in the body, without Turbo, and
+with `data-turbo="false"`. Without Turbo the delete has no confirmation, as with Rails' `button_to`.
+`rwfw generate scaffold` and the `rwfw new` examples write update and delete this way.
+
+- Do not write `<form method="put">`. Turbo would send a PUT, but without Turbo the browser turns it into a
+  GET with the fields in the URL.
+- A link with `data-turbo-method="delete"` sends a real DELETE with Turbo, but without Turbo it is a GET to
+  the resource. Prefer the form.
+- `_method` is read only from a POST with a form-encoded body (`application/x-www-form-urlencoded`, the
+  default) of up to 2 MiB, and only `put`, `patch` and `delete`, in any case. Another value leaves a POST; it
+  never becomes a GET. A bigger body gets `413`. The query string, headers, JSON and `multipart/form-data`
+  are not read: a form with a file upload stays on a POST route.
+- Paths the CSRF check exempts (`/api/*`, SSO) keep their method, so every request `_method` changes goes
+  through the CSRF check.
+- The field stays in the body; `Form<T>` ignores it, as it ignores `_csrf`.
+
+**Where it runs.** Axum picks the handler by method before any `Router::layer` middleware runs, so
+`RwfwApp::build()` returns the app as the fallback of an outer router that runs `method_override` first.
+Routes, merges and layers added to the returned router keep working, but a `.fallback(..)` on it replaces
+the whole app. Give the app's 404 page to `RwfwApp::fallback(handler)` instead (ARCHITECTURE.md).
 
 ---
 

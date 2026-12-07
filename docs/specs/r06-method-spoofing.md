@@ -1,6 +1,8 @@
 # R06 — Method spoofing: `_method` para PUT, PATCH e DELETE em formulários
 
-Status: 🟨 spec em revisão (07/12/2026).
+Status: ✅ pronto em 07/12/2026 na branch `feat/r06-method`; sai na próxima alpha. Spec aprovada no mesmo dia.
+A implementação restringiu o `_method` às rotas que o CSRF verifica e achou a cópia dos templates do
+scaffold nos apps; estão em "Achados na implementação".
 
 Item R06 do [ROADMAP](../ROADMAP.md), onda 1: "`<input name="_method" value="put">`. Hoje o edit faz POST na
 rota de edição." O R07 (rotas nomeadas) e o R12 (`#[rwfw::input]`) dependem dele: os dois partem de rotas com
@@ -128,6 +130,26 @@ O delete por formulário funciona sem JavaScript; sem o Turbo não há a confirm
   segurança, rate limit, CSRF e shared props), e o aviso sobre `.fallback(..)` com o `RwfwApp::fallback`.
 - Skill `rwfw-frontend`: um item: update e delete por formulário com `method="post"` e `_method`, nunca
   `<form method="put">`.
+
+## Achados na implementação
+
+- **O `_method` só vale onde o CSRF verifica.** O CSRF isenta `/api/*` (onde ficam as `api_routes()` dos
+  módulos) e os caminhos de SSO. Sem a restrição, um formulário de outro site, que já podia fazer POST
+  num `/api/*`, passaria a fazer DELETE ou PUT nele. O middleware deixa esses caminhos com o método que
+  chegou; assim toda troca de método passa pela checagem do token. Teste
+  `a_path_exempt_from_csrf_keeps_its_method`.
+- **A premissa do axum, provada.** Com o `method_override` em `Router::layer` no lugar do router de fora,
+  dois testes de unidade falham (`it_happens_before_routing` e
+  `the_field_picks_the_handler_and_the_body_arrives_whole`): o POST cai no 405.
+- **Os apps têm cópia dos templates do scaffold.** O `rwfw new` escreve os templates em `.rwfw/templates`,
+  e o `rwfw generate` prefere a cópia. Clia portal, Coffrebox e lettrebox têm os seis templates que
+  mudaram idênticos aos antigos, sem edição. O `UPGRADING.md` manda apagar esses seis para o gerador usar
+  os novos; o `TEMPLATE_CONTRACT.md` descreve o `method` do formulário e as rotas novas.
+- **O formulário do scaffold recebe `method`.** O `_form` é o mesmo para criar e editar; ele põe o
+  `_method` quando a página define `method`, e a página de edição define `put`. O mesmo vale para os
+  exemplos `blog` e `shop`.
+- **`RwfwApp::fallback` roda dentro dos layers.** O teste confere que a página 404 do app recebe os
+  headers de segurança e o cookie de CSRF.
 
 ## Alternativas descartadas
 

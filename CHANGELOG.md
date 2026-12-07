@@ -35,6 +35,11 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
   layout makes `image` and `canonical` paths absolute with it. Generated apps set it in
   `config/development.yaml`. (R05)
 - The blog post page fills `title`, `description`, `og_type` and `canonical`. (R05)
+- `rwfw_core::method_override`: a form-encoded POST with `_method=put`, `patch` or `delete` reaches the
+  route's handler for that method. It runs before routing and only on paths the CSRF check covers.
+  `RwfwApp::build()` installs it. (R06)
+- `RwfwApp::fallback(handler)`: the app's 404 page, run inside the CSRF, shared-props and security-header
+  layers. (R06)
 
 ### Changed
 
@@ -49,6 +54,12 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
   app's name alone. (R05)
 - The generated `config/production.yaml` has an `app:` section with the app's title and a commented
   `url`; before, a generated app was called "RWFW" in production. (R05)
+- The router `RwfwApp::build()` returns has the app as its fallback, so `method_override` runs before
+  routing. Routes, merges and layers added to it work as before; a `.fallback(..)` on it now replaces the
+  whole app (use `RwfwApp::fallback`), and merging a router that has a fallback panics. (R06)
+- The blog updates with `PUT /blog/posts/{id}` and deletes with a form that posts `_method=delete`;
+  `POST /blog/posts/{id}/edit` is gone. `rwfw generate scaffold` and the `blog` and `shop` examples of
+  `rwfw new` generate update and delete the same way. (R06)
 
 ### Fixed
 

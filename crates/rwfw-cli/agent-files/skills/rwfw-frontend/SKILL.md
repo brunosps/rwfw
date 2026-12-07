@@ -14,6 +14,10 @@ description: "Build RWFW pages: MiniJinja templates, layouts, forms and validati
      behavior goes in a Stimulus controller;
    - every form carries `<input type="hidden" name="_csrf" value="{{ csrf_token }}">`; a failed
      validation re-renders the same template with status 422, `errors` and `old`;
+   - update and delete forms keep `method="post"` and carry `<input type="hidden" name="_method"
+     value="put">` (or `patch`, `delete`) to the resource URL, whose route has `.put(..)` or `.delete(..)`;
+     never `<form method="put">`, which becomes a GET without Turbo (section "PUT, PATCH and DELETE from a
+     form" of the guide);
    - a `<turbo-frame id="x">` goes inside a template block named `x`, so a request from the frame gets
      only that block; keep any `if` that guards the frame inside the block (section "Turbo Frames and
      fragments" of the guide);
