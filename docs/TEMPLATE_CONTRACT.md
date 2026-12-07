@@ -14,10 +14,11 @@ The generator reads project templates first and falls back to built-in CLI templ
 - `use_case_delete.rs.tera`: delete use-case.
 - `route_index.rs.tera`: index and create POST routes.
 - `route_create.rs.tera`: create page route.
-- `route_edit.rs.tera`: edit page and update route.
-- `route_item.rs.tera`: show and delete route.
+- `route_edit.rs.tera`: edit page route.
+- `route_item.rs.tera`: show, update (`PUT`) and delete routes.
 - `page_index.html.j2.tera`: MiniJinja index page template.
-- `form.html.j2.tera`: reusable MiniJinja form partial template.
+- `form.html.j2.tera`: reusable MiniJinja form partial template. It posts to `action`, and adds a hidden
+  `_method` field when the page sets `method` (the edit page sets `put`).
 - `page_create.html.j2.tera`: MiniJinja create page template.
 - `page_edit.html.j2.tera`: MiniJinja edit page template.
 - `page_show.html.j2.tera`: MiniJinja show page template.
@@ -51,3 +52,5 @@ Each field exposes:
 - Optional fields generate nullable SQL columns and `Option<T>` model/repository types.
 - Required non-boolean fields are validated as non-empty before parsing.
 - Create/update/delete routes redirect with flash confirmations.
+- Update is `PUT /<module>/<table>/{id}` and delete is `DELETE /<module>/<table>/{id}`. The edit form and
+  the delete buttons post with a `_method` field (FRONTEND.md, "PUT, PATCH and DELETE from a form").

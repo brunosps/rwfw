@@ -47,12 +47,15 @@ pub struct AppContext {
     pub state: AppState,
 }
 
+type FallbackFn = Box<dyn FnOnce(Router<AppState>) -> Router<AppState> + Send>;
+
 pub struct RwfwApp {
     modules: Vec<Box<dyn Module>>,
     config: AppConfig,
     app_web_root: Option<PathBuf>,
     template_embed: Option<crate::view::TemplateEmbed>,
     asset_embed: Option<crate::view::AssetEmbed>,
+    fallback: Option<FallbackFn>,
 }
 
 impl RwfwApp {
@@ -63,7 +66,24 @@ impl RwfwApp {
             app_web_root: None,
             template_embed: None,
             asset_embed: None,
+            fallback: None,
         }
+    }
+
+    /// The handler for a path no route matches: the app's 404 page. It runs
+    /// inside the app, so it gets the CSRF token, the shared props and the
+    /// security headers like any page. Use this rather than `.fallback(..)` on
+    /// the router [`build`](Self::build) returns: that router already has the app
+    /// as its fallback, and a `.fallback(..)` on it replaces the whole app.
+    pub fn fallback<H, T>(mut self, handler: H) -> Self
+    where
+        H: axum::handler::Handler<T, AppState>,
+        T: 'static,
+    {
+        self.fallback = Some(Box::new(move |router: Router<AppState>| {
+            router.fallback(handler)
+        }));
+        self
     }
 
     /// Provide the embedded, canonical-keyed template baseline (from the app
@@ -201,6 +221,10 @@ impl RwfwApp {
             .route("/vendor/{*path}", axum::routing::get(vendor_handler))
             .route("/assets/{*path}", axum::routing::get(asset_handler));
 
+        if let Some(fallback) = self.fallback {
+            router = fallback(router);
+        }
+
         router = router.layer(middleware::from_fn_with_state(
             state.clone(),
             crate::view::shared::shared_props_middleware,
@@ -238,7 +262,9 @@ impl RwfwApp {
 
         let router = router.with_state(state);
 
-        Ok(router)
+        // `_method` picks the handler, so it runs before routing, outside the
+        // layers above: the returned router has the app as its fallback.
+        Ok(crate::method_override::around(router))
     }
 }
 
@@ -470,5 +496,124 @@ mod api_prefix_tests {
             error.to_string().contains("both mount their API"),
             "{error}"
         );
+    }
+}
+
+// `_method` and the app's 404 page in an app built by `RwfwApp`, on in-memory SQLite.
+#[cfg(all(test, feature = "sqlite"))]
+mod method_override_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use axum::routing::get;
+    use tower::ServiceExt;
+
+    struct Things;
+
+    #[async_trait::async_trait]
+    impl Module for Things {
+        fn name(&self) -> &str {
+            "things"
+        }
+        fn routes(&self) -> Router<AppState> {
+            Router::new().route(
+                "/{id}",
+                get(|| async { "show" })
+                    .put(|| async { "updated" })
+                    .delete(|| async { "deleted" }),
+            )
+        }
+    }
+
+    async fn app(fallback: bool) -> Router {
+        let config = AppConfig::for_test("sqlite::memory:").unwrap();
+        let mut app = RwfwApp::new(config).module(Box::new(Things));
+        if fallback {
+            app = app.fallback(|| async { (StatusCode::NOT_FOUND, "no such page") });
+        }
+        app.build().await.unwrap()
+    }
+
+    async fn send(router: &Router, request: Request<Body>) -> (StatusCode, String) {
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    fn form(body: &str, csrf_cookie: bool) -> Request<Body> {
+        let mut request = Request::post("/things/1")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if csrf_cookie {
+            request = request.header(header::COOKIE, "rwfw_csrf=tok");
+        }
+        request.body(Body::from(body.to_string())).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_form_reaches_put_and_delete_through_the_csrf_check() {
+        let router = app(false).await;
+        assert_eq!(
+            send(&router, form("_csrf=tok&_method=put", true)).await,
+            (StatusCode::OK, "updated".to_string())
+        );
+        assert_eq!(
+            send(&router, form("_method=DELETE&_csrf=tok", true)).await,
+            (StatusCode::OK, "deleted".to_string())
+        );
+        // Without the token the changed request is refused like a POST.
+        let (status, _) = send(&router, form("_method=delete", true)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        // No `_method`: the route has no POST handler.
+        let (status, _) = send(&router, form("_csrf=tok", true)).await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    #[tokio::test]
+    async fn the_app_404_page_runs_inside_the_app() {
+        let router = app(true).await;
+        let response = router
+            .clone()
+            .oneshot(Request::get("/nowhere").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        // Inside the layers: security headers and the CSRF cookie.
+        assert!(
+            response
+                .headers()
+                .contains_key(header::X_CONTENT_TYPE_OPTIONS)
+        );
+        assert!(
+            response.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .starts_with("rwfw_csrf=")
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"no such page");
+
+        // The routes still answer.
+        let (status, body) = send(
+            &router,
+            Request::get("/things/1").body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "show"));
+    }
+
+    #[tokio::test]
+    async fn without_a_fallback_an_unknown_path_is_a_404() {
+        let router = app(false).await;
+        let (status, _) = send(
+            &router,
+            Request::get("/nowhere").body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }

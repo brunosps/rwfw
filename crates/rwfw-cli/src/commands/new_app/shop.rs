@@ -1874,15 +1874,18 @@ async fn get(State(state): State<AppState>, user: CurrentUser, v: View) -> Respo
 
 pub(super) fn shop_admin_products_item_route_rs() -> String {
     r#"use crate::repositories::shop_repo::ShopRepository;
-use axum::extract::{Path, State};
+use crate::use_cases::save_product::{SaveProductInput, SaveProductUseCase};
+use axum::extract::{Form, Path, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::auth::CurrentUser;
 use rwfw_core::error::AppError;
+use rwfw_core::view::View;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
-    routing::delete(delete)
+    routing::put(put).delete(delete)
 }
 
 async fn delete(
@@ -1901,55 +1904,8 @@ async fn delete(
         Err(error) => AppError::Internal(error).into_response(),
     }
 }
-"#
-    .to_string()
-}
 
-pub(super) fn shop_admin_products_edit_route_rs() -> String {
-    r#"use crate::repositories::shop_repo::ShopRepository;
-use crate::use_cases::save_product::{SaveProductInput, SaveProductUseCase};
-use axum::extract::{Form, Path, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing;
-use rwfw_core::app::AppState;
-use rwfw_core::auth::CurrentUser;
-use rwfw_core::error::AppError;
-use rwfw_core::view::View;
-
-pub fn route() -> axum::routing::MethodRouter<AppState> {
-    routing::get(get).post(put)
-}
-
-async fn get(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    v: View,
-    Path(id): Path<i32>,
-) -> Response {
-    if !user.can("shop.products.manage") {
-        return AppError::Forbidden("Missing permission: shop.products.manage".into())
-            .into_response();
-    }
-
-    let repo = ShopRepository::new(state.db.clone());
-    let product = match repo.find_product_by_id(id).await {
-        Ok(Some(product)) => product,
-        Ok(None) => return AppError::NotFound(format!("Product not found: {id}")).into_response(),
-        Err(error) => return AppError::Internal(error).into_response(),
-    };
-    let categories = repo.categories().await.unwrap_or_default();
-
-    v.render(
-        "shop/admin/products/edit",
-        serde_json::json!({
-            "product": product,
-            "categories": categories,
-        }),
-    )
-}
-
-// HTML forms can't issue PUT, so the edit form POSTs here.
+// The edit form posts with `_method=put` (`rwfw_core::method_override`).
 async fn put(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -1994,6 +1950,51 @@ async fn put(
         ),
         Err(error) => error.into_response(),
     }
+}
+"#
+    .to_string()
+}
+
+pub(super) fn shop_admin_products_edit_route_rs() -> String {
+    r#"use crate::repositories::shop_repo::ShopRepository;
+use axum::extract::{Path, State};
+use axum::response::{IntoResponse, Response};
+use axum::routing;
+use rwfw_core::app::AppState;
+use rwfw_core::auth::CurrentUser;
+use rwfw_core::error::AppError;
+use rwfw_core::view::View;
+
+pub fn route() -> axum::routing::MethodRouter<AppState> {
+    routing::get(get)
+}
+
+async fn get(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    v: View,
+    Path(id): Path<i32>,
+) -> Response {
+    if !user.can("shop.products.manage") {
+        return AppError::Forbidden("Missing permission: shop.products.manage".into())
+            .into_response();
+    }
+
+    let repo = ShopRepository::new(state.db.clone());
+    let product = match repo.find_product_by_id(id).await {
+        Ok(Some(product)) => product,
+        Ok(None) => return AppError::NotFound(format!("Product not found: {id}")).into_response(),
+        Err(error) => return AppError::Internal(error).into_response(),
+    };
+    let categories = repo.categories().await.unwrap_or_default();
+
+    v.render(
+        "shop/admin/products/edit",
+        serde_json::json!({
+            "product": product,
+            "categories": categories,
+        }),
+    )
 }
 "#
     .to_string()
@@ -2491,9 +2492,11 @@ pub(super) fn shop_admin_products_index_template() -> String {
           </td>
           <td class="px-6 py-4 text-right text-sm">
             <a href="/shop/admin/products/{{ product.id }}/edit" class="font-medium text-indigo-600 hover:underline">Edit</a>
-            <a href="/shop/admin/products/{{ product.id }}" data-turbo-method="delete"
-               data-turbo-confirm="Delete this product?"
-               class="ml-4 font-medium text-red-600 hover:underline">Delete</a>
+            <form method="post" action="/shop/admin/products/{{ product.id }}" data-turbo-confirm="Delete this product?" class="ml-4 inline">
+              <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+              <input type="hidden" name="_method" value="delete">
+              <button type="submit" class="font-medium text-red-600 hover:underline">Delete</button>
+            </form>
           </td>
         </tr>
         {% endfor %}
@@ -2510,6 +2513,7 @@ pub(super) fn shop_admin_products_index_template() -> String {
 pub(super) fn shop_admin_products_form_template() -> String {
     r##"<form method="post" action="{{ action }}" class="rounded-xl border border-gray-200 bg-white p-8 shadow-sm space-y-6">
   <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+  {% if method %}<input type="hidden" name="_method" value="{{ method }}">{% endif %}
   <x-field name="name" label="Name" :value="old.name | default(product.name) | default('')" />
   <x-field name="slug" label="Slug (optional)" :value="old.slug | default(product.slug) | default('')" :required="false" />
   <x-field name="description" label="Description" type="textarea" :value="old.description | default(product.description) | default('')" :required="false" />
@@ -2582,7 +2586,8 @@ pub(super) fn shop_admin_products_edit_template() -> String {
     <a href="/shop/admin/products" class="text-sm font-medium text-indigo-600 hover:underline">&larr; Back to products</a>
   </div>
   <h1 class="mb-8 text-2xl font-bold tracking-tight text-gray-900">Edit Product</h1>
-  {% set action = "/shop/admin/products/" ~ product.id ~ "/edit" %}
+  {% set action = "/shop/admin/products/" ~ product.id %}
+  {% set method = "put" %}
   {% set submit_label = "Save Changes" %}
   {% include "shop/admin/products/_form.html.j2" %}
 </div>

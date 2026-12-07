@@ -26,7 +26,7 @@ pub const CSRF_FIELD: &str = "_csrf";
 
 /// Largest form body read for its `_csrf` field, the same as axum's default
 /// body limit. A bigger form posted without the header is refused.
-const FORM_FIELD_LIMIT: usize = 2 * 1024 * 1024;
+pub(crate) const FORM_FIELD_LIMIT: usize = 2 * 1024 * 1024;
 
 /// The current request's CSRF token, inserted into request extensions by
 /// [`csrf_middleware`] and read by the shared-props middleware.
@@ -129,7 +129,7 @@ async fn submitted_token(request: Request) -> (Option<String>, Request) {
     (field, Request::from_parts(parts, Body::from(bytes)))
 }
 
-fn is_form_urlencoded(headers: &HeaderMap) -> bool {
+pub(crate) fn is_form_urlencoded(headers: &HeaderMap) -> bool {
     headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -159,7 +159,7 @@ fn is_static(path: &str) -> bool {
 /// Verification applies to browser-driven mutations (HTML form posts and
 /// Turbo `data-turbo-method` PUT/PATCH/DELETE, which send `X-CSRF-Token`).
 /// Exempt: JSON bodies, `/api/*`, and SSO callbacks.
-fn requires_csrf(path: &str, headers: &HeaderMap) -> bool {
+pub(crate) fn requires_csrf(path: &str, headers: &HeaderMap) -> bool {
     if path.starts_with("/api/") || path.contains("/sso/") {
         return false;
     }

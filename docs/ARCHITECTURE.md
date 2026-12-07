@@ -41,6 +41,14 @@ For `0.1.0-alpha.3`, RWFW should be treated as a local-framework alpha:
   API (`/api/v1`) without renaming the module. The prefix must start with `/api/` (the CSRF check exempts
   `/api/*`), and two modules cannot share one. Mount API routes through `api_routes()` rather than merging a
   router after `build()`, or they miss the security headers, CSRF and rate-limit layers.
+- A request goes through `rwfw_core::method_override` (a form's `_method` turns a POST into PUT, PATCH or
+  DELETE), then routing, then the security headers, rate limit, CSRF and shared props layers, then the
+  handler. `method_override` must run before routing, because axum picks the handler by method before any
+  `Router::layer` middleware, so `RwfwApp::build()` returns the app as the fallback of an outer router that
+  runs it. Routes, merges and layers added to that router after `build()` work; a `.fallback(..)` on it
+  replaces the whole app, and merging a router that has a fallback panics at boot. The app's 404 page goes
+  to `RwfwApp::fallback(handler)`, which runs it inside the layers, so it gets the CSRF token, the shared
+  props and the security headers.
 - Auth identities remain local. OIDC providers link to local `auth.users` through provider+subject identity records and RWFW still issues its own session cookie. The database keeps only the SHA-256 of that cookie ([AUTH.md](AUTH.md)).
 
 ## Rendering / View Layer
@@ -61,7 +69,8 @@ client bundler, no React, and no V8 SSR. See the [Frontend guide](FRONTEND.md) f
   `{#def … #}` prop declaration, a default slot (`{{ content }}`) + named slots, and an attribute bag (the
   `attrs` filter merges classes). A dev-only `/components` catalog lists them.
 - **Interactivity**: Hotwire — vendored Turbo + Stimulus loaded as ES modules from `/vendor` with SRI (no npm, no inline script). Turbo Drive gives
-  SPA-like navigation; HTML forms post normally and re-render at `422` on validation errors; CSRF uses a
+  SPA-like navigation; HTML forms post normally (with `_method` for PUT, PATCH and DELETE) and re-render at
+  `422` on validation errors; CSRF uses a
   double-submit token (`X-CSRF-Token`, echoed by Turbo from the `<meta>` tag, or the `_csrf` field of a form
   posted without Turbo). Morph on refresh, prefetch, sensitive pages and the links that leave Turbo are
   set by the layouts and two middlewares (FRONTEND.md, "Navigation policy"). Real-time updates use Turbo

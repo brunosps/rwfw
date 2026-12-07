@@ -122,6 +122,33 @@ hand:
 In the app's other layouts, `app_title | default(value="RWFW")` prints `{"value": "RWFW"}` when
 `app_title` is missing; write `default("RWFW")`.
 
+### PUT, PATCH and DELETE from forms (no action needed)
+
+Nothing breaks: routes in POST keep working. After the upgrade, a form-encoded POST with a `_method` field
+of `put`, `patch` or `delete` reaches the handler for that method; `grep -rn 'name="_method"' crates/`
+finds the forms that already send such a field. Two things to know:
+
+1. **The router from `build()` has a fallback**: the app itself, so that `_method` acts before routing. Do
+   not call `.fallback(..)` on it, which would replace the whole app; give a 404 handler to
+   `RwfwApp::fallback(handler)`. Merging a router that has its own fallback into it panics at
+   boot. Routes, merges and layers added after `build()` work as before.
+2. **The scaffold templates in `.rwfw/templates`** are copies from when the app was created, and
+   `rwfw generate` prefers them. To generate update and delete with `_method`, delete the six that changed,
+   if the app never edited them, and the generator uses the built-in ones:
+
+   ```bash
+   cd .rwfw/templates && rm route_edit.rs.tera route_item.rs.tera form.html.j2.tera \
+     page_index.html.j2.tera page_edit.html.j2.tera page_show.html.j2.tera
+   ```
+
+   An app that edited them finds the new ones in a scratch app (`rwfw new app scratch`) and carries its
+   changes over.
+
+To move an update or delete of your own to the real method: give the route `.put(..)`, `.patch(..)` or
+`.delete(..)`, point the form at the resource URL with `method="post"`, and add
+`<input type="hidden" name="_method" value="put">`. See "PUT, PATCH and DELETE from a form" in
+`rwfw docs frontend`.
+
 ## 0.1.0-alpha.8 → 0.1.0-alpha.9
 
 ### `rwfw_core::inertia` is gone (breaking)

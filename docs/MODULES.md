@@ -140,9 +140,10 @@ async fn get(State(state): State<AppState>, v: View, Path(slug): Path<String>) -
 }
 ```
 
-Several methods chain on the same router: `routing::get(get).post(post)`. HTML forms only send GET and
-POST, so the generated edit page posts to its own URL, and deletes go through a link with
-`data-turbo-method="delete"`, which Turbo sends as a DELETE.
+Several methods chain on the same router: `routing::get(get).put(put).delete(delete)`. HTML forms only send
+GET and POST; a form reaches `.put(..)`, `.patch(..)` or `.delete(..)` with a hidden `_method` field
+([FRONTEND.md](FRONTEND.md), "PUT, PATCH and DELETE from a form"). The generated edit page posts
+`_method=put` to the resource URL, and its delete button is a form with `_method=delete`.
 
 Extractors you will see in route files:
 
