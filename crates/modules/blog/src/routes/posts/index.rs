@@ -8,6 +8,7 @@ use rwfw_core::app::AppState;
 use rwfw_core::auth::CurrentUser;
 use rwfw_core::error::AppError;
 use rwfw_core::view::View;
+use rwfw_macros::route;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
     routing::get(get).post(post)
@@ -64,7 +65,7 @@ async fn post(
             .render();
             let _ = state.broadcaster.send(stream);
 
-            Redirect::to(&format!("/blog/posts/{post_id}")).into_response()
+            Redirect::to(&route!("/blog/posts/{id}", id = post_id)).into_response()
         }
         Err(AppError::Validation(errors)) => v.render_status(
             StatusCode::UNPROCESSABLE_ENTITY,

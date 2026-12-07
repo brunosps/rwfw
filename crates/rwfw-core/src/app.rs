@@ -56,6 +56,7 @@ pub struct RwfwApp {
     template_embed: Option<crate::view::TemplateEmbed>,
     asset_embed: Option<crate::view::AssetEmbed>,
     fallback: Option<FallbackFn>,
+    declared_routes: Vec<String>,
 }
 
 impl RwfwApp {
@@ -67,7 +68,17 @@ impl RwfwApp {
             template_embed: None,
             asset_embed: None,
             fallback: None,
+            declared_routes: Vec::new(),
         }
+    }
+
+    /// Put a route the app mounts itself, after [`build`](Self::build), in the route table, so
+    /// `route()` and `route!` can link to it: `.declare_route("/install.sh")`. It mounts nothing.
+    /// Routes inside the app (modules, `.route(declare(..), ..)` in a module, the framework's own)
+    /// are in the table already.
+    pub fn declare_route(mut self, path: impl Into<String>) -> Self {
+        self.declared_routes.push(path.into());
+        self
     }
 
     /// The handler for a path no route matches: the app's 404 page. It runs
@@ -126,6 +137,7 @@ impl RwfwApp {
         let mut api_prefixes: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
         let mut router = Router::new();
+        let mut routes = crate::routes::RouteTable::new();
 
         // App-level templates are registered before module templates so a product
         // can override framework/module defaults while still using their routes.
@@ -146,18 +158,30 @@ impl RwfwApp {
 
             tracing::info!(module = %name, prefix = %prefix, "Mounting module");
 
-            // Mount module routes under prefix
-            let module_routes = module.routes();
+            // Mount module routes under prefix. What they `declare` (every file route, and
+            // the hand-written ones that opt in) goes in the route table.
+            let (module_routes, declared) = crate::routes::collect(|| module.routes());
+            for path in &declared {
+                routes
+                    .insert_under(&prefix, path)
+                    .map_err(|error| anyhow::anyhow!("module `{name}`: route {error}"))?;
+            }
             router = router.nest(&prefix, module_routes);
 
             // Mount API routes if any (default `/api/<name>`).
-            if let Some(api_routes) = module.api_routes() {
+            let (api_routes, api_declared) = crate::routes::collect(|| module.api_routes());
+            if let Some(api_routes) = api_routes {
                 let api_prefix = module.api_prefix();
                 crate::module::validate_api_prefix(&name, &api_prefix)?;
                 if let Some(other) = api_prefixes.insert(api_prefix.clone(), name.clone()) {
                     anyhow::bail!(
                         "modules `{other}` and `{name}` both mount their API at `{api_prefix}`"
                     );
+                }
+                for path in &api_declared {
+                    routes
+                        .insert_under(&api_prefix, path)
+                        .map_err(|error| anyhow::anyhow!("module `{name}`: API route {error}"))?;
                 }
                 router = router.nest(&api_prefix, api_routes);
             }
@@ -172,12 +196,35 @@ impl RwfwApp {
             }
         }
 
+        // The framework's own routes (health, assets, dev tools).
+        let (framework_routes, framework_paths) = crate::routes::collect(framework_routes);
+        for path in &framework_paths {
+            routes.insert(path).map_err(anyhow::Error::msg)?;
+        }
+        router = router.merge(framework_routes);
+
+        for path in &self.declared_routes {
+            routes
+                .insert(path)
+                .map_err(|error| anyhow::anyhow!("RwfwApp::declare_route: {error}"))?;
+        }
+
         let overlay_root = crate::view::exe_overlay_root();
-        let view = ViewRenderer::layered(crate::view::Layers {
+        let layers = crate::view::Layers {
             overlay_root: overlay_root.clone(),
             roots: template_roots,
             embed: self.template_embed.clone(),
-        });
+        };
+
+        // Every `route!` in the binary and every `route('…')` with a literal path in the
+        // templates must name a route: a broken link stops the boot, not the user.
+        crate::routes::check(
+            &routes,
+            &crate::view::template_sources(&layers),
+            crate::routes::route_uses(),
+        )?;
+        tracing::debug!(routes = routes.len(), "Route table checked");
+        let view = ViewRenderer::layered_with_routes(layers, Arc::new(routes));
 
         let shared_data = Arc::new(SharedData::default());
         let (broadcaster, _rx) = tokio::sync::broadcast::channel::<String>(256);
@@ -202,24 +249,6 @@ impl RwfwApp {
         if state.config.is_development() {
             crate::dev_reload::spawn_watcher(watch_roots, state.dev_reload.clone());
         }
-
-        // Add health check
-        router = router.route("/health", axum::routing::get(health_handler));
-        router = router.route("/favicon.ico", axum::routing::get(favicon_handler));
-        router = router.route("/components", axum::routing::get(components_catalog));
-        router = router.route("/__rwfw/livereload", axum::routing::get(livereload_handler));
-        router = router.route(
-            "/__rwfw/reactive/actions",
-            axum::routing::post(crate::reactive::endpoint::actions),
-        );
-
-        // Static assets, available to every app built via RwfwApp. `/assets`
-        // resolves disk overlay -> app web root -> embed; `/vendor` is
-        // disk-or-embed only (locked). Registered before `with_state` so the
-        // handlers can read `AppState`.
-        router = router
-            .route("/vendor/{*path}", axum::routing::get(vendor_handler))
-            .route("/assets/{*path}", axum::routing::get(asset_handler));
 
         if let Some(fallback) = self.fallback {
             router = fallback(router);
@@ -266,6 +295,25 @@ impl RwfwApp {
         // layers above: the returned router has the app as its fallback.
         Ok(crate::method_override::around(router))
     }
+}
+
+/// The routes every app built with `RwfwApp` gets.
+fn framework_routes() -> Router<AppState> {
+    use crate::routes::declare;
+    use axum::routing::{get, post};
+    Router::new()
+        .route(declare("/health"), get(health_handler))
+        .route(declare("/favicon.ico"), get(favicon_handler))
+        .route(declare("/components"), get(components_catalog))
+        .route(declare("/__rwfw/livereload"), get(livereload_handler))
+        .route(
+            declare("/__rwfw/reactive/actions"),
+            post(crate::reactive::endpoint::actions),
+        )
+        // Static assets. `/assets` resolves disk overlay -> app web root -> embed; `/vendor` is
+        // disk-or-embed only (locked).
+        .route(declare("/vendor/{*path}"), get(vendor_handler))
+        .route(declare("/assets/{*path}"), get(asset_handler))
 }
 
 /// Dev-only component catalog: lists discovered `<x-...>` components + props.

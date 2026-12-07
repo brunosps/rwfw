@@ -4,6 +4,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use rwfw_core::app::AppState;
+use rwfw_macros::route;
 
 /// Auth guard middleware — redirects to /auth/login if no session
 pub async fn require_auth(
@@ -30,7 +31,7 @@ pub async fn require_auth(
     };
 
     let Some(user) = current_user else {
-        return Redirect::to("/auth/login").into_response();
+        return Redirect::to(&route!("/auth/login")).into_response();
     };
 
     request.extensions_mut().insert(user);

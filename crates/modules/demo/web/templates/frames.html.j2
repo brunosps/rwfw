@@ -20,9 +20,9 @@
       {% for item in items %}<li class="item">{{ item }}</li>{% endfor %}
     </ul>
     <nav class="mt-4 flex items-center justify-between text-sm">
-      {% if prev_page %}<a id="prev" href="/demo/frames?page={{ prev_page }}" class="font-medium text-indigo-600">Previous</a>{% else %}<span></span>{% endif %}
+      {% if prev_page %}<a id="prev" href="{{ route('/demo/frames', page=prev_page) }}" class="font-medium text-indigo-600">Previous</a>{% else %}<span></span>{% endif %}
       <span id="page-number" class="text-slate-500">Page {{ page }} of {{ pages }}</span>
-      {% if next_page %}<a id="next" href="/demo/frames?page={{ next_page }}" class="font-medium text-indigo-600">Next</a>{% else %}<span></span>{% endif %}
+      {% if next_page %}<a id="next" href="{{ route('/demo/frames', page=next_page) }}" class="font-medium text-indigo-600">Next</a>{% else %}<span></span>{% endif %}
     </nav>
   </turbo-frame>
   {% endblock %}

@@ -1,6 +1,9 @@
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use crate::routes::{RouteTable, TemplateSource};
 
 use minijinja::{Environment, Error as MjError, ErrorKind};
 use minijinja_autoreload::AutoReloader;
@@ -123,6 +126,7 @@ pub struct Layers {
 pub struct ViewRenderer {
     reloader: Arc<AutoReloader>,
     layers: Arc<Layers>,
+    routes: Option<Arc<RouteTable>>,
 }
 
 impl ViewRenderer {
@@ -137,8 +141,21 @@ impl ViewRenderer {
     }
 
     /// Layered renderer: disk overlay → source roots → embedded baseline.
+    ///
+    /// Its `route()` builds URLs without a route table, so it does not check that a route exists.
+    /// `RwfwApp` uses [`layered_with_routes`](Self::layered_with_routes).
     pub fn layered(layers: Layers) -> Self {
+        Self::build(layers, None)
+    }
+
+    /// Layered renderer whose `route()` only links to the routes in `routes`.
+    pub fn layered_with_routes(layers: Layers, routes: Arc<RouteTable>) -> Self {
+        Self::build(layers, Some(routes))
+    }
+
+    fn build(layers: Layers, routes: Option<Arc<RouteTable>>) -> Self {
         let stored = Arc::new(layers.clone());
+        let table = routes.clone();
         let reloader = AutoReloader::new(move |notifier| {
             let mut env = Environment::new();
             // Forgiving for HTML authors: `undefined.attr` yields undefined.
@@ -162,6 +179,7 @@ impl ViewRenderer {
             env.add_filter("attrs", super::tags::attrs_filter);
             env.add_filter("striptags", super::filters::striptags);
             env.add_filter("truncate", super::filters::truncate);
+            env.add_function("route", crate::routes::route_function(table.clone()));
 
             let layers = layers.clone();
             env.set_loader(move |name| match load_template_layered(&layers, name) {
@@ -173,7 +191,13 @@ impl ViewRenderer {
         Self {
             reloader: Arc::new(reloader),
             layers: stored,
+            routes,
         }
+    }
+
+    /// The route table `route()` checks against, when there is one.
+    pub fn routes(&self) -> Option<&RouteTable> {
+        self.routes.as_deref()
     }
 
     /// List discovered `<x-...>` components and their declared props (for the
@@ -438,6 +462,112 @@ fn load_template_layered(layers: &Layers, name: &str) -> Result<Option<String>, 
         }
     }
     Ok(None)
+}
+
+fn is_template_file(name: &str) -> bool {
+    name.ends_with(".j2") || name.ends_with(".html")
+}
+
+/// Add the template files under `dir` to `names`, as `<prefix><relative path>`.
+fn collect_template_names(dir: &Path, prefix: &str, names: &mut BTreeSet<String>) {
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.is_file() {
+                let Ok(relative) = path.strip_prefix(dir) else {
+                    continue;
+                };
+                let Some(relative) = relative.to_str() else {
+                    continue;
+                };
+                let relative = relative.replace('\\', "/");
+                if is_template_file(&relative) {
+                    names.insert(format!("{prefix}{relative}"));
+                }
+            }
+        }
+    }
+}
+
+/// A path for an error message: relative to the working directory when it is inside it.
+fn display_path(path: &Path) -> String {
+    std::env::current_dir()
+        .ok()
+        .and_then(|cwd| path.strip_prefix(cwd).ok().map(Path::to_path_buf))
+        .unwrap_or_else(|| path.to_path_buf())
+        .display()
+        .to_string()
+}
+
+/// Where the template `name` comes from, in the order [`load_template_layered`] resolves it.
+fn locate_template(layers: &Layers, name: &str) -> Option<TemplateSource> {
+    let from_disk = |path: PathBuf| {
+        std::fs::read_to_string(&path)
+            .ok()
+            .map(|source| TemplateSource {
+                location: display_path(&path),
+                source,
+            })
+    };
+    if let Some(overlay) = &layers.overlay_root {
+        if let Some(path) = safe_join(&overlay.join("templates"), name) {
+            if path.is_file() {
+                return from_disk(path);
+            }
+        }
+    }
+    for root in &layers.roots {
+        let relative = match &root.namespace {
+            Some(ns) => match name.strip_prefix(&format!("{ns}/")) {
+                Some(rest) => rest,
+                None => continue,
+            },
+            None => name,
+        };
+        let path = root.dir.join(relative);
+        if path.is_file() {
+            return from_disk(path);
+        }
+    }
+    let bytes = layers.embed.as_ref()?.get(name)?;
+    Some(TemplateSource {
+        location: format!("embedded:{name}"),
+        source: String::from_utf8_lossy(&bytes).into_owned(),
+    })
+}
+
+/// Every template in the layers, with the source that wins for its name: what the check at boot
+/// reads.
+pub(crate) fn template_sources(layers: &Layers) -> Vec<TemplateSource> {
+    let mut names = BTreeSet::new();
+    if let Some(overlay) = &layers.overlay_root {
+        collect_template_names(&overlay.join("templates"), "", &mut names);
+    }
+    for root in &layers.roots {
+        let prefix = root
+            .namespace
+            .as_ref()
+            .map(|ns| format!("{ns}/"))
+            .unwrap_or_default();
+        collect_template_names(&root.dir, &prefix, &mut names);
+    }
+    if let Some(embed) = &layers.embed {
+        for key in embed.iter() {
+            if is_template_file(&key) {
+                names.insert(key.into_owned());
+            }
+        }
+    }
+    names
+        .iter()
+        .filter_map(|name| locate_template(layers, name))
+        .collect()
 }
 
 /// Multi-root disk loader: tries each root in order. Module roots strip their

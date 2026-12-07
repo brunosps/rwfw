@@ -6,8 +6,9 @@ use axum::response::{Redirect, Response};
 use rwfw_core::app::AppState;
 use rwfw_core::module::{Module, ModuleRegistration, NavItem};
 use rwfw_core::reactive::Ctx;
+use rwfw_core::routes::declare;
 use rwfw_core::view::View;
-use rwfw_macros::{ReactiveComponent, reactive_actions};
+use rwfw_macros::{ReactiveComponent, reactive_actions, route};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, ReactiveComponent)]
@@ -54,13 +55,18 @@ impl Module for DemoModule {
         "demo"
     }
 
+    /// Routes written by hand: `declare` puts each path in the route table, so templates can
+    /// link to them with `route()`.
     fn routes(&self) -> Router<AppState> {
         Router::new()
-            .route("/counter", axum::routing::get(counter))
-            .route("/frames", axum::routing::get(frames))
-            .route("/refresh", axum::routing::get(refresh).post(add_one))
+            .route(declare("/counter"), axum::routing::get(counter))
+            .route(declare("/frames"), axum::routing::get(frames))
             .route(
-                "/report",
+                declare("/refresh"),
+                axum::routing::get(refresh).post(add_one),
+            )
+            .route(
+                declare("/report"),
                 axum::routing::get(report)
                     .layer(axum::middleware::from_fn(rwfw_core::view::no_prefetch)),
             )
@@ -70,17 +76,17 @@ impl Module for DemoModule {
         vec![
             NavItem {
                 label: "Counter".to_string(),
-                href: "/demo/counter".to_string(),
+                href: route!("/demo/counter"),
                 icon: Some("plus".to_string()),
             },
             NavItem {
                 label: "Frames".to_string(),
-                href: "/demo/frames".to_string(),
+                href: route!("/demo/frames"),
                 icon: None,
             },
             NavItem {
                 label: "Morph".to_string(),
-                href: "/demo/refresh".to_string(),
+                href: route!("/demo/refresh"),
                 icon: None,
             },
         ]
@@ -146,7 +152,7 @@ async fn refresh(v: View) -> Response {
 
 async fn add_one() -> Redirect {
     REFRESH_COUNT.fetch_add(1, Ordering::Relaxed);
-    Redirect::to("/demo/refresh")
+    Redirect::to(&route!("/demo/refresh"))
 }
 
 /// Counts runs of the `/demo/report` handler.

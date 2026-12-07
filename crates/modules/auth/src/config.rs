@@ -1,5 +1,6 @@
 use rwfw_core::app::AppState;
 use rwfw_core::config::AppConfig;
+use rwfw_macros::route;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -126,7 +127,7 @@ impl AuthConfig {
             .into_iter()
             .map(|(name, provider)| LoginProvider {
                 display_name: provider.display_name(&name),
-                login_url: format!("/auth/sso/{name}/start"),
+                login_url: route!("/auth/sso/{provider}/start", provider = name),
                 name,
             })
             .collect()

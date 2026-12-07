@@ -12,6 +12,6 @@
     </p>
     <p class="mt-2 text-sm text-slate-700">Handler runs: <strong id="report-runs">{{ runs }}</strong></p>
   </div>
-  <a id="refresh-link" href="/demo/refresh" class="text-sm font-medium text-indigo-600">Back to the morph demo</a>
+  <a id="refresh-link" href="{{ route('/demo/refresh') }}" class="text-sm font-medium text-indigo-600">Back to the morph demo</a>
 </section>
 {% endblock %}
