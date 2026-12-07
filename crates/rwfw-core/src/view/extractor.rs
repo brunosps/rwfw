@@ -163,10 +163,10 @@ impl View {
             }
             (_, page) => page,
         };
-        if self.sensitive {
-            if let Value::Object(map) = &mut merged {
-                map.insert("sensitive".to_string(), Value::Bool(true));
-            }
+        if self.sensitive
+            && let Value::Object(map) = &mut merged
+        {
+            map.insert("sensitive".to_string(), Value::Bool(true));
         }
         merged
     }
