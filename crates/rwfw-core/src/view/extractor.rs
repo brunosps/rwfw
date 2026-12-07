@@ -262,10 +262,14 @@ mod tests {
     use axum::http::header::CONTENT_TYPE;
 
     fn view(turbo_frame: Option<&str>) -> View {
+        // A folder per call: tests run in parallel, and one rewriting a template while
+        // another reads it gives the reader half a file.
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "rwfw_view_extractor_{}_{}",
+            "rwfw_view_extractor_{}_{}_{}",
             std::process::id(),
-            turbo_frame.unwrap_or("none")
+            turbo_frame.unwrap_or("none"),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
