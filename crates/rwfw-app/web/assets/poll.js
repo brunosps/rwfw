@@ -28,6 +28,7 @@ export default class extends Controller {
     }
     this.failures = 0
     this.element.dataset.pollAt ??= String(Date.now())
+    this.holdFirstLoad()
 
     this.listeners = [
       [this.frame, "turbo:before-fetch-response", (event) => this.response(event)],
@@ -46,6 +47,18 @@ export default class extends Controller {
     this.listeners.push([document, "visibilitychange", onVisibility])
 
     this.wait(this.remaining)
+  }
+
+  // With content already in the page, the component renders the frame `disabled`: a frame with
+  // `src` loads as soon as Turbo sees it, and a `complete` attribute from the server does not stop
+  // that. Marked `complete` first, the frame stays as it is when it is turned back on, and the
+  // first reload comes from the timer.
+  holdFirstLoad() {
+    if (!this.frame.hasAttribute("disabled")) return
+    customElements.whenDefined("turbo-frame").then(() => {
+      this.frame.setAttribute("complete", "")
+      this.frame.removeAttribute("disabled")
+    })
   }
 
   disconnect() {

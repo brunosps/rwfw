@@ -163,10 +163,16 @@ impl View {
             }
             (_, page) => page,
         };
-        if self.sensitive
-            && let Value::Object(map) = &mut merged
-        {
-            map.insert("sensitive".to_string(), Value::Bool(true));
+        if let Value::Object(map) = &mut merged {
+            if self.sensitive {
+                map.insert("sensitive".to_string(), Value::Bool(true));
+            }
+            // A frame's own answer must not point the frame at itself: Turbo refuses a
+            // matching `<turbo-frame>` whose `src` is the URL it came from, and empties
+            // the frame. `<x-poll>` and `<x-lazy>` leave `src` out when this is their id.
+            if let Some(frame) = &self.turbo_frame {
+                map.insert("turbo_frame".to_string(), Value::String(frame.clone()));
+            }
         }
         merged
     }
@@ -278,6 +284,11 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.join("inner.html.j2"), r#"{{ "10" | duration_ms }}"#).unwrap();
+        std::fs::write(
+            dir.join("frame_name.html.j2"),
+            "{{ turbo_frame if turbo_frame is defined else 'none' }}",
+        )
+        .unwrap();
         View {
             renderer: ViewRenderer::new(vec![TemplateRoot::app(&dir)]),
             shared: serde_json::json!({ "csrf_token": "tok" }),
@@ -384,5 +395,14 @@ mod tests {
         assert!(html.contains("caused by: "), "{html}");
         assert!(html.contains("is not a duration"), "{html}");
         assert_eq!(v.render_fragment("outer", props()), "");
+    }
+
+    #[tokio::test]
+    async fn the_template_sees_the_frame_that_asked() {
+        assert_eq!(view(None).render_fragment("frame_name", props()), "none");
+        assert_eq!(
+            view(Some("results")).render_fragment("frame_name", props()),
+            "results"
+        );
     }
 }

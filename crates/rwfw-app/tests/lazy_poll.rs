@@ -120,7 +120,7 @@ fn lazy_without_an_error_slot_has_a_default_and_takes_eager_and_classes() {
 }
 
 #[test]
-fn poll_with_a_body_comes_complete_with_its_controller_inside() {
+fn poll_with_a_body_comes_disabled_with_its_controller_inside() {
     let html = render_ok(
         r#"<x-poll id="job" every="5s" src="/exports/7" class="block">40%</x-poll>"#,
     );
@@ -129,7 +129,7 @@ fn poll_with_a_body_comes_complete_with_its_controller_inside() {
         r#"id="job""#,
         r#"target="_top""#,
         r#"refresh="morph""#,
-        " complete",
+        " disabled",
         r#"class="block""#,
     ] {
         assert!(frame.contains(attr), "{attr} missing: {frame}");
@@ -146,7 +146,7 @@ fn poll_with_a_body_comes_complete_with_its_controller_inside() {
 fn poll_with_an_empty_body_loads_at_once() {
     let html = render_ok(r#"<x-poll id="job" src="/exports/7" />"#);
     let frame = start_tag(&html, "<turbo-frame");
-    assert!(!frame.contains(" complete"), "{frame}");
+    assert!(!frame.contains(" disabled"), "{frame}");
     assert!(
         html.contains(r#"data-poll-every-value="10000""#),
         "the default is 10s: {html}"
@@ -161,6 +161,20 @@ fn poll_until_true_leaves_the_controller_out() {
     let done = render(template, minijinja::context! { done => true }).unwrap();
     assert!(!done.contains("data-controller"), "{done}");
     assert!(done.contains("100%"), "{done}");
+}
+
+#[test]
+fn in_their_own_frame_answer_lazy_and_poll_leave_src_out() {
+    // Turbo refuses a matching frame whose `src` is the URL it came from.
+    for template in [
+        r#"<x-poll id="job" src="/exports/7">40%</x-poll>"#,
+        r#"<x-lazy id="job" src="/exports/7">...</x-lazy>"#,
+    ] {
+        let own = render(template, minijinja::context! { turbo_frame => "job" }).unwrap();
+        assert!(!start_tag(&own, "<turbo-frame").contains("src="), "{own}");
+        let other = render(template, minijinja::context! { turbo_frame => "sidebar" }).unwrap();
+        assert!(start_tag(&other, "<turbo-frame").contains("src="), "{other}");
+    }
 }
 
 #[test]
@@ -241,7 +255,7 @@ async fn the_poll_demo_answers_a_poll_with_the_job_block() {
         frame.contains(&format!(r#"src="{location}""#)),
         "the poll asks the page itself: {frame}"
     );
-    assert!(frame.contains(" complete"), "{frame}");
+    assert!(frame.contains(" disabled"), "{frame}");
 
     for polls in 1..=2 {
         let block = app
@@ -258,6 +272,10 @@ async fn the_poll_demo_answers_a_poll_with_the_job_block() {
             "{block}"
         );
         assert!(!block.contains("<html"), "{block}");
+        assert!(
+            !start_tag(&block, "<turbo-frame").contains("src="),
+            "the answer points the frame at itself: {block}"
+        );
         assert!(block.contains(r#"data-controller="poll""#), "{block}");
         assert!(
             block.contains(&format!(r#"<span id="job-polls">{polls}</span>"#)),

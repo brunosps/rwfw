@@ -2,8 +2,9 @@
 {#- A part of the page that loads after it, from its own route (docs/FRONTEND.md, "Slow parts and
     polling"). The body is the skeleton shown until then; the `error` slot replaces it when the load
     fails. `refresh="morph"` makes a page morph reload the frame instead of putting the skeleton back.
-    The `lazy` controller (web/assets/lazy.js) handles the failure. #}
-<turbo-frame id="{{ id }}" src="{{ src }}" loading="{{ loading }}" target="{{ target }}" refresh="morph" data-controller="lazy"{{ __attrs | attrs }}>
+    The `lazy` controller (web/assets/lazy.js) handles the failure. Rendered in the frame's own
+    response (`turbo_frame` is this id), the frame has no `src`, which Turbo would refuse. #}
+<turbo-frame id="{{ id }}"{% if turbo_frame != id %} src="{{ src }}"{% endif %} loading="{{ loading }}" target="{{ target }}" refresh="morph" data-controller="lazy"{{ __attrs | attrs }}>
   <template data-lazy-target="error">{% if slots.error %}{{ slots.error }}{% else %}<p class="text-sm text-rose-700">Could not load this section.</p>{% endif %}</template>
   {{- content }}
 </turbo-frame>
