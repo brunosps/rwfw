@@ -25,6 +25,11 @@ description: "Build RWFW pages: MiniJinja templates, layouts, forms and validati
    - a `<turbo-frame id="x">` goes inside a template block named `x`, so a request from the frame gets
      only that block; keep any `if` that guards the frame inside the block (section "Turbo Frames and
      fragments" of the guide);
+   - a part of a page that is slow to compute is an `<x-lazy id=".." :src="route(..)">` with a skeleton
+     as its body, loaded from a route of its own; a part that must refresh on its own is an `<x-poll
+     id=".." every="10s" :src="route(..)" :until="..">`, never a `setInterval`; either route answers with
+     a template whose block, named like the frame id, holds the frame (section "Slow parts and polling"
+     of the guide);
    - a GET link that is expensive or changes something gets `data-turbo-prefetch="false"`, and its route
      the `rwfw_core::view::no_prefetch` middleware; a link or form whose answer redirects to another site
      (an identity provider) gets `data-turbo="false"`; a route with personal data that must not stay in

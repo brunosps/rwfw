@@ -1,6 +1,8 @@
 # R08 — Partes lentas e polling: `<x-lazy>` e `<x-poll>`
 
-Status: 🟨 spec em revisão (07/12/2026), branch `feat/r08-lazy-poll`.
+Status: ✅ pronto em 07/12/2026 na branch `feat/r08-lazy-poll`; sai na próxima alpha. Spec aprovada no mesmo
+dia. A implementação corrigiu duas leituras do Turbo que estavam erradas, e achou dois defeitos; está tudo em
+"Achados na implementação".
 
 Item R08 do [ROADMAP](../ROADMAP.md), onda 1. Decidido na rodada 2:
 
@@ -25,16 +27,17 @@ Lido no Turbo 8.0.13 vendorizado (`crates/rwfw-app/web/vendor/turbo.min.js`) e n
    - **Link dentro do frame navega o frame.** É o padrão do Turbo: num card de painel, o link "ver detalhes"
      carrega a página de detalhes dentro do card. Para navegar a página é preciso `target="_top"`.
    - **O morph da página (R04) devolve o skeleton.** Quando um formulário volta para a mesma página, o Turbo
-     faz morph do `<body>` com o HTML novo, que traz o skeleton. O frame já carregado volta a ele e não pede de
-     novo, porque o `src` não mudou. O Turbo só poupa e recarrega frames com `src` e `refresh="morph"`
-     (`canRefreshFrame` no `MorphingPageRenderer`). Vi isso lendo o código; o e2e do item vai confirmar.
+     faz morph do `<body>` com o HTML novo, que traz o skeleton. O frame já carregado volta a ele até a parte
+     lenta responder de novo. O Turbo só poupa e recarrega frames com `src` e `refresh="morph"`
+     (`canRefreshFrame` no `MorphingPageRenderer`). Medido no e2e; ver "Achados na implementação".
 2. **Polling não existe no Turbo.** Existe `frame.reload()`, que com `refresh="morph"` faz morph do conteúdo
    em vez de trocar. Falta quem chame no intervalo, pare com a aba oculta, não empilhe pedidos e pare quando o
    servidor disser que acabou. O morph do frame não liga o `ignoreActiveValue` do idiomorph, então um campo
    sendo digitado dentro do frame perde o valor no reload.
 3. **O frame com conteúdo já pronto pede de novo ao abrir.** Um `<turbo-frame src="..">` sem `loading="lazy"`
-   faz o pedido assim que entra na página, mesmo com o conteúdo já renderizado pelo servidor. O Turbo pula esse
-   primeiro pedido quando o frame chega com o atributo `complete`.
+   faz o pedido assim que entra na página, mesmo com o conteúdo já renderizado pelo servidor. A spec contava
+   com o atributo `complete` para pular esse pedido; não funciona (ver "Achados na implementação"). O Turbo
+   não carrega frame `disabled`.
 4. **Os componentes e o JS do front são do app.** `rwfw new app` copia `components/field`,
    `components/flash`, `boot.js` e `reactive.js` para o app (a partir de `crates/rwfw-app/web/` via
    `crates/rwfw-cli/template-assets/`). O `boot.js` registra os controllers Stimulus. Os módulos usam os
@@ -142,14 +145,18 @@ Os outros atributos vão para o frame pelo `attrs`. O corpo é o estado atual, r
 Gera:
 
 ```html
-<turbo-frame id="job" src="/exports/7" target="_top" refresh="morph" complete>
+<turbo-frame id="job" src="/exports/7" target="_top" refresh="morph" disabled>
   <span hidden data-controller="poll" data-poll-every-value="5000"></span>
   40%
 </turbo-frame>
 ```
 
-- **Sem pedido extra ao abrir.** Com corpo, o frame sai com `complete` e o Turbo não pede nada na entrada. Com
-  corpo vazio, sai sem `complete` e carrega na hora.
+- **Sem pedido extra ao abrir.** Com corpo, o frame sai `disabled` e o Turbo não o carrega. O controller
+  marca o frame `complete` e tira o `disabled`; o primeiro reload vem do timer. Com corpo vazio, o frame sai
+  sem `disabled` e carrega na hora.
+- **A resposta do próprio frame sai sem `src`.** O template recebe o header `Turbo-Frame` como `turbo_frame`.
+  Quando ele é o id do componente, o frame da resposta sai sem `src`, que o Turbo recusaria. O frame da página
+  fica com o dele, porque a resposta só troca o conteúdo. O `<x-lazy>` faz o mesmo.
 - **O servidor decide quando parar.** O controller mora num `<span>` dentro do frame, não no frame. A resposta
   troca o conteúdo do frame mas não os atributos dele; o `<span>` vem na resposta enquanto o polling deve
   seguir. Com `until` verdadeiro, o componente não gera o `<span>`, o morph o remove e o polling para.
@@ -185,7 +192,7 @@ silêncio no navegador:
 - `"10"`, `"fast"` ou `"1.5s"` dão erro de template com o formato esperado;
 - `duration_ms(min="1s")` também dá erro abaixo do mínimo. O `<x-poll>` usa `min="1s"`.
 
-Fica no `rwfw-core`, junto de `striptags` e `truncate`.
+Fica no `rwfw-core`, junto de `striptags` e `truncate`, e o guia o descreve junto deles.
 
 ### 4. Arquivos no app gerado
 
@@ -231,8 +238,37 @@ No módulo `demo`:
   - o `until`;
   - o que pausa e o que acontece na falha;
   - os avisos de guard, id e formulário.
-- **`docs/TEMPLATE_CONTRACT.md`:** o `duration_ms`.
+- **`docs/FRONTEND.md`, parágrafo dos filtros:** o `duration_ms`. O `TEMPLATE_CONTRACT.md` trata só dos
+  templates do gerador e fica como está.
 - **Skill `rwfw-frontend`:** quando usar cada um.
+
+## Achados na implementação
+
+1. **O `complete` vindo do servidor não segura a primeira carga.** O e2e viu o pedido do `<x-poll>` sair antes
+   do `DOMContentLoaded`. Quando o Turbo registra o `<turbo-frame>`, o navegador chama o
+   `attributeChangedCallback` para o `src` que já está no HTML. O `sourceURLChanged` do Turbo apaga o
+   `complete` e carrega. A troca: o frame com corpo sai `disabled`, que o Turbo respeita. O controller
+   `poll` marca `complete` e tira o `disabled`, depois de `customElements.whenDefined("turbo-frame")`.
+2. **A resposta com o próprio `<x-poll>` esvaziava o frame.** O primeiro poll trazia
+   `<turbo-frame id="job" src="/demo/poll?job=1">`, com o `src` igual à URL pedida. O Turbo recusa isso
+   ("element has a source URL which references itself") e põe um frame vazio no lugar. Acontece com
+   qualquer `src`, porque a rota do polling responde com o mesmo componente. A troca: o `View` põe o header
+   `Turbo-Frame` no contexto como `turbo_frame`, igual ao `sensitive`, e os dois componentes tiram o `src`
+   quando `turbo_frame` é o id deles. A regra do R03 (o bloco aparece igual na página) continua valendo,
+   porque a página de comparação é renderizada com o mesmo contexto.
+3. **Erro dentro de componente chegava sem motivo.** Com `every="10"`, o log e a página de erro de template
+   diziam só "could not render include". O motivo fica na cadeia de `source()` do erro do MiniJinja, que o
+   `Display` não mostra. Isso valia para qualquer `<x-…>` e qualquer `include`. O `View` agora lista cada
+   causa, no log e na página.
+4. **O morph sem `refresh="morph"` pisca o skeleton, mas não fica nele.** Lendo o código, eu esperava que o
+   frame comum voltasse ao skeleton e não pedisse de novo. Num teste descartável com um `<turbo-frame
+   loading="lazy">` comum no lugar do painel de baixo, o skeleton voltou e o frame foi pedido outra vez,
+   visível ou não na tela. O Turbo grava no `src` a URL absoluta da resposta, o morph devolve o caminho
+   relativo do HTML, e a troca dispara a carga. Com `refresh="morph"`, o conteúdo fica até a resposta nova; o
+   e2e observa o DOM e confirma que o skeleton não volta.
+5. **O redirect do "Start an export" recarrega os frames.** A volta de `POST /demo/poll` para
+   `/demo/poll?job=N` vira refresh com morph para o Turbo, e os frames com `refresh="morph"` são pedidos uma
+   vez. Não atrapalha. O e2e confere a regra da entrada abrindo a URL do job direto.
 
 ## Alternativas descartadas
 
@@ -268,7 +304,9 @@ Não quebra API.
   - componentes `<x-lazy>` e `<x-poll>` no app gerado;
   - controllers Stimulus `lazy` e `poll`;
   - filtro `duration_ms`;
+  - `turbo_frame` no contexto do template;
   - páginas `/demo/lazy` e `/demo/poll`.
+- **Fixed:** o erro dentro de componente mostra a causa.
 
 `UPGRADING.md`, sem ação obrigatória. Para adotar num app que já existe:
 
@@ -280,6 +318,7 @@ O aviso aos apps sai junto com o da release.
 ## Testes
 
 - **Unidade (`rwfw-core`):**
+  - o template vê `turbo_frame`, e um erro dentro de `include` mostra a causa;
   - `duration_ms` com `ms`, `s`, `m`;
   - erro sem unidade, com decimal, com texto, abaixo do `min`;
   - a mensagem com o formato esperado.
@@ -287,11 +326,12 @@ O aviso aos apps sai junto com o da release.
   - o `<x-lazy>` gera o frame com `loading`, `target`, `refresh="morph"`, o controller, o `<template>` de erro
     (do slot e o padrão) e o skeleton;
   - `loading="eager"` e um `class` passam;
-  - o `<x-poll>` sai com `complete` quando tem corpo e sem quando não tem;
+  - o `<x-poll>` sai `disabled` quando tem corpo e sem quando não tem;
+  - com `turbo_frame` igual ao id, os dois saem sem `src`;
   - `every` vira milissegundos;
   - `until` verdadeiro tira o `<span>`;
   - `every="10"` quebra o render;
-  - `GET /demo/poll` com `Turbo-Frame: job` devolve só o bloco, com o `<span>` enquanto roda e sem ele no fim;
+  - `GET /demo/poll` com `Turbo-Frame: job` devolve só o bloco, sem `src` e com o `<span>`, e conta os polls;
   - o boot falha com `<x-lazy :src="route('/nao-existe')">` (o R07 lê o `:src`).
 - **e2e (chromiumoxide, CSP estrita):**
   - o skeleton aparece e depois o conteúdo;

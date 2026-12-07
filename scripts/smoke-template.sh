@@ -126,6 +126,13 @@ grep -q 'name="_method" value="delete"' crates/modules/blog/web/templates/produc
 # Links and redirects name their route; the boot checks them (R07).
 grep -q "route('/blog/products/{id}', id=item.id)" crates/modules/blog/web/templates/products/show.html.j2
 grep -q 'route!("/blog/products")' 'crates/modules/blog/src/routes/products/[id].rs'
+# The app ships <x-lazy> and <x-poll> with their controllers, registered in boot.js (R08).
+test -f crates/app/web/templates/components/lazy/index.html.j2
+test -f crates/app/web/templates/components/poll/index.html.j2
+grep -q 'register("lazy", LazyController)' crates/app/web/assets/boot.js
+grep -q 'register("poll", PollController)' crates/app/web/assets/boot.js
+test -f crates/app/web/assets/lazy.js
+test -f crates/app/web/assets/poll.js
 cargo check
 
 # Generated apps are npm-free (Hotwire + MiniJinja). RWFW_SMOKE_SKIP_NPM is kept

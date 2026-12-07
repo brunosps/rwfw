@@ -179,6 +179,38 @@ cd .rwfw/templates && rm route_index.rs.tera route_edit.rs.tera route_item.rs.te
 
 See "Links and redirects" in `rwfw docs frontend`.
 
+### Slow parts and polling: `<x-lazy>` and `<x-poll>` (optional)
+
+Nothing breaks. Two things change for every app:
+
+- **`turbo_frame` in templates.** It holds the request's `Turbo-Frame` header when there is one, and
+  replaces a prop of that name on those requests. None of the known apps has one.
+- **Fuller template errors.** An error inside a component now shows its cause in the log and on the
+  template error page.
+
+The components and their controllers live in the app, which `rwfw new` set up. To use them in an
+existing app, take these four files from the `crates/rwfw-app/web/` folder of the RWFW tag you upgrade to:
+
+- `templates/components/lazy/index.html.j2`
+- `templates/components/poll/index.html.j2`
+- `assets/lazy.js`
+- `assets/poll.js`
+
+Put them under the app's `web/`, then register the controllers in `web/assets/boot.js`:
+
+```js
+import LazyController from "/assets/lazy.js"
+import PollController from "/assets/poll.js"
+window.Stimulus.register("lazy", LazyController)
+window.Stimulus.register("poll", PollController)
+```
+
+The two `import` lines go with the other imports, and the two `register` lines after
+`Application.start()`. `<x-poll>` needs the `duration_ms` filter, which comes with the upgrade.
+
+`grep -rn 'setInterval\|loading="lazy"' crates/` finds polling and lazy frames written by hand. See "Slow
+parts and polling" in `rwfw docs frontend`.
+
 ## 0.1.0-alpha.8 → 0.1.0-alpha.9
 
 ### `rwfw_core::inertia` is gone (breaking)
