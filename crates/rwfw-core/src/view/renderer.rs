@@ -515,12 +515,11 @@ fn locate_template(layers: &Layers, name: &str) -> Option<TemplateSource> {
                 source,
             })
     };
-    if let Some(overlay) = &layers.overlay_root {
-        if let Some(path) = safe_join(&overlay.join("templates"), name) {
-            if path.is_file() {
-                return from_disk(path);
-            }
-        }
+    if let Some(overlay) = &layers.overlay_root
+        && let Some(path) = safe_join(&overlay.join("templates"), name)
+        && path.is_file()
+    {
+        return from_disk(path);
     }
     for root in &layers.roots {
         let relative = match &root.namespace {

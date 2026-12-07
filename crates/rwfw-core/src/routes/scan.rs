@@ -149,11 +149,12 @@ fn scan_region(source: &str, start: usize, end: usize, calls: &mut Vec<TemplateC
             while open < end && bytes[open].is_ascii_whitespace() {
                 open += 1;
             }
-            if open < end && bytes[open] == b'(' {
-                if let Some(mut call) = parse_call(source, open + 1, end) {
-                    call.line = source[..word_start].matches('\n').count() + 1;
-                    calls.push(call);
-                }
+            if open < end
+                && bytes[open] == b'('
+                && let Some(mut call) = parse_call(source, open + 1, end)
+            {
+                call.line = source[..word_start].matches('\n').count() + 1;
+                calls.push(call);
             }
         } else {
             at += 1;
