@@ -8,8 +8,9 @@
 
   <h1 class="text-3xl font-bold mb-8">Edit Post</h1>
 
-  <form method="post" action="/blog/posts/{{ post.id }}/edit" class="bg-white rounded-lg shadow-sm border p-8 space-y-6">
+  <form method="post" action="/blog/posts/{{ post.id }}" class="bg-white rounded-lg shadow-sm border p-8 space-y-6">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="_method" value="put">
     <x-field name="title" label="Title" :value="post.title" />
     <x-field name="body" label="Content" type="textarea" :value="post.body" />
     <div class="flex gap-4">

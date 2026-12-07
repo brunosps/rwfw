@@ -8,6 +8,7 @@ pub mod error;
 pub mod forms;
 pub mod health;
 pub mod logging;
+pub mod method_override;
 pub mod migration;
 pub mod module;
 pub mod pagination;

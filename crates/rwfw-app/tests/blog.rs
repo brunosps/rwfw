@@ -1,6 +1,7 @@
 //! M4: blog module served via the View engine (Hotwire) — public list,
-//! authenticated create with CSRF, validation re-render (422), and delete via
-//! Turbo `data-turbo-method`. DB-gated via `RWFW_TEST_DATABASE_URL`.
+//! authenticated create with CSRF, validation re-render (422), and update and
+//! delete from forms with `_method` (R06), which work with and without Turbo.
+//! DB-gated via `RWFW_TEST_DATABASE_URL`.
 
 mod common;
 
@@ -81,7 +82,7 @@ async fn create_post_then_show() {
     let body = show.text().await.unwrap();
     assert!(body.contains("Hotwire Rocks"));
     // Authenticated => edit/delete controls present.
-    assert!(body.contains(r#"data-turbo-method="delete""#));
+    assert!(body.contains(r#"<input type="hidden" name="_method" value="delete">"#));
 }
 
 #[tokio::test]
@@ -202,5 +203,125 @@ async fn delete_post() {
     );
 
     let show = app.get(&location).send().await.expect("GET deleted");
+    assert_eq!(show.status().as_u16(), 404);
+}
+
+/// Create a post as the signed-in admin; returns its URL.
+async fn create_post(app: &TestApp, title: &str) -> String {
+    let token = app.csrf_token("/blog/posts/create").await;
+    let created = app
+        .post("/blog/posts")
+        .header("x-csrf-token", &token)
+        .form(&[
+            ("title", title),
+            ("body", "A body long enough to pass validation."),
+        ])
+        .send()
+        .await
+        .expect("create");
+    assert_eq!(created.status().as_u16(), 303);
+    created.headers()["location"].to_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn the_edit_form_updates_with_a_method_field() {
+    let app = app_or_skip!("the_edit_form_updates_with_a_method_field");
+    app.login_admin().await;
+    let location = create_post(&app, "Before").await;
+
+    // The form as a browser without Turbo sends it: POST, no CSRF header.
+    let edit = app.get(&format!("{location}/edit")).send().await.unwrap();
+    let html = edit.text().await.unwrap();
+    assert!(
+        html.contains(r#"<input type="hidden" name="_method" value="put">"#),
+        "{html}"
+    );
+    let token = app.csrf_token(&format!("{location}/edit")).await;
+    let res = app
+        .post(&location)
+        .form(&[
+            ("_csrf", token.as_str()),
+            ("_method", "put"),
+            ("title", "After"),
+            ("body", "The body after the edit, long enough."),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 303);
+    assert_eq!(res.headers()["location"], location.as_str());
+    let show = app
+        .get(&location)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(show.contains("After") && show.contains("The body after the edit"));
+
+    // Without the token the PUT is refused like any form post.
+    let res = app
+        .post(&location)
+        .form(&[
+            ("_method", "put"),
+            ("title", "Hacked"),
+            ("body", "No token in this form at all."),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 403);
+
+    // A failed validation re-renders the edit form.
+    let res = app
+        .post(&location)
+        .form(&[
+            ("_csrf", token.as_str()),
+            ("_method", "put"),
+            ("title", ""),
+            ("body", "x"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 422);
+    assert!(
+        res.text()
+            .await
+            .unwrap()
+            .contains(r#"name="_method" value="put""#)
+    );
+
+    // The old update route is gone.
+    let res = app
+        .post(&format!("{location}/edit"))
+        .form(&[
+            ("_csrf", token.as_str()),
+            ("title", "Old"),
+            ("body", "The old route took this."),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 405);
+}
+
+#[tokio::test]
+async fn the_delete_form_deletes_with_a_method_field() {
+    let app = app_or_skip!("the_delete_form_deletes_with_a_method_field");
+    app.login_admin().await;
+    let location = create_post(&app, "Short lived").await;
+
+    let token = app.csrf_token(&location).await;
+    let res = app
+        .post(&location)
+        .form(&[("_csrf", token.as_str()), ("_method", "delete")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 303);
+    assert_eq!(res.headers()["location"], "/blog/posts");
+    let show = app.get(&location).send().await.unwrap();
     assert_eq!(show.status().as_u16(), 404);
 }
