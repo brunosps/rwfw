@@ -223,7 +223,7 @@ async fn an_asset_that_is_not_there_stops_the_boot() {
 #[tokio::test]
 async fn every_asset_there_lets_the_app_boot() {
     let template = "{{ asset('app.css') }}{{ asset('brand/logo.svg') }}{{ asset(name) }}";
-    build_with(template)
+    let _router = build_with(template)
         .await
         .expect("every literal asset() names a file; a variable is left to the render");
 }

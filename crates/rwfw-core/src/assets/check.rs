@@ -71,7 +71,10 @@ fn suggest<'a>(known: &'a [String], path: &str) -> Option<&'a str> {
 }
 
 /// Check the `asset('…')` calls with a literal path in `templates` against `store`.
-pub(crate) fn check(store: &AssetStore, templates: &[TemplateSource]) -> Result<(), AssetCheckError> {
+pub(crate) fn check(
+    store: &AssetStore,
+    templates: &[TemplateSource],
+) -> Result<(), AssetCheckError> {
     let mut problems = Vec::new();
     for template in templates {
         for call in crate::routes::scan_template(&template.source, "asset") {

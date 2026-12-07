@@ -133,6 +133,10 @@ grep -q 'register("lazy", LazyController)' crates/app/web/assets/boot.js
 grep -q 'register("poll", PollController)' crates/app/web/assets/boot.js
 test -f crates/app/web/assets/lazy.js
 test -f crates/app/web/assets/poll.js
+# The layout links its CSS and JS through asset(), which versions the URL, and Turbo
+# reloads the page when they change (R09).
+grep -q "href=\"{{ asset('app.css') }}\" data-turbo-track=\"reload\"" crates/app/web/templates/layouts/base.html.j2
+grep -q "src=\"{{ asset('boot.js') }}\" data-turbo-track=\"reload\"" crates/app/web/templates/layouts/base.html.j2
 cargo check
 
 # Generated apps are npm-free (Hotwire + MiniJinja). RWFW_SMOKE_SKIP_NPM is kept
@@ -173,5 +177,9 @@ wait_for_url "http://localhost:${RWFW_APP_PORT}/"
 curl -fsS "http://localhost:${RWFW_APP_PORT}/blog/posts" | grep -q "Posts"
 curl -fsS "http://localhost:${RWFW_APP_PORT}/vendor/turbo.min.js" >/dev/null
 curl -fsS "http://localhost:${RWFW_APP_PORT}/assets/app.css" >/dev/null
+# The versioned URL the page links is cached as immutable (R09).
+CSS_URL="$(curl -fsS "http://localhost:${RWFW_APP_PORT}/blog/posts" | grep -o '/assets/app.css?v=[0-9a-f]\{16\}' | head -n1)"
+test -n "$CSS_URL"
+curl -fsSI "http://localhost:${RWFW_APP_PORT}${CSS_URL}" | grep -qi '^cache-control: public, max-age=31536000, immutable'
 
 echo "Template smoke test passed."

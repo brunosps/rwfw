@@ -1,6 +1,7 @@
 # R09 — Fingerprint de assets: `asset("app.css")` e cache imutável
 
-Status: 🟨 spec em revisão (07/12/2026), branch `feat/r09-assets`.
+Status: ✅ pronto em 07/12/2026 na branch `feat/r09-assets`; sai na próxima alpha. Spec aprovada no mesmo
+dia. A implementação seguiu a spec, com três ajustes pequenos que estão em "Achados na implementação".
 
 Item R09 do [ROADMAP](../ROADMAP.md), onda 1. Decidido na rodada 3: `asset("app.css")` gera URL com hash do
 conteúdo, e o servidor manda cache longo e imutável. É o que o Vite dá ao Laravel.
@@ -225,3 +226,36 @@ O aviso aos apps sai junto com o da release.
 
 - As partes 1 a 6 estão no código e na doc, com os testes passando em SQLite e Postgres.
 - O R09 está ✅ no roadmap.
+
+## Achados na implementação
+
+1. **O `dev-livereload.js` também ganhou `data-turbo-track`.** A spec marcava só o CSS e o `boot.js`. O Turbo
+   compara o `<head>` da página nova com o atual. Um `<script>` sem `data-turbo-track` cuja URL mudou é
+   acrescentado ao `<head>` e roda de novo (`copyNewHeadScriptElements`). Com `?v=`, uma mudança no
+   `dev-livereload.js` durante a sessão abriria um segundo `EventSource`. Marcado, ele faz o Turbo
+   recarregar a página. Isso também mostra por que o `data-turbo-track` do CSS e do `boot.js` é obrigatório
+   com `asset()`: sem ele, uma URL nova do CSS ficaria junto com a velha, e um `boot.js` novo rodaria em cima
+   do antigo.
+2. **A sugestão também acha o arquivo em outra pasta.** Além do nome parecido (`app.cs` → `app.css`), o
+   `asset('logo.svg')` sugere `brand/logo.svg` quando só um arquivo tem esse nome. Vale na checagem do boot e
+   no erro do template.
+3. **O nome do construtor.** O `ViewRenderer::layered_with_routes` do R07 virou
+   `ViewRenderer::layered_for_app(layers, routes, assets)`, e o `ViewRenderer::assets()` acompanha o
+   `routes()`. O `AppState` ganhou `assets` e manteve `overlay_root`, `app_web_root` e `asset_embed`, que
+   são campos públicos.
+
+Verificado também:
+
+- **O e2e prova o cache no navegador.** Depois da recarga causada pelo `data-turbo-track`, o
+  `performance.getEntriesByType('resource')` mostra o `app.css?v=…` com `transferSize` 0: veio do cache, sem
+  ir ao servidor. Com o `immutable` desligado de propósito, o mesmo teste vê 300 bytes, a revalidação, e
+  falha.
+- **O app gerado funciona** em dev e em produção (`RWFW_ENV=production`):
+  - a URL com versão sai `immutable` e o `/vendor` sai com `no-cache` e `ETag`;
+  - o `If-None-Match` dá `304`;
+  - nenhuma dessas respostas leva `Set-Cookie`;
+  - em dev, editar o `app.css` muda o `?v=` na página seguinte, sem reiniciar;
+  - um `asset('app.cs')` no layout para o boot com
+    `crates/app/web/templates/layouts/base.html.j2:66  asset("app.cs")` e a sugestão `app.css`.
+- **O `304` não lê o arquivo** quando o hash já está guardado para o mesmo tamanho e data. Um arquivo que
+  muda durante a leitura recebe o hash do que foi lido, e esse hash não fica guardado.

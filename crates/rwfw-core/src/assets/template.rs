@@ -35,7 +35,10 @@ pub(super) fn path_problem(path: &str) -> Option<&'static str> {
         Some("write only the file's path; asset() adds the version")
     } else if path.contains(char::is_control) {
         Some("the path has a control character")
-    } else if path.split('/').any(|segment| matches!(segment, "" | "." | "..")) {
+    } else if path
+        .split('/')
+        .any(|segment| matches!(segment, "" | "." | ".."))
+    {
         Some("the path has an empty, . or .. segment")
     } else {
         None
@@ -129,9 +132,9 @@ mod tests {
         let env = env(Some(AssetStore::new(None, Some(web), None)));
         let error = render(&env, "{{ asset('app.cs') }}").unwrap_err();
         assert!(
-            error
-                .to_string()
-                .contains("asset(\"app.cs\"): no such file under web/assets; did you mean \"app.css\"?"),
+            error.to_string().contains(
+                "asset(\"app.cs\"): no such file under web/assets; did you mean \"app.css\"?"
+            ),
             "{error}"
         );
     }

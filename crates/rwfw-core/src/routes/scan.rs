@@ -316,7 +316,10 @@ mod tests {
                       {{ my_route('/x') }}{{ links.route('/y') }}{{ 'route(\"/z\")' }}\
                       <p>the route(\"/prose\") here</p>\
                       {{ route('/kept') }}";
-        assert_eq!(scan_template(source, "route"), [call("/kept", Some(&[]), 1)]);
+        assert_eq!(
+            scan_template(source, "route"),
+            [call("/kept", Some(&[]), 1)]
+        );
     }
 
     #[test]

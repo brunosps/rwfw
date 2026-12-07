@@ -1516,7 +1516,10 @@ mod tests {
             r#"<link rel="stylesheet" href="{{ asset('app.css') }}" data-turbo-track="reload">"#,
             r#"<script src="{{ asset('dev-livereload.js') }}" defer data-turbo-track="reload"></script>"#,
         ] {
-            assert!(BASE_LAYOUT_TEMPLATE.contains(tag), "base layout must have {tag}");
+            assert!(
+                BASE_LAYOUT_TEMPLATE.contains(tag),
+                "base layout must have {tag}"
+            );
         }
         assert!(
             !BASE_LAYOUT_TEMPLATE.contains(r#"="/assets/"#),

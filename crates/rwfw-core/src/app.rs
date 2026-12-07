@@ -385,9 +385,12 @@ async fn vendor_handler(
     axum::extract::RawQuery(query): axum::extract::RawQuery,
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    state
-        .assets
-        .respond(crate::assets::AssetDir::Vendor, &path, query.as_deref(), &headers)
+    state.assets.respond(
+        crate::assets::AssetDir::Vendor,
+        &path,
+        query.as_deref(),
+        &headers,
+    )
 }
 
 /// `/assets/*` — disk overlay (`<exe>/web/assets`), app web root, embed. With an `ETag`, and an
@@ -398,9 +401,12 @@ async fn asset_handler(
     axum::extract::RawQuery(query): axum::extract::RawQuery,
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    state
-        .assets
-        .respond(crate::assets::AssetDir::Assets, &path, query.as_deref(), &headers)
+    state.assets.respond(
+        crate::assets::AssetDir::Assets,
+        &path,
+        query.as_deref(),
+        &headers,
+    )
 }
 
 // Builds a real app on in-memory SQLite.

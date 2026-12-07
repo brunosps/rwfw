@@ -707,10 +707,10 @@ The base layout loads native ES modules from files — no bundler, and no inline
 {# crates/<app>/web/templates/layouts/base.html.j2 #}
 <head>
   <meta name="csrf-token" content="{{ csrf_token }}">
-  <link rel="stylesheet" href="/assets/app.css">
+  <link rel="stylesheet" href="{{ asset('app.css') }}" data-turbo-track="reload">
   <link rel="modulepreload" href="/vendor/turbo.min.js" integrity="sha384-...">
   <link rel="modulepreload" href="/vendor/stimulus.min.js" integrity="sha384-...">
-  <script type="module" src="/assets/boot.js"></script>
+  <script type="module" src="{{ asset('boot.js') }}" data-turbo-track="reload"></script>
 </head>
 ```
 
@@ -740,6 +740,57 @@ window.Stimulus.register("poll", PollController)
   together when a vendored file changes.
 - **CSS** — `web/assets/app.css`, compiled by the **Tailwind standalone binary** (no PostCSS/npm). Served
   at `/assets/*`.
+
+### `asset()` and the browser cache
+
+Link a file of `web/assets` from a template with `asset()`, never with the path written by hand:
+
+```jinja
+<link rel="stylesheet" href="{{ asset('app.css') }}" data-turbo-track="reload">
+<img src="{{ asset('brand/logo.svg') }}" alt="">
+```
+
+`asset('app.css')` gives `/assets/app.css?v=3f2a9c0d1e4b7a68`. The `v` is the first 16 hex digits of the
+SHA-256 of the file that `/assets/app.css` serves: the disk overlay (`<exe>/web/assets`), then the app's
+`web/assets`, then the copy embedded in the binary. The path is relative to `web/assets`, with no leading
+`/`, no `..` and no query. A file that is not there is a template error that suggests a close name, and the
+boot checks every `asset('…')` with a literal path, as it checks `route('…')`:
+
+```text
+asset check failed: 1 asset to fix
+  layouts/base.html.j2:62  asset("app.cs")
+      no such file under web/assets; did you mean "app.css"?
+```
+
+The check only sees files that exist when the app starts: a file Tailwind has not built yet fails it. It
+reads `asset('…')` in `{{ }}`, `{% %}` and component expressions (`:src="asset('x.svg')"`), and skips
+comments, `{% raw %}` and other names (`my_asset(`, `x.asset(`). A renderer built outside `RwfwApp`
+(`ViewRenderer::new`) has no files to look at: its `asset()` gives the path without `v`.
+
+What the server sends:
+
+| Request | `Cache-Control` | |
+|---|---|---|
+| `/assets/app.css?v=<current version>` | `public, max-age=31536000, immutable` | the browser does not ask again for a year |
+| `/assets/app.css?v=<another version>` | `no-cache` | today's file, never a 404: a tab opened before a deploy keeps working |
+| `/assets/app.css`, `/vendor/*` | `no-cache` | the browser asks again with the `ETag`, and gets a `304` when nothing changed |
+
+Every response has a strong `ETag` with the version, and `If-None-Match` gets a `304` without a body. The
+version follows the file: a file on disk is hashed again when its size or modification time changes, so in
+development an edited file gets a new URL on the next render, without a restart. None of these responses sets
+a cookie, so a shared cache can keep them.
+
+- **`data-turbo-track="reload"`** on the stylesheet and on `boot.js`. When a deploy changes one of them, the
+  next Turbo visit finds another URL in the new page's `<head>` and loads the whole page, instead of putting
+  the new HTML under the old CSS and JS. In development the live reload swaps the stylesheet in place with
+  its own `?v=`, so the next visit after a CSS edit is a full load too. Track only tags of the layout every
+  page shares: a tracked tag that some pages have and others do not makes every visit between them a full
+  load.
+- **What stays without a version.** A module imported by another one (`boot.js` imports
+  `/vendor/turbo.min.js`, `/assets/reactive.js`) keeps the plain path: the import and the `modulepreload`
+  must name the same URL, and a second URL for the same module would load a second copy of Turbo or
+  Stimulus. Those files, the vendored JS and anything a CSS `url()` names are revalidated with their `ETag`
+  instead. An import map, planned for a later release, will let those carry a version too.
 
 ---
 

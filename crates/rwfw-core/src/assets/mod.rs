@@ -93,9 +93,15 @@ struct Cached {
 
 /// Where a request found its file.
 enum Located {
-    Disk { file: PathBuf, stamp: Stamp },
+    Disk {
+        file: PathBuf,
+        stamp: Stamp,
+    },
     /// The embed may still not have it: only reading it tells.
-    Embed { dir: AssetDir, path: String },
+    Embed {
+        dir: AssetDir,
+        path: String,
+    },
 }
 
 impl Located {
@@ -426,11 +432,17 @@ mod tests {
         let web = temp_web();
         let store = AssetStore::new(Some(overlay.clone()), Some(web.clone()), Some(embed()));
 
-        assert_eq!(store.version("app.css").unwrap(), version_of(b"embedded css"));
+        assert_eq!(
+            store.version("app.css").unwrap(),
+            version_of(b"embedded css")
+        );
         write(&web, "assets/app.css", "web css");
         assert_eq!(store.version("app.css").unwrap(), version_of(b"web css"));
         write(&overlay, "assets/app.css", "overlay css");
-        assert_eq!(store.version("app.css").unwrap(), version_of(b"overlay css"));
+        assert_eq!(
+            store.version("app.css").unwrap(),
+            version_of(b"overlay css")
+        );
         assert_eq!(
             store.version("only-embed.js").unwrap(),
             version_of(b"embedded js")
@@ -463,7 +475,10 @@ mod tests {
         assert_eq!(store.version("app.css").unwrap(), version_of(b"one"));
         // Another size: the stamp changes even when the clock does not move.
         write(&web, "assets/app.css", "two and more");
-        assert_eq!(store.version("app.css").unwrap(), version_of(b"two and more"));
+        assert_eq!(
+            store.version("app.css").unwrap(),
+            version_of(b"two and more")
+        );
     }
 
     #[test]
@@ -510,7 +525,12 @@ mod tests {
         let store = AssetStore::new(None, Some(web), None);
         let version = store.version_in(AssetDir::Vendor, "turbo.js").unwrap();
         let query = format!("v={version}");
-        let response = store.respond(AssetDir::Vendor, "turbo.js", Some(&query), &HeaderMap::new());
+        let response = store.respond(
+            AssetDir::Vendor,
+            "turbo.js",
+            Some(&query),
+            &HeaderMap::new(),
+        );
         assert_eq!(response.headers()[CACHE_CONTROL], REVALIDATE);
         assert_eq!(response.headers()[ETAG], format!("\"{version}\"").as_str());
     }
@@ -529,7 +549,8 @@ mod tests {
             format!("\"other\", {tag}"),
             "*".to_string(),
         ] {
-            let response = store.respond(AssetDir::Assets, "boot.js", None, &if_none_match(&header));
+            let response =
+                store.respond(AssetDir::Assets, "boot.js", None, &if_none_match(&header));
             assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "{header}");
             assert_eq!(response.headers()[ETAG], tag.as_str(), "{header}");
             assert_eq!(response.headers()[CACHE_CONTROL], REVALIDATE, "{header}");
