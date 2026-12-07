@@ -1101,15 +1101,18 @@ async fn get(user: CurrentUser, v: View) -> Response {
 
 pub(super) fn blog_admin_post_item_route_rs() -> String {
     r#"use crate::repositories::post_repo::PostRepository;
-use axum::extract::{Path, State};
+use crate::use_cases::save_post::{SavePostInput, SavePostUseCase};
+use axum::extract::{Form, Path, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::auth::CurrentUser;
 use rwfw_core::error::AppError;
+use rwfw_core::view::View;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
-    routing::delete(delete)
+    routing::put(put).delete(delete)
 }
 
 async fn delete(
@@ -1127,52 +1130,8 @@ async fn delete(
         Err(error) => AppError::Internal(error).into_response(),
     }
 }
-"#
-    .to_string()
-}
 
-pub(super) fn blog_admin_post_edit_route_rs() -> String {
-    r#"use crate::repositories::post_repo::PostRepository;
-use crate::use_cases::save_post::{SavePostInput, SavePostUseCase};
-use axum::extract::{Form, Path, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing;
-use rwfw_core::app::AppState;
-use rwfw_core::auth::CurrentUser;
-use rwfw_core::error::AppError;
-use rwfw_core::view::View;
-
-pub fn route() -> axum::routing::MethodRouter<AppState> {
-    routing::get(get).post(put)
-}
-
-async fn get(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    v: View,
-    Path(id): Path<i32>,
-) -> Response {
-    if !user.can("blog.posts.manage") {
-        return AppError::Forbidden("Missing permission: blog.posts.manage".into()).into_response();
-    }
-
-    let repo = PostRepository::new(state.db.clone());
-    let post = match repo.find_by_id(id).await {
-        Ok(Some(post)) => post,
-        Ok(None) => return AppError::NotFound(format!("Post not found: {id}")).into_response(),
-        Err(error) => return AppError::Internal(error).into_response(),
-    };
-
-    v.render(
-        "blog/admin/posts/edit",
-        serde_json::json!({
-            "post": post,
-        }),
-    )
-}
-
-// HTML forms can't issue PUT, so the edit form POSTs here.
+// The edit form posts with `_method=put` (`rwfw_core::method_override`).
 async fn put(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -1208,6 +1167,48 @@ async fn put(
         ),
         Err(error) => error.into_response(),
     }
+}
+"#
+    .to_string()
+}
+
+pub(super) fn blog_admin_post_edit_route_rs() -> String {
+    r#"use crate::repositories::post_repo::PostRepository;
+use axum::extract::{Path, State};
+use axum::response::{IntoResponse, Response};
+use axum::routing;
+use rwfw_core::app::AppState;
+use rwfw_core::auth::CurrentUser;
+use rwfw_core::error::AppError;
+use rwfw_core::view::View;
+
+pub fn route() -> axum::routing::MethodRouter<AppState> {
+    routing::get(get)
+}
+
+async fn get(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    v: View,
+    Path(id): Path<i32>,
+) -> Response {
+    if !user.can("blog.posts.manage") {
+        return AppError::Forbidden("Missing permission: blog.posts.manage".into()).into_response();
+    }
+
+    let repo = PostRepository::new(state.db.clone());
+    let post = match repo.find_by_id(id).await {
+        Ok(Some(post)) => post,
+        Ok(None) => return AppError::NotFound(format!("Post not found: {id}")).into_response(),
+        Err(error) => return AppError::Internal(error).into_response(),
+    };
+
+    v.render(
+        "blog/admin/posts/edit",
+        serde_json::json!({
+            "post": post,
+        }),
+    )
 }
 "#
     .to_string()
@@ -1369,9 +1370,11 @@ pub(super) fn blog_admin_posts_index_page_template() -> String {
           </td>
           <td class="px-5 py-4 text-right">
             <a href="/blog/admin/posts/{{ post.id }}/edit" class="text-sm font-medium text-indigo-700 hover:text-indigo-800">Edit</a>
-            <a href="/blog/admin/posts/{{ post.id }}" data-turbo-method="delete"
-               data-turbo-confirm="Delete this post?"
-               class="ml-4 text-sm font-medium text-stone-400 hover:text-red-600">Delete</a>
+            <form method="post" action="/blog/admin/posts/{{ post.id }}" data-turbo-confirm="Delete this post?" class="ml-4 inline">
+              <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+              <input type="hidden" name="_method" value="delete">
+              <button type="submit" class="text-sm font-medium text-stone-400 hover:text-red-600">Delete</button>
+            </form>
           </td>
         </tr>
         {% endfor %}
@@ -1388,6 +1391,7 @@ pub(super) fn blog_admin_posts_index_page_template() -> String {
 pub(super) fn blog_admin_post_form_template() -> String {
     r#"<form method="post" action="{{ action }}" class="rounded-lg border border-stone-200 bg-white p-8 space-y-6">
   <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+  {% if method %}<input type="hidden" name="_method" value="{{ method }}">{% endif %}
   <x-field name="title" label="Title" :value="old.title | default(post.title) | default('')" />
   <x-field name="slug" label="Slug (optional)" :value="old.slug | default(post.slug) | default('')" :required="false" />
   <x-field name="excerpt" label="Excerpt" type="textarea" :value="old.excerpt | default(post.excerpt) | default('')" />
@@ -1439,7 +1443,8 @@ pub(super) fn blog_admin_post_edit_page_template() -> String {
     <a href="/blog/admin/posts" class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 hover:text-indigo-800">&larr; Back to posts</a>
   </div>
   <h1 class="font-serif text-3xl tracking-tight text-stone-900 mb-8">Edit Post</h1>
-  {% set action = "/blog/admin/posts/" ~ post.id ~ "/edit" %}
+  {% set action = "/blog/admin/posts/" ~ post.id %}
+  {% set method = "put" %}
   {% set submit_label = "Save Changes" %}
   {% include "blog/admin/posts/_form.html.j2" %}
 </div>
@@ -1452,6 +1457,6 @@ pub(super) fn blog_admin_post_edit_page_template() -> String {
 // Ecommerce example (npm-free Hotwire): a `shop` module with products,
 // categories, a cookie-backed server-rendered cart, and a fake checkout that
 // persists orders. Mirrors the Hotwire blog example: `View` routes,
-// `.html.j2` templates extending `layouts/app.html.j2`, form-based mutations
-// with CSRF, and `data-turbo-method` links.
+// `.html.j2` templates extending `layouts/app.html.j2`, and form-based
+// mutations with CSRF (`_method` for PUT and DELETE).
 // ---------------------------------------------------------------------------

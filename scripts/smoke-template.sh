@@ -119,6 +119,10 @@ test -f 'crates/modules/blog/src/routes/products/[id].rs'
 grep -q "DOUBLE PRECISION" crates/modules/blog/src/migrations/*_create_products.sql
 grep -q "summary TEXT" crates/modules/blog/src/migrations/*_create_products.sql
 grep -q "DATE NOT NULL" crates/modules/blog/src/migrations/*_create_products.sql
+# Update and delete use the real methods; the forms carry `_method` (R06).
+grep -q "routing::get(get).put(put).delete(delete)" 'crates/modules/blog/src/routes/products/[id].rs'
+grep -q 'set method = "put"' crates/modules/blog/web/templates/products/edit.html.j2
+grep -q 'name="_method" value="delete"' crates/modules/blog/web/templates/products/show.html.j2
 cargo check
 
 # Generated apps are npm-free (Hotwire + MiniJinja). RWFW_SMOKE_SKIP_NPM is kept

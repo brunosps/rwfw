@@ -1089,10 +1089,8 @@ async fn get(user: CurrentUser, v: View) -> Response {
 "#;
 
 pub(crate) const BUILTIN_ROUTE_EDIT_TEMPLATE: &str = r#"use crate::repositories::{{ name_snake }}_repo::{{ name_pascal }}Repository;
-use crate::use_cases::update_{{ name_snake }}::{Update{{ name_pascal }}Input, Update{{ name_pascal }}UseCase};
-use axum::extract::{Form, Path, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::extract::{Path, State};
+use axum::response::{IntoResponse, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::auth::CurrentUser;
@@ -1100,7 +1098,7 @@ use rwfw_core::error::AppError;
 use rwfw_core::view::View;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
-    routing::get(get).post(put)
+    routing::get(get)
 }
 
 async fn get(
@@ -1127,44 +1125,13 @@ async fn get(
         }),
     )
 }
-
-// HTML forms can't issue PUT, so the edit form POSTs here.
-async fn put(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    v: View,
-    Path(id): Path<i32>,
-    Form(input): Form<Update{{ name_pascal }}Input>,
-) -> Response {
-    if !user.can("{{ module }}.{{ table }}.update") {
-        return AppError::Forbidden("Missing permission: {{ module }}.{{ table }}.update".into()).into_response();
-    }
-
-    let mut old = serde_json::to_value(&input).unwrap_or_default();
-    if let Some(map) = old.as_object_mut() {
-        map.insert("id".to_string(), serde_json::json!(id));
-    }
-    let repo = {{ name_pascal }}Repository::new(state.db.clone());
-    let use_case = Update{{ name_pascal }}UseCase;
-
-    match use_case.execute(&repo, id, input).await {
-        Ok(_) => Redirect::to("/{{ module }}/{{ table }}").into_response(),
-        Err(AppError::Validation(errors)) => v.render_status(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "{{ module }}/{{ table }}/edit",
-            serde_json::json!({
-                "item": old,
-                "errors": rwfw_core::validation::first_messages(errors),
-            }),
-        ),
-        Err(error) => error.into_response(),
-    }
-}
 "#;
 
 pub(crate) const BUILTIN_ROUTE_ITEM_TEMPLATE: &str = r#"use crate::repositories::{{ name_snake }}_repo::{{ name_pascal }}Repository;
 use crate::use_cases::delete_{{ name_snake }}::Delete{{ name_pascal }}UseCase;
-use axum::extract::{Path, State};
+use crate::use_cases::update_{{ name_snake }}::{Update{{ name_pascal }}Input, Update{{ name_pascal }}UseCase};
+use axum::extract::{Form, Path, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
@@ -1173,7 +1140,7 @@ use rwfw_core::error::AppError;
 use rwfw_core::view::View;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
-    routing::get(get).delete(delete)
+    routing::get(get).put(put).delete(delete)
 }
 
 async fn get(
@@ -1211,6 +1178,39 @@ async fn delete(State(state): State<AppState>, user: CurrentUser, Path(id): Path
 
     match use_case.execute(&repo, id).await {
         Ok(()) => Redirect::to("/{{ module }}/{{ table }}").into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
+// The edit form posts with `_method=put` (`rwfw_core::method_override`).
+async fn put(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    v: View,
+    Path(id): Path<i32>,
+    Form(input): Form<Update{{ name_pascal }}Input>,
+) -> Response {
+    if !user.can("{{ module }}.{{ table }}.update") {
+        return AppError::Forbidden("Missing permission: {{ module }}.{{ table }}.update".into()).into_response();
+    }
+
+    let mut old = serde_json::to_value(&input).unwrap_or_default();
+    if let Some(map) = old.as_object_mut() {
+        map.insert("id".to_string(), serde_json::json!(id));
+    }
+    let repo = {{ name_pascal }}Repository::new(state.db.clone());
+    let use_case = Update{{ name_pascal }}UseCase;
+
+    match use_case.execute(&repo, id, input).await {
+        Ok(_) => Redirect::to("/{{ module }}/{{ table }}").into_response(),
+        Err(AppError::Validation(errors)) => v.render_status(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{{ module }}/{{ table }}/edit",
+            serde_json::json!({
+                "item": old,
+                "errors": rwfw_core::validation::first_messages(errors),
+            }),
+        ),
         Err(error) => error.into_response(),
     }
 }
@@ -1252,8 +1252,11 @@ pub(crate) const BUILTIN_PAGE_INDEX_TEMPLATE: &str = r#"{{ "{%" }} extends "layo
 {% endfor %}          <td class="px-4 py-2 text-right">
             <a href="/{{ module }}/{{ table }}/{{ "{{" }} item.id {{ "}}" }}" class="text-blue-600 hover:underline">View</a>
             <a href="/{{ module }}/{{ table }}/{{ "{{" }} item.id {{ "}}" }}/edit" class="ml-3 text-blue-600 hover:underline">Edit</a>
-            <a href="/{{ module }}/{{ table }}/{{ "{{" }} item.id {{ "}}" }}" data-turbo-method="delete"
-               data-turbo-confirm="Delete this {{ name_pascal }}?" class="ml-3 text-red-600 hover:underline">Delete</a>
+            <form method="post" action="/{{ module }}/{{ table }}/{{ "{{" }} item.id {{ "}}" }}" data-turbo-confirm="Delete this {{ name_pascal }}?" class="ml-3 inline">
+              <input type="hidden" name="_csrf" value="{{ "{{" }} csrf_token {{ "}}" }}">
+              <input type="hidden" name="_method" value="delete">
+              <button type="submit" class="text-red-600 hover:underline">Delete</button>
+            </form>
           </td>
         </tr>
         {{ "{%" }} endfor {{ "%}" }}
@@ -1277,6 +1280,7 @@ pub(crate) const BUILTIN_PAGE_INDEX_TEMPLATE: &str = r#"{{ "{%" }} extends "layo
 
 pub(crate) const BUILTIN_FORM_TEMPLATE: &str = r#"<form method="post" action="{{ "{{" }} action {{ "}}" }}" class="space-y-5 rounded-lg border border-gray-200 bg-white p-6 shadow-sm">
   <input type="hidden" name="_csrf" value="{{ "{{" }} csrf_token {{ "}}" }}">
+  {{ "{%" }} if method {{ "%}" }}<input type="hidden" name="_method" value="{{ "{{" }} method {{ "}}" }}">{{ "{%" }} endif {{ "%}" }}
 {% for field in fields %}{% if field.is_bool %}  <label class="flex items-center gap-3 rounded-md border border-gray-200 px-4 py-3">
     <input id="{{ field.name }}" name="{{ field.name }}" type="checkbox" value="on"
            {{ "{%" }} if old.{{ field.name }} | default(item.{{ field.name }}) {{ "%}" }}checked{{ "{%" }} endif {{ "%}" }}
@@ -1321,7 +1325,8 @@ pub(crate) const BUILTIN_PAGE_EDIT_TEMPLATE: &str = r#"{{ "{%" }} extends "layou
   <div class="mb-8">
     <h1 class="text-3xl font-bold text-gray-900">Edit {{ name_pascal }}</h1>
   </div>
-  {{ "{%" }} set action = "/{{ module }}/{{ table }}/" ~ item.id ~ "/edit" {{ "%}" }}
+  {{ "{%" }} set action = "/{{ module }}/{{ table }}/" ~ item.id {{ "%}" }}
+  {{ "{%" }} set method = "put" {{ "%}" }}
   {{ "{%" }} set submit_label = "Save {{ name_pascal }}" {{ "%}" }}
   {{ "{%" }} include "{{ module }}/{{ table }}/_form.html.j2" {{ "%}" }}
 </div>
@@ -1347,9 +1352,11 @@ pub(crate) const BUILTIN_PAGE_SHOW_TEMPLATE: &str = r#"{{ "{%" }} extends "layou
     </div>
 {% endfor %}  </dl>
 
-  <a href="/{{ module }}/{{ table }}/{{ "{{" }} item.id {{ "}}" }}" data-turbo-method="delete"
-     data-turbo-confirm="Delete this {{ name_pascal }}?"
-     class="mt-6 inline-block rounded-md border border-red-200 px-4 py-2 text-sm font-semibold text-red-600 hover:bg-red-50">Delete {{ name_pascal }}</a>
+  <form method="post" action="/{{ module }}/{{ table }}/{{ "{{" }} item.id {{ "}}" }}" data-turbo-confirm="Delete this {{ name_pascal }}?" class="mt-6">
+    <input type="hidden" name="_csrf" value="{{ "{{" }} csrf_token {{ "}}" }}">
+    <input type="hidden" name="_method" value="delete">
+    <button type="submit" class="rounded-md border border-red-200 px-4 py-2 text-sm font-semibold text-red-600 hover:bg-red-50">Delete {{ name_pascal }}</button>
+  </form>
 </div>
 {{ "{%" }} endblock {{ "%}" }}
 "#;
