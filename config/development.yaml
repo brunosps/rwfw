@@ -30,3 +30,7 @@ auth:
 blog:
   posts_per_page: 20
   allow_comments: true
+
+app:
+  # Public URL: og:image and the canonical link in the layout get it in front.
+  url: "http://localhost:3000"

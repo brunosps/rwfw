@@ -609,6 +609,71 @@ async fn sso_logout_reaches_the_idp_only_without_turbo() {
     handler_task.abort();
 }
 
+#[tokio::test]
+async fn a_turbo_visit_swaps_the_title_and_the_description() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let Some(app) = TestApp::spawn_with(strict_csp).await else {
+        eprintln!("skipping e2e: RWFW_TEST_DATABASE_URL not set");
+        return;
+    };
+
+    // A post to visit, created over HTTP. Its page needs `blog.posts.view`, so
+    // the browser signs in too.
+    app.login_admin().await;
+    let token = app.csrf_token("/blog/posts/create").await;
+    let title = format!("Head swap {}", uuid::Uuid::new_v4().simple());
+    let body = "Each Turbo visit brings the head of the new page along.";
+    let res = app
+        .post("/blog/posts")
+        .header("x-csrf-token", &token)
+        .form(&[("title", title.as_str()), ("body", body)])
+        .send()
+        .await
+        .expect("create post");
+    assert_eq!(res.status().as_u16(), 303);
+    let location = res.headers()["location"].to_str().unwrap().to_string();
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    let (_, session) = app.admin_session(None).await;
+    sign_in(&page, &app, &session).await;
+    page.goto(app.url("/blog/posts")).await.expect("goto posts");
+    page.wait_for_navigation().await.expect("posts loaded");
+    wait_until(&page, "document.title === 'Posts · RWFW' && !!window.Turbo").await;
+    let description = "document.querySelector('meta[name=description]')?.content";
+    let og_type = "document.querySelector('meta[property=\"og:type\"]')?.content";
+    assert_eq!(eval(&page, description).await, serde_json::Value::Null);
+    page.evaluate("window.__rwfw_marker = 'kept'")
+        .await
+        .expect("set marker");
+
+    page.find_element(format!("a[href='{location}']"))
+        .await
+        .expect("post link")
+        .click()
+        .await
+        .expect("click post");
+    let expected = serde_json::to_string(&format!("{title} · RWFW")).unwrap();
+    wait_until(&page, &format!("document.title === {expected}")).await;
+    assert_eq!(eval(&page, description).await, body);
+    assert_eq!(eval(&page, og_type).await, "article");
+    assert_eq!(eval(&page, "window.__rwfw_marker").await, "kept");
+
+    // Back to the list: Turbo restores its head, without the description.
+    page.evaluate("history.back()").await.expect("history back");
+    wait_until(&page, "document.title === 'Posts · RWFW'").await;
+    assert_eq!(eval(&page, description).await, serde_json::Value::Null);
+    assert_eq!(eval(&page, og_type).await, "website");
+    assert_eq!(eval(&page, "window.__rwfw_marker").await, "kept");
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
 /// Put the session cookie in the browser and open `/home` signed in.
 async fn sign_in(page: &chromiumoxide::Page, app: &TestApp, token: &str) {
     use chromiumoxide::cdp::browser_protocol::network::CookieParam;

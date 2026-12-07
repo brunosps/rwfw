@@ -1,5 +1,6 @@
 //! Shared props: the values every template gets without the handler passing them
-//! (`auth`, `flash`, `errors`, `csrf_token`, `modules`, `app_title`, `is_development`).
+//! (`auth`, `flash`, `errors`, `csrf_token`, `modules`, `app_title`, `app_url`,
+//! `is_development`).
 //!
 //! [`shared_props_middleware`] builds them once per request and stores them as the
 //! [`SharedProps`] request extension; the [`View`](crate::view::View) extractor merges
@@ -158,6 +159,7 @@ fn build_shared_props(
         "csrf_token": csrf_token,
         "modules": state.modules_nav(),
         "app_title": state.config.app_title(),
+        "app_url": state.config.app_url(),
         "is_development": state.config.is_development(),
     })
 }

@@ -55,6 +55,73 @@ Then look for GET routes that are expensive or change something and put `rwfw_co
 them, and `rwfw_core::view::sensitive` on routes with personal data. See "Navigation policy" in
 `rwfw docs frontend`.
 
+### Page metadata: title with the app's name, description, Open Graph (recommended)
+
+Nothing breaks. The `striptags` and `truncate` filters and the `app_url` prop are there after the upgrade;
+the head tags live in the app's `layouts/base.html.j2`, which `rwfw new` copied into the app. Apply them by
+hand:
+
+1. **`layouts/base.html.j2`**: replace the `<title>…</title>` line with the block below. If the app
+   added a `{% block meta %}` or similar for its description, remove it: its pages move to
+   `{% block description %}` (step 3).
+
+   ```jinja
+   {%- with %}
+   {%- set head_title %}{% block title %}{% endblock %}{% endset %}
+   {%- set head_description %}{% block description %}{% endblock %}{% endset %}
+   {%- set head_image %}{% block image %}{% endblock %}{% endset %}
+   {%- set head_og_type %}{% block og_type %}website{% endblock %}{% endset %}
+   {%- set head_canonical %}{% block canonical %}{% endblock %}{% endset %}
+   {%- set head_robots %}{% block robots %}{% endblock %}{% endset %}
+   {%- set site_name = app_title | default("RWFW") %}
+   {%- set page_title = head_title | striptags %}
+   {%- set description = head_description | striptags %}
+   {%- set image = head_image | striptags %}
+   {%- set canonical = head_canonical | striptags %}
+   {%- set robots = head_robots | striptags %}
+   {%- macro absolute(url) %}{% if app_url and url is startingwith("/") and url is not startingwith("//") %}{{ app_url }}{% endif %}{{ url }}{% endmacro %}
+   <title>{% if page_title %}{{ page_title }} · {% endif %}{{ site_name }}</title>
+   {%- if description %}
+   <meta name="description" content="{{ description }}">
+   {%- endif %}
+   {%- if robots %}
+   <meta name="robots" content="{{ robots }}">
+   {%- endif %}
+   {%- if canonical %}
+   <link rel="canonical" href="{{ absolute(canonical) }}">
+   {%- endif %}
+   <meta property="og:site_name" content="{{ site_name }}">
+   <meta property="og:title" content="{{ page_title or site_name }}">
+   <meta property="og:type" content="{{ head_og_type | striptags }}">
+   {%- if description %}
+   <meta property="og:description" content="{{ description }}">
+   {%- endif %}
+   {%- if canonical %}
+   <meta property="og:url" content="{{ absolute(canonical) }}">
+   {%- endif %}
+   {%- if image %}
+   <meta property="og:image" content="{{ absolute(image) }}">
+   {%- endif %}
+   <meta name="twitter:card" content="{{ "summary_large_image" if image else "summary" }}">
+   {%- endwith %}
+   ```
+
+2. **Titles that already carry the app's name.** The layout now adds it, so a title written as
+   `Members · Acme` would come out as `Members · Acme · Acme`. Find them with
+   `grep -rn "block title" crates/` and keep only the page's part. A page whose title block printed the
+   app's name alone (the home page, often) can drop the block.
+
+3. **Public pages** (posts, documentation, landing, signup): fill `description`, and `image` where there is
+   one, as in "Page metadata" of `rwfw docs frontend`.
+
+4. **Config**: set `app.url` to the public URL in production (`app.url` in `config/production.yaml`, or
+   `RWFW__APP__URL`), and `http://localhost:3000` in development. Without it `og:image` and `og:url` stay
+   relative and link previews show no image. Check also that `config/production.yaml` has `app.title`:
+   apps generated before this release lacked it and were called "RWFW" in production.
+
+In the app's other layouts, `app_title | default(value="RWFW")` prints `{"value": "RWFW"}` when
+`app_title` is missing; write `default("RWFW")`.
+
 ## 0.1.0-alpha.8 → 0.1.0-alpha.9
 
 ### `rwfw_core::inertia` is gone (breaking)

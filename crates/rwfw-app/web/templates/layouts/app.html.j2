@@ -5,10 +5,10 @@
     <div class="px-5 pt-6 pb-5">
       <a href="/" class="flex items-center gap-3 group">
         <span class="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white font-bold shadow-lg shadow-indigo-900/40">
-          {{ app_title | default(value="RWFW") | first | upper }}
+          {{ app_title | default("RWFW") | first | upper }}
         </span>
         <span class="leading-tight">
-          <span class="block text-base font-semibold text-white tracking-tight">{{ app_title | default(value="RWFW") }}</span>
+          <span class="block text-base font-semibold text-white tracking-tight">{{ app_title | default("RWFW") }}</span>
           <span class="block text-[11px] font-medium text-slate-400">Modular workspace</span>
         </span>
       </a>

@@ -4,7 +4,50 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="csrf-token" content="{{ csrf_token }}">
-  <title>{% block title %}{{ app_title | default(value="RWFW") }}{% endblock %}</title>
+  {#- Page metadata (docs/FRONTEND.md, "Page metadata"). A page fills the blocks
+      title, description, image, og_type, canonical and robots; the layout writes
+      <title>, the description and the Open Graph tags from them. Text written in
+      a block here is the app's default for every page: a page replaces it, or
+      adds to it with {{ super() }}. An image or canonical starting with "/" gets
+      `app.url` in front. The `with` keeps these names out of the page's blocks. #}
+  {%- with %}
+  {%- set head_title %}{% block title %}{% endblock %}{% endset %}
+  {%- set head_description %}{% block description %}{% endblock %}{% endset %}
+  {%- set head_image %}{% block image %}{% endblock %}{% endset %}
+  {%- set head_og_type %}{% block og_type %}website{% endblock %}{% endset %}
+  {%- set head_canonical %}{% block canonical %}{% endblock %}{% endset %}
+  {%- set head_robots %}{% block robots %}{% endblock %}{% endset %}
+  {%- set site_name = app_title | default("RWFW") %}
+  {%- set page_title = head_title | striptags %}
+  {%- set description = head_description | striptags %}
+  {%- set image = head_image | striptags %}
+  {%- set canonical = head_canonical | striptags %}
+  {%- set robots = head_robots | striptags %}
+  {%- macro absolute(url) %}{% if app_url and url is startingwith("/") and url is not startingwith("//") %}{{ app_url }}{% endif %}{{ url }}{% endmacro %}
+  <title>{% if page_title %}{{ page_title }} · {% endif %}{{ site_name }}</title>
+  {%- if description %}
+  <meta name="description" content="{{ description }}">
+  {%- endif %}
+  {%- if robots %}
+  <meta name="robots" content="{{ robots }}">
+  {%- endif %}
+  {%- if canonical %}
+  <link rel="canonical" href="{{ absolute(canonical) }}">
+  {%- endif %}
+  <meta property="og:site_name" content="{{ site_name }}">
+  <meta property="og:title" content="{{ page_title or site_name }}">
+  <meta property="og:type" content="{{ head_og_type | striptags }}">
+  {%- if description %}
+  <meta property="og:description" content="{{ description }}">
+  {%- endif %}
+  {%- if canonical %}
+  <meta property="og:url" content="{{ absolute(canonical) }}">
+  {%- endif %}
+  {%- if image %}
+  <meta property="og:image" content="{{ absolute(image) }}">
+  {%- endif %}
+  <meta name="twitter:card" content="{{ "summary_large_image" if image else "summary" }}">
+  {%- endwith %}
   {#- Navigation policy (docs/FRONTEND.md, "Navigation policy"). A form that
       redirects back to the same URL refreshes the page by morphing it and keeps
       the scroll; a page opts out with {% block turbo_refresh_method %}replace{% endblock %}.

@@ -39,7 +39,6 @@ async fn get(v: View) -> Response {
 ```jinja
 {# crates/modules/home/web/templates/index.html.j2 #}
 {% extends "layouts/app.html.j2" %}
-{% block title %}{{ title }}{% endblock %}
 {% block content %}
   <h1 class="text-4xl font-bold mb-4">{{ title }}</h1>
   <p class="text-lg text-gray-600">{{ description }}</p>
@@ -60,6 +59,9 @@ works the same in dev, tests, and the production container.
 | `errors` | validation errors (`{ field: "message" }`) |
 | `csrf_token` | the CSRF token for forms / the `<meta>` tag |
 | `modules` | navigation items from every registered module |
+| `app_title` | the app's name (`app.title`, default `RWFW`) |
+| `app_url` | the app's public URL (`app.url`), without the trailing slash, or null |
+| `is_development` | `true` under `RWFW_ENV=development` |
 
 Layouts use them, e.g. the app layout renders the sidebar from `modules` and the signed-in user from `auth`.
 
@@ -347,6 +349,82 @@ a full page load, instead of drawing the login form inside the old page or "Cont
 The base layout has an empty `{% block head %}` at the end of `<head>` for a layout's or a page's extra
 tags; the auth layout puts the reload tag there. A page that extends the auth layout and fills `head` calls
 `{{ super() }}` to keep it.
+
+---
+
+## Page metadata
+
+A page describes itself in blocks, and `layouts/base.html.j2` turns them into `<title>`, the description
+and the Open Graph tags that link previews read (Slack, WhatsApp, LinkedIn, X):
+
+```jinja
+{% extends "layouts/app.html.j2" %}
+{% block title %}{{ post.title }}{% endblock %}
+{% block description %}{{ post.body | striptags | truncate(160) }}{% endblock %}
+{% block image %}{{ post.cover_url }}{% endblock %}
+{% block og_type %}article{% endblock %}
+{% block canonical %}/blog/posts/{{ post.id }}{% endblock %}
+```
+
+| Block | Default | Renders |
+|---|---|---|
+| `title` | empty | `<title>Title · App</title>`, or `App` alone when empty; `og:title` |
+| `description` | empty | `<meta name="description">` and `og:description`, when not empty |
+| `image` | empty | `og:image`, and `twitter:card` becomes `summary_large_image` |
+| `og_type` | `website` | `og:type` |
+| `canonical` | empty | `<link rel="canonical">` and `og:url` |
+| `robots` | empty | `<meta name="robots">`, such as `noindex` |
+
+`og:site_name` (the app's name), `og:title`, `og:type` and `twitter:card` are always there. X reads the
+`og:*` tags, so there is no `twitter:title`, `twitter:description` or `twitter:image`.
+
+**Only the page's own title.** The layout adds the app's name: write `{% block title %}Members{% endblock %}`,
+not `Members · Acme`. The format is one line of the base layout,
+`{% if page_title %}{{ page_title }} · {% endif %}{{ site_name }}`; change the separator or the order there.
+
+**Text, not markup.** The layout runs every block through `striptags` before it goes into `<title>` or an
+attribute: tags go, whitespace collapses, and the text comes out escaped once. Quotes written straight in a
+block (`{% block description %}The "best" plan{% endblock %}`) cannot break the attribute. A title whose
+text holds `<em>` (from a prop, so escaped) keeps it as text.
+
+**App defaults.** Text written in a block of the app's own `layouts/base.html.j2` is the default for every
+page. Fill the empty blocks there:
+
+```jinja
+{%- set head_description %}{% block description %}Acme makes anvils.{% endblock %}{% endset %}
+{%- set head_image %}{% block image %}/static/card.png{% endblock %}{% endset %}
+```
+
+A page that fills the block replaces the default, and `{{ super() }}` keeps it:
+`{% block description %}Anvil 3000. {{ super() }}{% endblock %}`.
+
+**Absolute URLs: `app.url`.** A link preview needs absolute URLs for `og:image` and `og:url`. Set the
+public URL in the config, `app.url` (or `RWFW__APP__URL`). Templates get it as `app_url`, without the
+trailing slash, and the layout puts it in front of an `image` or `canonical` that starts with `/`. A full
+URL (`https://cdn.example.com/a.png`, `//cdn.example.com/a.png`) stays as written, and so does a path when
+`app.url` is unset. The generated app sets `http://localhost:3000` in `config/development.yaml`; set the
+real one in production. rwfw does not fill `canonical` from the request: the `Host` header comes from the
+client, and a list with a page or a filter in the query string would point each variation at itself.
+
+**Public pages.** A link-preview robot does not sign in: on a page behind login it reads the login page
+("Sign In · App"). Metadata matters on public pages, such as posts, documentation, a landing page or the
+signup. In rwfw's own demo the post page needs the `blog.posts.view` permission, so it shows the blocks but
+cannot be previewed.
+
+**Turbo.** On each visit Turbo swaps `<title>` and the head's meta and link tags (not scripts or
+stylesheets) for those of the new page, so the tab title and the tags follow the page. The robots that
+build previews do not run JavaScript: they read the HTML the server renders, which is what the blocks fill.
+
+**Filters.** `striptags` and `truncate` work in any template, with Jinja2's semantics:
+
+- `striptags` removes tags and comments, collapses whitespace and decodes HTML entities. It returns plain
+  text, which autoescape escapes on output.
+- `truncate(length=255, killwords=false, end="...")`, plus `leeway=5` by name only: a text up to
+  `length + leeway` characters stays whole; a longer one is cut so that, with `end`, it fits in `length`.
+  Without `killwords` the cut drops the last, possibly partial, word. It counts characters, not bytes.
+
+**Names inside the layout.** The layout builds `page_title`, `description`, `image` and the rest inside a
+`{% with %}`, so a prop with one of those names still reaches the page's blocks.
 
 ---
 
