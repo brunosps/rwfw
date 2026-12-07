@@ -1488,8 +1488,9 @@ mod tests {
         // registers it — if the scaffold ever stops writing either asset, every
         // generated app loses Stimulus entirely.
         assert!(
-            BASE_LAYOUT_TEMPLATE
-                .contains(r#"<script type="module" src="/assets/boot.js"></script>"#),
+            BASE_LAYOUT_TEMPLATE.contains(
+                r#"<script type="module" src="{{ asset('boot.js') }}" data-turbo-track="reload"></script>"#
+            ),
             "base layout must load the boot module from a file"
         );
         assert!(
@@ -1503,6 +1504,23 @@ mod tests {
         assert!(
             REACTIVE_JS.contains("Controller"),
             "embedded reactive.js must be the Stimulus controller source"
+        );
+    }
+
+    #[test]
+    fn generated_layout_versions_its_css_and_js() {
+        // `asset()` puts the content hash in the URL, which the server caches as
+        // immutable; `data-turbo-track` makes Turbo reload the page when one of
+        // them changes after a deploy.
+        for tag in [
+            r#"<link rel="stylesheet" href="{{ asset('app.css') }}" data-turbo-track="reload">"#,
+            r#"<script src="{{ asset('dev-livereload.js') }}" defer data-turbo-track="reload"></script>"#,
+        ] {
+            assert!(BASE_LAYOUT_TEMPLATE.contains(tag), "base layout must have {tag}");
+        }
+        assert!(
+            !BASE_LAYOUT_TEMPLATE.contains(r#"="/assets/"#),
+            "base layout must not write an /assets path by hand"
         );
     }
 

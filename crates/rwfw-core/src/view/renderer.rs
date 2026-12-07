@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::assets::AssetStore;
 use crate::routes::{RouteTable, TemplateSource};
 
 use minijinja::{Environment, Error as MjError, ErrorKind};
@@ -127,6 +128,7 @@ pub struct ViewRenderer {
     reloader: Arc<AutoReloader>,
     layers: Arc<Layers>,
     routes: Option<Arc<RouteTable>>,
+    assets: Option<Arc<AssetStore>>,
 }
 
 impl ViewRenderer {
@@ -142,20 +144,31 @@ impl ViewRenderer {
 
     /// Layered renderer: disk overlay → source roots → embedded baseline.
     ///
-    /// Its `route()` builds URLs without a route table, so it does not check that a route exists.
-    /// `RwfwApp` uses [`layered_with_routes`](Self::layered_with_routes).
+    /// Its `route()` builds URLs without a route table, so it does not check that a route exists,
+    /// and its `asset()` gives the path without a version. `RwfwApp` uses
+    /// [`layered_for_app`](Self::layered_for_app).
     pub fn layered(layers: Layers) -> Self {
-        Self::build(layers, None)
+        Self::build(layers, None, None)
     }
 
-    /// Layered renderer whose `route()` only links to the routes in `routes`.
-    pub fn layered_with_routes(layers: Layers, routes: Arc<RouteTable>) -> Self {
-        Self::build(layers, Some(routes))
+    /// Layered renderer whose `route()` only links to the routes in `routes`, and whose `asset()`
+    /// puts the version of the file `assets` serves in the URL.
+    pub fn layered_for_app(
+        layers: Layers,
+        routes: Arc<RouteTable>,
+        assets: Arc<AssetStore>,
+    ) -> Self {
+        Self::build(layers, Some(routes), Some(assets))
     }
 
-    fn build(layers: Layers, routes: Option<Arc<RouteTable>>) -> Self {
+    fn build(
+        layers: Layers,
+        routes: Option<Arc<RouteTable>>,
+        assets: Option<Arc<AssetStore>>,
+    ) -> Self {
         let stored = Arc::new(layers.clone());
         let table = routes.clone();
+        let store = assets.clone();
         let reloader = AutoReloader::new(move |notifier| {
             let mut env = Environment::new();
             // Forgiving for HTML authors: `undefined.attr` yields undefined.
@@ -181,6 +194,7 @@ impl ViewRenderer {
             env.add_filter("truncate", super::filters::truncate);
             env.add_filter("duration_ms", super::filters::duration_ms);
             env.add_function("route", crate::routes::route_function(table.clone()));
+            env.add_function("asset", crate::assets::asset_function(store.clone()));
 
             let layers = layers.clone();
             env.set_loader(move |name| match load_template_layered(&layers, name) {
@@ -193,12 +207,18 @@ impl ViewRenderer {
             reloader: Arc::new(reloader),
             layers: stored,
             routes,
+            assets,
         }
     }
 
     /// The route table `route()` checks against, when there is one.
     pub fn routes(&self) -> Option<&RouteTable> {
         self.routes.as_deref()
+    }
+
+    /// The files `asset()` versions, when there is a store.
+    pub fn assets(&self) -> Option<&AssetStore> {
+        self.assets.as_deref()
     }
 
     /// List discovered `<x-...>` components and their declared props (for the

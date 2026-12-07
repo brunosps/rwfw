@@ -59,14 +59,19 @@
   <meta name="turbo-prefetch" content="{% block turbo_prefetch %}true{% endblock %}">
   {% if sensitive %}<meta name="turbo-cache-control" content="no-cache">{% endif %}
   {% block head %}{% endblock %}
-  <link rel="stylesheet" href="/assets/app.css">
+  {#- asset() puts the file's content hash in the URL, and the server caches that
+      URL for a year (docs/FRONTEND.md, "Assets & the shell"). When a tracked file
+      changes after a deploy, Turbo's next visit reloads the whole page instead of
+      mixing new HTML with the old CSS and JS. #}
+  <link rel="stylesheet" href="{{ asset('app.css') }}" data-turbo-track="reload">
   {#- No inline scripts: everything loads from a file, so the CSP can use
       script-src 'self' without 'unsafe-inline'. The integrity values come from
-      web/vendor.lock; update both together when a vendored file changes. #}
+      web/vendor.lock; update both together when a vendored file changes. The
+      modulepreload URLs are the ones boot.js imports, so they have no version. #}
   <link rel="modulepreload" href="/vendor/turbo.min.js" integrity="sha384-NI8CHsRkv24yLcjakziHOUy0OgIw7LgwYbPOqGKuor2vpEPx5JrJOBoVjXzDrubd">
   <link rel="modulepreload" href="/vendor/stimulus.min.js" integrity="sha384-Z9ISq680E84zQ7uFT7Pw8g/TlnoyCUECFycQz5aZs9IlrNFR56FhXoVi5U7bVi+l">
-  <script type="module" src="/assets/boot.js"></script>
-  {% if is_development %}<script src="/assets/dev-livereload.js" defer></script>{% endif %}
+  <script type="module" src="{{ asset('boot.js') }}" data-turbo-track="reload"></script>
+  {% if is_development %}<script src="{{ asset('dev-livereload.js') }}" defer data-turbo-track="reload"></script>{% endif %}
 </head>
 <body class="min-h-full bg-slate-50 text-slate-900 antialiased">
   {% block body %}{% endblock %}

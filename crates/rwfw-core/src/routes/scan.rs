@@ -1,10 +1,11 @@
-//! Find the `route('…')` calls with a literal path in a template source, for the check at boot.
+//! Find the calls of a template function (`route('…')`, `asset('…')`) with a literal path in a
+//! template source, for the checks at boot.
 //!
 //! It reads the template as written, before the `<x-…>` compiler runs. It looks inside `{{ … }}`,
 //! `{% … %}` and the `:attr="…"` expressions of components, and skips `{# … #}` and
 //! `{% raw %}…{% endraw %}`. A call whose path is not a string literal is left to the render.
 
-/// One `route('…')` call with a literal path.
+/// One call with a literal path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TemplateCall {
     pub pattern: String,
@@ -15,7 +16,8 @@ pub(crate) struct TemplateCall {
     pub line: usize,
 }
 
-pub(crate) fn scan_template(source: &str) -> Vec<TemplateCall> {
+/// The calls of `function` in `source` whose first argument is a string literal.
+pub(crate) fn scan_template(source: &str, function: &str) -> Vec<TemplateCall> {
     let bytes = source.as_bytes();
     let mut calls = Vec::new();
     let mut at = 0;
@@ -27,12 +29,12 @@ pub(crate) fn scan_template(source: &str) -> Vec<TemplateCall> {
                 at = end_of_raw(bytes, at + 2);
             } else {
                 let end = region_end(bytes, at + 2, b"%}");
-                scan_region(source, at + 2, end, &mut calls);
+                scan_region(source, function, at + 2, end, &mut calls);
                 at = end + 2;
             }
         } else if bytes[at..].starts_with(b"{{") {
             let end = region_end(bytes, at + 2, b"}}");
-            scan_region(source, at + 2, end, &mut calls);
+            scan_region(source, function, at + 2, end, &mut calls);
             at = end + 2;
         } else if bytes[at] == b':' && at > 0 && bytes[at - 1].is_ascii_whitespace() {
             // A component attribute that holds an expression: `<x-link :href="route('/x')">`.
@@ -52,7 +54,7 @@ pub(crate) fn scan_template(source: &str) -> Vec<TemplateCall> {
                 let end = quote
                     .and_then(|quote| bytes[start..].iter().position(|&b| b == quote))
                     .map_or(bytes.len(), |len| start + len);
-                scan_region(source, start, end, &mut calls);
+                scan_region(source, function, start, end, &mut calls);
                 at = end + 1;
             } else {
                 at += 1;
@@ -130,7 +132,13 @@ fn region_end(bytes: &[u8], mut at: usize, terminator: &[u8]) -> usize {
     bytes.len()
 }
 
-fn scan_region(source: &str, start: usize, end: usize, calls: &mut Vec<TemplateCall>) {
+fn scan_region(
+    source: &str,
+    function: &str,
+    start: usize,
+    end: usize,
+    calls: &mut Vec<TemplateCall>,
+) {
     let bytes = source.as_bytes();
     let mut at = start;
     while at < end {
@@ -142,7 +150,7 @@ fn scan_region(source: &str, start: usize, end: usize, calls: &mut Vec<TemplateC
             while at < end && is_ident(bytes[at]) {
                 at += 1;
             }
-            if &source[word_start..at] != "route" || preceded_by_dot(bytes, start, word_start) {
+            if &source[word_start..at] != function || preceded_by_dot(bytes, start, word_start) {
                 continue;
             }
             let mut open = at;
@@ -276,7 +284,7 @@ mod tests {
                       <a href=\"{{ route(\"/auth/login\", return_to=return_to, next = x ) }}\">\n\
                       {% set target = route('/blog/posts') %}";
         assert_eq!(
-            scan_template(source),
+            scan_template(source, "route"),
             [
                 call("/blog/posts/{id}", Some(&["id"]), 1),
                 call("/auth/login", Some(&["return_to", "next"]), 2),
@@ -290,14 +298,14 @@ mod tests {
         let source =
             "<x-button :href=\"route('/blog/posts/{id}/edit', id=post.id)\" variant=\"ghost\">";
         assert_eq!(
-            scan_template(source),
+            scan_template(source, "route"),
             [call("/blog/posts/{id}/edit", Some(&["id"]), 1)]
         );
     }
 
     #[test]
     fn a_path_from_a_variable_is_left_to_the_render() {
-        assert!(scan_template("{{ route(path, id=1) }}{{ route('/a' ~ b) }}").is_empty());
+        assert!(scan_template("{{ route(path, id=1) }}{{ route('/a' ~ b) }}", "route").is_empty());
     }
 
     #[test]
@@ -308,13 +316,13 @@ mod tests {
                       {{ my_route('/x') }}{{ links.route('/y') }}{{ 'route(\"/z\")' }}\
                       <p>the route(\"/prose\") here</p>\
                       {{ route('/kept') }}";
-        assert_eq!(scan_template(source), [call("/kept", Some(&[]), 1)]);
+        assert_eq!(scan_template(source, "route"), [call("/kept", Some(&[]), 1)]);
     }
 
     #[test]
     fn a_positional_argument_leaves_the_keywords_unknown() {
         assert_eq!(
-            scan_template("{{ route('/blog/posts/{id}', 5) }}"),
+            scan_template("{{ route('/blog/posts/{id}', 5) }}", "route"),
             [call("/blog/posts/{id}", None, 1)]
         );
     }
@@ -322,9 +330,23 @@ mod tests {
     #[test]
     fn nested_calls_and_strings_with_terminators() {
         let source = "{{ route('/blog/posts/{id}', id=ids[route('/x')|length], q='}}') }}";
-        let found = scan_template(source);
+        let found = scan_template(source, "route");
         assert_eq!(found[0], call("/blog/posts/{id}", Some(&["id", "q"]), 1));
         assert_eq!(found[1], call("/x", Some(&[]), 1));
+    }
+
+    #[test]
+    fn it_finds_the_function_it_is_asked_for() {
+        let source = "{{ asset('app.css') }}{{ route('/a') }}\n\
+                      <x-img :src=\"asset('brand/logo.svg')\" />\
+                      {{ my_asset('x') }}{{ h.asset('y') }}{# {{ asset('old.css') }} #}";
+        assert_eq!(
+            scan_template(source, "asset"),
+            [
+                call("app.css", Some(&[]), 1),
+                call("brand/logo.svg", Some(&[]), 2),
+            ]
+        );
     }
 
     #[test]
