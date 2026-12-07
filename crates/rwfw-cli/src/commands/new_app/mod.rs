@@ -236,6 +236,14 @@ pub fn run(
         FIELD_COMPONENT_TEMPLATE.to_string(),
     )?;
     write_file(
+        &app_dir.join("crates/app/web/templates/components/lazy/index.html.j2"),
+        LAZY_COMPONENT_TEMPLATE.to_string(),
+    )?;
+    write_file(
+        &app_dir.join("crates/app/web/templates/components/poll/index.html.j2"),
+        POLL_COMPONENT_TEMPLATE.to_string(),
+    )?;
+    write_file(
         &app_dir.join("crates/app/web/templates/components_catalog.html.j2"),
         COMPONENTS_CATALOG_TEMPLATE.to_string(),
     )?;
@@ -251,8 +259,8 @@ pub fn run(
         &app_dir.join("crates/app/web/assets/dev-livereload.js"),
         DEV_LIVERELOAD_JS.to_string(),
     )?;
-    // The base layout loads /assets/boot.js, which imports /assets/reactive.js;
-    // without either file Turbo/Stimulus never boot in generated apps.
+    // The base layout loads /assets/boot.js, which imports reactive.js, lazy.js
+    // and poll.js; without any of them Turbo/Stimulus never boot in generated apps.
     write_file(
         &app_dir.join("crates/app/web/assets/boot.js"),
         BOOT_JS.to_string(),
@@ -260,6 +268,14 @@ pub fn run(
     write_file(
         &app_dir.join("crates/app/web/assets/reactive.js"),
         REACTIVE_JS.to_string(),
+    )?;
+    write_file(
+        &app_dir.join("crates/app/web/assets/lazy.js"),
+        LAZY_JS.to_string(),
+    )?;
+    write_file(
+        &app_dir.join("crates/app/web/assets/poll.js"),
+        POLL_JS.to_string(),
     )?;
     write_binary_file(
         &app_dir.join("crates/app/web/vendor/turbo.min.js"),
@@ -547,6 +563,8 @@ fn create_dirs(app_dir: &Path) -> anyhow::Result<()> {
         "crates/app/web/templates/layouts",
         "crates/app/web/templates/components/flash",
         "crates/app/web/templates/components/field",
+        "crates/app/web/templates/components/lazy",
+        "crates/app/web/templates/components/poll",
         "crates/app/web/vendor",
         "crates/app/web/assets",
         "crates/modules/home/src/migrations",
@@ -656,6 +674,8 @@ const DEV_LIVERELOAD_JS: &str =
     include_str!("../../../template-assets/rwfw-app/web/assets/dev-livereload.js");
 const BOOT_JS: &str = include_str!("../../../template-assets/rwfw-app/web/assets/boot.js");
 const REACTIVE_JS: &str = include_str!("../../../template-assets/rwfw-app/web/assets/reactive.js");
+const LAZY_JS: &str = include_str!("../../../template-assets/rwfw-app/web/assets/lazy.js");
+const POLL_JS: &str = include_str!("../../../template-assets/rwfw-app/web/assets/poll.js");
 const BASE_LAYOUT_TEMPLATE: &str =
     include_str!("../../../template-assets/rwfw-app/web/templates/layouts/base.html.j2");
 const APP_LAYOUT_TEMPLATE: &str =
@@ -668,6 +688,10 @@ const FLASH_COMPONENT_TEMPLATE: &str =
     include_str!("../../../template-assets/rwfw-app/web/templates/components/flash/index.html.j2");
 const FIELD_COMPONENT_TEMPLATE: &str =
     include_str!("../../../template-assets/rwfw-app/web/templates/components/field/index.html.j2");
+const LAZY_COMPONENT_TEMPLATE: &str =
+    include_str!("../../../template-assets/rwfw-app/web/templates/components/lazy/index.html.j2");
+const POLL_COMPONENT_TEMPLATE: &str =
+    include_str!("../../../template-assets/rwfw-app/web/templates/components/poll/index.html.j2");
 const COMPONENTS_CATALOG_TEMPLATE: &str =
     include_str!("../../../template-assets/rwfw-app/web/templates/components_catalog.html.j2");
 const AUTH_LOGIN_TEMPLATE: &str =
@@ -1482,6 +1506,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn generated_app_ships_the_lazy_and_poll_components_with_their_controllers() {
+        // `<x-lazy>` and `<x-poll>` render `data-controller="lazy"` and
+        // `data-controller="poll"`; boot.js has to import and register both.
+        for (controller, js) in [("lazy", LAZY_JS), ("poll", POLL_JS)] {
+            assert!(
+                BOOT_JS.contains(&format!(r#"from "/assets/{controller}.js""#)),
+                "boot.js must import {controller}.js"
+            );
+            assert!(
+                BOOT_JS.contains(&format!(r#"register("{controller}""#)),
+                "boot.js must register the {controller} controller"
+            );
+            assert!(
+                js.contains(r#"from "/vendor/stimulus.min.js""#),
+                "{controller}.js must be a Stimulus controller imported by path"
+            );
+        }
+        assert!(LAZY_COMPONENT_TEMPLATE.starts_with("{#def id, src"));
+        assert!(LAZY_COMPONENT_TEMPLATE.contains(r#"data-controller="lazy""#));
+        assert!(POLL_COMPONENT_TEMPLATE.starts_with("{#def id, src"));
+        assert!(POLL_COMPONENT_TEMPLATE.contains(r#"data-controller="poll""#));
+    }
+
     /// Every `<script>` start tag in `html` (lowercased).
     fn script_tags(html: &str) -> Vec<String> {
         let lower = html.to_ascii_lowercase();
@@ -1517,7 +1565,12 @@ mod tests {
                 "layouts/{name}.html.j2 has an inline import map"
             );
         }
-        for (name, js) in [("boot.js", BOOT_JS), ("reactive.js", REACTIVE_JS)] {
+        for (name, js) in [
+            ("boot.js", BOOT_JS),
+            ("reactive.js", REACTIVE_JS),
+            ("lazy.js", LAZY_JS),
+            ("poll.js", POLL_JS),
+        ] {
             assert!(
                 !js.contains("from \"@hotwired/"),
                 "{name} uses a bare specifier, which needs an import map"

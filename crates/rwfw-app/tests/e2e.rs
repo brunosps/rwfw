@@ -802,6 +802,294 @@ async fn the_delete_button_asks_and_deletes() {
     handler_task.abort();
 }
 
+/// R08: `<x-lazy>` panels load after the page, the one below the fold only once it
+/// is scrolled to, a failing one shows its `error` slot, a page morph (R04) reloads
+/// them without putting the skeleton back, and a link inside navigates the page.
+#[tokio::test]
+async fn lazy_parts_load_after_the_page_and_fail_into_their_error_slot() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let Some(app) = TestApp::spawn_with(strict_csp).await else {
+        eprintln!("skipping e2e: RWFW_TEST_DATABASE_URL not set");
+        return;
+    };
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+
+    let page = browser.new_page("about:blank").await.expect("new page");
+    page.goto(app.url("/demo/lazy"))
+        .await
+        .expect("goto /demo/lazy");
+    page.wait_for_navigation().await.expect("lazy page loaded");
+
+    // The stats route takes 400 ms: the skeleton is there first, then the panel.
+    assert_eq!(
+        eval(&page, "!!document.querySelector('#stats .skeleton')").await,
+        true,
+        "the skeleton shows while the slow part loads"
+    );
+    wait_until(&page, "document.querySelector('#stats-load')").await;
+    assert_eq!(
+        eval(&page, "!!document.querySelector('#stats .skeleton')").await,
+        false
+    );
+
+    // The failing route answers JSON 503: the error slot replaces the skeleton.
+    wait_until(&page, "document.querySelector('#broken-error')").await;
+    assert_eq!(
+        eval(
+            &page,
+            "document.querySelector('#broken').querySelectorAll('.skeleton, template').length"
+        )
+        .await,
+        0
+    );
+
+    // The panel below the fold waits until it is scrolled into view.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        eval(&page, "[!!document.querySelector('#below .skeleton'), !!document.querySelector('#below-load')]").await,
+        serde_json::json!([true, false]),
+        "the panel below the fold loaded before it was on screen"
+    );
+    page.evaluate("document.querySelector('#below').scrollIntoView()")
+        .await
+        .expect("scroll to the panel below");
+    wait_until(&page, "document.querySelector('#below-load')").await;
+
+    // Saving comes back to the same page, which Turbo morphs. The panels reload from
+    // their routes, and the skeleton never comes back.
+    let load_before = text_of(&page, "#stats-load").await;
+    let saves_before = text_of(&page, "#saves").await;
+    page.evaluate(
+        "window.__rwfw_marker = 'kept';
+         window.__skeleton = false;
+         new MutationObserver(() => {
+           if (document.querySelector('#stats .skeleton, #below .skeleton')) window.__skeleton = true;
+         }).observe(document.body, { subtree: true, childList: true });
+         document.querySelector('#save button').click();",
+    )
+    .await
+    .expect("save");
+    wait_until(
+        &page,
+        &format!("document.querySelector('#saves').textContent !== {saves_before:?}"),
+    )
+    .await;
+    wait_until(
+        &page,
+        &format!(
+            "document.querySelector('#stats-load') && document.querySelector('#stats-load').textContent.trim() !== {load_before:?}"
+        ),
+    )
+    .await;
+    assert_eq!(
+        eval(&page, "({ marker: window.__rwfw_marker || null, skeleton: window.__skeleton, below: !!document.querySelector('#below-load') })").await,
+        serde_json::json!({ "marker": "kept", "skeleton": false, "below": true }),
+    );
+
+    // A link inside the panel navigates the page, not the frame.
+    page.evaluate("document.querySelector('#stats-link').click()")
+        .await
+        .expect("click the link in the panel");
+    wait_until(&page, "location.pathname === '/demo/frames'").await;
+    wait_for_text(&page, "#page-number", "Page 1 of 3").await;
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+/// R08: `<x-poll>` asks nothing at entry (the frame comes `disabled`), polls every
+/// second, sends nothing while the tab is hidden and one request as soon as it is
+/// back, stops when the server renders the frame with `until`, and on a route that
+/// fails keeps its content and waits longer.
+#[tokio::test]
+async fn polling_pauses_with_the_tab_hidden_and_stops_when_the_job_is_done() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let Some(app) = TestApp::spawn_with(strict_csp).await else {
+        eprintln!("skipping e2e: RWFW_TEST_DATABASE_URL not set");
+        return;
+    };
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+
+    let page = browser.new_page("about:blank").await.expect("new page");
+    page.goto(app.url("/demo/poll"))
+        .await
+        .expect("goto /demo/poll");
+    page.wait_for_navigation().await.expect("poll page loaded");
+    wait_until(&page, "window.Stimulus").await;
+
+    // Every frame request, with its frame and time; and a way to hide the tab.
+    page.evaluate(
+        "window.__polls = [];
+         document.addEventListener('turbo:before-fetch-request', (e) => {
+           if (e.target.tagName === 'TURBO-FRAME') window.__polls.push({ id: e.target.id, at: performance.now() });
+         });
+         document.addEventListener('turbo:load', () => { window.__loaded = performance.now(); });
+         window.__hide = (hidden) => {
+           Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+           Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => hidden ? 'hidden' : 'visible' });
+           document.dispatchEvent(new Event('visibilitychange'));
+         };
+         window.__logs = [];
+         for (const level of ['warn', 'error']) {
+           const original = console[level].bind(console);
+           console[level] = (...args) => { window.__logs.push(level + ': ' + args.map(String).join(' ')); original(...args); };
+         }
+         window.__count = (id, since) => window.__polls.filter((p) => p.id === id && p.at >= (since || 0)).length;",
+    )
+    .await
+    .expect("install listeners");
+
+    // Start an export. The redirect back to /demo/poll is a page refresh for Turbo, which
+    // morphs the page and reloads every frame with `refresh="morph"` once.
+    page.evaluate("document.querySelector('#start button').click()")
+        .await
+        .expect("start an export");
+    wait_until(&page, "document.querySelector('#job-progress')").await;
+    let job_url = eval(&page, "location.pathname + location.search").await;
+    let job_url = job_url.as_str().unwrap().to_string();
+    assert!(job_url.starts_with("/demo/poll?job="), "{job_url}");
+
+    // Open the export's page directly: the frame comes `disabled` and the controller
+    // turns it on marked loaded, so nothing is requested at entry, and the first poll
+    // comes about a second later.
+    page.goto(app.url(&job_url)).await.expect("goto the export");
+    page.wait_for_navigation()
+        .await
+        .expect("export page loaded");
+    wait_until(&page, "window.Stimulus").await;
+    let started = eval(&page, "performance.now()").await.as_f64().unwrap();
+    page.evaluate(
+        "window.__polls = [];
+         document.addEventListener('turbo:before-fetch-request', (e) => {
+           if (e.target.tagName === 'TURBO-FRAME') window.__polls.push({ id: e.target.id, at: performance.now() });
+         });
+         window.__logs = [];
+         for (const level of ['warn', 'error']) {
+           const original = console[level].bind(console);
+           console[level] = (...args) => { window.__logs.push(level + ': ' + args.map(String).join(' ')); original(...args); };
+         }
+         window.__hide = (hidden) => {
+           Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+           Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => hidden ? 'hidden' : 'visible' });
+           document.dispatchEvent(new Event('visibilitychange'));
+         };
+         window.__count = (id, since) => window.__polls.filter((p) => p.id === id && p.at >= (since || 0)).length;",
+    )
+    .await
+    .expect("install listeners again");
+    wait_until_within(&page, "window.__count('job') >= 2", Duration::from_secs(5)).await;
+    // Resource timing has every fetch since the page loaded, from before the listeners too.
+    let timing = eval(
+        &page,
+        "({ entry: performance.getEntriesByType('navigation')[0].domContentLoadedEventEnd,
+            polls: performance.getEntriesByType('resource')
+              .filter((e) => e.initiatorType === 'fetch' && e.name.includes('/demo/poll?job='))
+              .map((e) => e.startTime) })",
+    )
+    .await;
+    let entry = timing["entry"].as_f64().unwrap();
+    let first = timing["polls"][0].as_f64().unwrap();
+    assert!(
+        first - entry >= 900.0,
+        "the frame was requested at entry: {timing}"
+    );
+    wait_until(
+        &page,
+        "Number(document.querySelector('#job-polls').textContent) >= 2",
+    )
+    .await;
+    assert_eq!(
+        eval(
+            &page,
+            "window.__logs.filter((l) => !l.includes('x-poll id=\"flaky\"'))"
+        )
+        .await,
+        serde_json::json!([]),
+        "the job poll logged a problem"
+    );
+
+    // Hidden tab: no request for 2.5 s. Back: one request at once.
+    let hidden_at = eval(&page, "(window.__hide(true), performance.now())").await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(
+        eval(&page, &format!("window.__count('job', {hidden_at})")).await,
+        0,
+        "polled with the tab hidden"
+    );
+    let shown_at = eval(&page, "(window.__hide(false), performance.now())").await;
+    wait_until_within(
+        &page,
+        &format!("window.__count('job', {shown_at}) === 1"),
+        Duration::from_millis(800),
+    )
+    .await;
+
+    // The export ends after six seconds; the server then leaves the controller out.
+    wait_until_within(
+        &page,
+        "document.querySelector('#job-progress').textContent.includes('is done')",
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(
+        eval(
+            &page,
+            "!!document.querySelector('#job [data-controller=poll]')"
+        )
+        .await,
+        false
+    );
+    let done_at = eval(&page, "performance.now()").await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(
+        eval(&page, &format!("window.__count('job', {done_at})")).await,
+        0,
+        "kept polling after the export was done"
+    );
+
+    // The route that always fails: the content stays and the waits grow.
+    let flaky = eval(
+        &page,
+        &format!(
+            "window.__polls.filter((p) => p.id === 'flaky' && p.at >= {started}).map((p) => p.at)"
+        ),
+    )
+    .await;
+    let times: Vec<f64> = flaky
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_f64().unwrap())
+        .collect();
+    assert!(times.len() >= 2, "the failing route was polled {times:?}");
+    for pair in times.windows(2) {
+        assert!(
+            pair[1] - pair[0] >= 1800.0,
+            "a poll after a failure came within {} ms: {times:?}",
+            pair[1] - pair[0]
+        );
+    }
+    assert!(
+        text_of(&page, "#flaky-content")
+            .await
+            .starts_with("This panel polls a route that always fails."),
+        "the failing poll replaced the content"
+    );
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
 /// Put the session cookie in the browser and open `/home` signed in.
 async fn sign_in(page: &chromiumoxide::Page, app: &TestApp, token: &str) {
     use chromiumoxide::cdp::browser_protocol::network::CookieParam;
@@ -829,8 +1117,12 @@ async fn eval(page: &chromiumoxide::Page, script: &str) -> serde_json::Value {
 }
 
 async fn wait_until(page: &chromiumoxide::Page, condition: &str) {
+    wait_until_within(page, condition, Duration::from_secs(5)).await
+}
+
+async fn wait_until_within(page: &chromiumoxide::Page, condition: &str, limit: Duration) {
     let script = format!("Boolean({condition})");
-    for _ in 0..50 {
+    for _ in 0..limit.as_millis().div_ceil(100) {
         let met = page
             .evaluate(script.as_str())
             .await

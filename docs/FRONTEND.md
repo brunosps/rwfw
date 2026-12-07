@@ -392,6 +392,110 @@ A working example is the demo module's `/demo/frames` page (`crates/modules/demo
 
 ---
 
+## Slow parts and polling
+
+Two components, `<x-lazy>` and `<x-poll>`, build on frames and fragments. `rwfw new app` puts them in
+`web/templates/components/`, with their Stimulus controllers in `web/assets/lazy.js` and
+`web/assets/poll.js`, registered in `boot.js`.
+
+### A slow part: `<x-lazy>`
+
+The page answers at once, and the slow part loads from its own route once it is on screen:
+
+```jinja
+<x-lazy id="stats" :src="route('/dashboard/stats')">
+  <div class="h-4 rounded bg-gray-200"></div>
+  <x-slot name="error"><p>Could not load the stats.</p></x-slot>
+</x-lazy>
+```
+
+- **The body is the skeleton**, shown until the part arrives.
+- **The `error` slot** replaces the skeleton when the load fails: an error status (rwfw's `AppError`
+  answers JSON, which Turbo would ignore, leaving the skeleton up for good), a network error, or HTML
+  without the frame. Without the slot, a short default text shows. A failure after the first load keeps
+  what is there.
+- **Props:** `id` and `src` (required), `loading="lazy"` (`eager` loads as soon as the page opens) and
+  `target="_top"`. Other attributes go to the frame; `class` adds to it.
+- **Links inside navigate the page.** That is what `target="_top"` does; a plain frame would load the link
+  inside itself.
+- **A page morph keeps the part.** The frame has `refresh="morph"`. When a form redirects back to the page
+  and Turbo morphs it (see "Navigation policy"), the frame keeps its content and reloads from `src`.
+  Without it, the skeleton would come back until the part answered again.
+
+The route answers with the frame. Give it a template that extends the layout and holds a block named
+like the frame: a request from the frame gets the block alone (see "Turbo Frames and fragments"), and
+someone who opens the URL gets a page.
+
+```rust
+async fn stats(v: View) -> Result<Response, AppError> {
+    let stats = Stats::slow_query(&db).await?;
+    Ok(v.render("dashboard/stats", json!({ "stats": stats })))
+}
+```
+
+```jinja
+{# dashboard/stats.html.j2 #}
+{% extends "layouts/app.html.j2" %}
+{% block content %}
+  {% block stats %}
+  <turbo-frame id="stats">{{ stats.orders }} orders today</turbo-frame>
+  {% endblock %}
+{% endblock %}
+```
+
+- **Guard the route like the page.** It is a route like any other: a page behind login needs its slow
+  part behind login too.
+- **Name the frame like a block.** The id must be a valid block name (`stats`, `order_totals`, not
+  `order-totals`); otherwise the route sends the whole page and Turbo trims it in the browser.
+- **An expired session takes the user to sign in.** The login page reloads the whole window (see
+  "Navigation policy"), as it does for any other request.
+
+### Polling: `<x-poll>`
+
+A part of the page that reloads from `src` every `every` while the tab is visible:
+
+```jinja
+{% block export %}
+<x-poll id="export" every="5s" :src="route('/exports/{id}', id=export.id)" :until="export.done">
+  {{ export.progress }}%
+</x-poll>
+{% endblock %}
+```
+
+- **The body is the current state**, rendered with the page. The first reload comes after `every`; the
+  page does not request the part again on entry. An empty body loads at once.
+- **Props:** `id` and `src` (required), `every="10s"`, `until=false` and `target="_top"`. Other attributes
+  go to the frame.
+- **`every`** is a whole number and a unit: `500ms`, `10s`, `2m`. The minimum is `1s`. Anything else is a
+  template error when the page renders.
+- **`until` stops the polling.** The answer replaces what is inside the frame. While `until` is false, it
+  carries the element the `poll` controller lives on; once `until` is true it does not, and the polling
+  stops.
+- **The page can poll itself.** With the `<x-poll>` inside a block named like its id, `src` can be the
+  page's own URL: a poll gets the block alone. Give it a route of its own when the page does work the poll
+  does not need.
+
+The `poll` controller:
+
+- sends one request at a time; the next wait starts when the answer arrives;
+- sends nothing while the tab is hidden; back on the tab, a reload that is due goes at once;
+- keeps the content when a poll fails (an error status, a network error, HTML without the frame) and
+  doubles the wait after each failure in a row, up to five minutes; a success goes back to `every`;
+- counts a reload it did not start, such as the one after a page morph, as a fresh answer;
+- reloads at once on a page restored from Turbo's cache when the reload is due.
+
+Each reload morphs the frame's content, so a field being typed in would lose its value. Keep forms out of
+an `<x-poll>`, or give the field an `id` and `data-turbo-permanent`.
+
+**The frame's own answer has no `src`.** Turbo refuses a matching frame whose `src` is the URL it came
+from, and would empty the frame. Templates see the request's `Turbo-Frame` header as `turbo_frame`, and
+both components leave `src` out when it is their id. The frame on the page keeps its `src`, because an
+answer only replaces what is inside the frame.
+
+Working examples are the demo module's `/demo/lazy` and `/demo/poll` pages (`crates/modules/demo`).
+
+---
+
 ## Navigation policy
 
 The layouts decide how Turbo navigates: morph on refresh, prefetch on hover, which pages stay out of
@@ -550,6 +654,10 @@ build previews do not run JavaScript: they read the HTML the server renders, whi
   `length + leeway` characters stays whole; a longer one is cut so that, with `end`, it fits in `length`.
   Without `killwords` the cut drops the last, possibly partial, word. It counts characters, not bytes.
 
+`duration_ms` is rwfw's own: `"10s" | duration_ms` gives `10000`. It takes a whole number and `ms`, `s` or
+`m`, and `duration_ms(min="1s")` also refuses a shorter duration; anything else is a template error that
+shows the expected format. `<x-poll>` uses it for `every`.
+
 **Names inside the layout.** The layout builds `page_title`, `description`, `image` and the rest inside a
 `{% with %}`, so a prop with one of those names still reaches the page's blocks.
 
@@ -611,8 +719,12 @@ The base layout loads native ES modules from files — no bundler, and no inline
 import "/vendor/turbo.min.js"
 import { Application } from "/vendor/stimulus.min.js"
 import ReactiveController from "/assets/reactive.js"
+import LazyController from "/assets/lazy.js"
+import PollController from "/assets/poll.js"
 window.Stimulus = Application.start()
 window.Stimulus.register("reactive", ReactiveController)
+window.Stimulus.register("lazy", LazyController)
+window.Stimulus.register("poll", PollController)
 ```
 
 - **No inline scripts.** Every script comes from a file, so the CSP can use `script-src 'self'` without

@@ -49,6 +49,16 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 - `rwfw_core::routes`: `RouteTable`, `Pattern`, and `declare`, which puts a hand-written route in the
   table (`.route(declare("/counter"), get(counter))`). `RwfwApp::declare_route` does the same for a route
   the app mounts after `build()`. `ViewRenderer::layered_with_routes` and `ViewRenderer::routes`. (R07)
+- `<x-lazy id src>`: a `<turbo-frame loading="lazy">` that loads a slow part of the page from its own
+  route, with the body as skeleton and an `error` slot shown when the load fails. `<x-poll id src every
+  until>`: a frame that reloads from `src` while the tab is visible, one request at a time, waiting longer
+  after failures, and stops when the server renders it with `until`. Both ship in `rwfw new app` with
+  their Stimulus controllers, `web/assets/lazy.js` and `web/assets/poll.js`, registered in `boot.js`.
+  (R08)
+- Template filter `duration_ms`: `"10s" | duration_ms` gives `10000`; a value without a unit, or below
+  `min=`, is a template error. (R08)
+- Templates see the request's `Turbo-Frame` header as `turbo_frame`. (R08)
+- Demo pages `/demo/lazy` and `/demo/poll`. (R08)
 
 ### Changed
 
@@ -75,6 +85,8 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
 ### Fixed
 
+- An error inside a component or another `include` reached the log and the template error page as
+  "could not render include", without its reason. Both now list each cause under it. (R08)
 - The links between the login and register pages lost the part of `return_to` after its first `&`: they
   wrote `?return_to={{ return_to }}`, escaped for HTML but not for the URL. They use `route()`. (R07)
 - A form posted without Turbo got `403 CSRF token missing or invalid` even with its `_csrf` field: the
