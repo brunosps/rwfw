@@ -1,0 +1,16 @@
+{% extends "layouts/app.html.j2" %}
+
+{% block title %}Stats{% endblock %}
+
+{% block content %}
+<section class="mx-auto max-w-xl px-4 py-12">
+  {#- A frame from /demo/lazy gets this block alone; a direct visit gets the page. #}
+  {% block stats %}
+  <turbo-frame id="stats">
+    <h2 class="text-sm font-semibold text-slate-900">Stats</h2>
+    <p id="stats-load" class="mt-1 text-sm text-slate-600">Load #{{ load }}, after a slow query.</p>
+    <a id="stats-link" href="{{ route('/demo/frames') }}" class="mt-2 text-sm font-medium text-indigo-600">See the frames demo</a>
+  </turbo-frame>
+  {% endblock %}
+</section>
+{% endblock %}

@@ -179,6 +179,7 @@ impl ViewRenderer {
             env.add_filter("attrs", super::tags::attrs_filter);
             env.add_filter("striptags", super::filters::striptags);
             env.add_filter("truncate", super::filters::truncate);
+            env.add_filter("duration_ms", super::filters::duration_ms);
             env.add_function("route", crate::routes::route_function(table.clone()));
 
             let layers = layers.clone();

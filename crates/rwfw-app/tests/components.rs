@@ -22,4 +22,6 @@ async fn components_catalog_lists_components() {
     assert!(body.contains("Components"));
     assert!(body.contains("x-flash"), "flash component not listed");
     assert!(body.contains("x-field"), "field component not listed");
+    assert!(body.contains("x-lazy"), "lazy component not listed");
+    assert!(body.contains("x-poll"), "poll component not listed");
 }

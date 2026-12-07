@@ -1,6 +1,7 @@
-//! Template filters rwfw adds to MiniJinja, with the semantics they have in Jinja2:
-//! `striptags` and `truncate`. The layout uses them for page metadata
-//! (`docs/FRONTEND.md`, "Page metadata"); any template can use them.
+//! Template filters rwfw adds to MiniJinja. `striptags` and `truncate` have the
+//! semantics they have in Jinja2; the layout uses them for page metadata
+//! (`docs/FRONTEND.md`, "Page metadata"). `duration_ms` turns `"10s"` into
+//! milliseconds for `<x-poll>`. Any template can use them.
 
 use minijinja::value::Kwargs;
 use minijinja::{Error, ErrorKind, Value};
@@ -74,6 +75,62 @@ pub fn truncate(
     } else {
         Value::from(result)
     })
+}
+
+/// `{{ "10s" | duration_ms }}` gives `10000`: a whole number followed by `ms`, `s` or
+/// `m`. Anything else is a template error that shows the expected format, so a typo
+/// in `<x-poll every="..">` breaks the page in development instead of polling at a
+/// rate nobody chose. `duration_ms(min="1s")` also rejects a shorter duration.
+pub fn duration_ms(value: &Value, kwargs: Kwargs) -> Result<u64, Error> {
+    let min: Option<String> = kwargs.get("min")?;
+    kwargs.assert_all_used()?;
+
+    let ms = parse_duration(value)?;
+    if let Some(min) = min {
+        let min_ms = parse_duration(&Value::from(min.as_str()))?;
+        if ms < min_ms {
+            return Err(Error::new(
+                ErrorKind::InvalidOperation,
+                format!("duration_ms: {value} is shorter than the minimum, {min}"),
+            ));
+        }
+    }
+    Ok(ms)
+}
+
+fn parse_duration(value: &Value) -> Result<u64, Error> {
+    let invalid = || {
+        Error::new(
+            ErrorKind::InvalidOperation,
+            format!(
+                "duration_ms: {} is not a duration; write a whole number and a unit, \
+                 as in 500ms, 10s or 2m",
+                if value.is_undefined() {
+                    "an undefined value".to_string()
+                } else {
+                    format!("{value:?}")
+                }
+            ),
+        )
+    };
+    let text = value.as_str().ok_or_else(invalid)?;
+    let (number, factor) = if let Some(number) = text.strip_suffix("ms") {
+        (number, 1)
+    } else if let Some(number) = text.strip_suffix('s') {
+        (number, 1_000)
+    } else if let Some(number) = text.strip_suffix('m') {
+        (number, 60_000)
+    } else {
+        return Err(invalid());
+    };
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    number
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(factor))
+        .ok_or_else(invalid)
 }
 
 /// A parameter given by position or by name, not both.
@@ -176,6 +233,7 @@ mod tests {
         let mut env = Environment::new();
         env.add_filter("striptags", super::striptags);
         env.add_filter("truncate", super::truncate);
+        env.add_filter("duration_ms", super::duration_ms);
         env
     }
 
@@ -338,5 +396,36 @@ mod tests {
             context! { v => "<p>Um texto <em>longo</em> sobre o framework rwfw.</p>" },
         );
         assert_eq!(out, "Um texto longo...");
+    }
+
+    #[test]
+    fn duration_ms_reads_each_unit() {
+        let out = render(
+            "{{ '500ms' | duration_ms }} {{ '10s' | duration_ms }} {{ '2m' | duration_ms }}",
+            context! {},
+        );
+        assert_eq!(out, "500 10000 120000");
+    }
+
+    #[test]
+    fn duration_ms_rejects_what_is_not_a_duration() {
+        for bad in ["'10'", "'fast'", "'1.5s'", "'-1s'", "' 10s'", "'s'", "10", "nothing"] {
+            let err = render_err(&format!("{{{{ {bad} | duration_ms }}}}"));
+            assert!(err.contains("is not a duration"), "{bad}: {err}");
+            assert!(err.contains("500ms, 10s or 2m"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn duration_ms_enforces_the_minimum() {
+        assert_eq!(render("{{ '1s' | duration_ms(min='1s') }}", context! {}), "1000");
+        let err = render_err("{{ '500ms' | duration_ms(min='1s') }}");
+        assert!(err.contains("shorter than the minimum, 1s"), "{err}");
+    }
+
+    #[test]
+    fn duration_ms_rejects_an_unknown_parameter() {
+        let err = render_err("{{ '1s' | duration_ms(max='1m') }}");
+        assert!(err.contains("max"), "{err}");
     }
 }

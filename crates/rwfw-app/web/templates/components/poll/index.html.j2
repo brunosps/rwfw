@@ -1,0 +1,10 @@
+{#def id, src, every="10s", until=false, target="_top" #}
+{#- A part of the page that reloads from `src` every `every`, while the tab is visible, until the
+    server renders it with `until` true (docs/FRONTEND.md, "Slow parts and polling"). The body is the
+    current state. The `poll` controller (web/assets/poll.js) sits on a span inside the frame: a
+    response replaces what is inside the frame, so leaving the span out stops the polling. #}
+{%- set every_ms = every | duration_ms(min="1s") %}
+<turbo-frame id="{{ id }}" src="{{ src }}" target="{{ target }}" refresh="morph"{% if content | trim %} complete{% endif %}{{ __attrs | attrs }}>
+  {%- if not until %}<span hidden data-controller="poll" data-poll-every-value="{{ every_ms }}"></span>{% endif %}
+  {{- content }}
+</turbo-frame>

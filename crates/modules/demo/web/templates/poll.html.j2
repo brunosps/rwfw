@@ -1,0 +1,37 @@
+{% extends "layouts/app.html.j2" %}
+
+{% block title %}Polling{% endblock %}
+
+{% block content %}
+<section class="mx-auto flex max-w-xl flex-col gap-6 px-4 py-12">
+  <div>
+    <h1 class="text-2xl font-semibold text-slate-900">Polling</h1>
+    <p class="mt-2 text-sm text-slate-600">
+      Start an export. Its progress is an <code>&lt;x-poll&gt;</code> that asks this same page for the
+      <code>job</code> block every second while the tab is visible, and stops when the export is done.
+    </p>
+  </div>
+
+  <form id="start" method="post" action="{{ route('/demo/poll') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Start an export</button>
+  </form>
+
+  {% if job %}
+  {% block job %}
+  <x-poll id="job" every="1s" :src="route('/demo/poll', job=job.id)" :until="job.done" class="block rounded-lg border border-slate-200 bg-white p-4">
+    <p id="job-progress" class="text-sm text-slate-700">{% if job.done %}Export #{{ job.id }} is done.{% else %}Export #{{ job.id }}: {{ job.progress }}%{% endif %}</p>
+    <div class="mt-2 h-3 rounded bg-gray-200"><div class="h-3 rounded bg-indigo-600" style="width: {{ job.progress }}%"></div></div>
+    <p class="mt-2 text-xs text-slate-500">The server answered <span id="job-polls">{{ job.polls }}</span> polls.</p>
+  </x-poll>
+  {% endblock %}
+  {% endif %}
+
+  <x-poll id="flaky" every="1s" :src="route('/demo/poll/broken')" class="block rounded-lg border border-slate-200 bg-white p-4">
+    <p id="flaky-content" class="text-sm text-slate-600">
+      This panel polls a route that always fails. The content stays, and the browser console shows the
+      wait doubling after each failure.
+    </p>
+  </x-poll>
+</section>
+{% endblock %}

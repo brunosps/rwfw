@@ -65,14 +65,14 @@ impl View {
                 tracing::error!(
                     template = %template,
                     block = self.fragment.as_deref(),
-                    error = %error,
+                    error = %describe_error(&error, false),
                     "view render failed"
                 );
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Html(format!(
                         "<h1>Template error</h1><pre>{}</pre>",
-                        escape_html(&format!("{error:#}"))
+                        escape_html(&describe_error(&error, true))
                     )),
                 )
                     .into_response()
@@ -96,7 +96,7 @@ impl View {
             tracing::error!(
                 template = %template,
                 block = self.fragment.as_deref(),
-                error = %error,
+                error = %describe_error(&error, false),
                 "view fragment render failed"
             );
             String::new()
@@ -170,6 +170,28 @@ impl View {
         }
         merged
     }
+}
+
+/// The error followed by each cause under it. An error inside a component or another
+/// `include` reaches the page as "could not render include", with the reason (an
+/// undefined filter, a `duration_ms` with no unit) only in its source chain, which
+/// MiniJinja's own display leaves out. `verbose` adds each error's template excerpt.
+fn describe_error(error: &minijinja::Error, verbose: bool) -> String {
+    let mut out = if verbose {
+        format!("{error:#}")
+    } else {
+        error.to_string()
+    };
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        out.push_str("\ncaused by: ");
+        match cause.downcast_ref::<minijinja::Error>() {
+            Some(cause) if verbose => out.push_str(&format!("{cause:#}")),
+            _ => out.push_str(&cause.to_string()),
+        }
+        source = cause.source();
+    }
+    out
 }
 
 fn escape_html(input: &str) -> String {
@@ -250,6 +272,12 @@ mod tests {
             "{% if sensitive %}sensitive{% else %}normal{% endif %}",
         )
         .unwrap();
+        std::fs::write(
+            dir.join("outer.html.j2"),
+            r#"<p>{% include "inner.html.j2" %}</p>"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("inner.html.j2"), r#"{{ "10" | duration_ms }}"#).unwrap();
         View {
             renderer: ViewRenderer::new(vec![TemplateRoot::app(&dir)]),
             shared: serde_json::json!({ "csrf_token": "tok" }),
@@ -344,5 +372,17 @@ mod tests {
         assert!(!html.contains("<p>hidden</p>"));
         assert_eq!(v.fragment("hidden").render_fragment("page", props()), "");
         assert_eq!(v.fragment("missing").render_fragment("page", props()), "");
+    }
+
+    #[tokio::test]
+    async fn an_error_inside_an_include_shows_its_reason() {
+        let v = view(None);
+        let response = v.render("outer", props());
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let html = body(response).await;
+        assert!(html.contains("could not render include"), "{html}");
+        assert!(html.contains("caused by: "), "{html}");
+        assert!(html.contains("is not a duration"), "{html}");
+        assert_eq!(v.render_fragment("outer", props()), "");
     }
 }
