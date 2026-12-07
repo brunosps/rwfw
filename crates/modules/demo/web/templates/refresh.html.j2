@@ -1,0 +1,29 @@
+{% extends "layouts/app.html.j2" %}
+
+{% block title %}Morph refresh{% endblock %}
+
+{% block content %}
+<section class="mx-auto flex max-w-xl flex-col gap-6 px-4 py-12">
+  <div>
+    <h1 class="text-2xl font-semibold text-slate-950">Morph refresh</h1>
+    <p class="mt-2 text-sm text-slate-600">
+      The form at the bottom adds one and redirects back to this page. Turbo sees a redirect to the same URL,
+      morphs the page instead of replacing it and keeps the scroll where it was.
+    </p>
+    <p class="mt-2 text-sm text-slate-600">
+      The <a id="report-link" href="/demo/report" class="font-medium text-indigo-600">report</a> is an expensive
+      page: its route uses <code>no_prefetch</code>, so resting the pointer on the link does not run it.
+    </p>
+  </div>
+
+  <ol class="space-y-1 text-sm text-slate-500">
+    {% for n in range(1, 61) %}<li>Line {{ n }}</li>{% endfor %}
+  </ol>
+
+  <form id="increment" method="post" action="/demo/refresh" class="flex items-center gap-4">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <span class="text-sm text-slate-700">Count: <strong id="count">{{ count }}</strong></span>
+    <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Add one</button>
+  </form>
+</section>
+{% endblock %}

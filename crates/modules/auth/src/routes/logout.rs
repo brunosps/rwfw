@@ -1,7 +1,8 @@
 use crate::config::AuthConfig;
 use crate::strategies::oidc;
 use axum::extract::State;
-use axum::http::HeaderMap;
+use axum::http::header::CACHE_CONTROL;
+use axum::http::{HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
@@ -19,9 +20,21 @@ pub fn route() -> axum::routing::MethodRouter<AppState> {
 /// re-authenticate. Any failure (provider removed, no `end_session_endpoint`,
 /// network/timeout) falls back to a local-only logout: logout must never hang
 /// on IdP reachability.
+///
+/// The response carries `Cache-Control: no-store`. The default layout posts
+/// this form without Turbo (`data-turbo="false"`), so the page after it loads
+/// from scratch.
 async fn post(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let mut response = logout(&state, &headers).await;
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn logout(state: &AppState, headers: &HeaderMap) -> Response {
     let mut oidc_logout: Option<(String, String)> = None;
-    if let Some(token) = rwfw_core::auth::extract_session_token(&headers) {
+    if let Some(token) = rwfw_core::auth::extract_session_token(headers) {
         oidc_logout = rwfw_core::auth::session_oidc(&state.db, &token)
             .await
             .ok()
@@ -32,7 +45,7 @@ async fn post(State(state): State<AppState>, headers: HeaderMap) -> Response {
     }
 
     if let Some((provider, id_token)) = oidc_logout {
-        let config = AuthConfig::from_state(&state);
+        let config = AuthConfig::from_state(state);
         if let Some(provider_config) = config.oidc.providers.get(&provider) {
             let base = config
                 .oidc

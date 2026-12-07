@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::Router;
 use axum::extract::Query;
-use axum::response::Response;
+use axum::response::{Redirect, Response};
 use rwfw_core::app::AppState;
 use rwfw_core::module::{Module, ModuleRegistration, NavItem};
 use rwfw_core::reactive::Ctx;
@@ -58,6 +58,12 @@ impl Module for DemoModule {
         Router::new()
             .route("/counter", axum::routing::get(counter))
             .route("/frames", axum::routing::get(frames))
+            .route("/refresh", axum::routing::get(refresh).post(add_one))
+            .route(
+                "/report",
+                axum::routing::get(report)
+                    .layer(axum::middleware::from_fn(rwfw_core::view::no_prefetch)),
+            )
     }
 
     fn nav_items(&self) -> Vec<NavItem> {
@@ -70,6 +76,11 @@ impl Module for DemoModule {
             NavItem {
                 label: "Frames".to_string(),
                 href: "/demo/frames".to_string(),
+                icon: None,
+            },
+            NavItem {
+                label: "Morph".to_string(),
+                href: "/demo/refresh".to_string(),
                 icon: None,
             },
         ]
@@ -118,6 +129,34 @@ async fn frames(v: View, Query(query): Query<FramesQuery>) -> Response {
             "render": render,
         }),
     )
+}
+
+/// The `/demo/refresh` counter, shared by every visitor.
+static REFRESH_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// A tall page with a form at the bottom. The form redirects back here, which
+/// Turbo treats as a refresh: with the layout's `turbo-refresh-method=morph` it
+/// morphs the page and keeps the scroll.
+async fn refresh(v: View) -> Response {
+    v.render(
+        "demo/refresh",
+        serde_json::json!({ "count": REFRESH_COUNT.load(Ordering::Relaxed) }),
+    )
+}
+
+async fn add_one() -> Redirect {
+    REFRESH_COUNT.fetch_add(1, Ordering::Relaxed);
+    Redirect::to("/demo/refresh")
+}
+
+/// Counts runs of the `/demo/report` handler.
+static REPORT_RUNS: AtomicU64 = AtomicU64::new(0);
+
+/// An "expensive" page behind `no_prefetch`: a hover over a link to it gets 204
+/// and does not run this handler, so the count shows only real visits.
+async fn report(v: View) -> Response {
+    let runs = REPORT_RUNS.fetch_add(1, Ordering::Relaxed) + 1;
+    v.render("demo/report", serde_json::json!({ "runs": runs }))
 }
 
 inventory::submit! {

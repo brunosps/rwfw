@@ -43,7 +43,10 @@
           <p class="truncate text-sm font-medium text-white">{{ auth.user.name }}</p>
           <p class="truncate text-xs text-slate-400">{{ auth.user.email }}</p>
         </div>
-        <form method="post" action="/auth/logout">
+        {#- A normal form post, not a Turbo one: the SSO logout redirects to the
+            IdP, which Turbo's fetch cannot follow, and a full page load drops
+            Turbo's snapshot and prefetch caches. #}
+        <form method="post" action="/auth/logout" data-turbo="false">
           <input type="hidden" name="_csrf" value="{{ csrf_token }}">
           <button type="submit" title="Sign out"
                   class="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-white/10 hover:text-white">

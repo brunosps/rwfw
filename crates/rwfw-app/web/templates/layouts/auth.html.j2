@@ -1,4 +1,7 @@
 {% extends "layouts/base.html.j2" %}
+{#- A Turbo visit or frame that lands here (a session that expired, a protected
+    link) reloads the whole page instead of swapping in the login form. #}
+{% block head %}<meta name="turbo-visit-control" content="reload">{% endblock %}
 {% block body %}
 <div class="min-h-screen lg:grid lg:grid-cols-2">
   <div class="relative hidden lg:flex flex-col justify-between overflow-hidden bg-slate-900 px-12 py-14 text-slate-100">
