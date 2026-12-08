@@ -1,375 +1,279 @@
 //! M5: auth module served via the View engine (Hotwire) — login/register forms,
-//! validation re-render, session cookies, logout. DB-gated.
+//! validation re-render, session cookies, logout.
+//!
+//! Each test gets the app in memory on a database of its own (R14): SQLite by default,
+//! Postgres with `RWFW_TEST_DATABASE_URL`.
 
-mod common;
-
-use common::TestApp;
 use rwfw_core::auth::session_token_hash;
+use rwfw_core::testing::TestApp;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
+use serde_json::json;
 
-macro_rules! app_or_skip {
-    ($name:literal) => {
-        match TestApp::spawn().await {
-            Some(app) => app,
-            None => {
-                eprintln!(concat!(
-                    "skipping ",
-                    $name,
-                    ": RWFW_TEST_DATABASE_URL not set"
-                ));
-                return;
-            }
-        }
-    };
+const PASSWORD: &str = "supersecret123";
+/// The sign-out button of the layout: only a signed-in page has it.
+const SIGNED_IN: &str = r#"button[title="Sign out"]"#;
+
+/// A user with a known password, for the login form.
+async fn seed_user(app: &TestApp, email: &str) {
+    use rwfw_core::auth::{EnsureAdminUserInput, ensure_admin_user};
+    ensure_admin_user(
+        app.db(),
+        EnsureAdminUserInput {
+            name: "Test User",
+            email,
+            password: PASSWORD,
+            update_password: true,
+        },
+    )
+    .await
+    .expect("seed user");
 }
 
-#[tokio::test]
-async fn login_page_renders() {
-    let app = app_or_skip!("login_page_renders");
-    let res = app
-        .get("/auth/login")
-        .send()
+#[rwfw_macros::test]
+async fn login_page_renders(app: TestApp) {
+    app.get("/auth/login")
         .await
-        .expect("GET /auth/login");
-    assert_eq!(res.status().as_u16(), 200);
-    let body = res.text().await.unwrap();
-    assert!(body.contains("Sign In"));
-    assert!(body.contains(r#"name="csrf-token""#));
-    assert!(body.contains(r#"action="/auth/login""#));
+        .assert_ok()
+        .assert_see_text("Sign In")
+        .assert_select(r#"meta[name="csrf-token"]"#)
+        .assert_select(r#"form[action="/auth/login"]"#);
 }
 
-#[tokio::test]
-async fn login_succeeds_and_sets_session() {
-    let app = app_or_skip!("login_succeeds_and_sets_session");
-    app.seed_user("login-ok@test.local", "supersecret123").await;
+#[rwfw_macros::test]
+async fn login_succeeds_and_sets_session(app: TestApp) {
+    seed_user(&app, "login-ok@example.com").await;
 
-    let token = app.csrf_token("/auth/login").await;
-    let res = app
-        .post("/auth/login")
-        .header("x-csrf-token", &token)
-        .form(&[
-            ("email", "login-ok@test.local"),
-            ("password", "supersecret123"),
-        ])
-        .send()
+    app.post("/auth/login")
+        .form(&[("email", "login-ok@example.com"), ("password", PASSWORD)])
         .await
-        .expect("POST /auth/login");
-    assert_eq!(res.status().as_u16(), 303);
-    assert_eq!(
-        res.headers().get("location").unwrap().to_str().unwrap(),
-        "/home"
-    );
+        .assert_redirect("/home");
+    assert!(app.cookie("rwfw_session").is_some());
 
     // Session cookie now lets us see the authenticated layout.
-    let home = app.get("/home").send().await.expect("GET /home");
-    let body = home.text().await.unwrap();
-    assert!(body.contains("Sign out"), "expected authenticated layout");
+    app.get("/home").await.assert_select(SIGNED_IN);
 }
 
-#[tokio::test]
-async fn login_invalid_credentials_go_back_with_the_email() {
-    let app = app_or_skip!("login_invalid_credentials_go_back_with_the_email");
-    app.seed_user("login-bad@test.local", "supersecret123")
-        .await;
+#[rwfw_macros::test]
+async fn login_invalid_credentials_go_back_with_the_email(app: TestApp) {
+    seed_user(&app, "login-bad@example.com").await;
 
-    let token = app
-        .csrf_token("/auth/login?return_to=%2Fblog%2Fposts")
-        .await;
     let res = app
         .post("/auth/login")
-        .header("x-csrf-token", &token)
-        .header("referer", app.url("/auth/login?return_to=%2Fblog%2Fposts"))
+        .from("/auth/login?return_to=%2Fblog%2Fposts")
         .form(&[
-            ("email", "login-bad@test.local"),
+            ("email", "login-bad@example.com"),
             ("password", "wrongpassword-1f3a"),
             ("return_to", "/blog/posts"),
         ])
-        .send()
         .await
-        .expect("POST /auth/login");
+        .assert_redirect("/auth/login?return_to=%2Fblog%2Fposts")
+        .assert_errors(&["email"]);
     // The password never reaches the table that carries the form back.
-    assert!(
-        app.stored_flash()
-            .await
-            .iter()
-            .all(|row| !row.contains("wrongpassword-1f3a"))
-    );
-    let (location, body) = app.follow(res).await;
-    assert_eq!(location, "/auth/login?return_to=%2Fblog%2Fposts");
-    assert!(body.contains("Invalid email or password"));
-    // The email comes back; the password and its field do not.
-    assert!(body.contains(r#"value="login-bad@test.local""#));
-    assert!(!body.contains("wrongpassword-1f3a"));
-    // MiniJinja escapes the slashes of the kept `return_to`.
-    assert!(
-        body.contains(r#"name="return_to" value="&#x2f;blog&#x2f;posts""#),
-        "return_to kept"
-    );
+    let old = &res.carried().expect("the form came back").old;
+    assert_eq!(old.get("email"), Some(&json!("login-bad@example.com")));
+    assert!(old.get("password").is_none(), "{old:?}");
+    app.assert_database_count("rwfw_flash", 1).await;
+    let stored = stored_flash(app.db()).await;
+    assert!(stored.iter().all(|row| !row.contains("wrongpassword-1f3a")));
+
+    let page = res
+        .follow()
+        .await
+        .assert_see_text("Invalid email or password")
+        // The email comes back; the password does not.
+        .assert_select(r#"input[name="email"][value="login-bad@example.com"]"#)
+        .assert_dont_see("wrongpassword-1f3a")
+        .assert_select(r#"input[name="return_to"][value="/blog/posts"]"#);
+    drop(page);
 
     // Shown once: a reload has no error.
-    let again = app
-        .get(&location)
-        .send()
+    app.get("/auth/login?return_to=%2Fblog%2Fposts")
         .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(!again.contains("Invalid email or password"));
+        .assert_dont_see_text("Invalid email or password");
 }
 
-#[tokio::test]
-async fn register_creates_user_and_logs_in() {
-    let app = app_or_skip!("register_creates_user_and_logs_in");
+/// The rows of the `rwfw_flash` table, as stored (for checking what is never kept).
+async fn stored_flash(db: &DatabaseConnection) -> Vec<String> {
+    db.query_all(Statement::from_string(
+        db.get_database_backend(),
+        "SELECT data FROM rwfw_flash".to_string(),
+    ))
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| row.try_get::<String>("", "data").unwrap())
+    .collect()
+}
 
-    // Unique email per process so the persistent test DB doesn't cause an
-    // "email already taken" 422 on re-runs.
-    let email = format!("register-{}@test.local", std::process::id());
-
-    let token = app.csrf_token("/auth/register").await;
-    let res = app
-        .post("/auth/register")
-        .header("x-csrf-token", &token)
+#[rwfw_macros::test]
+async fn register_creates_user_and_logs_in(app: TestApp) {
+    app.post("/auth/register")
         .form(&[
             ("name", "New Person"),
-            ("email", email.as_str()),
-            ("password", "supersecret123"),
-            ("password_confirmation", "supersecret123"),
+            ("email", "register@example.com"),
+            ("password", PASSWORD),
+            ("password_confirmation", PASSWORD),
         ])
-        .send()
         .await
-        .expect("POST /auth/register");
-    assert_eq!(res.status().as_u16(), 303);
-    assert_eq!(
-        res.headers().get("location").unwrap().to_str().unwrap(),
-        "/home"
-    );
+        .assert_redirect("/home");
+    app.assert_database_has(
+        "auth_users",
+        json!({"email": "register@example.com", "name": "New Person"}),
+    )
+    .await;
+    app.get("/home").await.assert_select(SIGNED_IN);
 }
 
-#[tokio::test]
-async fn register_password_mismatch_goes_back_with_the_name() {
-    let app = app_or_skip!("register_password_mismatch_goes_back_with_the_name");
-
-    let token = app.csrf_token("/auth/register").await;
-    let res = app
-        .post("/auth/register")
-        .header("x-csrf-token", &token)
-        .header("referer", app.url("/auth/register"))
+#[rwfw_macros::test]
+async fn register_password_mismatch_goes_back_with_the_name(app: TestApp) {
+    app.post("/auth/register")
+        .from("/auth/register")
         .form(&[
             ("name", "Mismatch Person"),
-            ("email", "register-mismatch@test.local"),
-            ("password", "supersecret123"),
+            ("email", "register-mismatch@example.com"),
+            ("password", PASSWORD),
             ("password_confirmation", "different123"),
         ])
-        .send()
         .await
-        .expect("POST /auth/register");
-    let (location, body) = app.follow(res).await;
-    assert_eq!(location, "/auth/register");
-    assert!(body.contains("Passwords do not match"));
-    assert!(body.contains(r#"value="Mismatch Person""#));
-    assert!(body.contains(r#"value="register-mismatch@test.local""#));
-    assert!(!body.contains("supersecret123"));
+        .assert_redirect("/auth/register")
+        .assert_errors(&["password_confirmation"])
+        .follow()
+        .await
+        .assert_see_text("Passwords do not match")
+        .assert_select(r#"input[name="name"][value="Mismatch Person"]"#)
+        .assert_select(r#"input[name="email"][value="register-mismatch@example.com"]"#)
+        .assert_dont_see(PASSWORD);
+    app.assert_database_count("auth_users", 0).await;
 }
 
 /// The sign-up form validates live (R13): the taken email comes from the input's `check`, the
 /// password confirmation from its rules, and nobody is created by it.
-#[tokio::test]
-async fn register_validates_live_with_the_taken_email() {
-    let app = app_or_skip!("register_validates_live_with_the_taken_email");
-    let taken = format!("live-taken-{}@test.local", uuid::Uuid::new_v4());
-    app.seed_user(&taken, "supersecret123").await;
+#[rwfw_macros::test]
+async fn register_validates_live_with_the_taken_email(app: TestApp) {
+    let taken = "live-taken@example.com";
+    seed_user(&app, taken).await;
 
-    let page = app
-        .get("/auth/register")
-        .send()
+    app.get("/auth/register")
         .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(page.contains(r#"data-controller="precognition""#));
-    assert!(page.contains(r#"data-precognition-error-for="email""#));
+        .assert_select(r#"form[data-controller="precognition"]"#)
+        .assert_select(r#"[data-precognition-error-for="email"]"#);
 
-    let token = app.csrf_token("/auth/register").await;
     let live = |only: &str, email: &str, confirmation: &str| {
         app.post("/auth/register")
-            .header("x-csrf-token", &token)
             .header("precognition", "true")
             .header("precognition-validate-only", only)
-            .header("accept", "application/json")
+            .accept_json()
             .form(&[
                 ("name", "Live Person"),
                 ("email", email),
-                ("password", "supersecret123"),
+                ("password", PASSWORD),
                 ("password_confirmation", confirmation),
             ])
     };
-    let errors = |res: reqwest::Response| async move {
-        assert_eq!(res.status().as_u16(), 422);
-        res.json::<serde_json::Value>().await.unwrap()["errors"].clone()
-    };
 
-    let res = live("email", &taken, "supersecret123")
-        .send()
+    live("email", taken, PASSWORD)
         .await
-        .unwrap();
-    assert_eq!(
-        errors(res).await,
-        serde_json::json!({ "email": ["Email already taken"] })
-    );
+        .assert_unprocessable()
+        .assert_json("/errors", json!({ "email": ["Email already taken"] }));
 
-    let fresh = format!("live-fresh-{}@test.local", uuid::Uuid::new_v4());
-    let res = live("email,password_confirmation", &fresh, "different123")
-        .send()
+    let fresh = "live-fresh@example.com";
+    live("email,password_confirmation", fresh, "different123")
         .await
-        .unwrap();
-    assert_eq!(
-        errors(res).await,
-        serde_json::json!({ "password_confirmation": ["Passwords do not match"] })
-    );
+        .assert_unprocessable()
+        .assert_json(
+            "/errors",
+            json!({ "password_confirmation": ["Passwords do not match"] }),
+        );
 
-    let res = live(
-        "name,email,password,password_confirmation",
-        &fresh,
-        "supersecret123",
-    )
-    .send()
-    .await
-    .unwrap();
-    assert_eq!(res.status().as_u16(), 204);
-    let created = user_exists(&app, &fresh).await;
-    assert!(!created, "live validation created the user");
+    live("name,email,password,password_confirmation", fresh, PASSWORD)
+        .await
+        .assert_no_content();
+    app.assert_database_missing("auth_users", json!({ "email": fresh }))
+        .await;
 
     // Submitted, the taken email goes back to the page.
-    let res = app
-        .post("/auth/register")
-        .header("x-csrf-token", &token)
-        .header("referer", app.url("/auth/register"))
+    app.post("/auth/register")
+        .from("/auth/register")
         .form(&[
             ("name", "Live Person"),
-            ("email", taken.as_str()),
-            ("password", "supersecret123"),
-            ("password_confirmation", "supersecret123"),
+            ("email", taken),
+            ("password", PASSWORD),
+            ("password_confirmation", PASSWORD),
         ])
-        .send()
         .await
-        .unwrap();
-    let (location, body) = app.follow(res).await;
-    assert_eq!(location, "/auth/register");
-    assert!(body.contains("Email already taken"));
-}
-
-async fn user_exists(app: &TestApp, email: &str) -> bool {
-    let backend = app.db.get_database_backend();
-    let sql = match backend {
-        DatabaseBackend::Postgres => "SELECT id FROM auth_users WHERE email = $1",
-        _ => "SELECT id FROM auth_users WHERE email = ?",
-    };
-    !app.db
-        .query_all(Statement::from_sql_and_values(backend, sql, [email.into()]))
+        .assert_redirect("/auth/register")
+        .follow()
         .await
-        .unwrap()
-        .is_empty()
+        .assert_see_text("Email already taken");
 }
 
 /// The email typed on the login page fills the sign-up form, unless a failed sign-up left
 /// its own.
-#[tokio::test]
-async fn register_prefills_the_email_from_the_login_page() {
-    let app = app_or_skip!("register_prefills_the_email_from_the_login_page");
-    let body = app
-        .get("/auth/register?email=from-login%40test.local")
-        .send()
+#[rwfw_macros::test]
+async fn register_prefills_the_email_from_the_login_page(app: TestApp) {
+    app.get("/auth/register?email=from-login%40example.com")
         .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(body.contains(r#"value="from-login@test.local""#));
+        .assert_select(r#"input[name="email"][value="from-login@example.com"]"#);
 }
 
-#[tokio::test]
-async fn logout_clears_session() {
-    let app = app_or_skip!("logout_clears_session");
-    app.login_admin().await;
+#[rwfw_macros::test]
+async fn logout_clears_session(app: TestApp) {
+    app.sign_in_admin().await;
 
     // Confirm we start authenticated.
-    let before = app.get("/home").send().await.unwrap().text().await.unwrap();
-    assert!(before.contains("Sign out"));
+    app.get("/home").await.assert_select(SIGNED_IN);
 
-    let token = app.csrf_token("/home").await;
-    let res = app
-        .post("/auth/logout")
-        .header("x-csrf-token", &token)
-        .form(&[("_csrf", token.as_str())])
-        .send()
+    app.post("/auth/logout")
         .await
-        .expect("POST /auth/logout");
-    assert_eq!(res.status().as_u16(), 303);
-    assert_eq!(
-        res.headers().get("location").unwrap().to_str().unwrap(),
-        "/auth/login"
-    );
+        .assert_redirect("/auth/login");
+    assert_eq!(app.cookie("rwfw_session"), None);
+    app.assert_database_count("auth_sessions", 0).await;
 }
 
 /// The SSO routes redirect with a flash message through `RedirectExt` (formerly
 /// `Inertia::redirect_with_error`): the next page must show it once.
-#[tokio::test]
-async fn sso_unknown_provider_redirects_with_flash_error() {
-    let app = app_or_skip!("sso_unknown_provider_redirects_with_flash_error");
-    let res = app
-        .get("/auth/sso/no-such-provider/start")
-        .send()
+#[rwfw_macros::test]
+async fn sso_unknown_provider_redirects_with_flash_error(app: TestApp) {
+    app.get("/auth/sso/no-such-provider/start")
         .await
-        .expect("GET /auth/sso/no-such-provider/start");
-    assert_eq!(res.status().as_u16(), 303);
-    assert_eq!(
-        res.headers().get("location").unwrap().to_str().unwrap(),
-        "/auth/login"
-    );
-    assert!(
-        res.headers()
-            .get_all("set-cookie")
-            .iter()
-            .any(|value| value.to_str().unwrap_or("").starts_with("rwfw_flash=")),
-        "flash cookie missing"
-    );
-
-    let page = app
-        .get("/auth/login")
-        .send()
+        .assert_redirect("/auth/login")
+        .assert_flash("error", "Unknown SSO provider")
+        .follow()
         .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(page.contains("Unknown SSO provider"), "flash not rendered");
+        .assert_see_text("Unknown SSO provider");
 
     // One-shot: the middleware expires the cookie after showing it.
-    let again = app
-        .get("/auth/login")
-        .send()
+    app.get("/auth/login")
         .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(!again.contains("Unknown SSO provider"), "flash shown twice");
+        .assert_dont_see_text("Unknown SSO provider");
 }
 
-/// Value of the `rwfw_session` cookie the client holds.
-fn session_cookie_value(app: &TestApp) -> String {
-    use reqwest::cookie::CookieStore;
-    let url: reqwest::Url = app.base_url.parse().unwrap();
-    let header = app.jar.cookies(&url).expect("cookies for the app");
-    header
-        .to_str()
-        .unwrap()
-        .split(';')
-        .find_map(|cookie| cookie.trim().strip_prefix("rwfw_session="))
-        .map(str::to_string)
-        .expect("rwfw_session cookie")
+/// The session ends after `auth.session_ttl` (a day by default) on the app's clock (R14).
+#[rwfw_macros::test]
+async fn the_session_expires_after_its_ttl(app: TestApp) {
+    app.sign_in_admin().await;
+    app.get("/blog/posts/create").await.assert_ok();
+
+    app.travel(chrono::Duration::hours(23));
+    app.get("/blog/posts/create").await.assert_ok();
+
+    app.travel(chrono::Duration::hours(2));
+    app.get("/blog/posts/create")
+        .await
+        .assert_redirect("/auth/login");
+}
+
+/// A flash waits five minutes for the next page, on the app's clock (R14).
+#[rwfw_macros::test]
+async fn a_flash_expires_after_five_minutes(app: TestApp) {
+    app.get("/auth/sso/no-such-provider/start")
+        .await
+        .assert_flash("error", "Unknown SSO provider");
+
+    app.travel(chrono::Duration::minutes(6));
+    app.get("/auth/login")
+        .await
+        .assert_dont_see_text("Unknown SSO provider");
 }
 
 async fn session_rows(db: &DatabaseConnection, stored: &str) -> i64 {
@@ -393,67 +297,39 @@ async fn session_rows(db: &DatabaseConnection, stored: &str) -> i64 {
 /// S01: the database keeps only the SHA-256 of the session cookie. A value
 /// copied from `auth_sessions` does not work as a cookie, and logout removes the
 /// row.
-#[tokio::test]
-async fn session_token_is_stored_hashed() {
-    let app = app_or_skip!("session_token_is_stored_hashed");
-    app.seed_user("hashed-session@test.local", "supersecret123")
-        .await;
+#[rwfw_macros::test]
+async fn session_token_is_stored_hashed(app: TestApp) {
+    seed_user(&app, "hashed-session@example.com").await;
 
-    let csrf = app.csrf_token("/auth/login").await;
-    let res = app
-        .post("/auth/login")
-        .header("x-csrf-token", &csrf)
+    app.post("/auth/login")
         .form(&[
-            ("email", "hashed-session@test.local"),
-            ("password", "supersecret123"),
+            ("email", "hashed-session@example.com"),
+            ("password", PASSWORD),
         ])
-        .send()
         .await
-        .expect("POST /auth/login");
-    assert_eq!(res.status().as_u16(), 303);
+        .assert_status(303);
 
-    let cookie = session_cookie_value(&app);
+    let cookie = app.cookie("rwfw_session").expect("rwfw_session cookie");
     let stored = session_token_hash(&cookie);
     assert_eq!(
-        session_rows(&app.db, &stored).await,
+        session_rows(app.db(), &stored).await,
         1,
         "row keyed by the hash"
     );
     assert_eq!(
-        session_rows(&app.db, &cookie).await,
+        session_rows(app.db(), &cookie).await,
         0,
         "cookie value in clear text"
     );
 
     // Someone with a copy of the table tries the stored value as a cookie.
-    let thief = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
-    let res = thief
-        .get(app.url("/home"))
-        .header("cookie", format!("rwfw_session={stored}"))
-        .send()
-        .await
-        .expect("GET /home with the stored value");
-    let status = res.status().as_u16();
-    let body = res.text().await.unwrap();
-    assert!(
-        !body.contains("Sign out"),
-        "the stored hash must not sign anyone in (status {status})"
-    );
+    app.set_cookie("rwfw_session", &stored);
+    app.get("/home").await.assert_dont_select(SIGNED_IN);
 
-    let csrf = app.csrf_token("/home").await;
-    let res = app
-        .post("/auth/logout")
-        .header("x-csrf-token", &csrf)
-        .form(&[("_csrf", csrf.as_str())])
-        .send()
-        .await
-        .expect("POST /auth/logout");
-    assert_eq!(res.status().as_u16(), 303);
+    app.set_cookie("rwfw_session", &cookie);
+    app.post("/auth/logout").await.assert_status(303);
     assert_eq!(
-        session_rows(&app.db, &stored).await,
+        session_rows(app.db(), &stored).await,
         0,
         "logout deletes the row"
     );
@@ -462,84 +338,53 @@ async fn session_token_is_stored_hashed() {
 /// S01: `auth.password_login`, `auth.registration` and `auth.sso` turn the
 /// sign-in routes off. The GET pages still render (an app may override their
 /// templates); the default templates hide what is off.
-#[tokio::test]
-async fn sign_in_routes_can_be_turned_off() {
-    let Some(app) = TestApp::spawn_with(|config| {
-        config
-            .with_override("auth.password_login", false)
-            .and_then(|config| config.with_override("auth.registration", false))
-            .and_then(|config| config.with_override("auth.sso", false))
-            .expect("override auth config")
-    })
-    .await
-    else {
-        eprintln!("skipping sign_in_routes_can_be_turned_off: no test database");
-        return;
-    };
-
-    let login = app
-        .get("/auth/login")
-        .send()
+async fn sign_in_off() -> TestApp {
+    TestApp::builder()
+        .config("auth.password_login", false)
+        .config("auth.registration", false)
+        .config("auth.sso", false)
+        .boot(rwfw_app::build_router, rwfw_app::run_migrations)
         .await
-        .expect("GET /auth/login");
-    assert_eq!(login.status().as_u16(), 200);
-    let login = login.text().await.unwrap();
-    assert!(
-        !login.contains(r#"action="/auth/login""#),
-        "password form shown"
-    );
-    assert!(
-        !login.contains(r#"href="/auth/register"#),
-        "register link shown"
-    );
-    assert!(login.contains("Sign-in is not available here."));
+}
 
-    let register = app
-        .get("/auth/register")
-        .send()
+#[rwfw_macros::test(app = sign_in_off)]
+async fn sign_in_routes_can_be_turned_off(app: TestApp) {
+    app.get("/auth/login")
         .await
-        .expect("GET /auth/register");
-    assert_eq!(register.status().as_u16(), 200);
-    let register = register.text().await.unwrap();
-    assert!(
-        !register.contains(r#"action="/auth/register""#),
-        "register form shown"
-    );
-    assert!(register.contains("Registration is closed."));
+        .assert_ok()
+        .assert_dont_select(r#"form[action="/auth/login"]"#)
+        .assert_dont_select(r#"a[href^="/auth/register"]"#)
+        .assert_see_text("Sign-in is not available here.");
 
-    let csrf = app.csrf_token("/auth/login").await;
+    app.get("/auth/register")
+        .await
+        .assert_ok()
+        .assert_dont_select(r#"form[action="/auth/register"]"#)
+        .assert_see_text("Registration is closed.");
+
     let res = app
         .post("/auth/login")
-        .header("x-csrf-token", &csrf)
-        .form(&[
-            ("email", "nobody@test.local"),
-            ("password", "supersecret123"),
-        ])
-        .send()
+        .form(&[("email", "nobody@example.com"), ("password", PASSWORD)])
         .await
-        .expect("POST /auth/login");
-    assert_eq!(res.status().as_u16(), 404, "POST /auth/login");
+        .assert_not_found();
     assert_eq!(
-        res.text().await.unwrap(),
+        res.text(),
         "",
         "POST /auth/login: the same empty 404 as a missing route"
     );
 
     let res = app
         .post("/auth/register")
-        .header("x-csrf-token", &csrf)
         .form(&[
             ("name", "Nobody"),
-            ("email", "nobody@test.local"),
-            ("password", "supersecret123"),
-            ("password_confirmation", "supersecret123"),
+            ("email", "nobody@example.com"),
+            ("password", PASSWORD),
+            ("password_confirmation", PASSWORD),
         ])
-        .send()
         .await
-        .expect("POST /auth/register");
-    assert_eq!(res.status().as_u16(), 404, "POST /auth/register");
+        .assert_not_found();
     assert_eq!(
-        res.text().await.unwrap(),
+        res.text(),
         "",
         "POST /auth/register: the same empty 404 as a missing route"
     );
@@ -548,8 +393,7 @@ async fn sign_in_routes_can_be_turned_off() {
         "/auth/sso/acme/start",
         "/auth/sso/acme/callback?code=c&state=s",
     ] {
-        let res = app.get(path).send().await.expect("GET sso");
-        assert_eq!(res.status().as_u16(), 404, "GET {path}");
+        app.get(path).await.assert_not_found();
     }
 }
 
@@ -557,10 +401,9 @@ async fn sign_in_routes_can_be_turned_off() {
 /// that shadows the real one inside a rolled-back transaction. Postgres hashes
 /// the rows in the old token format and leaves an already hashed row alone;
 /// SQLite has no SHA-256 and drops every session.
-#[tokio::test]
-async fn session_hash_migration_converts_old_rows() {
-    let app = app_or_skip!("session_hash_migration_converts_old_rows");
-    let backend = app.db.get_database_backend();
+#[rwfw_macros::test]
+async fn session_hash_migration_converts_old_rows(app: TestApp) {
+    let backend = app.db().get_database_backend();
     let migration = mod_auth::migrations::migrations()
         .into_iter()
         .find(|migration| migration.version == "202612050001")
@@ -579,7 +422,7 @@ async fn session_hash_migration_converts_old_rows() {
     // the old token pattern, so it must come out unchanged.
     let already_hashed = session_token_hash("coffrebox-cookie");
 
-    let txn = app.db.begin().await.expect("begin");
+    let txn = app.db().begin().await.expect("begin");
     txn.execute_unprepared(match backend {
         DatabaseBackend::Postgres => {
             "CREATE TEMP TABLE auth_sessions (token VARCHAR(255) NOT NULL UNIQUE, \

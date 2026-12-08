@@ -471,15 +471,23 @@ impl Drop for TestServer {
 /// Serve any router on a free port: a stub of an outside service (an identity provider, an
 /// API) for the app under test to call.
 pub async fn serve(router: Router) -> TestServer {
+    serve_with(|_| router).await
+}
+
+/// [`serve`] for a stub that needs its own URL to build its routes, such as an OIDC discovery
+/// document that names its endpoints.
+pub async fn serve_with(build: impl FnOnce(&str) -> Router) -> TestServer {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind a free port on 127.0.0.1");
     let address = listener.local_addr().expect("the bound address");
+    let url = format!("http://{address}");
+    let router = build(&url);
     let task = tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });
     TestServer {
-        url: format!("http://{address}"),
+        url,
         handle: Some(task.abort_handle()),
     }
 }

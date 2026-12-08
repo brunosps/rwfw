@@ -233,6 +233,8 @@ pub struct MockIdp {
     pub base_url: String,
     pub discovery_hits: Arc<std::sync::atomic::AtomicUsize>,
     pub logout_hits: Arc<std::sync::atomic::AtomicUsize>,
+    /// The IdP runs while this is held.
+    _server: rwfw_core::testing::TestServer,
 }
 
 impl MockIdp {
@@ -241,63 +243,56 @@ impl MockIdp {
         use axum::routing::get;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind mock IdP");
-        let base_url = format!("http://{}", listener.local_addr().expect("mock IdP addr"));
         let discovery_hits = Arc::new(AtomicUsize::new(0));
         let logout_hits = Arc::new(AtomicUsize::new(0));
-
-        let document = serde_json::json!({
-            "issuer": base_url,
-            "authorization_endpoint": format!("{base_url}/authorize"),
-            "token_endpoint": format!("{base_url}/token"),
-            "jwks_uri": format!("{base_url}/jwks"),
-            "end_session_endpoint": format!("{base_url}/logout"),
-            "response_types_supported": ["code"],
-            "subject_types_supported": ["public"],
-            "id_token_signing_alg_values_supported": ["RS256"],
-        });
-        let discovery = {
-            let hits = discovery_hits.clone();
-            move || {
-                let hits = hits.clone();
+        let hits = (discovery_hits.clone(), logout_hits.clone());
+        let server = rwfw_core::testing::serve_with(move |base_url| {
+            let (discovery_hits, logout_hits) = hits;
+            let document = serde_json::json!({
+                "issuer": base_url,
+                "authorization_endpoint": format!("{base_url}/authorize"),
+                "token_endpoint": format!("{base_url}/token"),
+                "jwks_uri": format!("{base_url}/jwks"),
+                "end_session_endpoint": format!("{base_url}/logout"),
+                "response_types_supported": ["code"],
+                "subject_types_supported": ["public"],
+                "id_token_signing_alg_values_supported": ["RS256"],
+            });
+            let discovery = move || {
+                let hits = discovery_hits.clone();
                 let document = document.clone();
                 async move {
                     hits.fetch_add(1, Ordering::SeqCst);
                     axum::Json(document)
                 }
-            }
-        };
-        let logout = {
-            let hits = logout_hits.clone();
-            move || {
-                let hits = hits.clone();
+            };
+            let logout = move || {
+                let hits = logout_hits.clone();
                 async move {
                     hits.fetch_add(1, Ordering::SeqCst);
                     Html("<h1 id=\"idp-logout\">Signed out at the IdP</h1>")
                 }
-            }
-        };
-        let router = axum::Router::new()
-            .route("/.well-known/openid-configuration", get(discovery))
-            .route(
-                "/jwks",
-                get(|| async { axum::Json(serde_json::json!({ "keys": [] })) }),
-            )
-            .route(
-                "/authorize",
-                get(|| async { Html("<h1 id=\"idp-authorize\">Sign in at the IdP</h1>") }),
-            )
-            .route("/logout", get(logout));
-        tokio::spawn(async move {
-            axum::serve(listener, router).await.expect("serve mock IdP");
-        });
+            };
+            axum::Router::new()
+                .route("/.well-known/openid-configuration", get(discovery))
+                .route(
+                    "/jwks",
+                    get(|| async { axum::Json(serde_json::json!({ "keys": [] })) }),
+                )
+                .route(
+                    "/authorize",
+                    get(|| async { Html("<h1 id=\"idp-authorize\">Sign in at the IdP</h1>") }),
+                )
+                .route("/logout", get(logout))
+        })
+        .await;
+        let base_url = server.url().to_string();
 
         MockIdp {
             base_url,
             discovery_hits,
             logout_hits,
+            _server: server,
         }
     }
 
