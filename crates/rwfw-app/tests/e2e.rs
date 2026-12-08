@@ -228,6 +228,266 @@ async fn a_turbo_visit_after_a_deploy_loads_the_whole_page() {
     handler_task.abort();
 }
 
+/// Record every CSP violation of the pages `page` opens, in `window.__violations`.
+async fn record_csp_violations(page: &chromiumoxide::Page) {
+    use chromiumoxide::cdp::browser_protocol::page::AddScriptToEvaluateOnNewDocumentParams;
+    page.evaluate_on_new_document(AddScriptToEvaluateOnNewDocumentParams::new(
+        "window.__violations = []; document.addEventListener('securitypolicyviolation', \
+         (e) => window.__violations.push(e.violatedDirective + ' ' + e.blockedURI))",
+    ))
+    .await
+    .expect("record CSP violations");
+}
+
+/// The path and query of every JS module the page loaded from `/vendor` or `/assets`, with the
+/// bytes that came over the network for it (0 from the cache).
+const LOADED_MODULES: &str = "performance.getEntriesByType('resource')\
+    .filter(e => /\\/(vendor|assets)\\/.*\\.m?js/.test(e.name))\
+    .map(e => { const url = new URL(e.name); return [url.pathname + url.search, e.transferSize]; })";
+
+#[tokio::test]
+async fn the_import_map_runs_under_the_strict_csp_and_versions_every_module() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let Some(app) = TestApp::spawn_with(strict_csp).await else {
+        eprintln!("skipping e2e: RWFW_TEST_DATABASE_URL not set");
+        return;
+    };
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_csp_violations(&page).await;
+    page.goto(app.url("/home")).await.expect("goto /home");
+    page.wait_for_navigation().await.expect("home loaded");
+    wait_until(&page, "window.Turbo && window.Stimulus").await;
+    assert_eq!(
+        eval(&page, "window.__violations").await,
+        serde_json::json!([]),
+        "the CSP let the import map and every module run"
+    );
+
+    // By name, the very module boot.js imported by path.
+    assert_eq!(
+        eval_async(
+            &page,
+            "import('@hotwired/stimulus').then(m => window.Stimulus instanceof m.Application)"
+        )
+        .await,
+        true
+    );
+    assert!(
+        eval_async(
+            &page,
+            "import('@hotwired/turbo').then(m => m.visit === Turbo.visit)"
+        )
+        .await
+            == true
+    );
+
+    // Every module came with its version: the imports by path went through the map.
+    let loaded = eval(&page, LOADED_MODULES).await;
+    let urls: Vec<&str> = loaded
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry[0].as_str().unwrap())
+        .collect();
+    for wanted in [
+        "/vendor/turbo.min.js?v=",
+        "/vendor/stimulus.min.js?v=",
+        "/assets/boot.js?v=",
+        "/assets/reactive.js?v=",
+        "/assets/lazy.js?v=",
+        "/assets/poll.js?v=",
+    ] {
+        assert!(
+            urls.iter().any(|url| url.starts_with(wanted)),
+            "{wanted} not in {urls:?}"
+        );
+    }
+    assert!(urls.iter().all(|url| url.contains("?v=")), "{urls:?}");
+
+    // A full load of another page takes every module from the cache, without asking.
+    page.goto(app.url("/demo/poll"))
+        .await
+        .expect("goto /demo/poll");
+    page.wait_for_navigation().await.expect("poll loaded");
+    wait_until(
+        &page,
+        "window.Turbo && window.Stimulus && document.readyState === 'complete'",
+    )
+    .await;
+    let loaded = eval(&page, LOADED_MODULES).await;
+    let loaded = loaded.as_array().unwrap();
+    assert!(loaded.len() >= 6, "{loaded:?}");
+    for entry in loaded {
+        assert_eq!(
+            entry[1], 0,
+            "{} came over the network: {loaded:?}",
+            entry[0]
+        );
+    }
+    assert_eq!(
+        eval(&page, "window.__violations").await,
+        serde_json::json!([])
+    );
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[tokio::test]
+async fn a_turbo_visit_after_the_map_changes_loads_the_whole_page() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let Some(app) = TestApp::spawn_with(strict_csp).await else {
+        eprintln!("skipping e2e: RWFW_TEST_DATABASE_URL not set");
+        return;
+    };
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_csp_violations(&page).await;
+    page.goto(app.url("/home")).await.expect("goto /home");
+    page.wait_for_navigation().await.expect("home loaded");
+    wait_until(&page, "window.Turbo && window.Stimulus").await;
+
+    eval(
+        &page,
+        "(window.__rwfw_marker = 'kept', Turbo.visit('/demo/poll'), true)",
+    )
+    .await;
+    wait_until(
+        &page,
+        "location.pathname === '/demo/poll' && document.querySelector('form#start')",
+    )
+    .await;
+    assert_eq!(
+        eval(&page, "window.__rwfw_marker").await,
+        "kept",
+        "the same map on both pages: a Turbo visit"
+    );
+
+    // The tab was opened before a deploy changed a file of the map: its map is the old one.
+    eval(
+        &page,
+        "(document.querySelector('script[type=importmap]').textContent += ' ', \
+         Turbo.visit('/home'), true)",
+    )
+    .await;
+    wait_until(
+        &page,
+        "location.pathname === '/home' && window.__rwfw_marker === undefined \
+         && document.readyState === 'complete' && window.Stimulus",
+    )
+    .await;
+    assert_eq!(
+        eval(&page, "window.__violations").await,
+        serde_json::json!([]),
+        "the whole page loaded again, and the new map ran"
+    );
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+/// `sha384-…` of `text`.
+fn sri(text: &str) -> String {
+    use base64::Engine as _;
+    use sha2::{Digest, Sha384};
+    format!(
+        "sha384-{}",
+        base64::engine::general_purpose::STANDARD.encode(Sha384::digest(text.as_bytes()))
+    )
+}
+
+#[tokio::test]
+async fn a_vendored_file_changed_without_the_lock_is_refused() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let web = std::env::temp_dir().join(format!("rwfw-e2e-integrity-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&web);
+    for folder in ["templates", "assets", "vendor"] {
+        std::fs::create_dir_all(web.join(folder)).unwrap();
+    }
+    let write = |path: &str, text: &str| std::fs::write(web.join(path), text).unwrap();
+    write(
+        "templates/probe.html.j2",
+        "<!DOCTYPE html><html><head>{{ importmap() }}\
+         <script type=\"module\" src=\"{{ asset('main.js') }}\"></script></head>\
+         <body>probe</body></html>",
+    );
+    write(
+        "assets/main.js",
+        "import('good').then((m) => { window.__good = m.value; }, () => { window.__good = 'refused'; });\n\
+         import('bad').then(() => { window.__bad = 'loaded'; }, () => { window.__bad = 'refused'; });\n",
+    );
+    let good = "export const value = 'good';\n";
+    write("vendor/good.js", good);
+    // Edited after `rwfw vendor add` locked it.
+    write("vendor/bad.js", "export const value = 'changed';\n");
+    write(
+        "vendor.lock",
+        &format!(
+            "[good]\nversion = \"1.0.0\"\nfile = \"vendor/good.js\"\n\
+             source = \"https://cdn.jsdelivr.net/npm/good@1.0.0/+esm\"\nintegrity = \"{}\"\n\n\
+             [bad]\nversion = \"1.0.0\"\nfile = \"vendor/bad.js\"\n\
+             source = \"https://cdn.jsdelivr.net/npm/bad@1.0.0/+esm\"\nintegrity = \"{}\"\n",
+            sri(good),
+            sri("export const value = 'bad';\n")
+        ),
+    );
+
+    let config = strict_csp(AppConfig::for_test_sqlite(":memory:").expect("config"));
+    let mut app = rwfw_core::app::RwfwApp::new(config)
+        .web_root(web.clone())
+        .fallback(|view: rwfw_core::view::View| async move {
+            view.render("probe", serde_json::json!({}))
+        });
+    for module in rwfw_app::registered_modules() {
+        app = app.module(module);
+    }
+    let router = app.build().await.expect("build the probe app");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_csp_violations(&page).await;
+    page.goto(format!("http://{addr}/probe"))
+        .await
+        .expect("goto probe");
+    page.wait_for_navigation().await.expect("probe loaded");
+    wait_until(&page, "window.__good && window.__bad").await;
+    assert_eq!(eval(&page, "window.__good").await, "good");
+    assert_eq!(
+        eval(&page, "window.__bad").await,
+        "refused",
+        "the map's integrity stops a file that does not match the lock"
+    );
+    assert_eq!(
+        eval(&page, "window.__violations").await,
+        serde_json::json!([])
+    );
+
+    let _ = browser.close().await;
+    handler_task.abort();
+    let _ = std::fs::remove_dir_all(&web);
+}
+
 #[tokio::test]
 async fn reactive_counter_updates_without_reload_and_rejects_tampering() {
     if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
@@ -1187,6 +1447,19 @@ async fn sign_in(page: &chromiumoxide::Page, app: &TestApp, token: &str) {
 async fn eval(page: &chromiumoxide::Page, script: &str) -> serde_json::Value {
     let json: String = page
         .evaluate(format!("JSON.stringify(({script}) ?? null)"))
+        .await
+        .unwrap_or_else(|error| panic!("evaluate {script}: {error}"))
+        .into_value()
+        .unwrap_or_else(|error| panic!("value of {script}: {error}"));
+    serde_json::from_str(&json).unwrap()
+}
+
+/// Evaluate `script`, wait for the promise it gives, and return its value as JSON.
+async fn eval_async(page: &chromiumoxide::Page, script: &str) -> serde_json::Value {
+    let json: String = page
+        .evaluate(format!(
+            "Promise.resolve({script}).then((value) => JSON.stringify(value ?? null))"
+        ))
         .await
         .unwrap_or_else(|error| panic!("evaluate {script}: {error}"))
         .into_value()
