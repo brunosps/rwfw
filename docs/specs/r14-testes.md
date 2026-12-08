@@ -1,9 +1,11 @@
-Status: 📝 spec em revisão (08/12/2026), na branch `feat/r14-test`. Antes de escrevê-la, três escolhas foram
-feitas:
+Status: ✅ pronto em 08/12/2026, na branch `feat/r14-test`; falta a release. A spec foi aprovada no mesmo dia.
+Antes de escrevê-la, três escolhas foram feitas:
 
 - cada teste tem o próprio banco: um clone de um template migrado no Postgres, uma cópia de arquivo no SQLite;
 - o relógio é um por app de teste, e não um do processo;
 - as factories (`#[derive(Factory)]`) saem do R14 e viram o item R14a.
+
+O que mudou no caminho está em "Achados", no fim.
 
 Item R14 do [ROADMAP](../ROADMAP.md), onda 2. Ele pede o `#[rwfw::test]` com o app em memória, banco isolado por
 teste, relógio controlável, asserts de HTML e de turbo-stream e testes em paralelo. Não existe crate `rwfw`, então
@@ -506,3 +508,59 @@ O UPGRADING traz os trechos.
 - Os testes de blog, auth e frames do rwfw-app e o `input.rs` do core usam o harness.
 - O guia, a skill, o CHANGELOG, o UPGRADING e o ROADMAP estão atualizados.
 - O gate passa.
+
+## Achados
+
+1. **A hora exata pede `freeze()` antes de `travel_to()`.**
+   - O relógio controlado anda com a hora do sistema até ser congelado.
+   - Com `travel_to` e depois `freeze`, sobram alguns microssegundos entre as duas chamadas. O teste do
+     `created_at` do blog falhou assim.
+   - O guia manda congelar primeiro.
+2. **Uma sessão criada antes de um `travel_to` distante já venceu lá.** O teste do `created_at` viaja para 2030 e
+   só então faz login. O guia avisa.
+3. **O config do teste vem da pasta mais próxima que tem `config/`.**
+   - O item 2 dizia a pasta do pacote. Num app gerado, o `config/` fica na raiz do workspace e o teste roda em
+     `crates/app`, que não tem `config/`.
+   - O harness sobe a partir do pacote do teste até achar a pasta.
+4. **O `MockIdp` usa o `testing::serve_with`, e não o `testing::serve`.**
+   - O documento de discovery do OIDC traz a URL do próprio servidor, que só existe depois do bind.
+   - O `serve_with(|url| router)` recebe a URL antes de montar o router.
+5. **O template do SQLite é montado num arquivo à parte e trocado de uma vez.**
+   - Dois testes do mesmo processo que montavam o template ao mesmo tempo gravavam no mesmo arquivo, e um deles
+     via "no such table".
+   - Agora o template é montado em `tpl_<h>.build.db`, copiado com `VACUUM INTO` para `tpl_<h>.fresh.db` e
+     renomeado para `tpl_<h>.db`.
+   - O `forget_template` dos testes esquece um template só, o do teste que muda as migrations.
+6. **Um `migrate` que não cria a `rwfw_migrations` derrubava o boot no Postgres.**
+   - A leitura do ledger falhava.
+   - Sem a tabela, o ledger agora conta como vazio.
+   - O `input.rs` testa um app sem migrations e pegou o caso.
+7. **O `assert_redirect` aceitava outro host.**
+   - `http://localhost:3000/x` e `http://localhost.evil.test/x` passavam como caminho.
+   - Agora depois de `localhost` só vale `/`, `?` ou nada.
+8. **O arquivo SQLite guardado com `RWFW_TEST_KEEP_DB` sumia no processo seguinte.**
+   - A varredura apaga a pasta de processo morto, e o `cargo test` roda um processo por arquivo de teste.
+   - A pasta do arquivo guardado ganha a marca `KEPT`, e a varredura a deixa por um dia, como faz com o clone
+     do Postgres.
+   - O `RWFW_TEST_KEEP_DB` foi testado à mão nos dois bancos. Num teste automático, a variável mudaria os outros
+     testes que rodam junto.
+9. **Os testes de auth procuravam o texto "Sign out", que é um `title`.**
+   - O teste do hash guardado passava sem verificar nada.
+   - Agora eles usam o seletor `button[title="Sign out"]`.
+10. **O blog gerado já traz dois posts nas migrations, e o corpo pede 20 caracteres.**
+    - Os testes de exemplo do `rwfw new` conferem o post pelo valor (`assert_database_has` pelo título,
+      `assert_database_missing` pelo resumo), e não pela contagem.
+    - O exemplo shop também ganhou dois testes: o catálogo é público, e o admin pede login.
+11. **O smoke testa dois apps:** o app Postgres de sempre e um app SQLite novo, que só roda o `cargo test` e usa o
+    mesmo `CARGO_TARGET_DIR`. É o "nos dois bancos" da seção Testes.
+12. **Os testes do core que usam o harness pedem a feature `testing` (`required-features`).** O
+    `cargo test --workspace` do CI roda os dois assim mesmo, porque a dev-dependency do rwfw-app liga a feature no
+    workspace.
+13. **O caso do trybuild não depende da feature.** Ele declara um `struct TestApp` local, porque o erro que testa
+    vem da macro, antes dos tipos.
+14. **A regra do clippy funciona com o caminho do re-export.** O `chrono::Utc::now` em `disallowed-methods` pegou a
+    chamada num app gerado (Rust 1.98). Ela fica no guia e no UPGRADING; o app gerado não a liga, como diz "Fora
+    do R14".
+15. **Os asserts de erro e de flash são síncronos.**
+    - Quando a resposta põe o cookie do flash, o harness lê a linha do `rwfw_flash` na hora, sem tirá-la.
+    - A página seguinte ainda recebe os erros.
