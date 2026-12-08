@@ -137,7 +137,9 @@ test -f crates/app/web/assets/poll.js
 # reloads the page when they change (R09).
 grep -q "href=\"{{ asset('app.css') }}\" data-turbo-track=\"reload\"" crates/app/web/templates/layouts/base.html.j2
 grep -q "src=\"{{ asset('boot.js') }}\" data-turbo-track=\"reload\"" crates/app/web/templates/layouts/base.html.j2
-# The vendored files, their lock and the integrity in the layout agree (R10).
+# The layout writes the import map from vendor.lock, before the page's head block (R11).
+grep -qF '{{ importmap(preload=["@hotwired/turbo", "@hotwired/stimulus"]) }}' crates/app/web/templates/layouts/base.html.j2
+# The vendored files and their lock agree (R10).
 grep -q "rwfw vendor verify" crates/app/web/vendor.lock
 run_rwfw vendor verify
 cargo check
@@ -184,5 +186,11 @@ curl -fsS "http://localhost:${RWFW_APP_PORT}/assets/app.css" >/dev/null
 CSS_URL="$(curl -fsS "http://localhost:${RWFW_APP_PORT}/blog/posts" | grep -o '/assets/app.css?v=[0-9a-f]\{16\}' | head -n1)"
 test -n "$CSS_URL"
 curl -fsSI "http://localhost:${RWFW_APP_PORT}${CSS_URL}" | grep -qi '^cache-control: public, max-age=31536000, immutable'
+# The import map gives Turbo its version, which is cached the same way, and the page's CSP
+# lets the map run by its hash (R11).
+TURBO_URL="$(curl -fsS "http://localhost:${RWFW_APP_PORT}/blog/posts" | grep -o '/vendor/turbo.min.js?v=[0-9a-f]\{16\}' | head -n1)"
+test -n "$TURBO_URL"
+curl -fsSI "http://localhost:${RWFW_APP_PORT}${TURBO_URL}" | grep -qi '^cache-control: public, max-age=31536000, immutable'
+curl -fsSI "http://localhost:${RWFW_APP_PORT}/blog/posts" | grep -qi "^content-security-policy: .*script-src 'self' 'sha256-"
 
 echo "Template smoke test passed."
