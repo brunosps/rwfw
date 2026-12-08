@@ -1,5 +1,5 @@
 //! Shared props: the values every template gets without the handler passing them
-//! (`auth`, `flash`, `errors`, `csrf_token`, `modules`, `app_title`, `app_url`,
+//! (`auth`, `flash`, `errors`, `old`, `csrf_token`, `modules`, `app_title`, `app_url`,
 //! `is_development`).
 //!
 //! [`shared_props_middleware`] builds them once per request and stores them as the
@@ -9,16 +9,16 @@
 
 use crate::app::AppState;
 use crate::auth::CurrentUser;
+use crate::error::ValidationFailed;
+use crate::flash::{self, Carried, FLASH_COOKIE, PendingFlash};
+use axum::body::{Body, Bytes, HttpBody as _};
 use axum::extract::{Request, State};
 use axum::http::header::{COOKIE, SET_COOKIE};
+use axum::http::HeaderMap;
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Redirect, Response};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fmt::Write as _;
-
-pub(crate) const VALIDATION_ERRORS_COOKIE: &str = "rwfw_errors";
-pub(crate) const FLASH_COOKIE: &str = "rwfw_flash";
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct SharedData {
@@ -69,9 +69,14 @@ pub struct ModuleNavData {
 #[derive(Clone, Debug)]
 pub struct SharedProps(pub serde_json::Value);
 
-/// Loads the current user, reads the one-shot flash and validation-error cookies,
-/// and stores the result as the [`SharedProps`] extension. Static asset paths,
-/// `/__rwfw/*` and `/health` skip it.
+/// Loads the current user and what the previous request left for this page (flash, `errors`,
+/// `old`; see [`crate::flash`]), and stores the result as the [`SharedProps`] extension. Static
+/// asset paths, `/__rwfw/*` and `/health` skip it.
+///
+/// On the way out it stores what the response leaves for the next page: the flash of
+/// [`RedirectExt`](crate::view::RedirectExt), and for a form posted from a page, the errors of
+/// an `AppError::Validation` with the submitted fields. That answer becomes a `303` back to the
+/// form's page.
 ///
 /// Formerly `rwfw_core::inertia::shared::inertia_shared_middleware`.
 pub async fn shared_props_middleware(
@@ -79,7 +84,7 @@ pub async fn shared_props_middleware(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let path = request.uri().path();
+    let path = request.uri().path().to_string();
     if path.starts_with("/assets/")
         || path.starts_with("/vendor/")
         || path.starts_with("/__rwfw/")
@@ -104,42 +109,158 @@ pub async fn shared_props_middleware(
         request.extensions_mut().insert(user.clone());
     }
 
-    let validation_errors_cookie =
-        cookie_value(request.headers(), VALIDATION_ERRORS_COOKIE).map(str::to_string);
-    let validation_errors = validation_errors_cookie
-        .as_deref()
-        .and_then(validation_errors_from_cookie)
-        .unwrap_or_default();
-    let flash_cookie = cookie_value(request.headers(), FLASH_COOKIE).map(str::to_string);
-    let flash = flash_cookie.as_deref().and_then(flash_from_cookie);
+    // A prefetch leaves the row for the page itself.
+    let flash_token = cookie_value(request.headers(), FLASH_COOKIE)
+        .filter(|token| !token.is_empty())
+        .map(str::to_string)
+        .filter(|_| !flash::is_prefetch(request.headers()));
+    let carried = match &flash_token {
+        Some(token) => match flash::take(&state.db, token).await {
+            Ok(carried) => carried.unwrap_or_default(),
+            Err(error) => {
+                tracing::warn!(error = %error, "Failed to read the flash left by the previous request");
+                Carried::default()
+            }
+        },
+        None => Carried::default(),
+    };
+
+    let form = Submission::of(&request);
+    if form.is_some() {
+        request = keep_form_body(request).await;
+    }
+    let body = request.extensions().get::<FormBody>().cloned();
 
     let csrf_token = request
         .extensions()
         .get::<crate::csrf::CsrfToken>()
         .map(|token| token.0.clone())
         .unwrap_or_default();
-    let shared = build_shared_props(&state, current_user, flash, validation_errors, csrf_token);
+    let shared = build_shared_props(&state, current_user, carried, csrf_token);
     request.extensions_mut().insert(SharedProps(shared));
 
     let mut response = next.run(request).await;
-    if validation_errors_cookie.is_some() {
-        if let Ok(value) = expired_validation_errors_cookie().parse() {
-            response.headers_mut().append(SET_COOKIE, value);
+
+    let leave = match (&form, response.extensions().get::<ValidationFailed>()) {
+        (Some(form), Some(failed)) => Some(form.back(&state, failed, body.as_ref())),
+        _ => None,
+    };
+    let (leave, back) = match leave {
+        Some((carried, back)) => (Some(carried), Some(back)),
+        None => (
+            response
+                .extensions()
+                .get::<PendingFlash>()
+                .map(|pending| Carried {
+                    flash: Some(pending.0.clone()),
+                    ..Carried::default()
+                }),
+            None,
+        ),
+    };
+
+    let mut new_token = None;
+    if let Some(carried) = leave {
+        match flash::store(&state.db, &carried).await {
+            Ok(token) => {
+                new_token = Some(token);
+                if let Some(back) = back {
+                    response = Redirect::to(&back).into_response();
+                }
+            }
+            Err(error) => tracing::error!(
+                error = %error,
+                "Failed to store the flash for the next page; run the app's `migrate` if the \
+                 rwfw_flash table is missing"
+            ),
         }
     }
-    if flash_cookie.is_some() {
-        if let Ok(value) = expired_flash_cookie().parse() {
-            response.headers_mut().append(SET_COOKIE, value);
-        }
+
+    let cookie = match (new_token, flash_token) {
+        (Some(token), _) => Some(flash::cookie(&token, !state.config.is_development())),
+        (None, Some(_)) => Some(flash::expired_cookie()),
+        (None, None) => None,
+    };
+    if let Some(cookie) = cookie
+        && let Ok(value) = cookie.parse()
+    {
+        response.headers_mut().append(SET_COOKIE, value);
     }
     response
+}
+
+/// A form posted from a page, seen before the handler runs.
+struct Submission {
+    headers: HeaderMap,
+}
+
+/// The body of a form-encoded submission, kept for `old` and `_back`.
+#[derive(Clone)]
+struct FormBody(Bytes);
+
+impl Submission {
+    fn of(request: &Request) -> Option<Self> {
+        flash::is_html_form(request.method(), request.uri().path(), request.headers()).then(|| {
+            Self {
+                headers: request.headers().clone(),
+            }
+        })
+    }
+
+    /// What goes to the next page, and where the form goes back to.
+    fn back(
+        &self,
+        state: &AppState,
+        failed: &ValidationFailed,
+        body: Option<&FormBody>,
+    ) -> (Carried, String) {
+        let pairs: Vec<(String, String)> = body
+            .and_then(|body| serde_urlencoded::from_bytes(&body.0).ok())
+            .unwrap_or_default();
+        let (old, dropped) = flash::old_input(&pairs, &state.config.secret_fields());
+        if !dropped.is_empty() {
+            tracing::warn!(
+                fields = ?dropped,
+                limit = flash::OLD_INPUT_LIMIT,
+                "Form values too long to give back to the page"
+            );
+        }
+        let back = flash::back_url(&self.headers, &pairs, state.config.app_url().as_deref());
+        (
+            Carried {
+                flash: None,
+                errors: failed.0.clone(),
+                old,
+            },
+            back,
+        )
+    }
+}
+
+/// Read a form-encoded body up to the CSRF limit and put the same bytes back for the handler.
+/// A body of unknown size (no `Content-Length`), or past the limit, is left alone and gives no
+/// `old`.
+async fn keep_form_body(request: Request) -> Request {
+    let urlencoded = flash::content_type(request.headers())
+        .is_some_and(|mime| mime == "application/x-www-form-urlencoded");
+    let size = request.body().size_hint().upper();
+    if !urlencoded || !size.is_some_and(|size| size <= crate::csrf::FORM_FIELD_LIMIT as u64) {
+        return request;
+    }
+    let (mut parts, body) = request.into_parts();
+    match axum::body::to_bytes(body, crate::csrf::FORM_FIELD_LIMIT).await {
+        Ok(bytes) => {
+            parts.extensions.insert(FormBody(bytes.clone()));
+            Request::from_parts(parts, Body::from(bytes))
+        }
+        Err(_) => Request::from_parts(parts, Body::empty()),
+    }
 }
 
 fn build_shared_props(
     state: &AppState,
     current_user: Option<CurrentUser>,
-    flash: Option<FlashData>,
-    errors: HashMap<String, String>,
+    carried: Carried,
     csrf_token: String,
 ) -> serde_json::Value {
     let auth = current_user.map(|user| AuthData {
@@ -154,8 +275,9 @@ fn build_shared_props(
 
     serde_json::json!({
         "auth": auth,
-        "flash": flash,
-        "errors": errors,
+        "flash": carried.flash,
+        "errors": crate::validation::first_messages(carried.errors),
+        "old": carried.old,
         "csrf_token": csrf_token,
         "modules": state.modules_nav(),
         "app_title": state.config.app_title(),
@@ -164,60 +286,10 @@ fn build_shared_props(
     })
 }
 
-pub(crate) fn flash_cookie(flash: &FlashData) -> Option<String> {
-    let json = serde_json::to_string(flash).ok()?;
-    Some(format!(
-        "{FLASH_COOKIE}={}; Path=/; Max-Age=60; SameSite=Lax",
-        hex_encode(&json)
-    ))
-}
-
-fn expired_validation_errors_cookie() -> String {
-    format!("{VALIDATION_ERRORS_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax")
-}
-
-fn expired_flash_cookie() -> String {
-    format!("{FLASH_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax")
-}
-
-fn validation_errors_from_cookie(value: &str) -> Option<HashMap<String, String>> {
-    let json = hex_decode(value)?;
-    serde_json::from_str(&json).ok()
-}
-
-pub(crate) fn flash_from_cookie(value: &str) -> Option<FlashData> {
-    let json = hex_decode(value)?;
-    serde_json::from_str(&json).ok()
-}
-
 fn cookie_value<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
     let cookie_header = headers.get(COOKIE)?.to_str().ok()?;
     cookie_header.split(';').find_map(|cookie| {
         let (key, value) = cookie.trim().split_once('=')?;
         (key == name).then_some(value)
     })
-}
-
-fn hex_encode(input: &str) -> String {
-    let mut encoded = String::with_capacity(input.len() * 2);
-    for byte in input.as_bytes() {
-        let _ = write!(encoded, "{byte:02x}");
-    }
-    encoded
-}
-
-fn hex_decode(input: &str) -> Option<String> {
-    if input.len() % 2 != 0 {
-        return None;
-    }
-
-    let bytes = input
-        .as_bytes()
-        .chunks_exact(2)
-        .map(|chunk| {
-            let hex = std::str::from_utf8(chunk).ok()?;
-            u8::from_str_radix(hex, 16).ok()
-        })
-        .collect::<Option<Vec<_>>>()?;
-    String::from_utf8(bytes).ok()
 }

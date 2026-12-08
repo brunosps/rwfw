@@ -1,0 +1,285 @@
+//! The runtime of `#[input]` (`rwfw_macros::input`): a form or JSON body that reaches the handler
+//! only when the request may send it and it is valid.
+//!
+//! ```ignore
+//! use rwfw_macros::input;
+//!
+//! #[input(authorize = can("blog.posts.create"))]
+//! #[derive(Debug, serde::Deserialize, Validate)]
+//! pub struct CreatePostInput {
+//!     #[validate(length(min = 1, max = 200, message = "Title is required"))]
+//!     pub title: String,
+//! }
+//!
+//! async fn post(user: CurrentUser, input: CreatePostInput) -> Result<Response, AppError> { .. }
+//! ```
+//!
+//! The extractor works in this order:
+//!
+//! 1. **Authorize**, before reading the body ([`Input::authorize`]). Nobody signed in: a page
+//!    goes to `/auth/login?return_to=<the form's page>`, an API gets 401. Signed in without
+//!    permission: 403.
+//! 2. **Read** the body by its `Content-Type`: a form (a repeated field fills a `Vec`) or JSON;
+//!    anything else is 415. A value that does not fit its field is an error of that field.
+//! 3. **Validate** with [`Validate`]. A failure is [`AppError::Validation`]: a form posted from
+//!    a page goes back to it with `errors` and `old` (see [`crate::flash`]), an API gets 422.
+
+use std::collections::HashMap;
+use std::future::Future;
+
+use axum::body::Bytes;
+use axum::extract::{FromRequest, FromRequestParts, Path, Request};
+use axum::http::StatusCode;
+use axum::http::request::Parts;
+use axum::response::{IntoResponse, Redirect, Response};
+use serde::de::DeserializeOwned;
+use validator::Validate;
+
+use crate::app::AppState;
+use crate::auth::CurrentUser;
+use crate::error::AppError;
+
+/// What `#[input]` implements: the authorization rule of the struct. The rest (reading and
+/// validating) comes from [`extract`].
+pub trait Input: DeserializeOwned + Validate + Send + Sized {
+    /// Whether this request may send the input. `Ok(false)` answers like a missing login when
+    /// nobody is signed in, and 403 otherwise.
+    fn authorize(
+        auth: &mut Authorize<'_>,
+    ) -> impl Future<Output = Result<bool, AppError>> + Send;
+}
+
+/// What an authorization rule sees: the signed-in user, the app, and the route's parameters.
+/// The body is not read yet.
+pub struct Authorize<'a> {
+    parts: &'a mut Parts,
+    state: &'a AppState,
+}
+
+impl<'a> Authorize<'a> {
+    pub fn new(parts: &'a mut Parts, state: &'a AppState) -> Self {
+        Self { parts, state }
+    }
+
+    /// The signed-in user, if any.
+    pub fn user(&self) -> Option<&CurrentUser> {
+        self.parts.extensions.get::<CurrentUser>()
+    }
+
+    /// Whether the signed-in user has `permission` (an admin has every one).
+    pub fn can(&self, permission: &str) -> bool {
+        self.user().is_some_and(|user| user.can(permission))
+    }
+
+    pub fn state(&self) -> &AppState {
+        self.state
+    }
+
+    /// The route's parameters, as `Path<T>` reads them: `let id: i32 = auth.path().await?`.
+    pub async fn path<T>(&mut self) -> Result<T, AppError>
+    where
+        T: DeserializeOwned + Send,
+    {
+        Path::<T>::from_request_parts(self.parts, self.state)
+            .await
+            .map(|Path(value)| value)
+            .map_err(|rejection| AppError::BadRequest(rejection.body_text()))
+    }
+
+    /// The request without its body: headers, URI, extensions.
+    pub fn parts(&self) -> &Parts {
+        self.parts
+    }
+}
+
+/// The rules `#[input(authorize = ...)]` names. A path to an
+/// `async fn(&mut Authorize<'_>) -> Result<bool, AppError>` works the same way.
+pub mod rules {
+    use super::{AppError, Authorize};
+    use std::future::{Future, ready};
+
+    /// Anyone, signed in or not.
+    pub fn anyone(_: &mut Authorize<'_>) -> impl Future<Output = Result<bool, AppError>> + Send {
+        ready(Ok(true))
+    }
+
+    /// Anyone signed in.
+    pub fn authenticated(
+        auth: &mut Authorize<'_>,
+    ) -> impl Future<Output = Result<bool, AppError>> + Send {
+        ready(Ok(auth.user().is_some()))
+    }
+
+    /// A signed-in user with `permission`.
+    pub fn can(
+        auth: &mut Authorize<'_>,
+        permission: &'static str,
+    ) -> impl Future<Output = Result<bool, AppError>> + Send {
+        ready(Ok(auth.can(permission)))
+    }
+}
+
+/// Authorize, read and validate `T` from the request. `#[input]` calls this from the
+/// `FromRequest` it writes for the struct.
+pub async fn extract<T: Input>(request: Request, state: &AppState) -> Result<T, Response> {
+    let (mut parts, body) = request.into_parts();
+    let allowed = T::authorize(&mut Authorize::new(&mut parts, state)).await;
+    match allowed {
+        Ok(true) => {}
+        Ok(false) => return Err(denied(&parts, state)),
+        Err(error) => return Err(error.into_response()),
+    }
+
+    let content_type = crate::flash::content_type(&parts.headers);
+    let bytes = Bytes::from_request(Request::from_parts(parts, body), state)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let input: T = read(content_type.as_deref(), &bytes)?;
+    input
+        .validate()
+        .map_err(|errors| crate::validation::into_app_error(errors).into_response())?;
+    Ok(input)
+}
+
+/// Nobody signed in: the login page (coming back to the form's page) or 401. Signed in: 403.
+fn denied(parts: &Parts, state: &AppState) -> Response {
+    if parts.extensions.get::<CurrentUser>().is_some() {
+        return AppError::Forbidden("Forbidden".into()).into_response();
+    }
+    if crate::flash::wants_json(parts.uri.path(), &parts.headers) {
+        return AppError::Unauthorized("Unauthenticated".into()).into_response();
+    }
+    let back = crate::flash::back_url(&parts.headers, &[], state.config.app_url().as_deref());
+    let query = serde_urlencoded::to_string([("return_to", back.as_str())]).unwrap_or_default();
+    Redirect::to(&format!("/auth/login?{query}")).into_response()
+}
+
+fn read<T: DeserializeOwned>(content_type: Option<&str>, bytes: &[u8]) -> Result<T, Response> {
+    match content_type {
+        Some("application/x-www-form-urlencoded") => {
+            let form = serde_html_form::Deserializer::new(form_urlencoded::parse(bytes));
+            serde_path_to_error::deserialize(form).map_err(|error| {
+                let path = error.path().to_string();
+                field_error(path, error.into_inner().to_string())
+            })
+        }
+        Some(mime) if mime == "application/json" || mime.ends_with("+json") => {
+            let mut json = serde_json::Deserializer::from_slice(bytes);
+            serde_path_to_error::deserialize(&mut json).map_err(|error| {
+                let path = error.path().to_string();
+                let inner = error.into_inner();
+                if inner.is_syntax() || inner.is_eof() {
+                    AppError::BadRequest(format!("Malformed JSON body: {inner}")).into_response()
+                } else {
+                    field_error(path, inner.to_string())
+                }
+            })
+        }
+        _ => Err((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            axum::Json(serde_json::json!({ "error": "Expected a form or JSON body" })),
+        )
+            .into_response()),
+    }
+}
+
+/// A body that does not fit the struct: an error of the field when one can be named, else 400.
+fn field_error(path: String, message: String) -> Response {
+    let named = (path != ".").then_some(path);
+    let missing = message
+        .strip_prefix("missing field `")
+        .and_then(|rest| rest.split_once('`'))
+        .map(|(field, _)| field.to_string());
+    let (field, text) = match (missing, named) {
+        (Some(missing), parent) => {
+            let field = match parent {
+                Some(parent) => format!("{parent}.{missing}"),
+                None => missing.clone(),
+            };
+            (field, format!("The {missing} field is required."))
+        }
+        (None, Some(field)) => {
+            let text = format!("Invalid value for {field}");
+            (field, text)
+        }
+        (None, None) => return AppError::BadRequest(message).into_response(),
+    };
+    AppError::Validation(HashMap::from([(field, vec![text])])).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ValidationFailed;
+    use serde::Deserialize;
+
+    #[derive(Debug, Deserialize)]
+    struct Post {
+        #[allow(dead_code)]
+        title: String,
+        #[serde(default)]
+        tags: Vec<String>,
+        #[serde(default)]
+        views: Option<i32>,
+        #[serde(default)]
+        #[allow(dead_code)]
+        author: Option<Author>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct Author {
+        #[allow(dead_code)]
+        name: String,
+    }
+
+    const FORM: Option<&str> = Some("application/x-www-form-urlencoded");
+    const JSON: Option<&str> = Some("application/json");
+
+    fn errors_of(response: Response) -> (StatusCode, HashMap<String, Vec<String>>) {
+        let errors = response
+            .extensions()
+            .get::<ValidationFailed>()
+            .map(|failed| failed.0.clone())
+            .unwrap_or_default();
+        (response.status(), errors)
+    }
+
+    #[test]
+    fn a_form_fills_a_vec_from_a_repeated_field_and_json_works_too() {
+        let post: Post = read(FORM, b"title=Hi&tags=a&tags=b").unwrap();
+        assert_eq!(post.tags, vec!["a", "b"]);
+        let post: Post = read(JSON, br#"{"title":"Hi","views":3}"#).unwrap();
+        assert_eq!(post.views, Some(3));
+        let post: Post = read(Some("application/vnd.api+json"), br#"{"title":"Hi"}"#).unwrap();
+        assert!(post.tags.is_empty());
+    }
+
+    #[test]
+    fn a_value_that_does_not_fit_is_an_error_of_its_field() {
+        let (status, errors) = errors_of(read::<Post>(FORM, b"title=Hi&views=many").unwrap_err());
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(errors["views"], vec!["Invalid value for views"]);
+
+        let (_, errors) = errors_of(read::<Post>(FORM, b"views=1").unwrap_err());
+        assert_eq!(errors["title"], vec!["The title field is required."]);
+
+        let (_, errors) = errors_of(read::<Post>(JSON, br#"{"title":"Hi","views":"x"}"#).unwrap_err());
+        assert_eq!(errors["views"], vec!["Invalid value for views"]);
+
+        let (_, errors) = errors_of(read::<Post>(JSON, br#"{"title":"Hi","author":{}}"#).unwrap_err());
+        assert_eq!(errors["author.name"], vec!["The name field is required."]);
+    }
+
+    #[test]
+    fn a_broken_body_or_another_type_is_not_a_field_error() {
+        let response = read::<Post>(JSON, b"{").unwrap_err();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(response.extensions().get::<ValidationFailed>().is_none());
+        let response = read::<Post>(JSON, b"1").unwrap_err();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let response = read::<Post>(Some("text/plain"), b"title=Hi").unwrap_err();
+        assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        let response = read::<Post>(None, b"title=Hi").unwrap_err();
+        assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+}

@@ -167,6 +167,16 @@ impl AppConfig {
         (!url.is_empty()).then(|| url.to_string())
     }
 
+    /// Form fields never given back to a page as `old` input after a validation error
+    /// (`forms.secret_fields`), on top of `_csrf`, `_method`, `_back` and any name with
+    /// `password` in it. A name also covers the field inside brackets: `cpf` covers
+    /// `cliente[cpf]`.
+    pub fn secret_fields(&self) -> Vec<String> {
+        self.inner
+            .get::<Vec<String>>("forms.secret_fields")
+            .unwrap_or_default()
+    }
+
     pub fn module_config<T: DeserializeOwned>(&self, module: &str) -> anyhow::Result<T> {
         Ok(self.inner.get::<T>(module)?)
     }
