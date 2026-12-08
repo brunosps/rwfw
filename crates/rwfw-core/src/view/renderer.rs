@@ -78,11 +78,19 @@ impl std::fmt::Debug for TemplateEmbed {
 /// Embedded static assets (vendored JS + compiled CSS) supplied by the app
 /// crate (via `rust-embed`). Packaged fallback when the on-disk web root is
 /// absent. Keyed by the path under `vendor/` resp. `assets/`.
+///
+/// For `importmap()` to work from the embed alone, give it the `vendor.lock`
+/// ([`with_vendor_lock`](Self::with_vendor_lock)) and the list of its assets
+/// ([`with_asset_list`](Self::with_asset_list)).
 #[derive(Clone)]
 pub struct AssetEmbed {
     vendor: Arc<dyn Fn(&str) -> Option<Cow<'static, [u8]>> + Send + Sync>,
     asset: Arc<dyn Fn(&str) -> Option<Cow<'static, [u8]>> + Send + Sync>,
+    vendor_lock: Option<Cow<'static, str>>,
+    asset_list: Option<Arc<AssetList>>,
 }
+
+type AssetList = dyn Fn() -> Vec<Cow<'static, str>> + Send + Sync;
 
 impl AssetEmbed {
     pub fn new(
@@ -92,7 +100,26 @@ impl AssetEmbed {
         Self {
             vendor: Arc::new(vendor),
             asset: Arc::new(asset),
+            vendor_lock: None,
+            asset_list: None,
         }
+    }
+
+    /// The `web/vendor.lock` the embedded `vendor/` files come with, as in
+    /// `include_str!("../web/vendor.lock")`. The import map reads it when the web root has none.
+    pub fn with_vendor_lock(mut self, lock: impl Into<Cow<'static, str>>) -> Self {
+        self.vendor_lock = Some(lock.into());
+        self
+    }
+
+    /// The paths under `assets/` the embed has, as in `|| Assets::iter().collect()`. The import
+    /// map lists their `.js` and `.mjs` files.
+    pub fn with_asset_list(
+        mut self,
+        list: impl Fn() -> Vec<Cow<'static, str>> + Send + Sync + 'static,
+    ) -> Self {
+        self.asset_list = Some(Arc::new(list));
+        self
     }
 
     pub fn vendor(&self, path: &str) -> Option<Cow<'static, [u8]>> {
@@ -101,6 +128,19 @@ impl AssetEmbed {
 
     pub fn asset(&self, path: &str) -> Option<Cow<'static, [u8]>> {
         (self.asset)(path)
+    }
+
+    /// The embedded `vendor.lock`, when there is one.
+    pub fn vendor_lock(&self) -> Option<&str> {
+        self.vendor_lock.as_deref()
+    }
+
+    /// The paths under `assets/`, when the embed can list them.
+    pub fn asset_paths(&self) -> Vec<String> {
+        self.asset_list
+            .as_ref()
+            .map(|list| list().into_iter().map(Cow::into_owned).collect())
+            .unwrap_or_default()
     }
 }
 
@@ -145,14 +185,16 @@ impl ViewRenderer {
     /// Layered renderer: disk overlay → source roots → embedded baseline.
     ///
     /// Its `route()` builds URLs without a route table, so it does not check that a route exists,
-    /// and its `asset()` gives the path without a version. `RwfwApp` uses
+    /// its `asset()` gives the path without a version, and its `importmap()` writes nothing.
+    /// `RwfwApp` uses
     /// [`layered_for_app`](Self::layered_for_app).
     pub fn layered(layers: Layers) -> Self {
         Self::build(layers, None, None)
     }
 
-    /// Layered renderer whose `route()` only links to the routes in `routes`, and whose `asset()`
-    /// puts the version of the file `assets` serves in the URL.
+    /// Layered renderer whose `route()` only links to the routes in `routes`, whose `asset()`
+    /// puts the version of the file `assets` serves in the URL, and whose `importmap()` writes the
+    /// import map of those files.
     pub fn layered_for_app(
         layers: Layers,
         routes: Arc<RouteTable>,
@@ -195,6 +237,10 @@ impl ViewRenderer {
             env.add_filter("duration_ms", super::filters::duration_ms);
             env.add_function("route", crate::routes::route_function(table.clone()));
             env.add_function("asset", crate::assets::asset_function(store.clone()));
+            env.add_function(
+                "importmap",
+                crate::assets::importmap::importmap_function(store.clone()),
+            );
 
             let layers = layers.clone();
             env.set_loader(move |name| match load_template_layered(&layers, name) {
@@ -517,7 +563,7 @@ fn collect_template_names(dir: &Path, prefix: &str, names: &mut BTreeSet<String>
 }
 
 /// A path for an error message: relative to the working directory when it is inside it.
-fn display_path(path: &Path) -> String {
+pub(crate) fn display_path(path: &Path) -> String {
     std::env::current_dir()
         .ok()
         .and_then(|cwd| path.strip_prefix(cwd).ok().map(Path::to_path_buf))

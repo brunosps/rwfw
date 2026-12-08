@@ -42,7 +42,7 @@ impl std::error::Error for AssetCheckError {}
 
 /// Why `path` is not found, with the file it probably meant.
 pub(super) fn missing(store: &AssetStore, path: &str) -> String {
-    match suggest(&store.disk_asset_paths(), path) {
+    match suggest(&store.asset_paths(), path) {
         Some(known) => format!("no such file under web/assets; did you mean \"{known}\"?"),
         None => "no such file under web/assets".to_string(),
     }

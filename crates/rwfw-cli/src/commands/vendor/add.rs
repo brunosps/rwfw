@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use super::jsdelivr::{self, Cdn};
-use super::lock::{Entry, Lock, Source, Target, integrity_of};
+use super::lock::{self, Entry, Lock, Source, Target, integrity_of, is_module_path};
 use super::refs;
 
 /// An entry the app asked for: its key in the lock, the entry and its parsed `source`.
@@ -150,7 +150,7 @@ pub async fn add(spec: &str, file: Option<&str>, web: &Path) -> Result<()> {
             (root.bytes, requires)
         } else {
             let bytes = cdn.download(&source.npm_path()).await?;
-            if file.ends_with(".js") || file.ends_with(".mjs") {
+            if is_module_path(&file) {
                 let unresolved = jsdelivr::unresolved_imports(&String::from_utf8_lossy(&bytes));
                 if !unresolved.is_empty() {
                     eprintln!(
@@ -195,7 +195,7 @@ pub async fn add(spec: &str, file: Option<&str>, web: &Path) -> Result<()> {
     for (file, bytes) in &writes {
         write_atomically(&web.join(file), bytes)?;
     }
-    write_atomically(&lock_path, new_lock.render().as_bytes())?;
+    write_atomically(&lock_path, lock::render(&new_lock).as_bytes())?;
     for file in &removed {
         remove_vendored(web, file)?;
     }
@@ -217,14 +217,26 @@ pub async fn add(spec: &str, file: Option<&str>, web: &Path) -> Result<()> {
     warn_twice(&new_lock);
     warn_still_named(&files, &removed);
     if let Some((_, new)) = changes.iter().find(|(old, _)| old.is_none()) {
-        let verb = if new.file.ends_with(".js") || new.file.ends_with(".mjs") {
-            "Import it from"
-        } else {
-            "Link it as"
-        };
-        println!("\n{verb} \"/{}\".", new.file);
+        let name = refs::uses_import_map(&files)
+            .then(|| import_name(&new_lock, new))
+            .flatten();
+        match name {
+            Some(name) => println!("\nImport it as \"{name}\"."),
+            None if is_module_path(&new.file) => println!("\nImport it from \"/{}\".", new.file),
+            None => println!("\nLink it as \"/{}\".", new.file),
+        }
     }
     Ok(())
+}
+
+/// The shortest name the import map gives `entry`: `chart.js`, `@hotwired/turbo`.
+fn import_name(lock: &Lock, entry: &Entry) -> Option<String> {
+    let key = lock.key_of_source(&entry.source)?;
+    lock.import_names()
+        .into_iter()
+        .filter(|(_, named)| named == key)
+        .map(|(name, _)| name)
+        .min_by_key(|name| name.len())
 }
 
 pub fn remove(spec: &str, web: &Path) -> Result<()> {
@@ -282,7 +294,7 @@ pub fn remove(spec: &str, web: &Path) -> Result<()> {
         .difference(&new_lock.files())
         .cloned()
         .collect();
-    write_atomically(&lock_path, new_lock.render().as_bytes())?;
+    write_atomically(&lock_path, lock::render(&new_lock).as_bytes())?;
     for file in &removed {
         remove_vendored(web, file)?;
     }

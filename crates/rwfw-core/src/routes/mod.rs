@@ -15,7 +15,7 @@
 mod scan;
 mod template;
 
-pub(crate) use scan::scan_template;
+pub(crate) use scan::{calls_function, scan_template};
 pub(crate) use template::route_function;
 
 use std::cell::RefCell;

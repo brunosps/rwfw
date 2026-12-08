@@ -231,6 +231,13 @@ impl RwfwApp {
         crate::routes::check(&routes, &templates, crate::routes::route_uses())?;
         tracing::debug!(routes = routes.len(), "Route table checked");
         crate::assets::check(&assets, &templates)?;
+        // A layout with `importmap()` needs the lock to read and every JS file it names.
+        let uses_import_map = templates
+            .iter()
+            .any(|template| crate::routes::calls_function(&template.source, "importmap"));
+        if uses_import_map {
+            crate::assets::importmap::check(&assets)?;
+        }
         let view = ViewRenderer::layered_for_app(layers, Arc::new(routes), assets.clone());
 
         let shared_data = Arc::new(SharedData::default());
@@ -293,6 +300,20 @@ impl RwfwApp {
                  to a script-src without 'unsafe-inline' (see \
                  rwfw_core::config::STRICT_CONTENT_SECURITY_POLICY). A later release \
                  makes that the default."
+            );
+        }
+        // The import map is an inline script: an HTML page with it gets the map's hash in its
+        // `script-src`, inside the security headers, which then leave that header alone.
+        if security.headers_enabled
+            && let Some(csp) = &security.content_security_policy
+            && axum::http::HeaderValue::from_str(csp).is_ok()
+            && crate::assets::csp_with_source(csp, "'sha256-'").is_some()
+        {
+            router = crate::assets::importmap::csp_layer(
+                router,
+                state.assets.clone(),
+                csp.clone(),
+                uses_import_map,
             );
         }
         router = crate::security::apply_security_headers(router, &security);

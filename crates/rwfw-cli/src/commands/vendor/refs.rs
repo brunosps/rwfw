@@ -49,6 +49,16 @@ fn collect(dir: &Path, extensions: &[&str], out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Whether one of the templates in `files` calls `importmap(`: then the app imports a vendored
+/// package by its name.
+pub fn uses_import_map(files: &[PathBuf]) -> bool {
+    files
+        .iter()
+        .filter(|file| file.extension().is_some_and(|ext| ext == "j2"))
+        .filter_map(|file| std::fs::read_to_string(file).ok())
+        .any(|text| text.contains("importmap("))
+}
+
 /// Replace each `(old, new)` text in `files`. Returns the files that changed.
 pub fn replace_in(files: &[PathBuf], replacements: &[(String, String)]) -> Result<Vec<PathBuf>> {
     let mut changed = Vec::new();

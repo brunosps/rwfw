@@ -23,7 +23,7 @@ pub use extractor::{TURBO_FRAME, View};
 pub use navigation::{SEC_PURPOSE, Sensitive, X_SEC_PURPOSE, is_prefetch, no_prefetch, sensitive};
 pub use overlay::exe_overlay_root;
 pub use redirect::RedirectExt;
-pub(crate) use renderer::template_sources;
 pub use renderer::{
     AssetEmbed, Layers, TemplateEmbed, TemplateRoot, ViewRenderer, safe_join, sanitize,
 };
+pub(crate) use renderer::{display_path, template_sources};

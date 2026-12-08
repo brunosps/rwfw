@@ -18,8 +18,27 @@ pub(crate) struct TemplateCall {
 
 /// The calls of `function` in `source` whose first argument is a string literal.
 pub(crate) fn scan_template(source: &str, function: &str) -> Vec<TemplateCall> {
-    let bytes = source.as_bytes();
     let mut calls = Vec::new();
+    for (start, end) in expressions(source) {
+        scan_region(source, function, start, end, &mut calls);
+    }
+    calls
+}
+
+/// Whether `source` calls `function` at all, whatever its arguments: `importmap()`.
+pub(crate) fn calls_function(source: &str, function: &str) -> bool {
+    expressions(source).into_iter().any(|(start, end)| {
+        let mut found = false;
+        each_call(source, function, start, end, |_, _| found = true);
+        found
+    })
+}
+
+/// Where the expressions of `source` are: `{{ … }}`, `{% … %}` and the `:attr="…"` of components,
+/// without `{# … #}` and `{% raw %}`.
+fn expressions(source: &str) -> Vec<(usize, usize)> {
+    let bytes = source.as_bytes();
+    let mut regions = Vec::new();
     let mut at = 0;
     while at < bytes.len() {
         if bytes[at..].starts_with(b"{#") {
@@ -29,12 +48,12 @@ pub(crate) fn scan_template(source: &str, function: &str) -> Vec<TemplateCall> {
                 at = end_of_raw(bytes, at + 2);
             } else {
                 let end = region_end(bytes, at + 2, b"%}");
-                scan_region(source, function, at + 2, end, &mut calls);
+                regions.push((at + 2, end));
                 at = end + 2;
             }
         } else if bytes[at..].starts_with(b"{{") {
             let end = region_end(bytes, at + 2, b"}}");
-            scan_region(source, function, at + 2, end, &mut calls);
+            regions.push((at + 2, end));
             at = end + 2;
         } else if bytes[at] == b':' && at > 0 && bytes[at - 1].is_ascii_whitespace() {
             // A component attribute that holds an expression: `<x-link :href="route('/x')">`.
@@ -54,7 +73,7 @@ pub(crate) fn scan_template(source: &str, function: &str) -> Vec<TemplateCall> {
                 let end = quote
                     .and_then(|quote| bytes[start..].iter().position(|&b| b == quote))
                     .map_or(bytes.len(), |len| start + len);
-                scan_region(source, function, start, end, &mut calls);
+                regions.push((start, end));
                 at = end + 1;
             } else {
                 at += 1;
@@ -63,7 +82,7 @@ pub(crate) fn scan_template(source: &str, function: &str) -> Vec<TemplateCall> {
             at += 1;
         }
     }
-    calls
+    regions
 }
 
 fn find(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
@@ -139,6 +158,22 @@ fn scan_region(
     end: usize,
     calls: &mut Vec<TemplateCall>,
 ) {
+    each_call(source, function, start, end, |word_start, open| {
+        if let Some(mut call) = parse_call(source, open + 1, end) {
+            call.line = source[..word_start].matches('\n').count() + 1;
+            calls.push(call);
+        }
+    });
+}
+
+/// Each call of `function` between `start` and `end`: where its name starts, and where its `(` is.
+fn each_call(
+    source: &str,
+    function: &str,
+    start: usize,
+    end: usize,
+    mut found: impl FnMut(usize, usize),
+) {
     let bytes = source.as_bytes();
     let mut at = start;
     while at < end {
@@ -157,12 +192,8 @@ fn scan_region(
             while open < end && bytes[open].is_ascii_whitespace() {
                 open += 1;
             }
-            if open < end
-                && bytes[open] == b'('
-                && let Some(mut call) = parse_call(source, open + 1, end)
-            {
-                call.line = source[..word_start].matches('\n').count() + 1;
-                calls.push(call);
+            if open < end && bytes[open] == b'(' {
+                found(word_start, open);
             }
         } else {
             at += 1;
@@ -275,6 +306,27 @@ mod tests {
             pattern: pattern.to_string(),
             kwargs: kwargs.map(|names| names.iter().map(|n| (*n).to_string()).collect()),
             line,
+        }
+    }
+
+    #[test]
+    fn it_tells_whether_a_function_is_called_at_all() {
+        assert!(calls_function("{{ importmap() }}", "importmap"));
+        assert!(calls_function(
+            "{{ importmap(preload=[\"@hotwired/turbo\"]) }}",
+            "importmap"
+        ));
+        assert!(calls_function("{%- set m = importmap ( ) %}", "importmap"));
+        for source in [
+            "{# {{ importmap() }} #}",
+            "{% raw %}{{ importmap() }}{% endraw %}",
+            "<p>importmap()</p>",
+            "{{ 'importmap()' }}",
+            "{{ helpers.importmap() }}",
+            "{{ my_importmap() }}",
+            "{{ importmap }}",
+        ] {
+            assert!(!calls_function(source, "importmap"), "{source}");
         }
     }
 
