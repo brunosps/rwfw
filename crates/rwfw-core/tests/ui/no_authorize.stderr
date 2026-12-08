@@ -1,0 +1,5 @@
+error: #[input] needs `authorize = ...`, the rule for who may send it: `anyone`, `authenticated`, `can("permission")` or the path of an `async fn(&mut Authorize<'_>) -> Result<bool, AppError>`
+ --> tests/ui/no_authorize.rs:6:12
+  |
+6 | pub struct Contact {
+  |            ^^^^^^^

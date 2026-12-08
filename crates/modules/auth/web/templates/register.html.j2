@@ -3,7 +3,8 @@
 {% block content %}
 {#- `registration` follows `auth.registration`; off, POST /auth/register answers 404. #}
 {% if registration | default(true) %}
-<form method="post" action="{{ route('/auth/register') }}" class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
+{#- Posted without Turbo, like the login form: Turbo would read the errors and then reload the page. #}
+<form method="post" action="{{ route('/auth/register') }}" data-turbo="false" class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
   <input type="hidden" name="_csrf" value="{{ csrf_token }}">
   {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
 
@@ -21,7 +22,7 @@
 
   <div>
     <label for="email" class="block text-sm font-medium text-slate-700">Email</label>
-    <input id="email" name="email" type="email" value="{{ old.email | default('') }}"
+    <input id="email" name="email" type="email" value="{{ old.email | default(email | default('')) }}"
            class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 shadow-sm transition placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20" required>
     {% if errors.email %}<p class="mt-1.5 text-sm text-red-600">{{ errors.email }}</p>{% endif %}
   </div>

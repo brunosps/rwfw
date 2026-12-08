@@ -3,6 +3,9 @@ use crate::repositories::post_repo::{CreatePost, PostRepository};
 use rwfw_core::error::AppError;
 use validator::Validate;
 
+/// The new post form. `#[input]` checks the permission and the rules below before the handler
+/// runs; a form that fails goes back to its page with `errors` and `old`.
+#[rwfw_macros::input(authorize = can("blog.posts.create"))]
 #[derive(Debug, serde::Deserialize, Validate)]
 pub struct CreatePostInput {
     #[validate(length(min = 1, max = 200, message = "Title is required"))]

@@ -1,6 +1,6 @@
 //! M4: blog module served via the View engine (Hotwire) — public list,
-//! authenticated create with CSRF, validation re-render (422), and update and
-//! delete from forms with `_method` (R06), which work with and without Turbo.
+//! authenticated create with CSRF, a form with errors going back to its page (R12), and update
+//! and delete from forms with `_method` (R06), which work with and without Turbo.
 //! DB-gated via `RWFW_TEST_DATABASE_URL`.
 
 mod common;
@@ -86,26 +86,62 @@ async fn create_post_then_show() {
 }
 
 #[tokio::test]
-async fn create_post_validation_re_renders_422() {
-    let app = app_or_skip!("create_post_validation_re_renders_422");
+async fn create_post_with_errors_goes_back_to_the_form() {
+    let app = app_or_skip!("create_post_with_errors_goes_back_to_the_form");
     app.login_admin().await;
 
     let token = app.csrf_token("/blog/posts/create").await;
     let res = app
         .post("/blog/posts")
         .header("x-csrf-token", &token)
+        .header("referer", app.url("/blog/posts/create"))
         .form(&[("title", "Kept Title"), ("body", "short")])
         .send()
         .await
         .expect("POST /blog/posts");
 
-    assert_eq!(res.status().as_u16(), 422);
-    let body = res.text().await.unwrap();
+    let (location, body) = app.follow(res).await;
+    assert_eq!(location, "/blog/posts/create");
     assert!(
         body.contains("at least 10 characters"),
         "missing body error"
     );
     assert!(body.contains("Kept Title"), "old title not repopulated");
+}
+
+/// `blog.posts.create` is checked by the input itself: a signed-in user without it is refused
+/// before the form is read (until R12 the handler only asked for a login).
+#[tokio::test]
+async fn create_post_needs_the_permission() {
+    let app = app_or_skip!("create_post_needs_the_permission");
+    // Someone exists already, so the sign-up below is not the first (admin) user.
+    app.seed_user("blog-someone@test.local", "supersecret123")
+        .await;
+    let email = format!("blog-writer-{}@test.local", std::process::id());
+    let token = app.csrf_token("/auth/register").await;
+    let res = app
+        .post("/auth/register")
+        .header("x-csrf-token", &token)
+        .form(&[
+            ("name", "Writer"),
+            ("email", email.as_str()),
+            ("password", "supersecret123"),
+            ("password_confirmation", "supersecret123"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 303, "signed up");
+
+    let token = app.csrf_token("/blog/posts/create").await;
+    let res = app
+        .post("/blog/posts")
+        .header("x-csrf-token", &token)
+        .form(&[("title", ""), ("body", "")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 403);
 }
 
 #[tokio::test]
@@ -273,9 +309,10 @@ async fn the_edit_form_updates_with_a_method_field() {
         .unwrap();
     assert_eq!(res.status().as_u16(), 403);
 
-    // A failed validation re-renders the edit form.
+    // A failed validation goes back to the edit form, with what was typed.
     let res = app
         .post(&location)
+        .header("referer", app.url(&format!("{location}/edit")))
         .form(&[
             ("_csrf", token.as_str()),
             ("_method", "put"),
@@ -285,13 +322,11 @@ async fn the_edit_form_updates_with_a_method_field() {
         .send()
         .await
         .unwrap();
-    assert_eq!(res.status().as_u16(), 422);
-    assert!(
-        res.text()
-            .await
-            .unwrap()
-            .contains(r#"name="_method" value="put""#)
-    );
+    let (back, body) = app.follow(res).await;
+    assert_eq!(back, format!("{location}/edit"));
+    assert!(body.contains(r#"name="_method" value="put""#));
+    assert!(body.contains("Title is required"));
+    assert!(body.contains(">x</textarea>"), "the body typed comes back");
 
     // The old update route is gone.
     let res = app

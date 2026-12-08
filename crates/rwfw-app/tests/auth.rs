@@ -67,27 +67,55 @@ async fn login_succeeds_and_sets_session() {
 }
 
 #[tokio::test]
-async fn login_invalid_credentials_re_renders_422() {
-    let app = app_or_skip!("login_invalid_credentials_re_renders_422");
+async fn login_invalid_credentials_go_back_with_the_email() {
+    let app = app_or_skip!("login_invalid_credentials_go_back_with_the_email");
     app.seed_user("login-bad@test.local", "supersecret123")
         .await;
 
-    let token = app.csrf_token("/auth/login").await;
+    let token = app
+        .csrf_token("/auth/login?return_to=%2Fblog%2Fposts")
+        .await;
     let res = app
         .post("/auth/login")
         .header("x-csrf-token", &token)
+        .header("referer", app.url("/auth/login?return_to=%2Fblog%2Fposts"))
         .form(&[
             ("email", "login-bad@test.local"),
-            ("password", "wrongpassword"),
+            ("password", "wrongpassword-1f3a"),
+            ("return_to", "/blog/posts"),
         ])
         .send()
         .await
         .expect("POST /auth/login");
-    assert_eq!(res.status().as_u16(), 422);
-    let body = res.text().await.unwrap();
+    // The password never reaches the table that carries the form back.
+    assert!(
+        app.stored_flash()
+            .await
+            .iter()
+            .all(|row| !row.contains("wrongpassword-1f3a"))
+    );
+    let (location, body) = app.follow(res).await;
+    assert_eq!(location, "/auth/login?return_to=%2Fblog%2Fposts");
     assert!(body.contains("Invalid email or password"));
-    // Old email is repopulated.
-    assert!(body.contains("login-bad@test.local"));
+    // The email comes back; the password and its field do not.
+    assert!(body.contains(r#"value="login-bad@test.local""#));
+    assert!(!body.contains("wrongpassword-1f3a"));
+    // MiniJinja escapes the slashes of the kept `return_to`.
+    assert!(
+        body.contains(r#"name="return_to" value="&#x2f;blog&#x2f;posts""#),
+        "return_to kept"
+    );
+
+    // Shown once: a reload has no error.
+    let again = app
+        .get(&location)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!again.contains("Invalid email or password"));
 }
 
 #[tokio::test]
@@ -119,15 +147,16 @@ async fn register_creates_user_and_logs_in() {
 }
 
 #[tokio::test]
-async fn register_password_mismatch_re_renders_422() {
-    let app = app_or_skip!("register_password_mismatch_re_renders_422");
+async fn register_password_mismatch_goes_back_with_the_name() {
+    let app = app_or_skip!("register_password_mismatch_goes_back_with_the_name");
 
     let token = app.csrf_token("/auth/register").await;
     let res = app
         .post("/auth/register")
         .header("x-csrf-token", &token)
+        .header("referer", app.url("/auth/register"))
         .form(&[
-            ("name", "Mismatch"),
+            ("name", "Mismatch Person"),
             ("email", "register-mismatch@test.local"),
             ("password", "supersecret123"),
             ("password_confirmation", "different123"),
@@ -135,9 +164,28 @@ async fn register_password_mismatch_re_renders_422() {
         .send()
         .await
         .expect("POST /auth/register");
-    assert_eq!(res.status().as_u16(), 422);
-    let body = res.text().await.unwrap();
+    let (location, body) = app.follow(res).await;
+    assert_eq!(location, "/auth/register");
     assert!(body.contains("Passwords do not match"));
+    assert!(body.contains(r#"value="Mismatch Person""#));
+    assert!(body.contains(r#"value="register-mismatch@test.local""#));
+    assert!(!body.contains("supersecret123"));
+}
+
+/// The email typed on the login page fills the sign-up form, unless a failed sign-up left
+/// its own.
+#[tokio::test]
+async fn register_prefills_the_email_from_the_login_page() {
+    let app = app_or_skip!("register_prefills_the_email_from_the_login_page");
+    let body = app
+        .get("/auth/register?email=from-login%40test.local")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(body.contains(r#"value="from-login@test.local""#));
 }
 
 #[tokio::test]
@@ -370,6 +418,11 @@ async fn sign_in_routes_can_be_turned_off() {
         .await
         .expect("POST /auth/login");
     assert_eq!(res.status().as_u16(), 404, "POST /auth/login");
+    assert_eq!(
+        res.text().await.unwrap(),
+        "",
+        "POST /auth/login: the same empty 404 as a missing route"
+    );
 
     let res = app
         .post("/auth/register")
@@ -384,6 +437,11 @@ async fn sign_in_routes_can_be_turned_off() {
         .await
         .expect("POST /auth/register");
     assert_eq!(res.status().as_u16(), 404, "POST /auth/register");
+    assert_eq!(
+        res.text().await.unwrap(),
+        "",
+        "POST /auth/register: the same empty 404 as a missing route"
+    );
 
     for path in [
         "/auth/sso/acme/start",

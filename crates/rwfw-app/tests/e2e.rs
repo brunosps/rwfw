@@ -11,6 +11,7 @@ mod common;
 
 use std::time::Duration;
 
+use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
 use chromiumoxide::{Browser, BrowserConfig};
 use common::{MockIdp, TestApp};
 use futures::StreamExt;
@@ -1429,6 +1430,164 @@ async fn polling_pauses_with_the_tab_hidden_and_stops_when_the_job_is_done() {
 }
 
 /// Put the session cookie in the browser and open `/home` signed in.
+/// R12: a form that fails validation comes back to its own page with the errors and what was
+/// typed. Turbo follows the redirect to the same URL and morphs the page, so the window and the
+/// scroll stay. The errors are read once: opening the page again shows it clean.
+#[tokio::test]
+async fn a_form_with_errors_comes_back_to_its_page_with_what_was_typed() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let Some(app) = TestApp::spawn_with(strict_csp).await else {
+        eprintln!("skipping e2e: RWFW_TEST_DATABASE_URL not set");
+        return;
+    };
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    let (_, session) = app.admin_session(None).await;
+    sign_in(&page, &app, &session).await;
+
+    // A short window makes the form taller than the screen, so there is a scroll to keep.
+    page.execute(SetDeviceMetricsOverrideParams::new(800, 320, 1.0, false))
+        .await
+        .expect("short window");
+    page.goto(app.url("/blog/posts/create"))
+        .await
+        .expect("goto create");
+    page.wait_for_navigation().await.expect("create loaded");
+    wait_until(
+        &page,
+        "!!window.Turbo && !!document.querySelector('textarea[name=body]')",
+    )
+    .await;
+    // `noValidate`: the browser would stop an empty required field before the server sees it.
+    page.evaluate(
+        "window.__rwfw_marker = 'kept';
+         window.__morphs = 0;
+         document.addEventListener('turbo:morph', () => { window.__morphs += 1; });
+         document.querySelector(\"form[action='/blog/posts']\").noValidate = true;
+         document.querySelector('input[name=title]').value = '';
+         document.querySelector('textarea[name=body]').value = 'A body long enough to pass';",
+    )
+    .await
+    .expect("fill the form");
+    let button = page
+        .find_element("form[action='/blog/posts'] button[type=submit]")
+        .await
+        .expect("create button");
+    button.scroll_into_view().await.expect("button in view");
+    let scrolled = eval(&page, "window.scrollY").await.as_f64().unwrap();
+    assert!(
+        scrolled > 50.0,
+        "the page is not taller than the window: {scrolled}"
+    );
+    button.click().await.expect("click create");
+
+    wait_until(
+        &page,
+        "document.body.innerText.includes('Title is required')",
+    )
+    .await;
+    let state = eval(
+        &page,
+        "({ path: location.pathname, marker: window.__rwfw_marker || null,
+            morphs: window.__morphs, scroll: window.scrollY,
+            body: document.querySelector('textarea[name=body]').value })",
+    )
+    .await;
+    assert_eq!(state["path"], "/blog/posts/create");
+    let scroll = state["scroll"].as_f64().unwrap();
+    assert!(
+        (scroll - scrolled).abs() < 2.0,
+        "scroll moved from {scrolled} to {scroll}"
+    );
+    assert_eq!(state["marker"], "kept", "the page reloaded: {state}");
+    assert!(
+        state["morphs"].as_i64().unwrap_or(0) > 0,
+        "Turbo did not morph: {state}"
+    );
+    assert_eq!(state["body"], "A body long enough to pass");
+
+    page.goto(app.url("/blog/posts/create"))
+        .await
+        .expect("goto create again");
+    page.wait_for_navigation()
+        .await
+        .expect("create loaded again");
+    wait_until(&page, "!!document.querySelector('textarea[name=body]')").await;
+    let again = eval(
+        &page,
+        "({ error: document.body.innerText.includes('Title is required'),
+            body: document.querySelector('textarea[name=body]').value })",
+    )
+    .await;
+    assert_eq!(again["error"], false, "the errors came back: {again}");
+    assert_eq!(again["body"], "");
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+/// R12: a failed sign-in comes back to the login page with the email filled in and the
+/// password empty.
+#[tokio::test]
+async fn a_failed_sign_in_keeps_the_email_and_not_the_password() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let Some(app) = TestApp::spawn_with(strict_csp).await else {
+        eprintln!("skipping e2e: RWFW_TEST_DATABASE_URL not set");
+        return;
+    };
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+
+    page.goto(app.url("/auth/login")).await.expect("goto login");
+    page.wait_for_navigation().await.expect("login loaded");
+    wait_until(
+        &page,
+        "!!window.Turbo && !!document.querySelector('#password')",
+    )
+    .await;
+    page.evaluate(
+        "document.querySelector('#email').value = 'someone@example.test';
+         document.querySelector('#password').value = 'not-the-password';",
+    )
+    .await
+    .expect("fill the form");
+    page.find_element("form[action='/auth/login'] button[type=submit]")
+        .await
+        .expect("sign in button")
+        .click()
+        .await
+        .expect("click sign in");
+
+    wait_until(
+        &page,
+        "document.body.innerText.includes('Invalid email or password')",
+    )
+    .await;
+    let state = eval(
+        &page,
+        "({ path: location.pathname,
+            email: document.querySelector('#email').value,
+            password: document.querySelector('#password').value })",
+    )
+    .await;
+    assert_eq!(state["path"], "/auth/login");
+    assert_eq!(state["email"], "someone@example.test");
+    assert_eq!(state["password"], "");
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
 async fn sign_in(page: &chromiumoxide::Page, app: &TestApp, token: &str) {
     use chromiumoxide::cdp::browser_protocol::network::CookieParam;
     let mut cookie = CookieParam::new("rwfw_session", token);

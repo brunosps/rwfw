@@ -139,6 +139,32 @@ async fn layouts_carry_the_navigation_metas() {
         .unwrap();
     assert!(login.contains(r#"<meta name="turbo-visit-control" content="reload">"#));
     assert!(login.contains(r#"<meta name="turbo-refresh-method" content="morph">"#));
+
+    // R12: a page that reloads posts its form without Turbo, or Turbo's fetch would read the
+    // errors of a failed submit and the reload would show the page without them.
+    let register = app
+        .get("/auth/register")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    for (page, action) in [(&login, "login"), (&register, "register")] {
+        let form = page
+            .split("<form ")
+            .skip(1)
+            .map(|rest| &rest[..rest.find('>').unwrap()])
+            .find(|tag| {
+                tag.contains(&format!("auth&#x2f;{action}\""))
+                    || tag.contains(&format!("auth/{action}\""))
+            })
+            .unwrap_or_else(|| panic!("no {action} form"));
+        assert!(
+            form.contains(r#"data-turbo="false""#),
+            "{action}: <form {form}>"
+        );
+    }
 }
 
 /// The app's real layouts, rendered with and without `sensitive`, as the

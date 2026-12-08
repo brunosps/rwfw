@@ -173,36 +173,36 @@ root route and `mod-auth`.
 
 ## Forms & validation
 
-HTML forms post normally; the handler takes the `Form` extractor (not JSON). On validation failure the same
-template is re-rendered at **422** with `errors` and `old` (the submitted values).
+A form's handler takes an input struct marked `#[rwfw_macros::input]`. The attribute makes the struct an
+extractor that authorizes the request, reads the body and validates it before the handler runs, so the
+handler only sees input that is allowed and valid.
 
 ```rust
+// crates/modules/blog/src/use_cases/create_post.rs
+#[rwfw_macros::input(authorize = can("blog.posts.create"))]
+#[derive(Debug, serde::Deserialize, Validate)]
+pub struct CreatePostInput {
+    #[validate(length(min = 1, max = 200, message = "Title is required"))]
+    pub title: String,
+    #[validate(length(min = 10, message = "Body must be at least 10 characters"))]
+    pub body: String,
+}
+
 // POST /blog/posts  (crates/modules/blog/src/routes/posts/index.rs)
 async fn post(
     State(state): State<AppState>,
     user: CurrentUser,
-    v: View,
-    Form(input): Form<CreatePostInput>,
-) -> Response {
-    let (title, body) = (input.title.clone(), input.body.clone());
-    match use_case.execute(&repo, user.id, input).await {
-        Ok(output) => Redirect::to(&format!("/blog/posts/{}", output.post.id)).into_response(),
-        Err(AppError::Validation(errors)) => v.render_status(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "blog/create",
-            serde_json::json!({
-                "errors": rwfw_core::validation::first_messages(errors),
-                "old": { "title": title, "body": body }
-            }),
-        ),
-        Err(error) => error.into_response(),
-    }
+    input: CreatePostInput,
+) -> Result<Response, AppError> {
+    let repo = PostRepository::new(state.db.clone());
+    let output = CreatePostUseCase.execute(&repo, user.id, input).await?;
+    Ok(Redirect::to(&route!("/blog/posts/{id}", id = output.post.id)).into_response())
 }
 ```
 
 ```jinja
 {# crates/modules/blog/web/templates/create.html.j2 #}
-<form method="post" action="/blog/posts" class="space-y-6">
+<form method="post" action="{{ route('/blog/posts') }}" class="space-y-6">
   <input type="hidden" name="_csrf" value="{{ csrf_token }}">
   <x-field name="title" label="Title" :value="old.title | default('')" />
   <x-field name="body" label="Content" type="textarea" :value="old.body | default('')" />
@@ -210,15 +210,175 @@ async fn post(
 </form>
 ```
 
-- **CSRF** — every form includes `<input type="hidden" name="_csrf" value="{{ csrf_token }}">`. Turbo
-  echoes the `<meta name="csrf-token">` token as the `X-CSRF-Token` header; a form posted without Turbo
-  (`data-turbo="false"`, or before Turbo loads) sends the field instead. The middleware checks the header,
-  or else the field of a form-encoded body, against the cookie (double-submit) on
-  `POST`/`PUT`/`PATCH`/`DELETE`. A `multipart/form-data` form without Turbo has no header and its field is
-  not read, so it is refused. JSON requests, `/api/*` and SSO callbacks are exempt.
-- **Edit and delete** — a form with a `_method` field reaches the route's `PUT` or `DELETE` handler; see
+The handler asks for `input: CreatePostInput`, with no `Form(..)` around it. Like every body extractor, it
+goes last in the handler's arguments. `Form<CreatePostInput>` would compile too, but read the body without
+`authorize` and the rules. The derives stay yours: the attribute adds none, and
+`derive(Validate)` needs `validator = { version = "0.20", features = ["derive"] }` in the module's
+`Cargo.toml`.
+
+### Who may send it: `authorize`
+
+`authorize` is required: a struct without it does not compile, and the error lists the rules.
+
+- `anyone`: anyone, signed in or not (a contact form, the login form).
+- `authenticated`: a signed-in user.
+- `can("permission")`: a signed-in user with the RBAC permission. An admin has every permission, as with
+  `CurrentUser::can`.
+- The path of your own `async fn(&mut Authorize<'_>) -> Result<bool, AppError>`, for a rule about the
+  resource. `Authorize` gives `user()`, `can(..)`, `state()`, `parts()` and `path::<T>().await`, the
+  route's parameters as `Path<T>` reads them.
+
+```rust
+#[rwfw_macros::input(authorize = owns_post)]
+#[derive(Debug, serde::Deserialize, Validate)]
+pub struct UpdatePostInput { /* .. */ }
+
+async fn owns_post(auth: &mut Authorize<'_>) -> Result<bool, AppError> {
+    let Some(user_id) = auth.user().map(|user| user.id) else { return Ok(false) };
+    let id: i32 = auth.path().await?;
+    let repo = PostRepository::new(auth.state().db.clone());
+    let post = repo.find_by_id(id).await.map_err(AppError::Internal)?;
+    Ok(post.is_some_and(|post| post.author_id == user_id))
+}
+```
+
+The rule runs before the body is read, so it cannot see what was sent. A rule that depends on the body
+(who may grant the `owner` role) belongs in the use case, which returns `AppError::Forbidden`.
+
+### The order: authorize, read, validate
+
+1. **Authorize.** Nobody signed in and the rule says no: a page goes to
+   `/auth/login?return_to=<the form's page>`, an API gets 401. Signed in and the rule says no: 403.
+2. **Read** the body by its `Content-Type`. A form (`application/x-www-form-urlencoded`) fills a `Vec<T>`
+   from a repeated field (`tags=a&tags=b`). JSON works too. Another type gets 415.
+   - A value that does not fit its field is an error of that field: "Invalid value for price", or "The title
+     field is required." when it is missing.
+   - A body that names no field, such as broken JSON, gets 400.
+3. **Validate** with `Validate::validate`. A failure is `AppError::Validation`.
+
+Authorizing first is the order of Laravel's `FormRequest`: who may not send the form does not learn its
+rules.
+
+**An empty field.** In a form, an empty value of an `Option<T>` field is `None`, as with Laravel's
+`ConvertEmptyStringsToNull`; a `String` field keeps `""`. A `validator` rule on an `Option` runs only on
+`Some`, so a field that must be filled adds `required`:
+
+```rust
+// crates/modules/blog/src/use_cases/update_post.rs
+#[validate(
+    required(message = "Title is required"),
+    length(min = 1, max = 200, message = "Title is required")
+)]
+pub title: Option<String>,
+```
+
+On a `String`, `rwfw_core::validation::not_blank` refuses an empty or blank value:
+
+```rust
+#[validate(custom(function = "rwfw_core::validation::not_blank", message = "Name is required"))]
+pub name: String,
+```
+
+### A form with errors goes back to its page
+
+When the answer is `AppError::Validation` and the request is an HTML form, the answer becomes
+`303 See Other` back to the page the form was on, and that page gets:
+
+- `errors`: `{field: first message}`;
+- `old`: the fields as they were sent, as text. A repeated field is a list.
+
+This covers the errors of `#[input]` and the ones the handler or the use case returns later, such as "email
+already taken" or "wrong password".
+
+A request is an HTML form when all of these hold:
+
+- the method is not GET or HEAD;
+- the body is a form (urlencoded or multipart);
+- `Accept` does not ask for JSON;
+- the path is outside `/api/`.
+
+Anything else (a JSON body, `Accept: application/json`, `/api/*`) gets the 422 JSON:
+`{"errors": {"field": ["message", ...]}}`.
+
+**The page to go back to**, in this order:
+
+1. the form's `_back` field, when it is a local path: it starts with `/` and has no `//`, `/\` or `://`
+   (the rule of the login's `return_to`);
+2. the `Referer`, when it is from the same origin (the request's host or `app.url`);
+3. `/`.
+
+The `Referer` is normally there: rwfw sends `Referrer-Policy: strict-origin-when-cross-origin`, and Turbo
+sends the current page as the referrer of its fetch. A form inside a lazy frame, whose `src` is not the
+page, or an app that sets `no-referrer`, adds `_back`:
+
+```jinja
+<input type="hidden" name="_back" value="{{ route('/settings') }}">
+```
+
+**With Turbo** the redirect to the page the user is on is a refresh. With the layout's morph tags (see
+"Navigation policy") the page comes back with the errors in place and keeps its scroll. A form inside a
+`<turbo-frame>` gets back only the frame (see "Turbo Frames and fragments").
+
+**A page that reloads** posts its form with `data-turbo="false"`. That is a page with
+`turbo-visit-control: reload`, such as the login and sign-up pages. With Turbo, the fetch that follows the
+redirect would read the errors, and the reload after it would show the page without them.
+
+### `old` in the template
+
+- **Create form:** `old.title | default('')`.
+- **Edit form:** `old.title | default(post.title)`. `default` replaces only what was not sent, so a field
+  the user cleared comes back empty, as they left it.
+- **Checkbox:** an unchecked box is not sent. Read it from `old` only after a submit with errors. `old` is
+  `{}` on a page opened normally, so `if old` is false there:
+
+```jinja
+<input type="checkbox" name="active" value="on"
+       {% if (old.active is defined) if old else post.active %}checked{% endif %}>
+```
+
+A prop the handler passes as `old` or `errors` replaces the shared one. Give the page's own data other
+names.
+
+**What never goes in `old`:**
+
+- `_csrf`, `_method` and `_back`;
+- any field with `password` in its name;
+- the names in `forms.secret_fields`. A name also covers the field inside brackets: `cpf` covers
+  `cliente[cpf]`.
+
+```yaml
+forms:
+  secret_fields: [cpf, cnpj]
+```
+
+`old` holds at most 64 KB. Above that the longest values are left out, and the log names them. A multipart
+form gets `errors` back and no `old`.
+
+**Where it is kept.** `errors`, `old` and the flash of `with_success`, `with_error` and `with_info` go in
+the `rwfw_flash` table, which the core's own migration creates (`rwfw migrate`).
+
+- The `rwfw_flash` cookie carries only a random token (HttpOnly, SameSite=Lax, 5 minutes). The table keeps
+  its SHA-256.
+- The next page reads the row once and deletes it. A prefetch does not read it.
+- Without the table (an app updated without running `migrate`), the boot logs an error. A form with errors
+  then gets the 422 JSON, and the flash is lost with a log line.
+
+**Without `#[input]`.** A handler with axum's `Form<T>` keeps working, and gets `old` back too when it
+returns `AppError::Validation`. A handler that renders the form again itself with
+`v.render_status(422, ..)` keeps working: only `AppError::Validation` goes back.
+
+### CSRF and the busy label
+
+- **CSRF:** every form includes `<input type="hidden" name="_csrf" value="{{ csrf_token }}">`.
+  - Turbo echoes the `<meta name="csrf-token">` token as the `X-CSRF-Token` header. A form posted without
+    Turbo (`data-turbo="false"`, or before Turbo loads) sends the field instead.
+  - On `POST`, `PUT`, `PATCH` and `DELETE`, the middleware checks the header, or else the field of a
+    form-encoded body, against the cookie (double-submit).
+  - A `multipart/form-data` form without Turbo has no header, and its field is not read, so it is refused.
+  - JSON requests, `/api/*` and SSO callbacks are exempt.
+- **Edit and delete:** a form with a `_method` field reaches the route's `PUT` or `DELETE` handler; see
   below.
-- `data-turbo-submits-with="..."` gives the submit button a busy label with no JS.
+- **Busy label:** `data-turbo-submits-with="..."` gives the submit button a busy label with no JS.
 
 ### PUT, PATCH and DELETE from a form
 
@@ -264,7 +424,7 @@ with `data-turbo="false"`. Without Turbo the delete has no confirmation, as with
   are not read: a form with a file upload stays on a POST route.
 - Paths the CSRF check exempts (`/api/*`, SSO) keep their method, so every request `_method` changes goes
   through the CSRF check.
-- The field stays in the body; `Form<T>` ignores it, as it ignores `_csrf`.
+- The field stays in the body; `#[input]` and `Form<T>` ignore it, as they ignore `_csrf`.
 
 **Where it runs.** Axum picks the handler by method before any `Router::layer` middleware runs, so
 `RwfwApp::build()` returns the app as the fallback of an outer router that runs `method_override` first.

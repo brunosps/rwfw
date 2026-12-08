@@ -11,8 +11,8 @@
   <form method="post" action="{{ route('/blog/posts/{id}', id=post.id) }}" class="bg-white rounded-lg shadow-sm border p-8 space-y-6">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     <input type="hidden" name="_method" value="put">
-    <x-field name="title" label="Title" :value="post.title" />
-    <x-field name="body" label="Content" type="textarea" :value="post.body" />
+    <x-field name="title" label="Title" :value="old.title | default(post.title)" />
+    <x-field name="body" label="Content" type="textarea" :value="old.body | default(post.body)" />
     <div class="flex gap-4">
       <button type="submit" data-turbo-submits-with="Saving..." class="px-6 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:opacity-50">Save Changes</button>
       <a href="{{ route('/blog/posts/{id}', id=post.id) }}" class="px-6 py-2 bg-gray-100 text-gray-700 rounded-md hover:bg-gray-200">Cancel</a>

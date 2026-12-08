@@ -1,5 +1,6 @@
 use proc_macro::TokenStream;
 
+mod input;
 mod reactive;
 mod route;
 mod routes;
@@ -37,6 +38,35 @@ pub fn rwfw_routes(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn route(input: TokenStream) -> TokenStream {
     route::route_impl(input)
+}
+
+/// A form or JSON body the handler gets only authorized and valid.
+///
+/// ```ignore
+/// #[input(authorize = can("blog.posts.create"))]
+/// #[derive(Debug, serde::Deserialize, Validate)]
+/// pub struct CreatePostInput {
+///     #[validate(length(min = 1, max = 200, message = "Title is required"))]
+///     pub title: String,
+/// }
+///
+/// async fn post(user: CurrentUser, input: CreatePostInput) -> Result<Response, AppError> { .. }
+/// ```
+///
+/// - `authorize` is required, so every form says who may send it:
+///   - `anyone`: signed in or not (login, sign-up, contact);
+///   - `authenticated`: anyone signed in;
+///   - `can("perm")`: a signed-in user with the RBAC permission (an admin has all);
+///   - a path to `async fn(auth: &mut Authorize<'_>) -> Result<bool, AppError>`, for a rule about
+///     the record (`auth.user()`, `auth.state()`, `auth.path().await?`).
+/// - It writes `FromRequest` for the struct: the handler takes `input: CreatePostInput`, as its
+///   last argument. The struct still derives `Deserialize` and `Validate` itself.
+/// - The extractor authorizes, then reads the body (form or JSON), then validates. A form posted
+///   from a page that fails goes back to it with `errors` and `old`; an API gets 422 JSON.
+///   See `rwfw_core::input`.
+#[proc_macro_attribute]
+pub fn input(attr: TokenStream, item: TokenStream) -> TokenStream {
+    input::input_impl(attr, item)
 }
 
 #[proc_macro_derive(ReactiveComponent, attributes(reactive))]

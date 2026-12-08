@@ -151,6 +151,36 @@ impl TestApp {
         .expect("seed user");
     }
 
+    /// Follow a redirect as the browser does after a form post: GET its `Location`
+    /// with the cookies the redirect set (the `rwfw_flash` token included).
+    pub async fn follow(&self, res: reqwest::Response) -> (String, String) {
+        assert_eq!(res.status().as_u16(), 303, "expected a redirect");
+        let location = res
+            .headers()
+            .get("location")
+            .expect("location")
+            .to_str()
+            .unwrap()
+            .to_string();
+        let page = self.get(&location).send().await.expect("GET the redirect");
+        (location, page.text().await.unwrap())
+    }
+
+    /// The rows of the `rwfw_flash` table, as stored (for checking what is never kept).
+    pub async fn stored_flash(&self) -> Vec<String> {
+        use sea_orm::{ConnectionTrait, Statement};
+        self.db
+            .query_all(Statement::from_string(
+                self.db.get_database_backend(),
+                "SELECT data FROM rwfw_flash".to_string(),
+            ))
+            .await
+            .expect("read rwfw_flash")
+            .into_iter()
+            .map(|row| row.try_get::<String>("", "data").unwrap())
+            .collect()
+    }
+
     /// GET `path` and extract the CSRF token from its `<meta name="csrf-token">`,
     /// for replaying as the `X-CSRF-Token` header on a subsequent form post
     /// (what Turbo does automatically in the browser).

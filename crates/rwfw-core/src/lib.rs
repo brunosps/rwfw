@@ -6,8 +6,10 @@ pub mod csrf;
 pub mod db;
 pub mod dev_reload;
 pub mod error;
+pub mod flash;
 pub mod forms;
 pub mod health;
+pub mod input;
 pub mod logging;
 pub mod method_override;
 pub mod migration;
@@ -27,6 +29,7 @@ pub mod view;
 /// Not public API: what the `rwfw-macros` expansions name.
 #[doc(hidden)]
 pub mod __private {
+    pub use axum;
     pub use inventory;
 }
 

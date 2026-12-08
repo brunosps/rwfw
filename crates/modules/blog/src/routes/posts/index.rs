@@ -1,7 +1,6 @@
 use crate::repositories::post_repo::PostRepository;
 use crate::use_cases::create_post::{CreatePostInput, CreatePostUseCase};
-use axum::extract::{Form, State};
-use axum::http::StatusCode;
+use axum::extract::State;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
@@ -36,45 +35,30 @@ async fn get(State(state): State<AppState>, v: View) -> Response {
     )
 }
 
-/// POST /blog/posts - create a new post (requires authentication).
+/// POST /blog/posts - create a new post. `CreatePostInput` has already checked
+/// `blog.posts.create` and validated the form; a form with errors went back to its page.
 async fn post(
     State(state): State<AppState>,
     user: CurrentUser,
     v: View,
-    Form(input): Form<CreatePostInput>,
-) -> Response {
+    input: CreatePostInput,
+) -> Result<Response, AppError> {
     let repo = PostRepository::new(state.db.clone());
-    let use_case = CreatePostUseCase;
+    let output = CreatePostUseCase.execute(&repo, user.id, input).await?;
 
-    let title = input.title.clone();
-    let body = input.body.clone();
+    // Broadcast the new post to anyone watching the list (Turbo Stream / SSE).
+    let post_id = output.post.id;
+    let card = v.render_fragment(
+        "blog/posts/_card",
+        serde_json::json!({ "post": output.post }),
+    );
+    let stream = rwfw_core::view::turbo::TurboStream::new(
+        rwfw_core::view::turbo::TurboAction::Prepend,
+        "posts",
+        card,
+    )
+    .render();
+    let _ = state.broadcaster.send(stream);
 
-    match use_case.execute(&repo, user.id, input).await {
-        Ok(output) => {
-            // Broadcast the new post to anyone watching the list (Turbo Stream / SSE).
-            let post_id = output.post.id;
-            let card = v.render_fragment(
-                "blog/posts/_card",
-                serde_json::json!({ "post": output.post }),
-            );
-            let stream = rwfw_core::view::turbo::TurboStream::new(
-                rwfw_core::view::turbo::TurboAction::Prepend,
-                "posts",
-                card,
-            )
-            .render();
-            let _ = state.broadcaster.send(stream);
-
-            Redirect::to(&route!("/blog/posts/{id}", id = post_id)).into_response()
-        }
-        Err(AppError::Validation(errors)) => v.render_status(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "blog/create",
-            serde_json::json!({
-                "errors": rwfw_core::validation::first_messages(errors),
-                "old": { "title": title, "body": body }
-            }),
-        ),
-        Err(error) => error.into_response(),
-    }
+    Ok(Redirect::to(&route!("/blog/posts/{id}", id = post_id)).into_response())
 }

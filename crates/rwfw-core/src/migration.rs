@@ -81,13 +81,25 @@ impl MigrationReport {
     }
 }
 
+/// Name the framework's own migrations carry in the ledger.
+pub const CORE_MIGRATIONS_MODULE: &str = "rwfw";
+
+/// The framework's own tables, applied before any module's.
+pub fn core_migrations() -> Vec<Migration> {
+    vec![Migration::new(
+        "202612080001",
+        "create_flash_table",
+        include_str!("migrations/202612080001_create_flash_table.sql"),
+    )]
+}
+
 pub async fn run_pending_migrations(
     db: &DatabaseConnection,
     modules: &[Box<dyn Module>],
 ) -> anyhow::Result<MigrationReport> {
     ensure_ledger(db).await?;
 
-    let mut report = MigrationReport::default();
+    let mut report = run_module_migrations(db, CORE_MIGRATIONS_MODULE, core_migrations()).await?;
     for module in modules {
         report.extend(run_module_migrations(db, module.name(), module.migrations()).await?);
     }

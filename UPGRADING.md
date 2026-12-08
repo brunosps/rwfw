@@ -3,6 +3,75 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.10 → Unreleased
+
+### Run `rwfw migrate` (required)
+
+The flash, and the errors and input of a form that failed, now live in the `rwfw_flash` table, which a
+migration of the core creates. Run `rwfw migrate` (or the app's own migrate command) after the upgrade.
+Until then the boot logs "The rwfw_flash table is missing", the messages of `with_success`, `with_error` and
+`with_info` are lost, and a form with errors answers 422 JSON.
+
+### `AppError::Validation` from an HTML form now goes back to the page (check)
+
+A handler that lets `AppError::Validation` out (with `?`) used to answer 422 with the JSON body, which the
+user saw raw. For an HTML form it now answers `303` back to the page, which gets `errors` and `old`. A
+handler that catches the error and renders the form again with `render_status` is unchanged.
+
+- A script that posts a form body and reads the 422 JSON sends `Accept: application/json`.
+- A GET handler that passes its own `old` or `errors` prop replaces the shared one; rename it, or drop it
+  once the form uses the shared one.
+
+`grep -rn "AppError::Validation\|\"old\"\|\"errors\"" crates/` finds them.
+
+### The app's own login or sign-up template (if it has one)
+
+Add `data-turbo="false"` to the `<form>` of an `auth/login` or `auth/register` template the app overrides.
+Those pages reload on a Turbo visit, so with Turbo the errors of a failed sign-in would be read by Turbo's
+fetch and the reloaded page would show none.
+
+### Move a form to `#[input]` (recommended, one form at a time)
+
+Nothing breaks if you wait: `Form<T>` keeps working, and gets `old` back too. To move a form:
+
+1. In the module's `Cargo.toml`: `validator = { version = "0.20", features = ["derive"] }`, if missing.
+2. On the input struct:
+
+   ```rust
+   #[rwfw_macros::input(authorize = can("blog.posts.create"))]
+   #[derive(Debug, serde::Deserialize, validator::Validate)]
+   pub struct CreatePostInput {
+       #[validate(length(min = 1, max = 200, message = "Title is required"))]
+       pub title: String,
+   }
+   ```
+
+   Pick the rule: `anyone`, `authenticated`, `can("..")`, or a fn of the app (see "Who may send it" in
+   `rwfw docs frontend`). An `Option<T>` field now gets `None` for an empty value; one that must be filled
+   adds `required(..)`.
+3. In the POST or PUT handler: take `input: CreatePostInput` (last, with no `Form(..)`), return
+   `Result<Response, AppError>`, use `?` on the use case, and drop the permission check and the `match` that
+   renders the form again with 422. A handler that kept `Form<CreatePostInput>` would skip `authorize` and
+   the rules.
+4. In the GET handler, stop passing `old` and `errors`. In the template, fill each field with
+   `old.<field> | default(<the record's value>)` and show `errors.<field>`.
+5. A field that must never come back to the page (a document number) goes in the config:
+
+   ```yaml
+   forms:
+     secret_fields: [cpf, cnpj]
+   ```
+
+See "Forms & validation" in `rwfw docs frontend`.
+
+### Scaffold templates in `.rwfw/templates` (optional)
+
+The app's copies keep generating the old pattern, which still works. To generate `#[input]` inputs, take
+these five files from a new app (`rwfw new app scratch`) together: `use_case_create.rs.tera`,
+`use_case_update.rs.tera`, `route_index.rs.tera`, `route_item.rs.tera` and `form.html.j2.tera`. The new
+use cases with the old routes would compile but skip the rules: the old routes read the input with
+`Form<T>`, and the new use cases leave the rules to `#[input]`.
+
 ## 0.1.0-alpha.9 → 0.1.0-alpha.10
 
 ### Turbo Frame requests can get a fragment (no action needed)

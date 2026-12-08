@@ -187,6 +187,11 @@ fn generate_scaffold_files(context: &ResourceContext, fields: &[Field]) -> anyho
         &context.module_dir.join("Cargo.toml"),
         "tracing = { workspace = true }\n",
     )?;
+    // `#[input]` on the generated inputs: the rules are `validator` derives.
+    ensure_module_dependency(
+        &context.module_dir.join("Cargo.toml"),
+        "validator = { version = \"0.20\", features = [\"derive\"] }\n",
+    )?;
     upsert_resource_permissions(&context.module_dir.join("src/lib.rs"), context)?;
 
     let repository_content = render_resource_template(
@@ -545,7 +550,7 @@ fn render_template_source(
         .with_context(|| format!("rendering template {source}"))
 }
 
-const BUILTIN_REPOSITORY_TEMPLATE: &str = r#"use crate::models::{{ name_snake }}::{self, ActiveModel, Column, Entity as {{ name_pascal }}Entity};
+pub(crate) const BUILTIN_REPOSITORY_TEMPLATE: &str = r#"use crate::models::{{ name_snake }}::{self, ActiveModel, Column, Entity as {{ name_pascal }}Entity};
 use sea_orm::*;
 
 pub struct {{ name_pascal }}Repository {
@@ -624,14 +629,18 @@ impl {{ name_pascal }}Repository {
 }
 "#;
 
-const BUILTIN_USE_CASE_CREATE_TEMPLATE: &str = r#"use crate::models::{{ name_snake }};
+pub(crate) const BUILTIN_USE_CASE_CREATE_TEMPLATE: &str = r#"use crate::models::{{ name_snake }};
 use crate::repositories::{{ name_snake }}_repo::{Create{{ name_pascal }}, {{ name_pascal }}Repository};
 use rwfw_core::error::AppError;
-use std::collections::HashMap;
-
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+{% if has_number or has_decimal or has_uuid or has_date or has_datetime %}use std::collections::HashMap;
+{% endif %}
+/// The create form. `#[input]` checks `{{ module }}.{{ table }}.create` and the rules below
+/// before the handler runs; a form with errors goes back to its page with `errors` and `old`.
+#[rwfw_macros::input(authorize = can("{{ module }}.{{ table }}.create"))]
+#[derive(Debug, serde::Serialize, serde::Deserialize, validator::Validate)]
 pub struct Create{{ name_pascal }}Input {
 {% for field in fields %}{% if field.is_bool %}    #[serde(default, deserialize_with = "rwfw_core::forms::checkbox")]
+{% elif not field.optional %}    #[validate(custom(function = "rwfw_core::validation::not_blank", message = "{{ field.title }} is required"))]
 {% endif %}    pub {{ field.name }}: {{ field.input_rust_type }},
 {% endfor %}}
 
@@ -647,7 +656,6 @@ impl Create{{ name_pascal }}UseCase {
         repo: &{{ name_pascal }}Repository,
         input: Create{{ name_pascal }}Input,
     ) -> Result<Create{{ name_pascal }}Output, AppError> {
-        validate_input(&input)?;
 {% for field in fields %}{% if field.optional and field.is_bool %}        let {{ field.name }} = Some(input.{{ field.name }});
 {% elif field.optional and field.is_number %}        let {{ field.name }} = parse_optional_i32(&input.{{ field.name }}, "{{ field.name }}", "{{ field.title }}")?;
 {% elif field.optional and field.is_decimal %}        let {{ field.name }} = parse_optional_f64(&input.{{ field.name }}, "{{ field.name }}", "{{ field.title }}")?;
@@ -675,18 +683,6 @@ impl Create{{ name_pascal }}UseCase {
     }
 }
 
-fn validate_input(input: &Create{{ name_pascal }}Input) -> Result<(), AppError> {
-    let mut errors = HashMap::new();
-{% for field in fields %}{% if not field.optional and not field.is_bool %}    if input.{{ field.name }}.trim().is_empty() {
-        errors.insert("{{ field.name }}".to_string(), vec!["{{ field.title }} is required".to_string()]);
-    }
-{% endif %}{% endfor %}
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(AppError::Validation(errors))
-    }
-}
 {% if has_number or has_decimal or has_uuid or has_date or has_datetime %}
 fn validation_error(field: &str, message: impl Into<String>) -> AppError {
     let mut errors = HashMap::new();
@@ -793,14 +789,18 @@ fn optional_string(value: &str) -> Option<String> {
 }
 {% endif %}"#;
 
-const BUILTIN_USE_CASE_UPDATE_TEMPLATE: &str = r#"use crate::models::{{ name_snake }};
+pub(crate) const BUILTIN_USE_CASE_UPDATE_TEMPLATE: &str = r#"use crate::models::{{ name_snake }};
 use crate::repositories::{{ name_snake }}_repo::{Update{{ name_pascal }}, {{ name_pascal }}Repository};
 use rwfw_core::error::AppError;
-use std::collections::HashMap;
-
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+{% if has_number or has_decimal or has_uuid or has_date or has_datetime %}use std::collections::HashMap;
+{% endif %}
+/// The update form. `#[input]` checks `{{ module }}.{{ table }}.update` and the rules below
+/// before the handler runs; a form with errors goes back to its page with `errors` and `old`.
+#[rwfw_macros::input(authorize = can("{{ module }}.{{ table }}.update"))]
+#[derive(Debug, serde::Serialize, serde::Deserialize, validator::Validate)]
 pub struct Update{{ name_pascal }}Input {
 {% for field in fields %}{% if field.is_bool %}    #[serde(default, deserialize_with = "rwfw_core::forms::checkbox")]
+{% elif not field.optional %}    #[validate(custom(function = "rwfw_core::validation::not_blank", message = "{{ field.title }} is required"))]
 {% endif %}    pub {{ field.name }}: {{ field.input_rust_type }},
 {% endfor %}}
 
@@ -817,7 +817,6 @@ impl Update{{ name_pascal }}UseCase {
         id: i32,
         input: Update{{ name_pascal }}Input,
     ) -> Result<Update{{ name_pascal }}Output, AppError> {
-        validate_input(&input)?;
 {% for field in fields %}{% if field.optional and field.is_bool %}        let {{ field.name }} = Some(input.{{ field.name }});
 {% elif field.optional and field.is_number %}        let {{ field.name }} = parse_optional_i32(&input.{{ field.name }}, "{{ field.name }}", "{{ field.title }}")?;
 {% elif field.optional and field.is_decimal %}        let {{ field.name }} = parse_optional_f64(&input.{{ field.name }}, "{{ field.name }}", "{{ field.title }}")?;
@@ -848,18 +847,6 @@ impl Update{{ name_pascal }}UseCase {
     }
 }
 
-fn validate_input(input: &Update{{ name_pascal }}Input) -> Result<(), AppError> {
-    let mut errors = HashMap::new();
-{% for field in fields %}{% if not field.optional and not field.is_bool %}    if input.{{ field.name }}.trim().is_empty() {
-        errors.insert("{{ field.name }}".to_string(), vec!["{{ field.title }} is required".to_string()]);
-    }
-{% endif %}{% endfor %}
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(AppError::Validation(errors))
-    }
-}
 {% if has_number or has_decimal or has_uuid or has_date or has_datetime %}
 fn validation_error(field: &str, message: impl Into<String>) -> AppError {
     let mut errors = HashMap::new();
@@ -966,7 +953,7 @@ fn optional_string(value: &str) -> Option<String> {
 }
 {% endif %}"#;
 
-const BUILTIN_USE_CASE_DELETE_TEMPLATE: &str = r#"use crate::repositories::{{ name_snake }}_repo::{{ name_pascal }}Repository;
+pub(crate) const BUILTIN_USE_CASE_DELETE_TEMPLATE: &str = r#"use crate::repositories::{{ name_snake }}_repo::{{ name_pascal }}Repository;
 use rwfw_core::error::AppError;
 
 pub struct Delete{{ name_pascal }}UseCase;
@@ -982,8 +969,7 @@ impl Delete{{ name_pascal }}UseCase {
 
 pub(crate) const BUILTIN_ROUTE_INDEX_TEMPLATE: &str = r#"use crate::repositories::{{ name_snake }}_repo::{{ name_pascal }}Repository;
 use crate::use_cases::create_{{ name_snake }}::{Create{{ name_pascal }}Input, Create{{ name_pascal }}UseCase};
-use axum::extract::{Form, Query, State};
-use axum::http::StatusCode;
+use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
@@ -1040,32 +1026,15 @@ async fn get(
     )
 }
 
+// `Create{{ name_pascal }}Input` has already checked `{{ module }}.{{ table }}.create` and the
+// form's rules; a form with errors went back to its page.
 async fn post(
     State(state): State<AppState>,
-    user: CurrentUser,
-    v: View,
-    Form(input): Form<Create{{ name_pascal }}Input>,
-) -> Response {
-    if !user.can("{{ module }}.{{ table }}.create") {
-        return AppError::Forbidden("Missing permission: {{ module }}.{{ table }}.create".into()).into_response();
-    }
-
-    let old = serde_json::to_value(&input).unwrap_or_default();
+    input: Create{{ name_pascal }}Input,
+) -> Result<Response, AppError> {
     let repo = {{ name_pascal }}Repository::new(state.db.clone());
-    let use_case = Create{{ name_pascal }}UseCase;
-
-    match use_case.execute(&repo, input).await {
-        Ok(_) => Redirect::to(&route!("/{{ module }}/{{ table }}")).into_response(),
-        Err(AppError::Validation(errors)) => v.render_status(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "{{ module }}/{{ table }}/create",
-            serde_json::json!({
-                "old": old,
-                "errors": rwfw_core::validation::first_messages(errors),
-            }),
-        ),
-        Err(error) => error.into_response(),
-    }
+    Create{{ name_pascal }}UseCase.execute(&repo, input).await?;
+    Ok(Redirect::to(&route!("/{{ module }}/{{ table }}")).into_response())
 }
 "#;
 
@@ -1131,8 +1100,7 @@ async fn get(
 pub(crate) const BUILTIN_ROUTE_ITEM_TEMPLATE: &str = r#"use crate::repositories::{{ name_snake }}_repo::{{ name_pascal }}Repository;
 use crate::use_cases::delete_{{ name_snake }}::Delete{{ name_pascal }}UseCase;
 use crate::use_cases::update_{{ name_snake }}::{Update{{ name_pascal }}Input, Update{{ name_pascal }}UseCase};
-use axum::extract::{Form, Path, State};
-use axum::http::StatusCode;
+use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
@@ -1185,36 +1153,16 @@ async fn delete(State(state): State<AppState>, user: CurrentUser, Path(id): Path
 }
 
 // The edit form posts with `_method=put` (`rwfw_core::method_override`).
+// `Update{{ name_pascal }}Input` has already checked `{{ module }}.{{ table }}.update` and the
+// form's rules; a form with errors went back to the edit page.
 async fn put(
     State(state): State<AppState>,
-    user: CurrentUser,
-    v: View,
     Path(id): Path<i32>,
-    Form(input): Form<Update{{ name_pascal }}Input>,
-) -> Response {
-    if !user.can("{{ module }}.{{ table }}.update") {
-        return AppError::Forbidden("Missing permission: {{ module }}.{{ table }}.update".into()).into_response();
-    }
-
-    let mut old = serde_json::to_value(&input).unwrap_or_default();
-    if let Some(map) = old.as_object_mut() {
-        map.insert("id".to_string(), serde_json::json!(id));
-    }
+    input: Update{{ name_pascal }}Input,
+) -> Result<Response, AppError> {
     let repo = {{ name_pascal }}Repository::new(state.db.clone());
-    let use_case = Update{{ name_pascal }}UseCase;
-
-    match use_case.execute(&repo, id, input).await {
-        Ok(_) => Redirect::to(&route!("/{{ module }}/{{ table }}")).into_response(),
-        Err(AppError::Validation(errors)) => v.render_status(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "{{ module }}/{{ table }}/edit",
-            serde_json::json!({
-                "item": old,
-                "errors": rwfw_core::validation::first_messages(errors),
-            }),
-        ),
-        Err(error) => error.into_response(),
-    }
+    Update{{ name_pascal }}UseCase.execute(&repo, id, input).await?;
+    Ok(Redirect::to(&route!("/{{ module }}/{{ table }}")).into_response())
 }
 "#;
 
@@ -1285,7 +1233,7 @@ pub(crate) const BUILTIN_FORM_TEMPLATE: &str = r#"<form method="post" action="{{
   {{ "{%" }} if method {{ "%}" }}<input type="hidden" name="_method" value="{{ "{{" }} method {{ "}}" }}">{{ "{%" }} endif {{ "%}" }}
 {% for field in fields %}{% if field.is_bool %}  <label class="flex items-center gap-3 rounded-md border border-gray-200 px-4 py-3">
     <input id="{{ field.name }}" name="{{ field.name }}" type="checkbox" value="on"
-           {{ "{%" }} if old.{{ field.name }} | default(item.{{ field.name }}) {{ "%}" }}checked{{ "{%" }} endif {{ "%}" }}
+           {{ "{%" }} if (old.{{ field.name }} is defined) if old else item.{{ field.name }} {{ "%}" }}checked{{ "{%" }} endif {{ "%}" }}
            class="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500">
     <span class="text-sm font-medium text-gray-800">{{ field.title }}{% if field.optional %} <span class="text-xs font-normal text-gray-500">(optional)</span>{% endif %}</span>
   </label>

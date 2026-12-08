@@ -50,6 +50,16 @@ impl IntoResponse for AppError {
             }
         };
 
-        (status, axum::Json(body)).into_response()
+        let mut response = (status, axum::Json(body)).into_response();
+        if let AppError::Validation(errors) = self {
+            response.extensions_mut().insert(ValidationFailed(errors));
+        }
+        response
     }
 }
+
+/// Response extension on the answer of [`AppError::Validation`]. For a form posted from a page,
+/// the shared-props layer turns that answer into a redirect back, with `errors` and `old`
+/// stored for the page ([`crate::flash`]); every other request keeps the 422 JSON.
+#[derive(Debug, Clone)]
+pub struct ValidationFailed(pub HashMap<String, Vec<String>>);

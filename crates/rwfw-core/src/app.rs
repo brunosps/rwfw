@@ -128,6 +128,13 @@ impl RwfwApp {
 
     pub async fn build(self) -> anyhow::Result<Router> {
         let db = crate::db::connect(&self.config).await?;
+        if !crate::flash::table_ready(&db).await {
+            tracing::error!(
+                "The rwfw_flash table is missing: run the app's `migrate` command. Until then \
+                 flash messages are lost, and a form's validation errors answer 422 JSON \
+                 instead of going back to the page."
+            );
+        }
         let security = self.config.security();
         let reactive_secret_key = self
             .config

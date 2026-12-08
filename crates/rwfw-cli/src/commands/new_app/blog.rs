@@ -132,6 +132,7 @@ chrono = {{ workspace = true }}
 tracing = {{ workspace = true }}
 anyhow = {{ workspace = true }}
 uuid = {{ workspace = true }}
+validator = {{ version = "0.20", features = ["derive"] }}
 "#,
         context.rwfw_core_dep, context.rwfw_shared_dep, context.rwfw_macros_dep
     )
@@ -738,7 +739,11 @@ use rwfw_core::error::AppError;
 use serde::Deserialize;
 use std::collections::HashMap;
 
-#[derive(Debug, Deserialize)]
+/// The post form of the admin. `#[input]` checks `blog.posts.manage` before the handler runs.
+/// The rules live in `SavePostUseCase::prepare`, which also looks the slug up in the
+/// database; its `AppError::Validation` sends the form back to its page like a rule here would.
+#[rwfw_macros::input(authorize = can("blog.posts.manage"))]
+#[derive(Debug, Deserialize, validator::Validate)]
 pub struct SavePostInput {
     pub title: String,
     #[serde(default)]
@@ -1000,8 +1005,7 @@ async fn get(
 pub(super) fn blog_admin_posts_index_route_rs() -> String {
     r#"use crate::repositories::post_repo::PostRepository;
 use crate::use_cases::save_post::{SavePostInput, SavePostUseCase};
-use axum::extract::{Form, State};
-use axum::http::StatusCode;
+use axum::extract::State;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
@@ -1033,40 +1037,16 @@ async fn get(State(state): State<AppState>, user: CurrentUser, v: View) -> Respo
     )
 }
 
+// `SavePostInput` has already checked `blog.posts.manage`; a form with errors goes back to
+// the new post page with `errors` and `old`.
 async fn post(
     State(state): State<AppState>,
     user: CurrentUser,
-    v: View,
-    Form(input): Form<SavePostInput>,
-) -> Response {
-    if !user.can("blog.posts.manage") {
-        return AppError::Forbidden("Missing permission: blog.posts.manage".into()).into_response();
-    }
-
-    let old = serde_json::json!({
-        "title": input.title,
-        "slug": input.slug,
-        "excerpt": input.excerpt,
-        "body": input.body,
-        "cover_image_url": input.cover_image_url,
-        "status": input.status,
-    });
-
+    input: SavePostInput,
+) -> Result<Response, AppError> {
     let repo = PostRepository::new(state.db.clone());
-    let use_case = SavePostUseCase;
-    match use_case.create(&repo, user.id, input).await {
-        Ok(post) => Redirect::to(&route!("/blog/admin/posts/{id}/edit", id = post.id)).into_response(),
-        Err(AppError::Validation(errors)) => v.render_status(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "blog/admin/posts/new",
-            serde_json::json!({
-                "post": serde_json::Value::Null,
-                "old": old,
-                "errors": rwfw_core::validation::first_messages(errors),
-            }),
-        ),
-        Err(error) => error.into_response(),
-    }
+    let post = SavePostUseCase.create(&repo, user.id, input).await?;
+    Ok(Redirect::to(&route!("/blog/admin/posts/{id}/edit", id = post.id)).into_response())
 }
 "#
     .to_string()
@@ -1103,14 +1083,12 @@ async fn get(user: CurrentUser, v: View) -> Response {
 pub(super) fn blog_admin_post_item_route_rs() -> String {
     r#"use crate::repositories::post_repo::PostRepository;
 use crate::use_cases::save_post::{SavePostInput, SavePostUseCase};
-use axum::extract::{Form, Path, State};
-use axum::http::StatusCode;
+use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::auth::CurrentUser;
 use rwfw_core::error::AppError;
-use rwfw_core::view::View;
 use rwfw_macros::route;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
@@ -1133,42 +1111,17 @@ async fn delete(
     }
 }
 
-// The edit form posts with `_method=put` (`rwfw_core::method_override`).
+// The edit form posts with `_method=put` (`rwfw_core::method_override`). `SavePostInput` has
+// already checked `blog.posts.manage`; a form with errors goes back to the edit page.
 async fn put(
     State(state): State<AppState>,
     user: CurrentUser,
-    v: View,
     Path(id): Path<i32>,
-    Form(input): Form<SavePostInput>,
-) -> Response {
-    if !user.can("blog.posts.manage") {
-        return AppError::Forbidden("Missing permission: blog.posts.manage".into()).into_response();
-    }
-
-    let old = serde_json::json!({
-        "id": id,
-        "title": input.title,
-        "slug": input.slug,
-        "excerpt": input.excerpt,
-        "body": input.body,
-        "cover_image_url": input.cover_image_url,
-        "status": input.status,
-    });
-
+    input: SavePostInput,
+) -> Result<Response, AppError> {
     let repo = PostRepository::new(state.db.clone());
-    let use_case = SavePostUseCase;
-    match use_case.update(&repo, id, user.id, input).await {
-        Ok(post) => Redirect::to(&route!("/blog/admin/posts/{id}/edit", id = post.id)).into_response(),
-        Err(AppError::Validation(errors)) => v.render_status(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "blog/admin/posts/edit",
-            serde_json::json!({
-                "post": old,
-                "errors": rwfw_core::validation::first_messages(errors),
-            }),
-        ),
-        Err(error) => error.into_response(),
-    }
+    let post = SavePostUseCase.update(&repo, id, user.id, input).await?;
+    Ok(Redirect::to(&route!("/blog/admin/posts/{id}/edit", id = post.id)).into_response())
 }
 "#
     .to_string()

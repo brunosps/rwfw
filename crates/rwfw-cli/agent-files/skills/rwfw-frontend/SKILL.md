@@ -19,8 +19,11 @@ description: "Build RWFW pages: MiniJinja templates, layouts, forms and validati
      behavior goes in a Stimulus controller. The layout's `{{ importmap(..) }}` is the one inline script,
      allowed by its hash: keep it before `{% block head %}` and before any module (section "The import
      map" of the guide);
-   - every form carries `<input type="hidden" name="_csrf" value="{{ csrf_token }}">`; a failed
-     validation re-renders the same template with status 422, `errors` and `old`;
+   - every form carries `<input type="hidden" name="_csrf" value="{{ csrf_token }}">`. Its handler takes
+     a struct marked `#[rwfw_macros::input(authorize = ..)]` (never a bare `Form<T>`), and returns
+     `AppError::Validation` for an error found later; the form then goes back to its page, which reads
+     `errors.<field>` and fills each field with `old.<field> | default(..)`. Never re-render the form
+     from the POST handler (section "Forms & validation" of the guide);
    - update and delete forms keep `method="post"` and carry `<input type="hidden" name="_method"
      value="put">` (or `patch`, `delete`) to the resource URL, whose route has `.put(..)` or `.delete(..)`;
      never `<form method="put">`, which becomes a GET without Turbo (section "PUT, PATCH and DELETE from a
