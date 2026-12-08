@@ -1,8 +1,8 @@
 # R06 — Method spoofing: `_method` para PUT, PATCH e DELETE em formulários
 
-Status: ✅ pronto em 07/12/2026 na branch `feat/r06-method`; sai na próxima alpha. Spec aprovada no mesmo dia.
-A implementação restringiu o `_method` às rotas que o CSRF verifica e achou a cópia dos templates do
-scaffold nos apps; estão em "Achados na implementação".
+Status: ✅ pronto em 07/12/2026 na branch `feat/r06-method`; saiu na 0.1.0-alpha.10 (08/12/2026). Spec aprovada
+no mesmo dia. A implementação restringiu o `_method` às rotas que o CSRF verifica e achou a cópia dos
+templates do scaffold nos apps; estão em "Achados na implementação".
 
 Item R06 do [ROADMAP](../ROADMAP.md), onda 1: "`<input name="_method" value="put">`. Hoje o edit faz POST na
 rota de edição." O R07 (rotas nomeadas) e o R12 (`#[rwfw::input]`) dependem dele: os dois partem de rotas com

@@ -126,6 +126,8 @@ outra só é seguro quando a faixa de versão de quem importa aceita a escolhida
 mecanismo faz um componente Stimulus do npm usar o Stimulus do app em vez de trazer o seu, e corrige o
 upgrade de uma dependência que outro pacote importa, que no R10 apagava o arquivo importado.
 
+Do R03 ao R11a, tudo saiu na 0.1.0-alpha.10 (08/12/2026).
+
 ### Onda 2 — testes e dados
 
 | ID | Item | Depende de | Status | Spec |

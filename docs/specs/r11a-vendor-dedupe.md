@@ -1,8 +1,8 @@
 # R11a — Uma cópia só de cada módulo vendorizado
 
-Status: ✅ pronto em 08/12/2026 na branch `feat/r11a-vendor-dedupe`; sai na próxima alpha, com o R10 e o
-R11. Spec aprovada em 07/12/2026. A implementação seguiu a spec, com os ajustes que estão em "Achados na
-implementação".
+Status: ✅ pronto em 08/12/2026 na branch `feat/r11a-vendor-dedupe`; saiu na 0.1.0-alpha.10 (08/12/2026), com o
+R10 e o R11. Spec aprovada em 07/12/2026. A implementação seguiu a spec, com os ajustes que estão em "Achados
+na implementação".
 
 Item R11a do [ROADMAP](../ROADMAP.md), onda 1, depois do R11. Ele nasceu do achado 1 do R10: pacotes que o
 jsdelivr montou em datas diferentes importam versões diferentes da mesma dependência, e o `rwfw vendor add`

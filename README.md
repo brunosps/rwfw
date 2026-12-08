@@ -62,21 +62,21 @@ installed and falls back to plain `cargo run` otherwise.
 Cargo skips pre-releases unless you name one, so ask for the version:
 
 ```bash
-cargo install rwfw-cli --version 0.1.0-alpha.9
+cargo install rwfw-cli --version 0.1.0-alpha.10
 rwfw new app demo-app --example blog
 ```
 
 The generated app depends on the crates.io release that matches the CLI, pinned exactly
-(`version = "=0.1.0-alpha.9"`), because alphas break each other. To upgrade, change that pin on every
+(`version = "=0.1.0-alpha.10"`), because alphas break each other. To upgrade, change that pin on every
 RWFW crate and follow [UPGRADING.md](UPGRADING.md).
 
 A Git tag works too:
 
 ```bash
-cargo install --git https://github.com/brunosps/rwfw --tag v0.1.0-alpha.9 rwfw-cli
+cargo install --git https://github.com/brunosps/rwfw --tag v0.1.0-alpha.10 rwfw-cli
 rwfw new app demo-app --example ecommerce \
   --rwfw-git https://github.com/brunosps/rwfw \
-  --rwfw-tag v0.1.0-alpha.9
+  --rwfw-tag v0.1.0-alpha.10
 ```
 
 Published crates: `rwfw-core`, `rwfw-shared`, `rwfw-macros`, `mod-auth`, `rwfw-tauri` and `rwfw-cli`.

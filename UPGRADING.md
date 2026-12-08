@@ -3,7 +3,7 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
-## Unreleased
+## 0.1.0-alpha.9 → 0.1.0-alpha.10
 
 ### Turbo Frame requests can get a fragment (no action needed)
 
@@ -260,6 +260,10 @@ The first `add` or `remove` rewrites `vendor.lock`: it gets the new header, keep
 and drops any other comment. A script that reads the lock keeps working, since it is still TOML with the
 same four fields; only entries `add` creates have the new optional fields `requires` and `dependency`.
 A folder of the app's own files under `web/vendor` stays as it is, and `verify` lists it as a note.
+
+`add` keeps one copy of each module: when a vendored file imports another, the import points at the newest
+copy that the importer's `package.json` accepts, and an upgrade outside that range keeps the old copy for
+the importer. A Stimulus component brought with `add` imports the app's `vendor/stimulus.min.js`.
 
 ### Import map: `importmap()` (recommended)
 
