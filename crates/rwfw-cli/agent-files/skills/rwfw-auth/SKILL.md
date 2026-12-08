@@ -12,7 +12,8 @@ description: "Work on sign-in, registration, sessions, users, roles and permissi
    - a route that needs a user takes `CurrentUser`; permission checks use `user.can("<permission>")`,
      and a form's input declares who may send it with `#[rwfw_macros::input(authorize = anyone |
      authenticated | can("<permission>") | path::to::rule)]` (section "Who may send a form" of the auth
-     guide);
+     guide); a rule that needs the database about the values, such as "email already taken", goes in
+     `check = path::to::fn` on the same attribute;
    - OIDC client ids and secrets come from the environment variables the provider names
      (`client_id_env`, `client_secret_env`), never from the YAML files;
    - to drop password login, registration or SSO, switch it off in the `auth:` section of

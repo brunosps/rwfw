@@ -153,8 +153,9 @@ Extractors you will see in route files:
 - `user: CurrentUser`: the signed-in user; requests without a session are sent to the login page. See
   `rwfw docs auth`.
 - `input: CreatePostInput`: a struct marked `#[rwfw_macros::input(authorize = ..)]`, which authorizes,
-  reads and validates the form or JSON body before the handler runs; it goes last. See "Forms &
-  validation" in `rwfw docs frontend`.
+  reads, validates and checks (`check = ..`) the form or JSON body before the handler runs; it goes last.
+  It also answers live validation, without running the handler. See "Forms & validation" in
+  `rwfw docs frontend`.
 - `Path(..)`, `Query(..)`: the usual axum extractors.
 
 The macro reads the folder when the crate compiles. A route file that is only added, with no other change

@@ -259,8 +259,9 @@ pub fn run(
         &app_dir.join("crates/app/web/assets/dev-livereload.js"),
         DEV_LIVERELOAD_JS.to_string(),
     )?;
-    // The base layout loads /assets/boot.js, which imports reactive.js, lazy.js
-    // and poll.js; without any of them Turbo/Stimulus never boot in generated apps.
+    // The base layout loads /assets/boot.js, which imports reactive.js, lazy.js,
+    // poll.js and precognition.js; without any of them Turbo/Stimulus never boot in
+    // generated apps.
     write_file(
         &app_dir.join("crates/app/web/assets/boot.js"),
         BOOT_JS.to_string(),
@@ -276,6 +277,10 @@ pub fn run(
     write_file(
         &app_dir.join("crates/app/web/assets/poll.js"),
         POLL_JS.to_string(),
+    )?;
+    write_file(
+        &app_dir.join("crates/app/web/assets/precognition.js"),
+        PRECOGNITION_JS.to_string(),
     )?;
     write_binary_file(
         &app_dir.join("crates/app/web/vendor/turbo.min.js"),
@@ -676,6 +681,8 @@ const BOOT_JS: &str = include_str!("../../../template-assets/rwfw-app/web/assets
 const REACTIVE_JS: &str = include_str!("../../../template-assets/rwfw-app/web/assets/reactive.js");
 const LAZY_JS: &str = include_str!("../../../template-assets/rwfw-app/web/assets/lazy.js");
 const POLL_JS: &str = include_str!("../../../template-assets/rwfw-app/web/assets/poll.js");
+const PRECOGNITION_JS: &str =
+    include_str!("../../../template-assets/rwfw-app/web/assets/precognition.js");
 const BASE_LAYOUT_TEMPLATE: &str =
     include_str!("../../../template-assets/rwfw-app/web/templates/layouts/base.html.j2");
 const APP_LAYOUT_TEMPLATE: &str =

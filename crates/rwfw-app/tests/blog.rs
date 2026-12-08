@@ -1,6 +1,7 @@
 //! M4: blog module served via the View engine (Hotwire) — public list,
-//! authenticated create with CSRF, a form with errors going back to its page (R12), and update
-//! and delete from forms with `_method` (R06), which work with and without Turbo.
+//! authenticated create with CSRF, a form with errors going back to its page (R12), live
+//! validation that never creates a post (R13), and update and delete from forms with `_method`
+//! (R06), which work with and without Turbo.
 //! DB-gated via `RWFW_TEST_DATABASE_URL`.
 
 mod common;
@@ -107,6 +108,61 @@ async fn create_post_with_errors_goes_back_to_the_form() {
         "missing body error"
     );
     assert!(body.contains("Kept Title"), "old title not repopulated");
+}
+
+/// Live validation (R13): the form asks for it, and a request with `Precognition: true` gets the
+/// errors of the fields it names, or 204, without creating the post.
+#[tokio::test]
+async fn live_validation_answers_without_creating_the_post() {
+    let app = app_or_skip!("live_validation_answers_without_creating_the_post");
+    app.login_admin().await;
+
+    let page = app
+        .get("/blog/posts/create")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page.contains(r#"data-controller="precognition""#), "{page}");
+    assert!(page.contains(r#"data-precognition-error-for="title" hidden"#));
+    assert!(page.contains(r#"aria-describedby="body-error""#));
+
+    let title = format!("Never Created {}", uuid::Uuid::new_v4());
+    let token = app.csrf_token("/blog/posts/create").await;
+    let live = |only: &str| {
+        app.post("/blog/posts")
+            .header("x-csrf-token", &token)
+            .header("precognition", "true")
+            .header("precognition-validate-only", only)
+            .header("accept", "application/json")
+            .form(&[("title", title.as_str()), ("body", "short")])
+    };
+
+    let res = live("title").send().await.unwrap();
+    assert_eq!(res.status().as_u16(), 204);
+    assert_eq!(res.headers()["precognition-success"], "true");
+    assert_eq!(res.headers()["precognition"], "true");
+
+    let res = live("title,body").send().await.unwrap();
+    assert_eq!(res.status().as_u16(), 422);
+    assert_eq!(res.headers()["precognition"], "true");
+    let json: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({ "errors": { "body": ["Body must be at least 10 characters"] } })
+    );
+
+    let list = app
+        .get("/blog/posts")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!list.contains(&title), "live validation created the post");
 }
 
 /// `blog.posts.create` is checked by the input itself: a signed-in user without it is refused

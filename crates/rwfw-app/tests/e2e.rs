@@ -304,6 +304,7 @@ async fn the_import_map_runs_under_the_strict_csp_and_versions_every_module() {
         "/assets/reactive.js?v=",
         "/assets/lazy.js?v=",
         "/assets/poll.js?v=",
+        "/assets/precognition.js?v=",
     ] {
         assert!(
             urls.iter().any(|url| url.starts_with(wanted)),
@@ -1586,6 +1587,188 @@ async fn a_failed_sign_in_keeps_the_email_and_not_the_password() {
 
     let _ = browser.close().await;
     handler_task.abort();
+}
+
+/// R13: leaving a field shows its error without a reload and without creating the post; typing
+/// the fix clears it; a field never touched shows nothing; the submit creates the post once.
+#[tokio::test]
+async fn live_validation_shows_and_clears_the_error_of_a_touched_field() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let Some(app) = TestApp::spawn_with(strict_csp).await else {
+        eprintln!("skipping e2e: RWFW_TEST_DATABASE_URL not set");
+        return;
+    };
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    let (_, session) = app.admin_session(None).await;
+    sign_in(&page, &app, &session).await;
+
+    page.goto(app.url("/blog/posts/create"))
+        .await
+        .expect("goto create");
+    page.wait_for_navigation().await.expect("create loaded");
+    wait_for_precognition(&page).await;
+    page.evaluate("window.__rwfw_marker = 'kept'")
+        .await
+        .expect("marker");
+    // Other tests create posts at the same time: count the ones with this test's mark.
+    let mark = uuid::Uuid::new_v4().to_string();
+
+    // A body too short, left with Tab: its error shows, the title's does not.
+    let body = page
+        .find_element("textarea[name=body]")
+        .await
+        .expect("body field");
+    body.click().await.expect("focus body");
+    body.type_str("short").await.expect("type body");
+    body.press_key("Tab").await.expect("leave body");
+    wait_until(
+        &page,
+        "!document.querySelector('#body-error').hidden
+         && document.querySelector('#body-error').innerText.includes('at least 10 characters')",
+    )
+    .await;
+    let state = eval(
+        &page,
+        "({ marker: window.__rwfw_marker || null,
+            invalid: document.querySelector('textarea[name=body]').getAttribute('aria-invalid'),
+            red: document.querySelector('textarea[name=body]').classList.contains('border-rose-300'),
+            grey: document.querySelector('textarea[name=body]').classList.contains('border-slate-300'),
+            title: document.querySelector('#title-error').hidden })",
+    )
+    .await;
+    assert_eq!(state["marker"], "kept", "the page reloaded: {state}");
+    assert_eq!(state["invalid"], "true", "{state}");
+    assert_eq!(state["red"], true, "{state}");
+    assert_eq!(state["grey"], false, "{state}");
+    assert_eq!(
+        state["title"], true,
+        "an untouched field shows an error: {state}"
+    );
+
+    // Typing the fix clears the error while the field still has the focus.
+    body.click().await.expect("back to body");
+    body.type_str(format!(" but now long enough {mark}"))
+        .await
+        .expect("fix body");
+    wait_until(&page, "document.querySelector('#body-error').hidden").await;
+    let state = eval(
+        &page,
+        "({ focus: document.activeElement && document.activeElement.name,
+            invalid: document.querySelector('textarea[name=body]').getAttribute('aria-invalid'),
+            grey: document.querySelector('textarea[name=body]').classList.contains('border-slate-300') })",
+    )
+    .await;
+    assert_eq!(state["focus"], "body", "{state}");
+    assert_eq!(state["invalid"], serde_json::Value::Null, "{state}");
+    assert_eq!(state["grey"], true, "{state}");
+    assert_eq!(
+        posts(&app, &mark).await,
+        0,
+        "live validation created a post"
+    );
+
+    // The submit goes as before and creates the post once.
+    let title = page
+        .find_element("input[name=title]")
+        .await
+        .expect("title field");
+    title.click().await.expect("focus title");
+    title.type_str("Validated live").await.expect("type title");
+    page.find_element("form[action='/blog/posts'] button[type=submit]")
+        .await
+        .expect("create button")
+        .click()
+        .await
+        .expect("click create");
+    wait_until(
+        &page,
+        "/^\\/blog\\/posts\\/[0-9a-f-]+$/.test(location.pathname)
+         && document.body.innerText.includes('Validated live')",
+    )
+    .await;
+    assert_eq!(posts(&app, &mark).await, 1);
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+/// R13: the sign-up page says the email is taken as the user leaves the field (the input's
+/// `check`).
+#[tokio::test]
+async fn the_sign_up_page_says_the_email_is_taken_on_leaving_the_field() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let Some(app) = TestApp::spawn_with(strict_csp).await else {
+        eprintln!("skipping e2e: RWFW_TEST_DATABASE_URL not set");
+        return;
+    };
+    let taken = format!("e2e-taken-{}@test.local", uuid::Uuid::new_v4());
+    app.seed_user(&taken, "supersecret123").await;
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    page.goto(app.url("/auth/register"))
+        .await
+        .expect("goto register");
+    page.wait_for_navigation().await.expect("register loaded");
+    wait_for_precognition(&page).await;
+
+    let email = page.find_element("#email").await.expect("email field");
+    email.click().await.expect("focus email");
+    email.type_str(&taken).await.expect("type email");
+    email.press_key("Tab").await.expect("leave email");
+    wait_until(
+        &page,
+        "!document.querySelector('#email-error').hidden
+         && document.querySelector('#email-error').innerText.includes('Email already taken')",
+    )
+    .await;
+    let state = eval(
+        &page,
+        "({ path: location.pathname,
+            name: document.querySelector('#name-error').hidden,
+            invalid: document.querySelector('#email').getAttribute('aria-invalid') })",
+    )
+    .await;
+    assert_eq!(state["path"], "/auth/register");
+    assert_eq!(state["name"], true, "{state}");
+    assert_eq!(state["invalid"], "true", "{state}");
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+/// Turbo and Stimulus booted, and the form's precognition controller connected.
+async fn wait_for_precognition(page: &chromiumoxide::Page) {
+    wait_until(
+        page,
+        "!!window.Stimulus && window.Stimulus.controllers.some((c) => c.identifier === 'precognition')",
+    )
+    .await;
+}
+
+/// The posts whose body has `mark` (a UUID).
+async fn posts(app: &TestApp, mark: &str) -> i64 {
+    use sea_orm::{ConnectionTrait, Statement};
+    let row = app
+        .db
+        .query_one(Statement::from_string(
+            app.db.get_database_backend(),
+            format!("SELECT COUNT(*) AS n FROM blog_posts WHERE body LIKE '%{mark}%'"),
+        ))
+        .await
+        .expect("count posts")
+        .expect("a row");
+    row.try_get::<i64>("", "n").expect("the count")
 }
 
 async fn sign_in(page: &chromiumoxide::Page, app: &TestApp, token: &str) {

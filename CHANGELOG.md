@@ -4,6 +4,37 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## Unreleased
+
+### Added
+
+- Live validation: a form with `data-controller="precognition"` validates each field as the user leaves
+  it, without a reload, and shows or clears its error. The route's `#[input]` authorizes, reads,
+  validates and checks as on submit, answers in Laravel's Precognition protocol (`204` with
+  `Precognition-Success: true`, or `422` with the errors of the fields in `Precognition-Validate-Only`),
+  and the handler does not run. A page with its own JavaScript can use the protocol without the
+  controller. The controller is `web/assets/precognition.js`, registered in `boot.js`; `rwfw new` ships
+  it. (R13)
+- `#[rwfw_macros::input(check = path::to::fn)]`: an
+  `async fn(&Input, &mut Authorize<'_>) -> Result<(), AppError>` for the rules `validator` cannot see,
+  such as a value already in the database. It runs after the validation, on submit and live, and its
+  errors join the validation's. `Input::check` and `Authorize::validates(field)` are new in
+  `rwfw_core::input`. (R13)
+- `rwfw_core::precognition`: the layer that keeps the body of a precognitive request for `#[input]` alone,
+  so axum's `Form<T>` and `Json<T>` refuse it with 415 before their handler runs; a route that does not
+  answer as precognitive is logged. (R13)
+
+### Changed
+
+- `<x-field>` always renders the place of its error (`data-precognition-error-for`, hidden when empty),
+  and its input carries `aria-describedby`, `aria-invalid` when it has an error, and the border classes of
+  both states in `data-invalid-class` and `data-valid-class`. (R13)
+- `mod-blog`'s create and edit forms, `mod-auth`'s sign-up form and the form of `rwfw generate scaffold`
+  validate live. The sign-up checks "Email already taken" and "Passwords do not match" in its input
+  (`check` and `must_match`), so they show as the user leaves the field; the use case keeps the email
+  check for two sign-ups at once. (R13)
+- A request with `Precognition: true` does not read or write the `rwfw_flash` row. (R13)
+
 ## 0.1.0-alpha.11 (2026-12-08)
 
 ### Added

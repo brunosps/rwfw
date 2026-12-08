@@ -11,8 +11,10 @@ import { Application } from "/vendor/stimulus.min.js"
 import ReactiveController from "/assets/reactive.js"
 import LazyController from "/assets/lazy.js"
 import PollController from "/assets/poll.js"
+import PrecognitionController from "/assets/precognition.js"
 
 window.Stimulus = Application.start()
 window.Stimulus.register("reactive", ReactiveController)
 window.Stimulus.register("lazy", LazyController)
 window.Stimulus.register("poll", PollController)
+window.Stimulus.register("precognition", PrecognitionController)

@@ -24,6 +24,13 @@ description: "Build RWFW pages: MiniJinja templates, layouts, forms and validati
      `AppError::Validation` for an error found later; the form then goes back to its page, which reads
      `errors.<field>` and fills each field with `old.<field> | default(..)`. Never re-render the form
      from the POST handler (section "Forms & validation" of the guide);
+   - a rule that asks the database ("email already taken") goes in the input's `check = path::to::fn`,
+     not in the handler, so it runs on submit and in live validation (section "Rules that need the app"
+     of the guide);
+   - a form whose handler takes an `#[input]` may validate live with `data-controller="precognition"`;
+     each field needs its error element marked `data-precognition-error-for="<name>"` (`<x-field>` has
+     it). Never put the attribute on a form whose handler does not take an `#[input]` (section "Live
+     validation" of the guide);
    - update and delete forms keep `method="post"` and carry `<input type="hidden" name="_method"
      value="put">` (or `patch`, `delete`) to the resource URL, whose route has `.put(..)` or `.delete(..)`;
      never `<form method="put">`, which becomes a GET without Turbo (section "PUT, PATCH and DELETE from a

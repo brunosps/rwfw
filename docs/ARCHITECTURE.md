@@ -42,8 +42,9 @@ For `0.1.0-alpha.3`, RWFW should be treated as a local-framework alpha:
   `/api/*`), and two modules cannot share one. Mount API routes through `api_routes()` rather than merging a
   router after `build()`, or they miss the security headers, CSRF and rate-limit layers.
 - A request goes through `rwfw_core::method_override` (a form's `_method` turns a POST into PUT, PATCH or
-  DELETE), then routing, then the security headers, rate limit, CSRF and shared props layers, then the
-  handler. `method_override` must run before routing, because axum picks the handler by method before any
+  DELETE), then routing, then the security headers, rate limit, CSRF, precognition and shared props layers,
+  then the handler. The precognition layer keeps the body of a live-validation request
+  (`Precognition: true`) for `#[input]` alone (FRONTEND.md, "Live validation"). `method_override` must run before routing, because axum picks the handler by method before any
   `Router::layer` middleware, so `RwfwApp::build()` returns the app as the fallback of an outer router that
   runs it. Routes, merges and layers added to that router after `build()` work; a `.fallback(..)` on it
   replaces the whole app, and merging a router that has a fallback panics at boot. The app's 404 page goes
@@ -87,7 +88,8 @@ client bundler, no React, and no V8 SSR. See the [Frontend guide](FRONTEND.md) f
 - **Interactivity**: Hotwire — vendored Turbo + Stimulus loaded as ES modules from `/vendor`, versioned and checked by SRI through the import map that `importmap()` writes from `web/vendor.lock` (no npm; no inline script besides the map, whose hash the CSP gets). Turbo Drive gives
   SPA-like navigation; HTML forms post normally (with `_method` for PUT, PATCH and DELETE), and a form with
   errors goes back to its page with `errors` and `old`, kept in the `rwfw_flash` table (`#[input]`,
-  FRONTEND.md "Forms & validation"); CSRF uses a
+  FRONTEND.md "Forms & validation"); a form with `data-controller="precognition"` validates each field as
+  the user leaves it, in Laravel's Precognition protocol ("Live validation"); CSRF uses a
   double-submit token (`X-CSRF-Token`, echoed by Turbo from the `<meta>` tag, or the `_csrf` field of a form
   posted without Turbo). Morph on refresh, prefetch, sensitive pages and the links that leave Turbo are
   set by the layouts and two middlewares (FRONTEND.md, "Navigation policy"). Real-time updates use Turbo

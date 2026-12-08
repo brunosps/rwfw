@@ -21,8 +21,16 @@
 //!    permission: 403.
 //! 2. **Read** the body by its `Content-Type`: a form (a repeated field fills a `Vec`) or JSON;
 //!    anything else is 415. A value that does not fit its field is an error of that field.
-//! 3. **Validate** with [`Validate`]. A failure is [`AppError::Validation`]: a form posted from
-//!    a page goes back to it with `errors` and `old` (see [`crate::flash`]), an API gets 422.
+//! 3. **Validate** with [`Validate`].
+//! 4. **Check** with [`Input::check`], the rule of `#[input(check = ...)]` that may ask the
+//!    database. Its errors join those of the validation, after them.
+//!
+//! A failure in 3 or 4 is [`AppError::Validation`]: a form posted from a page goes back to it
+//! with `errors` and `old` (see [`crate::flash`]), an API gets 422.
+//!
+//! A request with `Precognition: true` (live validation, see [`crate::precognition`]) goes the
+//! same way and gets the answer instead of reaching the handler: `204` when the fields of
+//! `Precognition-Validate-Only` are valid, `422` with their errors otherwise.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -37,7 +45,8 @@ use validator::Validate;
 
 use crate::app::AppState;
 use crate::auth::CurrentUser;
-use crate::error::AppError;
+use crate::error::{AppError, ValidationFailed};
+use crate::precognition::Precognitive;
 
 /// What `#[input]` implements: the authorization rule of the struct. The rest (reading and
 /// validating) comes from [`extract`].
@@ -45,6 +54,15 @@ pub trait Input: DeserializeOwned + Validate + Send + Sized {
     /// Whether this request may send the input. `Ok(false)` answers like a missing login when
     /// nobody is signed in, and 403 otherwise.
     fn authorize(auth: &mut Authorize<'_>) -> impl Future<Output = Result<bool, AppError>> + Send;
+
+    /// The rules the validation cannot see, such as a value already in the database: the
+    /// `check = ...` of `#[input]`. It runs after [`Validate`], whenever the body was read, so the
+    /// values may be invalid. `Err(AppError::Validation(..))` gives errors of fields; another
+    /// error answers as usual.
+    fn check(&self, auth: &mut Authorize<'_>) -> impl Future<Output = Result<(), AppError>> + Send {
+        let _ = auth;
+        std::future::ready(Ok(()))
+    }
 }
 
 /// What an authorization rule sees: the signed-in user, the app, and the route's parameters.
@@ -88,6 +106,20 @@ impl<'a> Authorize<'a> {
     pub fn parts(&self) -> &Parts {
         self.parts
     }
+
+    /// Whether the answer shows the errors of `field`. False only in live validation, for a
+    /// field the user did not touch: a [`Input::check`] that costs can skip it.
+    pub fn validates(&self, field: &str) -> bool {
+        if !crate::precognition::is_precognitive(&self.parts.headers) {
+            return true;
+        }
+        match crate::precognition::validate_only(&self.parts.headers) {
+            None => true,
+            Some(only) => only
+                .iter()
+                .any(|name| crate::precognition::covers(name, field)),
+        }
+    }
 }
 
 /// The rules `#[input(authorize = ...)]` names. A path to an
@@ -117,34 +149,99 @@ pub mod rules {
     }
 }
 
-/// Authorize, read and validate `T` from the request. `#[input]` calls this from the
+/// Authorize, read, validate and check `T` from the request. `#[input]` calls this from the
 /// `FromRequest` it writes for the struct.
 pub async fn extract<T: Input>(request: Request, state: &AppState) -> Result<T, Response> {
     let (mut parts, body) = request.into_parts();
+    let precognitive = crate::precognition::is_precognitive(&parts.headers);
+    let answer = |response: Response| {
+        if precognitive {
+            crate::precognition::answer(response)
+        } else {
+            response
+        }
+    };
+
     let allowed = T::authorize(&mut Authorize::new(&mut parts, state)).await;
     match allowed {
         Ok(true) => {}
-        Ok(false) => return Err(denied(&parts, state)),
-        Err(error) => return Err(error.into_response()),
+        Ok(false) => return Err(answer(denied(&parts, state, precognitive))),
+        Err(error) => return Err(answer(error.into_response())),
     }
 
-    let content_type = crate::flash::content_type(&parts.headers);
-    let bytes = Bytes::from_request(Request::from_parts(parts, body), state)
-        .await
-        .map_err(IntoResponse::into_response)?;
-    let input: T = read(content_type.as_deref(), &bytes)?;
-    input
-        .validate()
-        .map_err(|errors| crate::validation::into_app_error(errors).into_response())?;
+    // The precognition layer keeps the body of a precognitive request; without the layer (a
+    // router of its own) the body is still in the request.
+    let (content_type, bytes) = match parts.extensions.remove::<Precognitive>() {
+        Some(kept) => (kept.content_type, kept.body),
+        None => (
+            crate::flash::content_type(&parts.headers),
+            Bytes::from_request(Request::from_parts(parts.clone(), body), state)
+                .await
+                .map_err(|rejection| answer(rejection.into_response()))?,
+        ),
+    };
+    let only = precognitive
+        .then(|| crate::precognition::validate_only(&parts.headers))
+        .flatten();
+    let input: T = match read(content_type.as_deref(), &bytes) {
+        Ok(input) => input,
+        Err(response) => {
+            let errors = response
+                .extensions()
+                .get::<ValidationFailed>()
+                .map(|failed| failed.0.clone());
+            // serde stops at the first value that does not fit: its error goes back even for
+            // a field outside `Precognition-Validate-Only`, since the others went unchecked.
+            return Err(match errors {
+                Some(errors) if precognitive => crate::precognition::failed(errors),
+                _ => answer(response),
+            });
+        }
+    };
+
+    let mut errors = match input.validate() {
+        Ok(()) => HashMap::new(),
+        Err(failed) => match crate::validation::into_app_error(failed) {
+            AppError::Validation(errors) => errors,
+            other => return Err(answer(other.into_response())),
+        },
+    };
+    match input.check(&mut Authorize::new(&mut parts, state)).await {
+        Ok(()) => {}
+        Err(AppError::Validation(more)) => {
+            for (field, messages) in more {
+                errors.entry(field).or_default().extend(messages);
+            }
+        }
+        Err(error) => return Err(answer(error.into_response())),
+    }
+
+    if precognitive {
+        return Err(verdict(errors, only.as_deref()));
+    }
+    if !errors.is_empty() {
+        return Err(AppError::Validation(errors).into_response());
+    }
     Ok(input)
 }
 
+/// The answer to a precognitive request: the errors of the requested fields, or `204`.
+fn verdict(errors: HashMap<String, Vec<String>>, only: Option<&[String]>) -> Response {
+    let errors = crate::precognition::keep(errors, only);
+    if errors.is_empty() {
+        crate::precognition::success()
+    } else {
+        crate::precognition::failed(errors)
+    }
+}
+
 /// Nobody signed in: the login page (coming back to the form's page) or 401. Signed in: 403.
-fn denied(parts: &Parts, state: &AppState) -> Response {
+/// Live validation always gets the JSON.
+fn denied(parts: &Parts, state: &AppState, precognitive: bool) -> Response {
     if parts.extensions.get::<CurrentUser>().is_some() {
         return AppError::Forbidden("Forbidden".into()).into_response();
     }
-    if crate::flash::wants_json(parts.uri.path(), &parts.headers) {
+    if precognitive || crate::flash::wants_json(parts.uri.path(), &parts.headers) {
         return AppError::Unauthorized("Unauthenticated".into()).into_response();
     }
     let back = crate::flash::back_url(&parts.headers, &[], state.config.app_url().as_deref());
@@ -208,7 +305,6 @@ fn field_error(path: String, message: String) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::ValidationFailed;
     use serde::Deserialize;
 
     #[derive(Debug, Deserialize)]

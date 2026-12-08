@@ -1,0 +1,1 @@
+../../../../../rwfw-app/web/assets/precognition.js

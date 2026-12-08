@@ -114,7 +114,13 @@ async fn the_page_has_the_map_and_the_csp_its_hash() {
     // boot.js and the controllers import by path: the map gives those paths their version.
     assert_eq!(imports["/vendor/turbo.min.js"], turbo);
     assert_eq!(imports["/vendor/stimulus.min.js"], stimulus);
-    for file in ["boot.js", "reactive.js", "lazy.js", "poll.js"] {
+    for file in [
+        "boot.js",
+        "reactive.js",
+        "lazy.js",
+        "poll.js",
+        "precognition.js",
+    ] {
         let url = imports[format!("/assets/{file}")].as_str().unwrap();
         assert!(url.starts_with(&format!("/assets/{file}?v=")), "{url}");
     }

@@ -172,6 +172,107 @@ async fn register_password_mismatch_goes_back_with_the_name() {
     assert!(!body.contains("supersecret123"));
 }
 
+/// The sign-up form validates live (R13): the taken email comes from the input's `check`, the
+/// password confirmation from its rules, and nobody is created by it.
+#[tokio::test]
+async fn register_validates_live_with_the_taken_email() {
+    let app = app_or_skip!("register_validates_live_with_the_taken_email");
+    let taken = format!("live-taken-{}@test.local", uuid::Uuid::new_v4());
+    app.seed_user(&taken, "supersecret123").await;
+
+    let page = app
+        .get("/auth/register")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page.contains(r#"data-controller="precognition""#));
+    assert!(page.contains(r#"data-precognition-error-for="email""#));
+
+    let token = app.csrf_token("/auth/register").await;
+    let live = |only: &str, email: &str, confirmation: &str| {
+        app.post("/auth/register")
+            .header("x-csrf-token", &token)
+            .header("precognition", "true")
+            .header("precognition-validate-only", only)
+            .header("accept", "application/json")
+            .form(&[
+                ("name", "Live Person"),
+                ("email", email),
+                ("password", "supersecret123"),
+                ("password_confirmation", confirmation),
+            ])
+    };
+    let errors = |res: reqwest::Response| async move {
+        assert_eq!(res.status().as_u16(), 422);
+        res.json::<serde_json::Value>().await.unwrap()["errors"].clone()
+    };
+
+    let res = live("email", &taken, "supersecret123")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        errors(res).await,
+        serde_json::json!({ "email": ["Email already taken"] })
+    );
+
+    let fresh = format!("live-fresh-{}@test.local", uuid::Uuid::new_v4());
+    let res = live("email,password_confirmation", &fresh, "different123")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        errors(res).await,
+        serde_json::json!({ "password_confirmation": ["Passwords do not match"] })
+    );
+
+    let res = live(
+        "name,email,password,password_confirmation",
+        &fresh,
+        "supersecret123",
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(res.status().as_u16(), 204);
+    let created = user_exists(&app, &fresh).await;
+    assert!(!created, "live validation created the user");
+
+    // Submitted, the taken email goes back to the page.
+    let res = app
+        .post("/auth/register")
+        .header("x-csrf-token", &token)
+        .header("referer", app.url("/auth/register"))
+        .form(&[
+            ("name", "Live Person"),
+            ("email", taken.as_str()),
+            ("password", "supersecret123"),
+            ("password_confirmation", "supersecret123"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    let (location, body) = app.follow(res).await;
+    assert_eq!(location, "/auth/register");
+    assert!(body.contains("Email already taken"));
+}
+
+async fn user_exists(app: &TestApp, email: &str) -> bool {
+    let backend = app.db.get_database_backend();
+    let sql = match backend {
+        DatabaseBackend::Postgres => "SELECT id FROM auth_users WHERE email = $1",
+        _ => "SELECT id FROM auth_users WHERE email = ?",
+    };
+    !app.db
+        .query_all(Statement::from_sql_and_values(backend, sql, [email.into()]))
+        .await
+        .unwrap()
+        .is_empty()
+}
+
 /// The email typed on the login page fills the sign-up form, unless a failed sign-up left
 /// its own.
 #[tokio::test]

@@ -1,4 +1,4 @@
-error: #[input] takes only `authorize = ...`
+error: #[input] takes `authorize = ...` and, optionally, `check = ...`
  --> tests/ui/bad_rules.rs:4:9
   |
 4 | #[input(authorise = anyone)]
@@ -27,3 +27,15 @@ error: #[input] takes a struct without generics
    |
 30 | pub struct Generic<T> {
    |                   ^^^
+
+error: `check` needs the rule: `check = path::to::fn`, an `async fn(&Input, &mut Authorize<'_>) -> Result<(), AppError>`
+  --> tests/ui/bad_rules.rs:34:29
+   |
+34 | #[input(authorize = anyone, check)]
+   |                             ^^^^^
+
+error: `check` takes the path of an `async fn(&Input, &mut Authorize<'_>) -> Result<(), AppError>`
+  --> tests/ui/bad_rules.rs:40:37
+   |
+40 | #[input(authorize = anyone, check = "email_is_free")]
+   |                                     ^^^^^^^^^^^^^^^
