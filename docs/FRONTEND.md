@@ -740,8 +740,9 @@ window.Stimulus.register("poll", PollController)
   version. Register app controllers from `boot.js` (or from another module it imports).
 - **Vendored JS** — `web/vendor/turbo.min.js`, `web/vendor/stimulus.min.js` and whatever
   `rwfw vendor add` brings, pinned with SHA-384 in `web/vendor.lock`. Served at `/vendor/*`. The import map
-  gives the browser the SHA-384 of each file, so a file changed without updating the lock is refused, and
-  `rwfw vendor verify` checks that the files and the lock agree.
+  gives the browser the SHA-384 of each file, so a file changed without updating the lock is refused. So is
+  every module that imports it, up to `boot.js`: no script of the page runs. `rwfw vendor verify` checks
+  that the files and the lock agree; run it before a commit and in CI.
 - **CSS** — `web/assets/app.css`, compiled by the **Tailwind standalone binary** (no PostCSS/npm). Served
   at `/assets/*`.
 

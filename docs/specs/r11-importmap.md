@@ -1,6 +1,7 @@
 # R11 — Import map gerada do `vendor.lock`
 
-Status: 🟨 spec em revisão (07/12/2026), branch `feat/r11-importmap`.
+Status: ✅ pronto em 07/12/2026 na branch `feat/r11-importmap`; sai na próxima alpha. Spec aprovada no mesmo
+dia. A implementação seguiu a spec, com os ajustes que estão em "Achados na implementação".
 
 Item R11 do [ROADMAP](../ROADMAP.md), onda 1, depois do R10. Decidido na rodada 3: uma import map gerada do
 `vendor.lock`, inline e liberada por hash sha256 na CSP, para escrever `import "chart.js"` em vez de caminho. A
@@ -331,3 +332,45 @@ O aviso aos apps sai junto com o da release.
 
 - As partes 1 a 8 estão no código e na doc, com os testes passando em SQLite e Postgres.
 - O R11 está ✅ no roadmap.
+
+## Achados na implementação
+
+1. **Um arquivo vendorizado recusado derruba todo o JS da página.** No app gerado, com o `chart.js@4.4.9`
+   alterado sem atualizar o lock, o Chromium 156 e o Firefox 159 recusam o arquivo pelo `integrity` do mapa.
+   O `boot.js` importa o controller, que importa o `chart.js`, e um import recusado faz o grafo de módulos
+   inteiro falhar: nem o Turbo nem o Stimulus sobem. Antes do R11 o import passava sem conferência. É o
+   efeito de conferir todo import, e o `rwfw vendor verify` no CI pega o caso antes. O guia avisa. Um
+   controller que importa a biblioteca com `import()` limita a falha a ele.
+2. **As chaves do mapa usam a codificação do parser de URL, não a do `asset()`.** O `asset()` codifica tudo
+   fora de `-._~` num segmento. O mapa precisa da chave que o navegador obtém ao resolver o import escrito
+   no arquivo, e os builds do jsdelivr importam `/vendor/@kurkle/color@0.3.4.js` com o `@` literal. As
+   chaves seguem o "path percent-encode set" da especificação de URL: espaço, aspas, `#`, `<`, `>`, `?` e
+   crase são codificados, e o `@` fica.
+3. **O hash vai também na página que desenhou o mapa sem o boot saber.** Em dev, um template editado para
+   chamar `importmap()` depois do boot não entra na varredura do boot. A requisição guarda o mapa que a
+   página usou, e a camada da CSP põe o hash sempre que ele foi montado. Com a varredura, toda resposta HTML
+   leva o hash, como diz a parte 2.
+4. **O `View` passa o mapa da requisição para a função do template por uma variável de thread** durante a
+   renderização, que é síncrona. Pelo contexto do template, o mapa ficaria visível aos templates e precisaria
+   ir para cada `include`.
+5. **O `build.rs` do `rwfw-app` não mudou.** O `embed.rs` lê o lock com `include_str!`, que já faz o cargo
+   recompilar quando ele muda, e lista os assets pelo próprio `rust-embed`.
+6. **Um `--file` tem dois nomes no mapa**, como a regra da parte 1 diz: `@hotwired/turbo` e
+   `@hotwired/turbo/dist/turbo.es2017-esm.js`. O exemplo da parte 1 mostrava só o primeiro.
+7. **O `dev-livereload.js` entra no mapa**, porque é um `.js` de `web/assets`, embora seja carregado como
+   script clássico. Não tem efeito.
+
+Verificado também:
+
+- **Os testes e2e falham sem o que testam.** Tirando o hash da CSP, o teste da CSP estrita acusa
+  `script-src-elem inline`; tirando o `integrity` do mapa, o arquivo alterado carrega; tirando o
+  `data-turbo-track` do mapa, a visita depois do "deploy" continua sendo do Turbo.
+- **No app gerado (SQLite), com o jsdelivr de verdade.**
+  - `rwfw vendor add chart.js@4.4` termina com `Import it as "chart.js".`;
+  - um controller com `import { Chart, registerables } from "chart.js"` desenha o gráfico sob a CSP
+    estrita no Chromium 156 (`--dump-dom`, sem nenhuma linha de console) e no Firefox 159 (captura de
+    tela);
+  - o cabeçalho sai `script-src 'self' 'sha256-…'`, e `/vendor/turbo.min.js?v=…` sai `immutable`: as duas
+    conferências novas do smoke, rodadas à mão, porque o smoke com Docker não roda aqui.
+- **Gate:** SQLite e Postgres com 325 testes e 17 e2e cada; smoke do template sem Docker; clippy sem aviso
+  novo nos arquivos alterados; `cargo fmt --check`.
