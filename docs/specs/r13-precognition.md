@@ -1,5 +1,5 @@
-Status: ✅ pronto em 08/12/2026, na branch `feat/r13-precognition`; ainda não saiu em release. A spec foi aprovada
-no mesmo dia. Antes de escrevê-la, três escolhas foram feitas:
+Status: ✅ pronto em 08/12/2026, na branch `feat/r13-precognition`; saiu na 0.1.0-alpha.12 (08/12/2026). A spec foi
+aprovada no mesmo dia. Antes de escrevê-la, três escolhas foram feitas:
 
 - a resposta é o JSON do protocolo do Laravel, e não turbo-stream;
 - entra uma regra assíncrona, `check`, para o que consulta o banco;
