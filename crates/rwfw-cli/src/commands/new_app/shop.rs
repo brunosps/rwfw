@@ -198,6 +198,7 @@ chrono = {{ workspace = true }}
 tracing = {{ workspace = true }}
 anyhow = {{ workspace = true }}
 uuid = {{ workspace = true }}
+validator = {{ version = "0.20", features = ["derive"] }}
 "#,
         context.rwfw_core_dep, context.rwfw_shared_dep, context.rwfw_macros_dep
     )
@@ -1067,7 +1068,10 @@ use rwfw_core::error::AppError;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 
-#[derive(Debug, Deserialize)]
+/// The checkout form. Anyone may check out; the rules live in `CheckoutUseCase::execute`,
+/// which also checks the cart, and its `AppError::Validation` sends the form back to its page.
+#[rwfw_macros::input(authorize = anyone)]
+#[derive(Debug, Deserialize, validator::Validate)]
 pub struct CheckoutInput {
     pub customer_name: String,
     pub customer_email: String,
@@ -1185,7 +1189,11 @@ use rwfw_core::error::AppError;
 use serde::Deserialize;
 use std::collections::HashMap;
 
-#[derive(Debug, Deserialize)]
+/// The product form of the admin. `#[input]` checks `shop.products.manage` before the handler
+/// runs. The rules live in `SaveProductUseCase::prepare`, which also looks the slug up; its
+/// `AppError::Validation` sends the form back to its page.
+#[rwfw_macros::input(authorize = can("shop.products.manage"))]
+#[derive(Debug, Deserialize, validator::Validate)]
 pub struct SaveProductInput {
     pub name: String,
     #[serde(default)]
@@ -1528,7 +1536,6 @@ async fn get(State(state): State<AppState>, headers: HeaderMap, v: View) -> Resp
 
 pub(super) fn shop_cart_add_route_rs() -> String {
     r#"use crate::cart;
-use axum::extract::Form;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
@@ -1536,7 +1543,8 @@ use rwfw_core::app::AppState;
 use serde::Deserialize;
 use rwfw_macros::route;
 
-#[derive(Debug, Deserialize)]
+#[rwfw_macros::input(authorize = anyone)]
+#[derive(Debug, Deserialize, validator::Validate)]
 struct AddToCartInput {
     product_id: i32,
     #[serde(default = "default_quantity")]
@@ -1551,7 +1559,7 @@ pub fn route() -> axum::routing::MethodRouter<AppState> {
     routing::post(post)
 }
 
-async fn post(headers: HeaderMap, Form(input): Form<AddToCartInput>) -> Response {
+async fn post(headers: HeaderMap, input: AddToCartInput) -> Response {
     let cart = cart::parse(&headers);
     let cart = cart::add(cart, input.product_id, input.quantity);
 
@@ -1565,7 +1573,6 @@ async fn post(headers: HeaderMap, Form(input): Form<AddToCartInput>) -> Response
 
 pub(super) fn shop_cart_update_route_rs() -> String {
     r#"use crate::cart;
-use axum::extract::Form;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
@@ -1573,7 +1580,8 @@ use rwfw_core::app::AppState;
 use serde::Deserialize;
 use rwfw_macros::route;
 
-#[derive(Debug, Deserialize)]
+#[rwfw_macros::input(authorize = anyone)]
+#[derive(Debug, Deserialize, validator::Validate)]
 struct UpdateCartInput {
     product_id: i32,
     quantity: i32,
@@ -1583,7 +1591,7 @@ pub fn route() -> axum::routing::MethodRouter<AppState> {
     routing::post(post)
 }
 
-async fn post(headers: HeaderMap, Form(input): Form<UpdateCartInput>) -> Response {
+async fn post(headers: HeaderMap, input: UpdateCartInput) -> Response {
     let cart = cart::parse(&headers);
     let cart = cart::set_quantity(cart, input.product_id, input.quantity);
 
@@ -1599,8 +1607,8 @@ pub(super) fn shop_checkout_route_rs() -> String {
     r#"use crate::cart;
 use crate::repositories::shop_repo::ShopRepository;
 use crate::use_cases::checkout::{CheckoutInput, CheckoutUseCase};
-use axum::extract::{Form, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::State;
+use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
@@ -1630,60 +1638,31 @@ async fn get(State(state): State<AppState>, headers: HeaderMap, v: View) -> Resp
             "lines": lines,
             "total_cents": total_cents,
             "currency": currency,
-            "old": serde_json::Value::Null,
         }),
     )
 }
 
+// A form with errors goes back to the checkout page with `errors` and `old`.
 async fn post(
     State(state): State<AppState>,
     headers: HeaderMap,
-    v: View,
-    Form(input): Form<CheckoutInput>,
-) -> Response {
+    input: CheckoutInput,
+) -> Result<Response, AppError> {
     let cart = cart::parse(&headers);
     let repo = ShopRepository::new(state.db.clone());
-    let use_case = CheckoutUseCase;
 
-    let old = serde_json::json!({
-        "customer_name": input.customer_name,
-        "customer_email": input.customer_email,
-        "address_line": input.address_line,
-        "city": input.city,
-        "country": input.country,
-    });
-
-    match use_case.execute(&repo, input, &cart).await {
+    match CheckoutUseCase.execute(&repo, input, &cart).await {
         Ok(order) => {
             // Clear the cart cookie and redirect to the confirmation page.
             let mut response = Redirect::to(&route!("/shop/orders/{number}", number = order.number))
                 .with_success("Fake checkout completed");
             cart::apply(&mut response, &std::collections::BTreeMap::new());
-            response
-        }
-        Err(AppError::Validation(errors)) => {
-            let ids = cart.keys().copied().collect::<Vec<_>>();
-            let products = match repo.find_products_by_ids(&ids).await {
-                Ok(products) => products,
-                Err(error) => return AppError::Internal(error).into_response(),
-            };
-            let (lines, total_cents, currency) = summarize(&cart, products);
-            v.render_status(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "shop/checkout/index",
-                serde_json::json!({
-                    "lines": lines,
-                    "total_cents": total_cents,
-                    "currency": currency,
-                    "old": old,
-                    "errors": rwfw_core::validation::first_messages(errors),
-                }),
-            )
+            Ok(response)
         }
         Err(AppError::BadRequest(message)) => {
-            Redirect::to(&route!("/shop/cart")).with_error(message)
+            Ok(Redirect::to(&route!("/shop/cart")).with_error(message))
         }
-        Err(error) => error.into_response(),
+        Err(error) => Err(error),
     }
 }
 
@@ -1759,8 +1738,7 @@ async fn get(
 pub(super) fn shop_admin_products_index_route_rs() -> String {
     r#"use crate::repositories::shop_repo::ShopRepository;
 use crate::use_cases::save_product::{SaveProductInput, SaveProductUseCase};
-use axum::extract::{Form, State};
-use axum::http::StatusCode;
+use axum::extract::State;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
@@ -1793,49 +1771,15 @@ async fn get(State(state): State<AppState>, user: CurrentUser, v: View) -> Respo
     )
 }
 
+// `SaveProductInput` has already checked `shop.products.manage`; a form with errors goes back
+// to the new product page with `errors` and `old`.
 async fn post(
     State(state): State<AppState>,
-    user: CurrentUser,
-    v: View,
-    Form(input): Form<SaveProductInput>,
-) -> Response {
-    if !user.can("shop.products.manage") {
-        return AppError::Forbidden("Missing permission: shop.products.manage".into())
-            .into_response();
-    }
-
-    let old = serde_json::json!({
-        "name": input.name,
-        "slug": input.slug,
-        "description": input.description,
-        "price": input.price,
-        "currency": input.currency,
-        "image_url": input.image_url,
-        "inventory": input.inventory,
-        "category_id": input.category_id,
-        "featured": input.featured,
-        "active": input.active,
-    });
-
+    input: SaveProductInput,
+) -> Result<Response, AppError> {
     let repo = ShopRepository::new(state.db.clone());
-    let categories = repo.categories().await.unwrap_or_default();
-    let use_case = SaveProductUseCase;
-    match use_case.create(&repo, input).await {
-        Ok(product) => {
-            Redirect::to(&route!("/shop/admin/products/{id}/edit", id = product.id)).into_response()
-        }
-        Err(AppError::Validation(errors)) => v.render_status(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "shop/admin/products/new",
-            serde_json::json!({
-                "product": serde_json::Value::Null,
-                "categories": categories,
-                "old": old,
-                "errors": rwfw_core::validation::first_messages(errors),
-            }),
-        ),
-        Err(error) => error.into_response(),
-    }
+    let product = SaveProductUseCase.create(&repo, input).await?;
+    Ok(Redirect::to(&route!("/shop/admin/products/{id}/edit", id = product.id)).into_response())
 }
 "#
     .to_string()
@@ -1879,14 +1823,12 @@ async fn get(State(state): State<AppState>, user: CurrentUser, v: View) -> Respo
 pub(super) fn shop_admin_products_item_route_rs() -> String {
     r#"use crate::repositories::shop_repo::ShopRepository;
 use crate::use_cases::save_product::{SaveProductInput, SaveProductUseCase};
-use axum::extract::{Form, Path, State};
-use axum::http::StatusCode;
+use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::auth::CurrentUser;
 use rwfw_core::error::AppError;
-use rwfw_core::view::View;
 use rwfw_macros::route;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
@@ -1910,51 +1852,16 @@ async fn delete(
     }
 }
 
-// The edit form posts with `_method=put` (`rwfw_core::method_override`).
+// The edit form posts with `_method=put` (`rwfw_core::method_override`). `SaveProductInput`
+// has already checked `shop.products.manage`; a form with errors goes back to the edit page.
 async fn put(
     State(state): State<AppState>,
-    user: CurrentUser,
-    v: View,
     Path(id): Path<i32>,
-    Form(input): Form<SaveProductInput>,
-) -> Response {
-    if !user.can("shop.products.manage") {
-        return AppError::Forbidden("Missing permission: shop.products.manage".into())
-            .into_response();
-    }
-
-    let old = serde_json::json!({
-        "id": id,
-        "name": input.name,
-        "slug": input.slug,
-        "description": input.description,
-        "price": input.price,
-        "currency": input.currency,
-        "image_url": input.image_url,
-        "inventory": input.inventory,
-        "category_id": input.category_id,
-        "featured": input.featured,
-        "active": input.active,
-    });
-
+    input: SaveProductInput,
+) -> Result<Response, AppError> {
     let repo = ShopRepository::new(state.db.clone());
-    let categories = repo.categories().await.unwrap_or_default();
-    let use_case = SaveProductUseCase;
-    match use_case.update(&repo, id, input).await {
-        Ok(product) => {
-            Redirect::to(&route!("/shop/admin/products/{id}/edit", id = product.id)).into_response()
-        }
-        Err(AppError::Validation(errors)) => v.render_status(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "shop/admin/products/edit",
-            serde_json::json!({
-                "product": old,
-                "categories": categories,
-                "errors": rwfw_core::validation::first_messages(errors),
-            }),
-        ),
-        Err(error) => error.into_response(),
-    }
+    let product = SaveProductUseCase.update(&repo, id, input).await?;
+    Ok(Redirect::to(&route!("/shop/admin/products/{id}/edit", id = product.id)).into_response())
 }
 "#
     .to_string()
@@ -2540,8 +2447,9 @@ pub(super) fn shop_admin_products_form_template() -> String {
     </select>
     {% if errors.category_id %}<p class="mt-1 text-sm text-red-600">{{ errors.category_id }}</p>{% endif %}
   </div>
-  {% set current_featured = old.featured | default('on' if product.featured else '') | default('') %}
-  {% set current_active = old.active | default('on' if (product.active is defined and product.active) or product is none else '') | default('') %}
+  {# After a form with errors, `old` holds what was sent, and an unchecked box is not in it. #}
+  {% set current_featured = (old.featured | default('')) if old else ('on' if product.featured else '') %}
+  {% set current_active = (old.active | default('')) if old else ('on' if (product.active is defined and product.active) or product is none else '') %}
   <div class="space-y-3">
     <label class="flex items-center gap-3">
       <input type="checkbox" name="featured" value="on" {{ 'checked' if current_featured }}
