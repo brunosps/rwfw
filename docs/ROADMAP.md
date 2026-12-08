@@ -143,6 +143,10 @@ crate `rwfw`. O `errors` e o `old` não vão na sessão: vão numa tabela do cor
 e o cadastro são postados por quem ainda não tem sessão. O flash foi para a mesma tabela. A URL de volta é o
 campo `_back` do form ou o `Referer`, sem gravar a URL anterior a cada página vista.
 
+O R13 ficou pronto em 08/12/2026 e saiu na 0.1.0-alpha.12 (08/12/2026). A resposta é o JSON do protocolo
+Precognition do Laravel, e não turbo-stream, para servir também a quem valida pelo próprio JS. O `#[input]`
+ganhou o `check`, uma regra assíncrona que consulta o banco. O corpo do pedido ao vivo só chega ao `#[input]`.
+
 ### Onda 2 — testes e dados
 
 | ID | Item | Depende de | Status | Spec |

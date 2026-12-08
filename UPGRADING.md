@@ -3,7 +3,7 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
-## 0.1.0-alpha.11 → Unreleased
+## 0.1.0-alpha.11 → 0.1.0-alpha.12
 
 Nothing breaks: without `data-controller="precognition"` on a form, no precognitive request is sent. One
 change of behavior: a request with `Precognition: true` to a route that reads `Form<T>` or `Json<T>` now
