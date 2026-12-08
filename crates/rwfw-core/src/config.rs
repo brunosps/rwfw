@@ -267,13 +267,18 @@ impl AppConfig {
         Self::for_test(&url)
     }
 
-    /// The configuration a test app starts from: `config/default` and `config/test` under
-    /// `dir` (the package of the test), then the `RWFW__*` variables. No `.env`: that file is
-    /// for development.
+    /// The configuration a test app starts from: `config/default` and `config/test` of the
+    /// nearest folder above `dir` (the test's package) that has a `config/` (the app's root in
+    /// a generated workspace), then the `RWFW__*` variables. No `.env`: that file is for
+    /// development.
     #[cfg(feature = "testing")]
     pub(crate) fn load_for_test(dir: &std::path::Path) -> anyhow::Result<Self> {
+        let root = dir
+            .ancestors()
+            .find(|folder| folder.join("config").is_dir())
+            .unwrap_or(dir);
         let file = |name: &str| {
-            File::with_name(&dir.join("config").join(name).to_string_lossy()).required(false)
+            File::with_name(&root.join("config").join(name).to_string_lossy()).required(false)
         };
         let config = Config::builder()
             .add_source(file("default"))
