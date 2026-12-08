@@ -1,6 +1,8 @@
 # R12 — `#[input]`: validação, autorização obrigatória e erro de formulário que volta para a página
 
-Status: spec escrita em 08/12/2026 na branch `feat/r12-input`, esperando aprovação.
+Status: spec aprovada em 08/12/2026, em implementação na branch `feat/r12-input`. Na aprovação, a URL de volta
+ficou com o `_back` e o `Referer`, sem gravar a URL anterior a cada página (item 3). A 0.1.0-alpha.10 sai antes,
+com o R03 ao R11a, e o R12 vai na alpha.11.
 
 Item R12 do [ROADMAP](../ROADMAP.md), onda 1. Decidido na rodada 3:
 
