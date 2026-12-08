@@ -1,8 +1,8 @@
 # R05 — Metadados de head: título, description e Open Graph por página
 
-Status: ✅ pronto em 07/12/2026 na branch `feat/r05-head`; sai na próxima alpha. Spec aprovada no mesmo dia.
-A implementação foi além da spec em três pontos pequenos (`canonical` no post do blog, `app.title` na config
-de produção gerada, `default(...)` nos layouts); estão em "Achados na implementação".
+Status: ✅ pronto em 07/12/2026 na branch `feat/r05-head`; saiu na 0.1.0-alpha.10 (08/12/2026). Spec aprovada
+no mesmo dia. A implementação foi além da spec em três pontos pequenos (`canonical` no post do blog,
+`app.title` na config de produção gerada, `default(...)` nos layouts); estão em "Achados na implementação".
 
 Item R05 do [ROADMAP](../ROADMAP.md), onda 1. O roadmap previa `v.head()` (título, description, Open Graph)
 com padrão no layout; a rodada 2 pediu "título, description e Open Graph por página, com merge sobre o

@@ -1,7 +1,8 @@
 # R09 — Fingerprint de assets: `asset("app.css")` e cache imutável
 
-Status: ✅ pronto em 07/12/2026 na branch `feat/r09-assets`; sai na próxima alpha. Spec aprovada no mesmo
-dia. A implementação seguiu a spec, com três ajustes pequenos que estão em "Achados na implementação".
+Status: ✅ pronto em 07/12/2026 na branch `feat/r09-assets`; saiu na 0.1.0-alpha.10 (08/12/2026). Spec aprovada
+no mesmo dia. A implementação seguiu a spec, com três ajustes pequenos que estão em "Achados na
+implementação".
 
 Item R09 do [ROADMAP](../ROADMAP.md), onda 1. Decidido na rodada 3: `asset("app.css")` gera URL com hash do
 conteúdo, e o servidor manda cache longo e imutável. É o que o Vite dá ao Laravel.

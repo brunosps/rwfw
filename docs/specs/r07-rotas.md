@@ -1,8 +1,8 @@
 # R07 — Rotas verificadas: `route!` no Rust, `route()` no template, checagem no boot
 
-Status: ✅ pronto em 07/12/2026 na branch `feat/r07-rotas`; sai na próxima alpha. Spec aprovada no mesmo dia.
-A implementação achou o `:attr` dos componentes, que a leitura dos templates também cobre, e converteu os
-`href` do menu dos módulos; estão em "Achados na implementação".
+Status: ✅ pronto em 07/12/2026 na branch `feat/r07-rotas`; saiu na 0.1.0-alpha.10 (08/12/2026). Spec aprovada
+no mesmo dia. A implementação achou o `:attr` dos componentes, que a leitura dos templates também cobre, e
+converteu os `href` do menu dos módulos; estão em "Achados na implementação".
 
 Item R07 do [ROADMAP](../ROADMAP.md), onda 1: "`route!(blog::posts::show, id)` no Rust e
 `route("blog.posts.show", id=..)` no template. Renomear rota quebra o build ou o boot, não o usuário." O R08

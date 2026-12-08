@@ -1,8 +1,8 @@
 # R04 — Política de navegação: morph, prefetch controlado e páginas sensíveis
 
-Status: ✅ pronto em 06/12/2026 na branch `feat/r04-navegacao`; sai na próxima alpha. Spec aprovada no mesmo
-dia. A implementação achou um defeito de CSRF que o logout sem Turbo expunha; está em "Achados na
-implementação".
+Status: ✅ pronto em 06/12/2026 na branch `feat/r04-navegacao`; saiu na 0.1.0-alpha.10 (08/12/2026). Spec
+aprovada no mesmo dia. A implementação achou um defeito de CSRF que o logout sem Turbo expunha; está em
+"Achados na implementação".
 
 Item R04 do [ROADMAP](../ROADMAP.md), onda 1. Decidido na rodada 2:
 

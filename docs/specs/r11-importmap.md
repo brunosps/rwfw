@@ -1,7 +1,7 @@
 # R11 — Import map gerada do `vendor.lock`
 
-Status: ✅ pronto em 07/12/2026 na branch `feat/r11-importmap`; sai na próxima alpha. Spec aprovada no mesmo
-dia. A implementação seguiu a spec, com os ajustes que estão em "Achados na implementação".
+Status: ✅ pronto em 07/12/2026 na branch `feat/r11-importmap`; saiu na 0.1.0-alpha.10 (08/12/2026). Spec
+aprovada no mesmo dia. A implementação seguiu a spec, com os ajustes que estão em "Achados na implementação".
 
 Item R11 do [ROADMAP](../ROADMAP.md), onda 1, depois do R10. Decidido na rodada 3: uma import map gerada do
 `vendor.lock`, inline e liberada por hash sha256 na CSP, para escrever `import "chart.js"` em vez de caminho. A

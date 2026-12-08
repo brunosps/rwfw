@@ -1,8 +1,8 @@
 # R08 — Partes lentas e polling: `<x-lazy>` e `<x-poll>`
 
-Status: ✅ pronto em 07/12/2026 na branch `feat/r08-lazy-poll`; sai na próxima alpha. Spec aprovada no mesmo
-dia. A implementação corrigiu duas leituras do Turbo que estavam erradas, e achou dois defeitos; está tudo em
-"Achados na implementação".
+Status: ✅ pronto em 07/12/2026 na branch `feat/r08-lazy-poll`; saiu na 0.1.0-alpha.10 (08/12/2026). Spec
+aprovada no mesmo dia. A implementação corrigiu duas leituras do Turbo que estavam erradas, e achou dois
+defeitos; está tudo em "Achados na implementação".
 
 Item R08 do [ROADMAP](../ROADMAP.md), onda 1. Decidido na rodada 2:
 

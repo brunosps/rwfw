@@ -1,7 +1,7 @@
 # R03 — Fragmentos: só o bloco que o Turbo Frame pediu
 
-Status: ✅ pronto em 06/12/2026 na branch `feat/r03-fragmentos`; sai na próxima alpha. Spec aprovada no mesmo
-dia com as duas mudanças sobre o roadmap: `v.fragment("bloco").render(..)` no lugar de
+Status: ✅ pronto em 06/12/2026 na branch `feat/r03-fragmentos`; saiu na 0.1.0-alpha.10 (08/12/2026). Spec
+aprovada no mesmo dia com as duas mudanças sobre o roadmap: `v.fragment("bloco").render(..)` no lugar de
 `v.render(..).fragment("bloco")`, e a trava de o bloco ter que aparecer na página.
 
 Item R03 do [ROADMAP](../ROADMAP.md), onda 1. Decidido na rodada 2: API explícita para devolver um bloco do
