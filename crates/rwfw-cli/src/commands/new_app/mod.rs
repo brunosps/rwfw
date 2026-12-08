@@ -1567,8 +1567,9 @@ mod tests {
 
     #[test]
     fn generated_layouts_have_no_inline_scripts() {
-        // The generated config ships a CSP without 'unsafe-inline' for scripts,
-        // so an inline <script> (or import map) in a layout would be blocked.
+        // The generated config ships a CSP without 'unsafe-inline' for scripts, so an inline
+        // <script> in a layout would be blocked. The one exception is the import map that
+        // importmap() writes, whose hash the server adds to the CSP.
         for (name, template) in [
             ("base", BASE_LAYOUT_TEMPLATE),
             ("app", APP_LAYOUT_TEMPLATE),
@@ -1582,10 +1583,16 @@ mod tests {
                 );
             }
             assert!(
-                !template.contains("importmap"),
-                "layouts/{name}.html.j2 has an inline import map"
+                !template.contains("type=\"importmap\""),
+                "layouts/{name}.html.j2 writes an import map by hand; importmap() writes it"
             );
         }
+        // Once, before the page's head block, so it comes before any module.
+        assert_eq!(BASE_LAYOUT_TEMPLATE.matches("importmap(").count(), 1);
+        assert!(
+            BASE_LAYOUT_TEMPLATE.find("importmap(").unwrap()
+                < BASE_LAYOUT_TEMPLATE.find("{% block head %}").unwrap()
+        );
         for (name, js) in [
             ("boot.js", BOOT_JS),
             ("reactive.js", REACTIVE_JS),
@@ -1594,7 +1601,8 @@ mod tests {
         ] {
             assert!(
                 !js.contains("from \"@hotwired/"),
-                "{name} uses a bare specifier, which needs an import map"
+                "{name} imports by name; the framework's files import by path, which works \
+                 with and without the import map"
             );
         }
     }
@@ -1751,7 +1759,7 @@ mod tests {
     }
 
     #[test]
-    fn layout_integrity_matches_vendor_lock_and_vendored_files() {
+    fn vendor_lock_matches_the_vendored_files_and_the_layout_preloads_them_by_name() {
         use base64::Engine;
         use sha2::{Digest, Sha384};
 
@@ -1764,14 +1772,14 @@ mod tests {
                 base64::engine::general_purpose::STANDARD.encode(Sha384::digest(bytes))
             );
             assert_eq!(locked, actual, "vendor.lock integrity for {file} is stale");
-
-            let preload =
-                format!(r#"<link rel="modulepreload" href="/{file}" integrity="{locked}">"#);
-            assert!(
-                BASE_LAYOUT_TEMPLATE.contains(&preload),
-                "base layout must preload /{file} with the vendor.lock integrity"
-            );
         }
+        // The import map carries the integrity from the lock: the layout writes none by hand.
+        assert!(
+            BASE_LAYOUT_TEMPLATE
+                .contains(r#"{{ importmap(preload=["@hotwired/turbo", "@hotwired/stimulus"]) }}"#)
+        );
+        assert!(!BASE_LAYOUT_TEMPLATE.contains("integrity="));
+        assert!(!BASE_LAYOUT_TEMPLATE.contains("modulepreload"));
     }
 
     #[test]
