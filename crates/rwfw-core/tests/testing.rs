@@ -293,6 +293,74 @@ async fn the_template_follows_the_migrations() {
     assert_eq!(columns(&app, "evolving_a").await, ["id", "extra"]);
 }
 
+/// The migrations of two checkouts of one app (git worktrees): one has a migration the other
+/// does not have yet.
+static CHECKOUT: Mutex<Vec<(&'static str, &'static str)>> = Mutex::new(Vec::new());
+
+struct Checkout;
+
+#[async_trait::async_trait]
+impl Module for Checkout {
+    fn name(&self) -> &str {
+        "checkout"
+    }
+
+    fn routes(&self) -> Router<AppState> {
+        Router::new()
+    }
+
+    fn migrations(&self) -> Vec<Migration> {
+        CHECKOUT
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(version, sql)| Migration::new(version, "step", sql))
+            .collect()
+    }
+}
+
+async fn run_checkout_migrations(config: &AppConfig) -> anyhow::Result<MigrationReport> {
+    let db = rwfw_core::db::connect(config).await?;
+    let modules: Vec<Box<dyn Module>> = vec![Box::new(Checkout)];
+    let report = rwfw_core::migration::run_pending_migrations(&db, &modules).await;
+    let _ = db.close().await;
+    report
+}
+
+/// The app of the checkout in `folder`, with these migrations.
+async fn checkout_app(folder: &str, migrations: Vec<(&'static str, &'static str)>) -> TestApp {
+    *CHECKOUT.lock().unwrap() = migrations;
+    TestApp::builder()
+        .manifest_dir(std::env::temp_dir().join(folder))
+        .boot(
+            async |config: AppConfig| {
+                RwfwApp::new(config)
+                    .module(Box::new(Checkout))
+                    .build()
+                    .await
+            },
+            run_checkout_migrations,
+        )
+        .await
+}
+
+#[rwfw_macros::test]
+async fn each_checkout_of_an_app_has_its_own_template() {
+    const FIRST: &str = "CREATE TABLE checkout_a (id INTEGER PRIMARY KEY)";
+    const NEW: &str = "CREATE TABLE checkout_b (id INTEGER PRIMARY KEY)";
+
+    let ahead = checkout_app("rwfw-checkout-ahead", vec![("1", FIRST), ("2", NEW)]).await;
+    assert_eq!(columns(&ahead, "checkout_b").await, ["id"]);
+
+    // The checkout without the new migration does not get it, and does not take it away
+    // from the other one.
+    let behind = checkout_app("rwfw-checkout-behind", vec![("1", FIRST)]).await;
+    assert!(columns(&behind, "checkout_b").await.is_empty());
+    let again = checkout_app("rwfw-checkout-ahead", vec![("1", FIRST), ("2", NEW)]).await;
+    assert_eq!(columns(&again, "checkout_b").await, ["id"]);
+    drop((ahead, behind, again));
+}
+
 // --- environment, CSRF, jar ----------------------------------------------------------------
 
 #[rwfw_macros::test(app = app)]

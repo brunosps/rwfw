@@ -28,6 +28,10 @@ pub const KEEP_DATABASE: &str = "RWFW_TEST_KEEP_DB";
 
 /// Clones and copies older than this, left by a test that was killed, are swept.
 const LEFTOVER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// A template no test process used for this long is dropped.
+const TEMPLATE_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// The start of the note on a Postgres template; the Unix time of its last use follows.
+const USED_NOTE: &str = "rwfw test template, used at ";
 
 /// Templates this process has migrated, by name.
 static TEMPLATES: LazyLock<Mutex<HashMap<String, Arc<OnceCell<()>>>>> =
@@ -166,6 +170,14 @@ fn keep_databases() -> bool {
 
 /// Forget that this process checked the template of the migrations `key`, as a new process
 /// would: the next test that uses them checks it again.
+/// The key of a template: the app's migrations, named by the type of its `run_migrations`, and
+/// the folder of the package under test. Two checkouts of one app (git worktrees) may hold
+/// different migrations and test on one server at once, so each gets a template of its own.
+pub(crate) fn template_key(migrations: &str, dir: &Path) -> String {
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    format!("{migrations}\n{}", dir.display())
+}
+
 pub(crate) fn forget_template(key: &str) {
     let hash = short_hash(key);
     TEMPLATES
@@ -344,7 +356,10 @@ mod postgres {
             .get_or_try_init(|| async {
                 let db = admin.connect().await?;
                 let migrated = with_lock(&db, lock, async {
-                    prepare_template(&db, url, &template, &migrate).await
+                    prepare_template(&db, url, &template, &migrate).await?;
+                    // Not fatal: a template this user does not own keeps no note.
+                    let _ = mark_used(&db, &template).await;
+                    Ok(())
                 })
                 .await;
                 let _ = db.close().await;
@@ -499,7 +514,70 @@ mod postgres {
                 drop_database_on(db, &name).await?;
             }
         }
+        sweep_templates(db, base).await
+    }
+
+    /// Drops the templates of `base` that no test process used for [`TEMPLATE_AGE`]: their
+    /// checkout is gone, or their migrations changed. A template without the note, made by an
+    /// older harness, gets one and starts its count.
+    pub(super) async fn sweep_templates(db: &DatabaseConnection, base: &str) -> anyhow::Result<()> {
+        let oldest = unix_seconds().saturating_sub(TEMPLATE_AGE.as_secs());
+        for (name, note) in templates(db, base).await? {
+            match used_at(note.as_deref()) {
+                Some(used) if used < oldest => {
+                    with_lock(db, lock_key(&name), async {
+                        // A process may have used it since the list was read.
+                        let now = templates(db, base).await?;
+                        let note = now.iter().find(|(other, _)| *other == name);
+                        if let Some((_, note)) = note
+                            && used_at(note.as_deref()).is_some_and(|used| used < oldest)
+                        {
+                            drop_database_on(db, &name).await?;
+                        }
+                        Ok(())
+                    })
+                    .await?;
+                }
+                Some(_) => {}
+                None => {
+                    let _ = mark_used(db, &name).await;
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// The templates of `base`, with the note on each.
+    async fn templates(
+        db: &DatabaseConnection,
+        base: &str,
+    ) -> anyhow::Result<Vec<(String, Option<String>)>> {
+        let rows = db
+            .query_all(Statement::from_sql_and_values(
+                db.get_database_backend(),
+                "SELECT datname, shobj_description(oid, 'pg_database') AS note \
+                 FROM pg_database WHERE starts_with(datname, $1)",
+                [format!("{base}_tpl_").into()],
+            ))
+            .await?;
+        rows.into_iter()
+            .map(|row| Ok((row.try_get("", "datname")?, row.try_get("", "note")?)))
+            .collect()
+    }
+
+    /// Notes on the template when a test process last prepared it.
+    pub(super) async fn mark_used(db: &DatabaseConnection, template: &str) -> anyhow::Result<()> {
+        db.execute_unprepared(&format!(
+            "COMMENT ON DATABASE {} IS '{USED_NOTE}{}'",
+            quote(template),
+            unix_seconds()
+        ))
+        .await?;
+        Ok(())
+    }
+
+    pub(super) fn used_at(note: Option<&str>) -> Option<u64> {
+        note?.strip_prefix(USED_NOTE)?.trim().parse().ok()
     }
 
     /// Run `work` holding the advisory lock `key`, which serializes template work and clones
@@ -721,6 +799,85 @@ mod tests {
             Server::Postgres("postgres://u:p@h:5432/app".into())
         );
         assert!(server_from(None, url("mysql://h/app")).is_err());
+    }
+
+    #[test]
+    fn each_checkout_has_its_own_template() {
+        let a = template_key("app::run_migrations", Path::new("/work/a/crates/app"));
+        let b = template_key("app::run_migrations", Path::new("/work/b/crates/app"));
+        let other = template_key("other::run_migrations", Path::new("/work/a/crates/app"));
+        assert_ne!(short_hash(&a), short_hash(&b));
+        assert_ne!(short_hash(&a), short_hash(&other));
+        assert_eq!(
+            a,
+            template_key("app::run_migrations", Path::new("/work/a/crates/app"))
+        );
+    }
+
+    #[test]
+    fn the_note_holds_the_last_use() {
+        assert_eq!(
+            postgres::used_at(Some("rwfw test template, used at 1765000000")),
+            Some(1_765_000_000)
+        );
+        assert_eq!(postgres::used_at(Some("something else")), None);
+        assert_eq!(postgres::used_at(None), None);
+    }
+
+    /// Runs on the Postgres of `RWFW_TEST_DATABASE_URL`, and passes without it.
+    #[tokio::test]
+    async fn templates_unused_for_a_week_are_dropped() {
+        let Ok(url) = std::env::var(TEST_DATABASE_URL) else {
+            return;
+        };
+        if !url.starts_with("postgres") {
+            return;
+        }
+        let db = connect_one(&postgres::with_database(&url, "postgres"))
+            .await
+            .unwrap();
+        let base = format!("rwfw_sweep_{}", std::process::id());
+        let (old, recent, unnoted) = (
+            format!("{base}_tpl_old"),
+            format!("{base}_tpl_recent"),
+            format!("{base}_tpl_unnoted"),
+        );
+        for name in [&old, &recent, &unnoted] {
+            db.execute_unprepared(&format!("CREATE DATABASE \"{name}\""))
+                .await
+                .unwrap();
+        }
+        db.execute_unprepared(&format!(
+            "COMMENT ON DATABASE \"{old}\" IS '{USED_NOTE}1000'"
+        ))
+        .await
+        .unwrap();
+        postgres::mark_used(&db, &recent).await.unwrap();
+
+        postgres::sweep_templates(&db, &base).await.unwrap();
+
+        let left = db
+            .query_all(Statement::from_sql_and_values(
+                db.get_database_backend(),
+                "SELECT datname, shobj_description(oid, 'pg_database') AS note \
+                 FROM pg_database WHERE starts_with(datname, $1) ORDER BY datname",
+                [format!("{base}_tpl_").into()],
+            ))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| {
+                let name: String = row.try_get("", "datname").unwrap();
+                let note: Option<String> = row.try_get("", "note").unwrap();
+                (name, postgres::used_at(note.as_deref()).is_some())
+            })
+            .collect::<Vec<_>>();
+        for name in [&old, &recent, &unnoted] {
+            db.execute_unprepared(&format!("DROP DATABASE IF EXISTS \"{name}\""))
+                .await
+                .unwrap();
+        }
+        assert_eq!(left, vec![(recent, true), (unnoted, true)]);
     }
 
     #[test]

@@ -129,11 +129,10 @@ impl TestAppBuilder {
         B: AsyncFnOnce(AppConfig) -> anyhow::Result<Router>,
         M: AsyncFn(&AppConfig) -> anyhow::Result<MigrationReport>,
     {
-        let dir = self
-            .manifest_dir
-            .or_else(|| std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from))
-            .map(Ok)
-            .unwrap_or_else(std::env::current_dir)?;
+        let dir = match self.manifest_dir {
+            Some(dir) => dir,
+            None => package_dir()?,
+        };
         let mut config = AppConfig::load_for_test(&dir)?;
         for (key, value) in self.overrides {
             config = config.with_override(&key, value)?;
@@ -143,12 +142,12 @@ impl TestAppBuilder {
             .with_override("database.max_connections", 4)?;
 
         let server = database::server(&config)?;
-        let key = std::any::type_name::<M>();
+        let key = database::template_key(std::any::type_name::<M>(), &dir);
         let migrate = async |url: &str| {
             let config = config.clone().with_override("database.url", url)?;
             run_migrations(&config).await
         };
-        let database = database::TestDatabase::create(&server, key, migrate).await?;
+        let database = database::TestDatabase::create(&server, &key, migrate).await?;
         let config = config.with_override("database.url", database.url.as_str())?;
 
         let clock = Clock::controlled();
@@ -567,6 +566,14 @@ fn quote_table(table: &str) -> String {
 }
 
 /// Not public API: what `#[rwfw_macros::test]` expands to.
+/// The folder of the package under test: Cargo's `CARGO_MANIFEST_DIR`, or the current one.
+fn package_dir() -> std::io::Result<PathBuf> {
+    match std::env::var_os("CARGO_MANIFEST_DIR") {
+        Some(dir) => Ok(PathBuf::from(dir)),
+        None => std::env::current_dir(),
+    }
+}
+
 #[doc(hidden)]
 pub mod __private {
     use super::*;
@@ -593,7 +600,8 @@ pub mod __private {
     where
         M: AsyncFn(&AppConfig) -> anyhow::Result<MigrationReport>,
     {
-        database::forget_template(std::any::type_name::<M>());
+        let dir = super::package_dir().expect("the folder of the test package");
+        database::forget_template(&database::template_key(std::any::type_name::<M>(), &dir));
     }
 
     /// Run a test without the app.
