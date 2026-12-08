@@ -9,21 +9,28 @@
 //!   cannot replace a vendored file.
 //!
 //! A file's version is the first 16 hex digits of the SHA-256 of its content. It is the `ETag` of
-//! every response, and the `v` that `asset()` puts in the URL. An `/assets` request whose `v` is
-//! the current version is cached for a year as immutable. Any other request gets `no-cache`: the
-//! browser asks again with the `ETag` and gets a `304` when the file has not changed.
+//! every response, and the `v` that `asset()` and the import map put in the URL. A request whose
+//! `v` is the current version is cached for a year as immutable. Any other request gets
+//! `no-cache`: the browser asks again with the `ETag` and gets a `304` when the file has not
+//! changed.
+//!
+//! [`AssetStore::import_map`] builds the import map of `importmap()` from `web/vendor.lock` and the
+//! JS of `/assets` (the [`importmap`] module).
 
 mod check;
+pub mod importmap;
+pub mod lock;
 mod template;
 
 pub(crate) use check::check;
 pub use check::{AssetCheckError, AssetProblem};
+pub use importmap::{ImportMap, ImportMapCheckError, ImportMapProblem, csp_with_source};
 pub(crate) use template::asset_function;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use axum::body::Body;
@@ -34,7 +41,7 @@ use sha2::{Digest, Sha256};
 
 use crate::view::{AssetEmbed, safe_join, sanitize};
 
-/// The `Cache-Control` of an `/assets` response whose `v` is the file's version.
+/// The `Cache-Control` of a response whose `v` is the file's version.
 pub const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 
 /// The `Cache-Control` of every other response: the browser keeps the file and asks again with
@@ -113,6 +120,22 @@ impl Located {
     }
 }
 
+/// Where the `vendor.lock` the import map reads comes from, and how it was when read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LockOrigin {
+    Disk(PathBuf, Stamp),
+    Embed,
+}
+
+/// The `vendor.lock` as last read.
+#[derive(Clone, Debug)]
+pub(crate) struct LockRead {
+    /// Where it is, for messages: `crates/app/web/vendor.lock`.
+    pub location: String,
+    /// The lock, or why it does not read.
+    pub lock: Result<Arc<lock::Lock>, String>,
+}
+
 /// Finds the files of `/assets` and `/vendor` and serves them with their version. Built by
 /// `RwfwApp::build`, kept in `AppState::assets`.
 pub struct AssetStore {
@@ -122,6 +145,10 @@ pub struct AssetStore {
     /// The version of each file read so far. A file on disk is read again when its size or its
     /// modification time changes.
     versions: Mutex<HashMap<Key, Cached>>,
+    /// The `vendor.lock` as last read, read again when it changes on disk.
+    lock: Mutex<Option<(LockOrigin, LockRead)>>,
+    /// The import map as last built, built again when what it holds changes.
+    import_map: Mutex<Option<Arc<ImportMap>>>,
 }
 
 impl std::fmt::Debug for AssetStore {
@@ -147,7 +174,67 @@ impl AssetStore {
             web_root,
             embed,
             versions: Mutex::new(HashMap::new()),
+            lock: Mutex::new(None),
+            import_map: Mutex::new(None),
         }
+    }
+
+    /// The import map of the files served now: every JS file of `web/vendor.lock` and of
+    /// `/assets` mapped to its URL with `?v=`, the names of the packages the app vendored, and
+    /// their `integrity`. Built again when a file changes; the same files give the same map.
+    ///
+    /// A handler that sets its own `Content-Security-Policy` on a page with `importmap()` adds
+    /// the map's hash with [`ImportMap::add_to_csp`].
+    pub fn import_map(&self) -> Arc<ImportMap> {
+        let content = importmap::content(self);
+        let mut last = self
+            .import_map
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(map) = last.as_ref()
+            && map.content() == &content
+        {
+            return map.clone();
+        }
+        let map = Arc::new(ImportMap::new(content));
+        *last = Some(map.clone());
+        map
+    }
+
+    /// The `vendor.lock`: the web root's, or else the embed's. `None` when neither has one.
+    pub(crate) fn vendor_lock(&self) -> Option<LockRead> {
+        let disk = self.web_root.as_ref().and_then(|web| {
+            let file = web.join("vendor.lock");
+            let meta = std::fs::metadata(&file)
+                .ok()
+                .filter(|meta| meta.is_file())?;
+            Some((file, Stamp::of(&meta)))
+        });
+        let origin = match &disk {
+            Some((file, stamp)) => LockOrigin::Disk(file.clone(), *stamp),
+            None if self.embed.as_ref()?.vendor_lock().is_some() => LockOrigin::Embed,
+            None => return None,
+        };
+        let mut last = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((read_from, read)) = last.as_ref()
+            && *read_from == origin
+        {
+            return Some(read.clone());
+        }
+        let read = match &disk {
+            Some((file, _)) => LockRead {
+                location: crate::view::display_path(file),
+                lock: std::fs::read_to_string(file)
+                    .map_err(|error| format!("could not read it: {error}"))
+                    .and_then(|text| parse_lock(&text)),
+            },
+            None => LockRead {
+                location: "vendor.lock (embedded)".to_string(),
+                lock: parse_lock(self.embed.as_ref()?.vendor_lock()?),
+            },
+        };
+        *last = Some((origin, read.clone()));
+        Some(read)
     }
 
     /// The version of the file `/assets/<path>` serves, or `None` when there is no such file.
@@ -168,9 +255,8 @@ impl AssetStore {
     /// - `304`, without a body, when `If-None-Match` names the file's version;
     /// - otherwise the file, with its `Content-Type`.
     ///
-    /// Every found file carries its `ETag`. The `Cache-Control` is [`IMMUTABLE`] for an `/assets`
-    /// request whose `v` is the version, and [`REVALIDATE`] for anything else: an old `v`, no
-    /// `v`, or `/vendor`.
+    /// Every found file carries its `ETag`. The `Cache-Control` is [`IMMUTABLE`] for a request
+    /// whose `v` is the version, and [`REVALIDATE`] for anything else: an old `v`, or no `v`.
     pub fn respond(
         &self,
         dir: AssetDir,
@@ -185,15 +271,15 @@ impl AssetStore {
         if let Some(version) = self.cached(&located)
             && etag_matches(request, &version)
         {
-            return not_modified(dir, &version, wanted);
+            return not_modified(&version, wanted);
         }
         let Some((bytes, version)) = self.load(&located) else {
             return StatusCode::NOT_FOUND.into_response();
         };
         if etag_matches(request, &version) {
-            return not_modified(dir, &version, wanted);
+            return not_modified(&version, wanted);
         }
-        let mut headers = cache_headers(dir, &version, wanted);
+        let mut headers = cache_headers(&version, wanted);
         let mime = mime_guess::from_path(path).first_or_octet_stream();
         headers.insert(
             CONTENT_TYPE,
@@ -285,12 +371,15 @@ impl AssetStore {
         Some((bytes, version))
     }
 
-    /// The files under the `assets/` folders on disk, as paths relative to them. The embed cannot
-    /// list its files, so a file only there is not in the list.
-    pub(crate) fn disk_asset_paths(&self) -> Vec<String> {
+    /// The files `/assets` serves, as paths under it: those of the `assets/` folders on disk, and
+    /// those of the embed when it can list them.
+    pub(crate) fn asset_paths(&self) -> Vec<String> {
         let mut paths = Vec::new();
         for folder in self.disk_folders(AssetDir::Assets) {
             collect_files(&folder, "", 0, &mut paths);
+        }
+        if let Some(embed) = &self.embed {
+            paths.extend(embed.asset_paths());
         }
         paths.sort();
         paths.dedup();
@@ -313,6 +402,12 @@ fn collect_files(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<String>) 
             out.push(format!("{prefix}{name}"));
         }
     }
+}
+
+fn parse_lock(text: &str) -> Result<Arc<lock::Lock>, String> {
+    lock::Lock::parse(text)
+        .map(Arc::new)
+        .map_err(|error| format!("{error:#}"))
 }
 
 /// The first 16 hex digits of the SHA-256 of `bytes`.
@@ -348,8 +443,8 @@ fn etag_matches(request: &HeaderMap, version: &str) -> bool {
         })
 }
 
-fn cache_headers(dir: AssetDir, version: &str, wanted: Option<&str>) -> HeaderMap {
-    let cache_control = if dir == AssetDir::Assets && wanted == Some(version) {
+fn cache_headers(version: &str, wanted: Option<&str>) -> HeaderMap {
+    let cache_control = if wanted == Some(version) {
         IMMUTABLE
     } else {
         REVALIDATE
@@ -362,12 +457,8 @@ fn cache_headers(dir: AssetDir, version: &str, wanted: Option<&str>) -> HeaderMa
     headers
 }
 
-fn not_modified(dir: AssetDir, version: &str, wanted: Option<&str>) -> Response {
-    (
-        StatusCode::NOT_MODIFIED,
-        cache_headers(dir, version, wanted),
-    )
-        .into_response()
+fn not_modified(version: &str, wanted: Option<&str>) -> Response {
+    (StatusCode::NOT_MODIFIED, cache_headers(version, wanted)).into_response()
 }
 
 #[cfg(test)]
@@ -519,20 +610,22 @@ mod tests {
     }
 
     #[test]
-    fn vendor_always_revalidates() {
+    fn vendor_with_the_current_version_is_immutable_too() {
         let web = temp_web();
         write(&web, "vendor/turbo.js", "turbo");
         let store = AssetStore::new(None, Some(web), None);
         let version = store.version_in(AssetDir::Vendor, "turbo.js").unwrap();
+        let none = HeaderMap::new();
         let query = format!("v={version}");
-        let response = store.respond(
-            AssetDir::Vendor,
-            "turbo.js",
-            Some(&query),
-            &HeaderMap::new(),
-        );
-        assert_eq!(response.headers()[CACHE_CONTROL], REVALIDATE);
+        let response = store.respond(AssetDir::Vendor, "turbo.js", Some(&query), &none);
+        assert_eq!(response.headers()[CACHE_CONTROL], IMMUTABLE);
         assert_eq!(response.headers()[ETAG], format!("\"{version}\"").as_str());
+        assert_eq!(response.headers()[CONTENT_TYPE], "text/javascript");
+
+        for query in [Some("v=0123456789abcdef"), None] {
+            let response = store.respond(AssetDir::Vendor, "turbo.js", query, &none);
+            assert_eq!(response.headers()[CACHE_CONTROL], REVALIDATE, "{query:?}");
+        }
     }
 
     #[test]
@@ -580,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    fn it_lists_the_files_on_disk() {
+    fn it_lists_the_files_on_disk_and_in_the_embed() {
         let overlay = temp_web();
         let web = temp_web();
         write(&web, "assets/app.css", "");
@@ -589,8 +682,12 @@ mod tests {
         write(&overlay, "assets/extra.js", "");
         let store = AssetStore::new(Some(overlay), Some(web), Some(embed()));
         assert_eq!(
-            store.disk_asset_paths(),
+            store.asset_paths(),
             ["app.css", "brand/logo.svg", "extra.js"]
         );
+        // With an embed that lists its files, those too.
+        let listed = embed().with_asset_list(|| vec![Cow::Borrowed("only-embed.js")]);
+        let store = AssetStore::new(None, Some(temp_web()), Some(listed));
+        assert_eq!(store.asset_paths(), ["only-embed.js"]);
     }
 }

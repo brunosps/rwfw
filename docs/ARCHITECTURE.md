@@ -20,7 +20,7 @@ A generated app is a real starter application, not a temporary demo. It includes
 - An app crate plus generated `home` and auth UI modules.
 - A selectable example module: `blog` for editorial CMS flows or `shop` for ecommerce storefront flows.
 - Project-local `.rwfw/templates` for scaffold customization.
-- Hotwire frontend: server-rendered MiniJinja templates with Turbo Drive (SPA-like navigation) and Stimulus, vendored Turbo/Stimulus loaded as ES modules from files (no inline script, so the CSP needs no `'unsafe-inline'`), and Tailwind CSS compiled by the standalone binary — **zero npm/Node**.
+- Hotwire frontend: server-rendered MiniJinja templates with Turbo Drive (SPA-like navigation) and Stimulus, vendored Turbo/Stimulus loaded as ES modules from files through an import map generated from `web/vendor.lock` (the only inline script, allowed by its hash, so the CSP needs no `'unsafe-inline'`), and Tailwind CSS compiled by the standalone binary — **zero npm/Node**.
 - A protected-write example flow. The blog template has public posts and authenticated admin post management; the ecommerce template has public storefront and checkout flow.
 - Optional OIDC SSO providers configured by `rwfw auth sso add`.
 - `AGENTS.md` and `CLAUDE.md` with the RWFW block, and the `rwfw-*` skills in `.agents/skills/` and
@@ -84,7 +84,7 @@ client bundler, no React, and no V8 SSR. See the [Frontend guide](FRONTEND.md) f
   into MiniJinja includes. A component is a folder `web/templates/components/<name>/index.html.j2` with a
   `{#def … #}` prop declaration, a default slot (`{{ content }}`) + named slots, and an attribute bag (the
   `attrs` filter merges classes). A dev-only `/components` catalog lists them.
-- **Interactivity**: Hotwire — vendored Turbo + Stimulus loaded as ES modules from `/vendor` with SRI (no npm, no inline script). Turbo Drive gives
+- **Interactivity**: Hotwire — vendored Turbo + Stimulus loaded as ES modules from `/vendor`, versioned and checked by SRI through the import map that `importmap()` writes from `web/vendor.lock` (no npm; no inline script besides the map, whose hash the CSP gets). Turbo Drive gives
   SPA-like navigation; HTML forms post normally (with `_method` for PUT, PATCH and DELETE) and re-render at
   `422` on validation errors; CSRF uses a
   double-submit token (`X-CSRF-Token`, echoed by Turbo from the `<meta>` tag, or the `_csrf` field of a form
@@ -92,6 +92,6 @@ client bundler, no React, and no V8 SSR. See the [Frontend guide](FRONTEND.md) f
   set by the layouts and two middlewares (FRONTEND.md, "Navigation policy"). Real-time updates use Turbo
   Streams broadcast over an SSE endpoint.
 - **Styling**: Tailwind CSS compiled by the standalone binary into `web/assets/app.css` (no PostCSS/npm).
-- **Static assets**: served from the app's `web/` dir — `/vendor/*` (Turbo/Stimulus) and `/assets/*` (CSS).
+- **Static assets**: served from the app's `web/` dir — `/vendor/*` (Turbo, Stimulus and what `rwfw vendor add` brings) and `/assets/*` (CSS, controllers), each cached for a year at the URL with its content hash (`asset()`, `importmap()`).
 - **Testing**: HTTP integration tests (`reqwest` against a spawned server) plus a browser e2e using
   `chromiumoxide` (no Playwright/Node), gated behind `RWFW_E2E=1`.

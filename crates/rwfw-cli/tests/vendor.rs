@@ -410,6 +410,50 @@ async fn an_upgrade_moves_the_files_and_the_references_follow() {
 }
 
 #[tokio::test]
+async fn with_importmap_in_the_layout_add_names_the_package() {
+    let app = App::new().await;
+    app.write(
+        "crates/app/web/templates/layouts/base.html.j2",
+        "<head>\n  {{ importmap(preload=[\"@hotwired/turbo\"]) }}\n</head>\n",
+    );
+    let (stdout, _) = app.ok(&["vendor", "add", "chart.js@4.4"]).await;
+    assert!(
+        stdout.ends_with("\nImport it as \"chart.js\".\n"),
+        "{stdout}"
+    );
+
+    // A file of a package, the only one asked for: the package's name.
+    let (stdout, _) = app
+        .ok(&[
+            "vendor",
+            "add",
+            "@hotwired/turbo@8.0.13",
+            "--file",
+            "dist/turbo.es2017-esm.js",
+        ])
+        .await;
+    assert!(
+        stdout.ends_with("\nImport it as \"@hotwired/turbo\".\n"),
+        "{stdout}"
+    );
+
+    // CSS has no name in the map.
+    let (stdout, _) = app
+        .ok(&[
+            "vendor",
+            "add",
+            "flatpickr@4.6.13",
+            "--file",
+            "dist/flatpickr.min.css",
+        ])
+        .await;
+    assert!(
+        stdout.contains("Link it as \"/vendor/flatpickr@4.6.13/dist/flatpickr.min.css\"."),
+        "{stdout}"
+    );
+}
+
+#[tokio::test]
 async fn turbo_upgrades_in_place_and_the_layout_follows() {
     let app = App::new().await;
     let old = integrity(TURBO_13.as_bytes());

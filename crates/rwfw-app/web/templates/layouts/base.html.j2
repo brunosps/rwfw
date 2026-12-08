@@ -58,18 +58,19 @@
   <meta name="turbo-refresh-scroll" content="{% block turbo_refresh_scroll %}preserve{% endblock %}">
   <meta name="turbo-prefetch" content="{% block turbo_prefetch %}true{% endblock %}">
   {% if sensitive %}<meta name="turbo-cache-control" content="no-cache">{% endif %}
+  {#- The import map (docs/FRONTEND.md, "Assets & the shell"): every JS file of
+      web/vendor.lock and web/assets mapped to its URL with the content hash, a
+      name for each package `rwfw vendor add` brought (import { Chart } from
+      "chart.js"), and the integrity of each vendored file. It must come before
+      any module, so before the page's head block. It is the only inline script:
+      the server puts its hash in the CSP's script-src. #}
+  {{ importmap(preload=["@hotwired/turbo", "@hotwired/stimulus"]) }}
   {% block head %}{% endblock %}
   {#- asset() puts the file's content hash in the URL, and the server caches that
-      URL for a year (docs/FRONTEND.md, "Assets & the shell"). When a tracked file
-      changes after a deploy, Turbo's next visit reloads the whole page instead of
-      mixing new HTML with the old CSS and JS. #}
+      URL for a year. When a tracked file changes after a deploy, Turbo's next
+      visit reloads the whole page instead of mixing new HTML with the old CSS
+      and JS. #}
   <link rel="stylesheet" href="{{ asset('app.css') }}" data-turbo-track="reload">
-  {#- No inline scripts: everything loads from a file, so the CSP can use
-      script-src 'self' without 'unsafe-inline'. The integrity values come from
-      web/vendor.lock; update both together when a vendored file changes. The
-      modulepreload URLs are the ones boot.js imports, so they have no version. #}
-  <link rel="modulepreload" href="/vendor/turbo.min.js" integrity="sha384-NI8CHsRkv24yLcjakziHOUy0OgIw7LgwYbPOqGKuor2vpEPx5JrJOBoVjXzDrubd">
-  <link rel="modulepreload" href="/vendor/stimulus.min.js" integrity="sha384-Z9ISq680E84zQ7uFT7Pw8g/TlnoyCUECFycQz5aZs9IlrNFR56FhXoVi5U7bVi+l">
   <script type="module" src="{{ asset('boot.js') }}" data-turbo-track="reload"></script>
   {% if is_development %}<script src="{{ asset('dev-livereload.js') }}" defer data-turbo-track="reload"></script>{% endif %}
 </head>

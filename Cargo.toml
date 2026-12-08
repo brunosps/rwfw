@@ -49,3 +49,5 @@ argon2 = "0.5"
 base64 = "0.22"
 hmac = "0.12"
 sha2 = "0.10"
+# vendor.lock: read by rwfw-core (the import map), written by rwfw-cli, in document order.
+toml = { version = "0.8", features = ["preserve_order"] }

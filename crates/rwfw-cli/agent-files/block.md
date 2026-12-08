@@ -20,9 +20,10 @@ Layout:
 
 Rules:
 - No npm, Node or bundler. Third-party JS comes in with `rwfw vendor add <package>`, which pins it in
-  `web/vendor.lock`; never with `curl` or a CDN URL in the HTML.
+  `web/vendor.lock`, and is imported by the name it prints (`import { Chart } from "chart.js"`); never
+  with `curl` or a CDN URL in the HTML.
 - No inline `<script>` and no `on*=` attributes: the Content Security Policy blocks them. Behavior goes in
-  Stimulus controllers.
+  Stimulus controllers. The layout's `{{ importmap(..) }}` is the one inline script, allowed by its hash.
 - Never edit a migration that already ran: its checksum is checked and a changed one is refused. Add a
   new migration.
 - Sign-in, sessions and users go through `rwfw_core::auth`; never write `auth_sessions` yourself.

@@ -31,3 +31,6 @@ uuid = { workspace = true }
 chromiumoxide = { version = "0.7", default-features = false, features = ["tokio-runtime"] }
 futures = "0.3"
 rwfw-macros = { path = "../rwfw-macros" }
+# The sha256 of the import map and the sha384 of a vendored file, computed apart from rwfw-core.
+sha2 = { workspace = true }
+base64 = { workspace = true }

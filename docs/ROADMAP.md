@@ -113,9 +113,16 @@ O R02 saiu na 0.1.0-alpha.9 (06/12/2026), junto com a remoção da casca `rwfw_c
 | R08 | `<x-lazy>` (frame lazy + skeleton) e `<x-poll>` (polling que pausa com a aba oculta) | R03, R07 | ✅ | [r08](specs/r08-lazy-poll.md) |
 | R09 | Fingerprint de assets: `asset("app.css")` com hash do conteúdo + `Cache-Control: immutable` | — | ✅ | [r09](specs/r09-assets.md) |
 | R10 | `rwfw vendor add` / `rwfw vendor verify` (jsdelivr, versão fixa, SRI no `vendor.lock`) | — | ✅ | [r10](specs/r10-vendor.md) |
-| R11 | Import map gerada do `vendor.lock`, inline com hash sha256 na CSP | R10 | ⬜ | — |
+| R11 | Import map gerada do `vendor.lock`, inline com hash sha256 na CSP | R10 | ✅ | [r11](specs/r11-importmap.md) |
+| R11a | Uma cópia só de cada dependência vendorizada: o `rwfw vendor add` lê a faixa de versão no `package.json` de quem importa (jsdelivr) e, quando todas aceitam a mais nova, aponta todos para ela | R10, R11 | ⬜ | — |
 | R12 | `#[rwfw::input]`: validação + autorização obrigatória; erro em HTML faz redirect back com errors e old na sessão, em API devolve 422 JSON | R06 | ⬜ | — |
 | R13 | Validação ao vivo (Precognition) com a mesma struct de input | R03, R12 | ⬜ | — |
+
+O R11a entrou depois do R11, em 07/12/2026. Pacotes que o jsdelivr construiu em momentos diferentes importam
+versões diferentes da mesma dependência, e o R10 vendoriza as duas: o `lit` traz o `lit-html` 3.3.1 e 3.3.2. O
+achado 1 do R10 dizia que a import map do R11 resolveria isso, e não resolve sozinha. Apontar uma versão para a
+outra só é seguro quando a faixa de versão de quem importa aceita a escolhida, e quem sabe as faixas é o
+`package.json` de cada pacote, que o CLI pode ler na hora do `add`.
 
 ### Onda 2 — testes e dados
 

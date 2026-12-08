@@ -10,6 +10,7 @@ use super::navigation::Sensitive;
 use super::renderer::ViewRenderer;
 use super::shared::SharedProps;
 use crate::app::AppState;
+use crate::assets::importmap::RequestImportMap;
 
 /// Header Turbo sends with every request made by a `<turbo-frame>`, carrying
 /// the frame's id.
@@ -36,6 +37,8 @@ pub struct View {
     fragment: Option<String>,
     turbo_frame: Option<String>,
     sensitive: bool,
+    /// The request's import map, so the page and the response's CSP use the same one.
+    import_map: Option<RequestImportMap>,
     pub url: String,
     pub is_turbo_stream: bool,
     pub headers: HeaderMap,
@@ -54,11 +57,11 @@ impl View {
     /// a frame request with a fragment and a normal request with the page.
     pub fn render_status(&self, status: StatusCode, template: &str, props: Value) -> Response {
         let ctx = minijinja::Value::from_serialize(self.merge(props));
-        let rendered = match (&self.fragment, &self.turbo_frame) {
+        let rendered = self.with_import_map(|| match (&self.fragment, &self.turbo_frame) {
             (Some(block), _) => self.renderer.render_block(template, block, ctx),
             (None, Some(frame)) => self.renderer.render_for_frame(template, frame, ctx),
             (None, None) => self.renderer.render_to_string(template, ctx),
-        };
+        });
         let mut response = match rendered {
             Ok(html) => (status, Html(html)).into_response(),
             Err(error) => {
@@ -88,10 +91,10 @@ impl View {
     /// e.g. for Turbo Stream payloads. With [`View::fragment`], only that block.
     pub fn render_fragment(&self, template: &str, props: Value) -> String {
         let ctx = minijinja::Value::from_serialize(self.merge(props));
-        let rendered = match &self.fragment {
+        let rendered = self.with_import_map(|| match &self.fragment {
             Some(block) => self.renderer.render_block(template, block, ctx),
             None => self.renderer.render_to_string(template, ctx),
-        };
+        });
         rendered.unwrap_or_else(|error| {
             tracing::error!(
                 template = %template,
@@ -150,6 +153,14 @@ impl View {
             tracing::error!(error = %error, "reactive component render failed");
             String::new()
         })
+    }
+
+    /// Render with the request's import map as the one `importmap()` writes.
+    fn with_import_map<R>(&self, render: impl FnOnce() -> R) -> R {
+        match &self.import_map {
+            Some(map) => map.during(render),
+            None => render(),
+        }
     }
 
     fn merge(&self, props: Value) -> Value {
@@ -248,6 +259,7 @@ impl FromRequestParts<AppState> for View {
             fragment: None,
             turbo_frame,
             sensitive: parts.extensions.get::<Sensitive>().is_some(),
+            import_map: parts.extensions.get::<RequestImportMap>().cloned(),
             url,
             is_turbo_stream,
             headers: parts.headers.clone(),
@@ -300,6 +312,7 @@ mod tests {
             fragment: None,
             turbo_frame: turbo_frame.map(str::to_string),
             sensitive: false,
+            import_map: None,
             url: "/page".to_string(),
             is_turbo_stream: false,
             headers: HeaderMap::new(),
