@@ -4,6 +4,41 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## Unreleased
+
+### Added
+
+- `rwfw_core::testing`, behind the new `testing` feature, tests an app in memory. `TestApp` builds it
+  with a database of its own and a clock of its own, sends requests through every layer (cookies kept in
+  a jar, the CSRF token sent for each form), signs in (`sign_in`, `sign_in_admin`, `sign_out`) and checks
+  the answers: status, redirect, text, CSS selectors, turbo-streams, form errors, flash, JSON and rows of
+  the database. `app.serve()` and `testing::serve(router)` serve on a real port for what needs TCP. The
+  guide is `rwfw docs testing`. (R14)
+- `#[rwfw_macros::test]` turns an `async fn` into a test. With `app: TestApp` it builds the app from the
+  package's `build_router` and `run_migrations`, or from `app = path::to::factory`; `flavor =
+  "multi_thread"` picks the runtime. (R14)
+- Each test gets a database of its own: on Postgres, a clone (`CREATE DATABASE … TEMPLATE`) of a template
+  migrated once per process and rebuilt when the migrations change; on SQLite, a copy of a template file.
+  It is dropped at the end, even when the test panics. `RWFW_TEST_DATABASE_URL` picks the server and
+  `RWFW_TEST_KEEP_DB=1` keeps the database. On Postgres the test user needs `CREATEDB`. (R14)
+- `rwfw_core::clock`: `clock::now()` is the system time outside a test and the test app's clock inside
+  one, which `app.travel`, `travel_to`, `freeze` and `travel_back` move. Sessions, the flash, `/health`
+  and the code `rwfw new` and `rwfw generate scaffold` write read it. `AppState` has the app's `clock`.
+  (R14)
+- `rwfw new` writes `config/test.yaml`, puts `rwfw-core` with `testing` in the dev-dependencies of
+  `crates/app`, and ships `tests/home.rs` and tests of its example. The agent files gain the
+  `rwfw-testing` skill. (R14)
+- `database.max_connections`, optional: the size of the Postgres pool (16 when absent). (R14)
+
+### Changed
+
+- The `env` key of the configuration, when present, wins over `RWFW_ENV` for `AppConfig::env()`,
+  `is_development()` and `is_test()`. A test app has `env: test`, so it starts no livereload watcher.
+  (R14)
+- `mod-blog` and `mod-auth` read the time with `rwfw_core::clock::now()`. (R14)
+- The tests of `rwfw-app` and `rwfw-core` run on the harness, on SQLite by default and on Postgres with
+  `RWFW_TEST_DATABASE_URL`; the smoke runs the tests of a generated app on Postgres and on SQLite. (R14)
+
 ## 0.1.0-alpha.12 (2026-12-08)
 
 ### Added

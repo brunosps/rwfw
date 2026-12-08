@@ -3,6 +3,62 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.12 → Unreleased
+
+Nothing breaks: `testing` is a new feature, off unless an app turns it on, and outside a test
+`rwfw_core::clock::now()` is the system time. `rwfw docs testing` is the guide.
+
+### Test the app in memory (optional)
+
+1. In the `Cargo.toml` of the crate that exports `build_router` and `run_migrations` (`crates/app`),
+   with the version and source the other RWFW crates use and the app's database feature:
+
+   ```toml
+   [dev-dependencies]
+   rwfw-core = { version = "…", default-features = false, features = ["postgres", "testing"] }
+   rwfw-macros = "…"
+   serde_json = "1"
+   ```
+
+2. An app on Postgres writes `config/test.yaml` with the server the tests use. The harness creates and
+   drops `<db>_tpl_*` and `<db>_t_*` there and never writes `<db>` itself; the user needs `CREATEDB`.
+   An app on SQLite needs no file.
+
+   ```yaml
+   database:
+     url: "postgres://rwfw:rwfw@localhost:54329/myapp_test"
+   ```
+
+3. The first test, in `crates/app/tests/health.rs`:
+
+   ```rust
+   use rwfw_core::testing::TestApp;
+
+   #[rwfw_macros::test]
+   async fn the_app_answers(app: TestApp) {
+       app.get("/health").await.assert_ok();
+   }
+   ```
+
+4. Tests that start a server, share a database, or reset tables between tests (testcontainers, a
+   `serial` lock, unique emails from a counter) can move to `#[rwfw_macros::test]` one file at a time;
+   both kinds run in the same `cargo test`.
+
+### Read the time from the clock (recommended)
+
+Replace `chrono::Utc::now()` with `rwfw_core::clock::now()` where a test needs to control the time
+(expiry, schedules, `created_at`), so `app.travel(..)` moves it. A task spawned from a request takes the
+clock along with `tokio::spawn(state.clock.clone().scope(work))`. To catch the calls left, in
+`clippy.toml`:
+
+```toml
+disallowed-methods = [
+  { path = "chrono::Utc::now", reason = "use rwfw_core::clock::now(), which tests can move" },
+]
+```
+
+`NOW()` in SQL and `Instant` do not follow the test clock.
+
 ## 0.1.0-alpha.11 → 0.1.0-alpha.12
 
 Nothing breaks: without `data-controller="precognition"` on a form, no precognitive request is sent. One

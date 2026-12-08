@@ -160,6 +160,18 @@ test -f crates/app/tests/home.rs
 grep -q '#\[rwfw_macros::test\]' crates/app/tests/blog.rs
 if [[ "${RWFW_SMOKE_SKIP_TESTS:-0}" != "1" ]]; then
   cargo test --workspace
+  # The same tests on an app that runs on SQLite, which needs no server.
+  (
+    cd "$TMP_DIR"
+    run_rwfw new app "$APP_NAME-sqlite" --database sqlite --rwfw-path "$ROOT_DIR"
+    cd "$TMP_DIR/$APP_NAME-sqlite"
+    test -f config/test.yaml
+    if grep -q "^database:" config/test.yaml; then
+      echo "config/test.yaml of a SQLite app names a database" >&2
+      exit 1
+    fi
+    cargo test --workspace
+  )
 fi
 
 # Generated apps are npm-free (Hotwire + MiniJinja). RWFW_SMOKE_SKIP_NPM is kept
