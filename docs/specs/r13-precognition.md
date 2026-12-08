@@ -385,4 +385,11 @@ O UPGRADING traz os trechos.
    - O scaffold troca entre `border-gray-300` e `border-rose-300`, que estão no `app.css`.
    - Fora do R13: o `focus:border-blue-500` que o scaffold já usava também não está no `app.css`, então o
      foco do form gerado não muda a borda.
+8. **O rate limit de `/auth/*` conta a validação ao vivo do cadastro.**
+   - O limite é opcional, e o padrão é 10 pedidos por minuto por cliente.
+   - Ele conta todo pedido a `/auth/*`, inclusive o GET da página.
+   - Um cadastro de quatro campos gasta uns seis pedidos, e mais quando o usuário corrige campos. Com o limite
+     ligado, o envio pode levar 429.
+   - O AUTH.md avisa e dá as duas saídas: aumentar `max_requests` ou tirar o atributo do template de cadastro
+     do app.
 

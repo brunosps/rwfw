@@ -86,7 +86,10 @@ not send gets 401 or 403 JSON before the body is read.
 the validation, on submit and live. The sign-up form checks "Email already taken" there
 ([FRONTEND.md](FRONTEND.md), "Rules that need the app: `check`"). Like the submit, the live check tells
 whoever asks whether an email has an account. Turn on the `/auth/*` rate limit
-(`security.rate_limit.enabled`) if that matters to the app.
+(`security.rate_limit.enabled`) if that matters to the app. The limit counts every request to `/auth/*`,
+pages and live validation included: one sign-up uses about six of the default ten a minute, more when the
+user fixes fields. Raise `security.rate_limit.max_requests`, or take `data-controller="precognition"` off
+the app's sign-up template.
 
 ## SSO buttons and the logout form
 
