@@ -587,6 +587,15 @@ pub mod __private {
         })
     }
 
+    /// Forget that this process checked the template of `run_migrations` (for the harness's
+    /// own tests).
+    pub fn forget_template<M>(_run_migrations: &M)
+    where
+        M: AsyncFn(&AppConfig) -> anyhow::Result<MigrationReport>,
+    {
+        database::forget_template(std::any::type_name::<M>());
+    }
+
     /// Run a test without the app.
     pub fn run_plain<R>(multi_thread: bool, body: impl Future<Output = R>) -> R {
         runtime(multi_thread).block_on(body)

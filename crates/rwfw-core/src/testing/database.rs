@@ -164,6 +164,18 @@ fn keep_databases() -> bool {
         .unwrap_or(false)
 }
 
+/// Forget that this process checked the template of the migrations `key`, as a new process
+/// would: the next test that uses them checks it again.
+pub(crate) fn forget_template(key: &str) {
+    let hash = short_hash(key);
+    TEMPLATES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|name, _| {
+            !name.ends_with(&format!("_tpl_{hash}")) && !name.ends_with(&format!("tpl_{hash}.db"))
+        });
+}
+
 /// The template this process migrated for `name`, or the cell to migrate it in.
 fn template_cell(name: &str) -> Arc<OnceCell<()>> {
     TEMPLATES
@@ -573,17 +585,21 @@ mod sqlite {
                 migrate(&crate::db::sqlite_url_from_path(&build))
                     .await
                     .map_err(|error| error.context("migrating the test template"))?;
-                // A standalone copy, without the WAL the migrations' pool may still hold.
+                // A standalone copy, without the WAL the migrations' pool may still hold,
+                // renamed into place so a test copying the template never reads half of it.
+                let fresh = dir.join(format!("tpl_{}.fresh.db", short_hash(key)));
+                remove(&fresh);
                 let db = connect_one(&crate::db::sqlite_url_from_path(&build)).await?;
                 let vacuumed = db
                     .execute_unprepared(&format!(
                         "VACUUM INTO '{}'",
-                        crate::sql::escape_sql(&template.to_string_lossy())
+                        crate::sql::escape_sql(&fresh.to_string_lossy())
                     ))
                     .await;
                 let _ = db.close().await;
                 remove(&build);
                 vacuumed?;
+                std::fs::rename(&fresh, &template)?;
                 anyhow::Ok(())
             })
             .await?;
