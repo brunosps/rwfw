@@ -82,7 +82,7 @@ grep -q "rwfw seed admin" README.md
 for file in AGENTS.md CLAUDE.md; do
   grep -q "<!-- rwfw:start -->" "$file"
 done
-for skill in rwfw-module rwfw-frontend rwfw-auth rwfw-scaffold rwfw-upgrade; do
+for skill in rwfw-module rwfw-frontend rwfw-auth rwfw-scaffold rwfw-testing rwfw-upgrade; do
   test -f ".agents/skills/$skill/SKILL.md"
   test -f ".claude/skills/$skill/SKILL.md"
 done
@@ -94,7 +94,7 @@ if grep -Eq "^ +(created|updated|removed) " "$TMP_DIR/agents-sync.log"; then
 fi
 run_rwfw docs >"$TMP_DIR/docs.txt"
 for topic in architecture auth changelog cli-contract distribution frontend modules reactive sso \
-  template-contract upgrading; do
+  template-contract testing upgrading; do
   grep -Eq "^  $topic " "$TMP_DIR/docs.txt"
 done
 run_rwfw docs auth | cmp - "$ROOT_DIR/docs/AUTH.md"
@@ -151,6 +151,16 @@ grep -qF '{{ importmap(preload=["@hotwired/turbo", "@hotwired/stimulus"]) }}' cr
 grep -q "rwfw vendor verify" crates/app/web/vendor.lock
 run_rwfw vendor verify
 cargo check
+
+# The app comes with tests that run it in memory, each on a database of its own (R14): on
+# the Postgres that config/test.yaml names (the dev compose of RWFW, on 54329), or the one in
+# RWFW_TEST_DATABASE_URL. RWFW_SMOKE_SKIP_TESTS=1 skips them.
+test -f config/test.yaml
+test -f crates/app/tests/home.rs
+grep -q '#\[rwfw_macros::test\]' crates/app/tests/blog.rs
+if [[ "${RWFW_SMOKE_SKIP_TESTS:-0}" != "1" ]]; then
+  cargo test --workspace
+fi
 
 # Generated apps are npm-free (Hotwire + MiniJinja). RWFW_SMOKE_SKIP_NPM is kept
 # for CI compatibility; with it set we stop after the cargo checks above.

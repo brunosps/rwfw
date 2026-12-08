@@ -199,12 +199,22 @@ pub fn run(
         &app_dir.join("config/production.yaml"),
         production_yaml(&context),
     )?;
+    write_file(&app_dir.join("config/test.yaml"), test_yaml(&context))?;
 
     write_file(
         &app_dir.join("crates/app/Cargo.toml"),
         app_cargo_toml(&context),
     )?;
     write_file(&app_dir.join("crates/app/src/lib.rs"), app_lib_rs(&context))?;
+    // Tests run the app in memory, each on a database of its own (R14).
+    write_file(&app_dir.join("crates/app/tests/home.rs"), home_test_rs())?;
+    write_file(
+        &app_dir.join(format!(
+            "crates/app/tests/{}.rs",
+            context.example.module_name()
+        )),
+        example_test_rs(context.example),
+    )?;
     write_file(
         &app_dir.join("crates/app/src/main.rs"),
         app_main_rs(&context),
@@ -369,6 +379,8 @@ struct AppTemplateContext {
     rwfw_core_dep: String,
     rwfw_shared_dep: String,
     rwfw_macros_dep: String,
+    /// `rwfw-core` with the `testing` feature, for the dev-dependencies.
+    rwfw_core_testing_dep: String,
     mod_auth_dep: String,
     rwfw_tauri_dep: String,
     example: ExampleKind,
@@ -398,6 +410,10 @@ impl AppTemplateContext {
                 .dependency_without_defaults("crates/rwfw-core", &[database.feature()]),
             rwfw_shared_dep: dependency_source.dependency("rwfw-shared"),
             rwfw_macros_dep: dependency_source.dependency("rwfw-macros"),
+            rwfw_core_testing_dep: dependency_source.dependency_without_defaults(
+                "crates/rwfw-core",
+                &[database.feature(), "testing"],
+            ),
             mod_auth_dep: dependency_source
                 .dependency_without_defaults("crates/modules/auth", &[database.feature(), "oidc"]),
             rwfw_tauri_dep: dependency_source
@@ -1136,6 +1152,140 @@ app:
     )
 }
 
+/// `config/test.yaml`: what `cargo test` reads (`rwfw docs testing`).
+fn test_yaml(context: &AppTemplateContext) -> String {
+    let database = match context.database {
+        DatabaseKind::Postgres => format!(
+            r#"# Each test gets a database of its own: a clone of a migrated template on this
+# server, dropped at the end. The harness only creates and drops `{name}_tpl_*`
+# and `{name}_t_*`; the database named here is never written. The user needs CREATEDB.
+# RWFW_TEST_DATABASE_URL points the tests at another server.
+database:
+  url: "postgres://rwfw:rwfw@localhost:54329/{name}"
+"#,
+            name = test_database_name(context),
+        ),
+        DatabaseKind::Sqlite => r#"# Each test gets a SQLite file of its own in the temp dir, a copy of a migrated
+# template, deleted at the end.
+"#
+        .to_string(),
+    };
+    format!(
+        r#"# Read by `cargo test` (`#[rwfw_macros::test]`), over `config/default.yaml` if there is
+# one. `RWFW__SECTION__KEY` variables still win.
+
+{database}
+app:
+  title: "{app_title}"
+"#,
+        app_title = context.app_title,
+    )
+}
+
+fn test_database_name(context: &AppTemplateContext) -> String {
+    format!("{}_test", context.app_name.replace('-', "_"))
+}
+
+fn home_test_rs() -> String {
+    r##"//! Each test runs the app in memory on a database of its own, so they run in parallel
+//! (`rwfw docs testing`).
+
+use rwfw_core::testing::TestApp;
+
+#[rwfw_macros::test]
+async fn the_home_page_opens(app: TestApp) {
+    app.get("/home")
+        .await
+        .assert_ok()
+        .assert_select_text("h1", "Welcome to RWFW");
+}
+
+#[rwfw_macros::test]
+async fn a_signed_in_admin_sees_the_sign_out_button(app: TestApp) {
+    app.sign_in_admin().await;
+    app.get("/home")
+        .await
+        .assert_select(r#"button[title="Sign out"]"#);
+}
+"##
+    .to_string()
+}
+
+fn example_test_rs(example: ExampleKind) -> String {
+    match example {
+        ExampleKind::Blog => r#"//! The blog: the public page, and an admin writing posts.
+
+use rwfw_core::testing::TestApp;
+use serde_json::json;
+
+#[rwfw_macros::test]
+async fn the_blog_is_public(app: TestApp) {
+    app.get("/blog").await.assert_ok();
+}
+
+#[rwfw_macros::test]
+async fn an_admin_publishes_a_post(app: TestApp) {
+    app.sign_in_admin().await;
+
+    app.post("/blog/admin/posts")
+        .form(&[
+            ("title", "Hello, world"),
+            ("excerpt", "The first post."),
+            ("body", "Written by a test, long enough for the rules."),
+            ("status", "published"),
+        ])
+        .await
+        .assert_status(303)
+        .assert_no_errors();
+
+    app.assert_database_has("blog_posts", json!({ "title": "Hello, world" }))
+        .await;
+    app.get("/blog").await.assert_see_text("Hello, world");
+}
+
+#[rwfw_macros::test]
+async fn a_post_without_a_title_goes_back_with_the_error(app: TestApp) {
+    app.sign_in_admin().await;
+
+    app.post("/blog/admin/posts")
+        .from("/blog/admin/posts/new")
+        .form(&[
+            ("title", ""),
+            ("excerpt", "Never saved."),
+            ("body", "A body long enough for the rules."),
+        ])
+        .await
+        .assert_redirect("/blog/admin/posts/new")
+        .assert_errors(&["title"])
+        .follow()
+        .await
+        .assert_see_text("Title is required");
+
+    app.assert_database_missing("blog_posts", json!({ "excerpt": "Never saved." }))
+        .await;
+}
+"#
+        .to_string(),
+        ExampleKind::Ecommerce => r#"//! The shop: the public catalog.
+
+use rwfw_core::testing::TestApp;
+
+#[rwfw_macros::test]
+async fn the_shop_is_public(app: TestApp) {
+    app.get("/shop").await.assert_ok();
+}
+
+#[rwfw_macros::test]
+async fn the_shop_admin_needs_a_sign_in(app: TestApp) {
+    app.get("/shop/admin/products")
+        .await
+        .assert_redirect("/auth/login");
+}
+"#
+        .to_string(),
+    }
+}
+
 fn create_tauri_dirs(app_dir: &Path) -> anyhow::Result<()> {
     fs::create_dir_all(app_dir.join("src-tauri/src"))?;
     Ok(())
@@ -1329,6 +1479,12 @@ tracing = {{ workspace = true }}
 inventory = {{ workspace = true }}
 axum = {{ workspace = true }}
 anyhow = {{ workspace = true }}
+
+[dev-dependencies]
+# `#[rwfw_macros::test]` and `TestApp` (`rwfw docs testing`).
+rwfw-core = {}
+rwfw-macros = {}
+serde_json = {{ workspace = true }}
 "#,
         context.app_name,
         context.app_name,
@@ -1336,7 +1492,9 @@ anyhow = {{ workspace = true }}
         context.rwfw_shared_dep,
         context.mod_auth_dep,
         context.example.module_crate_name(),
-        context.example.module_name()
+        context.example.module_name(),
+        context.rwfw_core_testing_dep,
+        context.rwfw_macros_dep,
     )
 }
 

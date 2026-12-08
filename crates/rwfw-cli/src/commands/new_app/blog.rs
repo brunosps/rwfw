@@ -681,7 +681,7 @@ impl PostRepository {
     }
 
     pub async fn create(&self, data: SavePost) -> anyhow::Result<post::Model> {
-        let now = chrono::Utc::now().fixed_offset();
+        let now = rwfw_core::clock::now().fixed_offset();
         let model = ActiveModel {
             title: Set(data.title),
             slug: Set(data.slug),
@@ -713,7 +713,7 @@ impl PostRepository {
         active.status = Set(data.status);
         active.published_at = Set(data.published_at);
         active.author_id = Set(data.author_id);
-        active.updated_at = Set(chrono::Utc::now().fixed_offset());
+        active.updated_at = Set(rwfw_core::clock::now().fixed_offset());
         Ok(active.update(&self.db).await?)
     }
 
@@ -839,7 +839,7 @@ impl SavePostUseCase {
         let published_at = if status == "published" {
             existing
                 .and_then(|post| post.published_at)
-                .or_else(|| Some(chrono::Utc::now().fixed_offset()))
+                .or_else(|| Some(rwfw_core::clock::now().fixed_offset()))
         } else {
             None
         };

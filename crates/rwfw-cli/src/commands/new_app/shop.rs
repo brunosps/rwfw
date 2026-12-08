@@ -897,7 +897,7 @@ impl ShopRepository {
 
     pub async fn create_order(&self, data: CreateOrder) -> anyhow::Result<order::Model> {
         let txn = self.db.begin().await?;
-        let now = chrono::Utc::now().fixed_offset();
+        let now = rwfw_core::clock::now().fixed_offset();
         let order = OrderActiveModel {
             number: Set(data.number),
             customer_name: Set(data.customer_name),
@@ -979,7 +979,7 @@ impl ShopRepository {
     }
 
     pub async fn create_product(&self, data: SaveProduct) -> anyhow::Result<product::Model> {
-        let now = chrono::Utc::now().fixed_offset();
+        let now = rwfw_core::clock::now().fixed_offset();
         let model = ProductActiveModel {
             category_id: Set(data.category_id),
             name: Set(data.name),
@@ -1015,7 +1015,7 @@ impl ShopRepository {
         active.inventory = Set(data.inventory);
         active.featured = Set(data.featured);
         active.active = Set(data.active);
-        active.updated_at = Set(chrono::Utc::now().fixed_offset());
+        active.updated_at = Set(rwfw_core::clock::now().fixed_offset());
         Ok(active.update(&self.db).await?)
     }
 

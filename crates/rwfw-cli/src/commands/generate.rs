@@ -600,7 +600,7 @@ impl {{ name_pascal }}Repository {
     }
 
     pub async fn create(&self, data: Create{{ name_pascal }}) -> anyhow::Result<{{ name_snake }}::Model> {
-        let now = chrono::Utc::now().fixed_offset();
+        let now = rwfw_core::clock::now().fixed_offset();
         let model = ActiveModel {
 {% for field in fields %}            {{ field.name }}: Set(data.{{ field.name }}),
 {% endfor %}            created_at: Set(now),
@@ -618,7 +618,7 @@ impl {{ name_pascal }}Repository {
 
         let mut active: ActiveModel = item.into();
 {% for field in fields %}        active.{{ field.name }} = Set(data.{{ field.name }});
-{% endfor %}        active.updated_at = Set(chrono::Utc::now().fixed_offset());
+{% endfor %}        active.updated_at = Set(rwfw_core::clock::now().fixed_offset());
         Ok(active.update(&self.db).await?)
     }
 

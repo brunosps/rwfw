@@ -37,6 +37,10 @@ const SKILLS: &[(&str, &str)] = &[
         include_str!("../../agent-files/skills/rwfw-scaffold/SKILL.md"),
     ),
     (
+        "rwfw-testing",
+        include_str!("../../agent-files/skills/rwfw-testing/SKILL.md"),
+    ),
+    (
         "rwfw-upgrade",
         include_str!("../../agent-files/skills/rwfw-upgrade/SKILL.md"),
     ),
