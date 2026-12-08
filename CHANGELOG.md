@@ -93,6 +93,16 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
   `ImportMap::add_to_csp`; `rwfw_core::assets::csp_with_source` adds a hash to a policy by the same
   rules. `rwfw_core::assets::lock` reads `vendor.lock`. `AssetEmbed::with_vendor_lock` and
   `with_asset_list` let a binary without `web/` build the same map. (R11)
+- `rwfw vendor add` keeps one copy of each module: an import between vendored files moves to the newest
+  copy of the same module that the importer's `package.json` range accepts (`dependencies`,
+  `peerDependencies`, `optionalDependencies`), as npm does in `node_modules`, and the copies nobody
+  imports are not written. A Stimulus component from npm imports the app's `vendor/stimulus.min.js`. When
+  two copies stay, the warning says which range or request keeps them. (R11a)
+- An upgrade of a package that another vendored package imports moves that import to the new version when
+  its range takes it, and keeps the old version for it otherwise. Under a fixed name (`turbo.min.js`,
+  `stimulus.min.js`), an upgrade outside an importer's range changes nothing. (R11a)
+- `rwfw vendor verify` fails when a vendored ESM build imports a `/vendor/` file the lock does not have.
+  (R11a)
 
 ### Changed
 

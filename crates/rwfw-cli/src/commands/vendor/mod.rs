@@ -2,8 +2,10 @@
 //! the SHA-384 of each copy (docs/FRONTEND.md, "Third-party JavaScript").
 
 mod add;
+mod dedupe;
 mod jsdelivr;
 mod lock;
+mod range;
 mod refs;
 mod verify;
 

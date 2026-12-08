@@ -12,8 +12,9 @@ description: "Build RWFW pages: MiniJinja templates, layouts, forms and validati
      (or `--file <path>` for one file of the package, such as a stylesheet), never with `curl` or a CDN
      URL in the HTML. Import it by the name the command prints (`import { Chart } from "chart.js"`),
      which the layout's import map resolves; `rwfw vendor add` on the same package upgrades it without
-     touching that import, and `rwfw vendor remove <package>` takes it out. Never edit `web/vendor` or
-     `web/vendor.lock` by hand (section "Third-party JavaScript" of the guide);
+     touching that import, and `rwfw vendor remove <package>` takes it out. A Stimulus component from npm
+     (`@stimulus-components/*`) comes in the same way and uses the app's Stimulus. Never edit `web/vendor`
+     or `web/vendor.lock` by hand (section "Third-party JavaScript" of the guide);
    - no inline `<script>` and no `on*=` attributes, because the Content Security Policy blocks them;
      behavior goes in a Stimulus controller. The layout's `{{ importmap(..) }}` is the one inline script,
      allowed by its hash: keep it before `{% block head %}` and before any module (section "The import

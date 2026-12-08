@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use super::dedupe::{self, DeclaredBy, Plan, Stay, Texts, Why};
 use super::jsdelivr::{self, Cdn};
 use super::lock::{self, Entry, Lock, Source, Target, integrity_of, is_module_path};
+use super::range::{self, Range};
 use super::refs;
 
 /// An entry the app asked for: its key in the lock, the entry and its parsed `source`.
@@ -53,7 +55,10 @@ pub async fn add(spec: &str, file: Option<&str>, web: &Path) -> Result<()> {
     let mut writes: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     // (old entry, new entry) of what the app asked for, to update the references.
     let mut changes: Vec<(Option<Entry>, Entry)> = Vec::new();
-    let mut report = Vec::new();
+    // `(file, line)`: a line shows when its file is still in the lock at the end.
+    let mut report: Vec<(String, String)> = Vec::new();
+    // Upgraded under the same file name, and imported by other files: `(key, file)`.
+    let mut in_place: Vec<(String, String)> = Vec::new();
     for (old, target) in targets {
         let source = Source {
             package: package.clone(),
@@ -82,9 +87,12 @@ pub async fn add(spec: &str, file: Option<&str>, web: &Path) -> Result<()> {
             let mut promoted = entry.clone();
             promoted.dependency = false;
             new_lock.insert(&key, promoted.clone());
-            report.push(format!(
-                "{package} {version} → {} (it was already here, imported by another package)",
-                shown(web, &entry.file)
+            report.push((
+                entry.file.clone(),
+                format!(
+                    "{package} {version} → {} (it was already here, imported by another package)",
+                    shown(web, &entry.file)
+                ),
             ));
             changes.push((None, promoted));
             continue;
@@ -105,7 +113,10 @@ pub async fn add(spec: &str, file: Option<&str>, web: &Path) -> Result<()> {
             .as_ref()
             .map(|(_, entry, _)| format!("{} → ", entry.version))
             .unwrap_or_default();
-        report.push(format!("{package} {from}{version} → {}", shown(web, &file)));
+        report.push((
+            file.clone(),
+            format!("{package} {from}{version} → {}", shown(web, &file)),
+        ));
 
         let (bytes, requires) = if source.is_esm() {
             let known = |import: &Source| {
@@ -133,11 +144,14 @@ pub async fn add(spec: &str, file: Option<&str>, web: &Path) -> Result<()> {
                         .is_none_or(|entry| entry.dependency),
                     extra: Vec::new(),
                 };
-                report.push(format!(
-                    "  {} {} → {}",
-                    module.source.package,
-                    module.source.version,
-                    shown(web, &entry.file)
+                report.push((
+                    entry.file.clone(),
+                    format!(
+                        "  {} {} → {}",
+                        module.source.package,
+                        module.source.version,
+                        shown(web, &entry.file)
+                    ),
                 ));
                 writes.insert(entry.file.clone(), module.bytes);
                 new_lock.insert(&dependency_key, entry);
@@ -175,6 +189,18 @@ pub async fn add(spec: &str, file: Option<&str>, web: &Path) -> Result<()> {
                 .map(|(_, entry, _)| entry.extra.clone())
                 .unwrap_or_default(),
         };
+        // Files that imported the old copy keep it, as a dependency, until they move to the new
+        // one by their range. Under the same name the old copy cannot stay: their ranges have to
+        // take the new version.
+        if let Some((old_key, old_entry, old_source)) = &old
+            && !importers(&new_lock, old_key).is_empty()
+        {
+            if old_entry.file == file {
+                in_place.push((old_key.clone(), file.clone()));
+            } else {
+                keep_for_importers(&mut new_lock, old_key, old_entry, old_source);
+            }
+        }
         writes.insert(file, bytes);
         new_lock.insert(&key, entry.clone());
         changes.push((old.map(|(_, entry, _)| entry), entry));
@@ -183,13 +209,23 @@ pub async fn add(spec: &str, file: Option<&str>, web: &Path) -> Result<()> {
         return Ok(());
     }
 
+    // One copy of each module (R11a).
+    merge_same_sources(&mut new_lock);
+    let mut declared = DeclaredBy::new();
+    for (key, file) in &in_place {
+        check_in_place(&cdn, &mut declared, &new_lock, key, file).await?;
+    }
+    let mut texts = texts_of(web, &new_lock, &writes);
+    fetch_declared(&cdn, &mut declared, dedupe::wanted(&new_lock, &texts)).await?;
+    let plan = dedupe::plan(&new_lock, &texts, &declared);
+    let before_moves = new_lock.clone();
+    writes.extend(dedupe::apply(&plan, &mut new_lock, &mut texts)?);
+
     new_lock.collect_garbage();
+    let kept = new_lock.files();
+    writes.retain(|file, _| kept.contains(file));
     check_files_are_unique(&new_lock)?;
-    let removed: Vec<String> = lock
-        .files()
-        .difference(&new_lock.files())
-        .cloned()
-        .collect();
+    let removed: Vec<String> = lock.files().difference(&kept).cloned().collect();
 
     // Everything is downloaded and checked: now write.
     for (file, bytes) in &writes {
@@ -199,9 +235,12 @@ pub async fn add(spec: &str, file: Option<&str>, web: &Path) -> Result<()> {
     for file in &removed {
         remove_vendored(web, file)?;
     }
-    for line in &report {
-        println!("{line}");
+    for (file, line) in &report {
+        if kept.contains(file) {
+            println!("{line}");
+        }
     }
+    report_moves(&plan, &before_moves, &new_lock);
 
     let files = refs::reference_files(&refs::web_roots(web));
     let mut replacements = Vec::new();
@@ -211,10 +250,24 @@ pub async fn add(spec: &str, file: Option<&str>, web: &Path) -> Result<()> {
             replacements.push((old.integrity.clone(), new.integrity.clone()));
         }
     }
+    // The app's own code follows the imports that moved, and the files they moved in.
+    for step in &plan.moves {
+        if let (Some(from), Some(to)) = (before_moves.get(&step.from), new_lock.get(&step.to))
+            && !kept.contains(&from.file)
+        {
+            replacements.push((format!("/{}", from.file), format!("/{}", to.file)));
+        }
+        if let (Some(old), Some(new)) = (
+            before_moves.get(&step.importer),
+            new_lock.get(&step.importer),
+        ) {
+            replacements.push((old.integrity.clone(), new.integrity.clone()));
+        }
+    }
     for file in refs::replace_in(&files, &replacements)? {
         println!("Updated {}", file.display());
     }
-    warn_twice(&new_lock);
+    warn_twice(&new_lock, &dedupe::plan(&new_lock, &texts, &declared).stays);
     warn_still_named(&files, &removed);
     if let Some((_, new)) = changes.iter().find(|(old, _)| old.is_none()) {
         let name = refs::uses_import_map(&files)
@@ -227,6 +280,189 @@ pub async fn add(spec: &str, file: Option<&str>, web: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The old copy of an upgraded entry stays, as a dependency, for the files that import it.
+fn keep_for_importers(lock: &mut Lock, key: &str, entry: &Entry, source: &Source) {
+    let dependency_key = source.dependency_key();
+    for (other, other_entry) in &mut lock.entries {
+        if other != key {
+            for required in &mut other_entry.requires {
+                if required == key {
+                    *required = dependency_key.clone();
+                }
+            }
+        }
+    }
+    let mut kept = entry.clone();
+    kept.dependency = true;
+    lock.insert(&dependency_key, kept);
+}
+
+/// A dependency with the same source as an entry the app asked for is that entry: what imported
+/// it imports the asked one. It happens when the app asks for the version another package
+/// imports.
+fn merge_same_sources(lock: &mut Lock) {
+    let asked: Vec<(String, String)> = lock
+        .entries
+        .iter()
+        .filter(|(_, entry)| !entry.dependency)
+        .map(|(key, entry)| (entry.source.clone(), key.clone()))
+        .collect();
+    let twins: Vec<(String, String)> = lock
+        .entries
+        .iter()
+        .filter(|(_, entry)| entry.dependency)
+        .filter_map(|(key, entry)| {
+            let (_, asked_key) = asked.iter().find(|(source, _)| *source == entry.source)?;
+            Some((key.clone(), asked_key.clone()))
+        })
+        .collect();
+    for (twin, asked_key) in twins {
+        lock.remove(&twin);
+        for (_, entry) in &mut lock.entries {
+            let mut requires = Vec::new();
+            for key in entry.requires.drain(..) {
+                let key = if key == twin { asked_key.clone() } else { key };
+                if !requires.contains(&key) {
+                    requires.push(key);
+                }
+            }
+            entry.requires = requires;
+        }
+    }
+}
+
+/// The new version of a file upgraded in place (`stimulus.min.js`) has to be in the range of every
+/// file that imports it, since the old copy is gone.
+async fn check_in_place(
+    cdn: &Cdn,
+    declared: &mut DeclaredBy,
+    lock: &Lock,
+    key: &str,
+    file: &str,
+) -> Result<()> {
+    let Some(entry) = lock.get(key) else {
+        return Ok(());
+    };
+    let source = Source::from_url(&entry.source)?;
+    let wanted: BTreeSet<(String, String)> = importers(lock, key)
+        .iter()
+        .filter_map(|importer| lock.get(importer))
+        .filter_map(|importer| Source::from_url(&importer.source).ok())
+        .map(|importer| (importer.package, importer.version))
+        .collect();
+    fetch_declared(cdn, declared, wanted.clone()).await?;
+    let version = range::version(&source.version);
+    for (importer, importer_version) in wanted {
+        let ranges = declared
+            .get(&(importer.clone(), importer_version.clone()))
+            .and_then(|declared| declared.get(&source.package))
+            .cloned()
+            .unwrap_or_default();
+        let parsed: Option<Vec<Range>> = if ranges.is_empty() {
+            None
+        } else {
+            ranges.iter().map(|range| Range::parse(range)).collect()
+        };
+        let Some(parsed) = parsed else {
+            bail!(
+                "{importer} {importer_version} imports {file} and does not say which versions of \
+                 {} it accepts; nothing was changed",
+                source.package
+            );
+        };
+        if !version
+            .as_ref()
+            .is_some_and(|version| parsed.iter().all(|range| range.accepts(version)))
+        {
+            bail!(
+                "{importer} {importer_version} imports {file} and asks for {} {}, which {} is \
+                 outside of; nothing was changed",
+                source.package,
+                ranges.join(" and "),
+                source.version
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Read the `package.json` of each `(package, version)` not read yet.
+async fn fetch_declared(
+    cdn: &Cdn,
+    declared: &mut DeclaredBy,
+    wanted: BTreeSet<(String, String)>,
+) -> Result<()> {
+    for (package, version) in wanted {
+        if !declared.contains_key(&(package.clone(), version.clone())) {
+            let found = cdn.declared(&package, &version).await?;
+            declared.insert((package, version), found);
+        }
+    }
+    Ok(())
+}
+
+/// The text of each JS module of `lock`: the new download, or the file on disk when it matches.
+fn texts_of(web: &Path, lock: &Lock, writes: &BTreeMap<String, Vec<u8>>) -> Texts {
+    let mut texts = Texts::new();
+    for (_, entry) in &lock.entries {
+        if !entry.is_module() || texts.contains_key(&entry.file) {
+            continue;
+        }
+        let bytes = match writes.get(&entry.file) {
+            Some(bytes) => Some(bytes.clone()),
+            None => std::fs::read(web.join(&entry.file))
+                .ok()
+                .filter(|bytes| integrity_of(bytes) == entry.integrity),
+        };
+        if let Some(text) = bytes.and_then(|bytes| String::from_utf8(bytes).ok()) {
+            texts.insert(entry.file.clone(), text);
+        }
+    }
+    texts
+}
+
+/// `lit-element 4.2.2 imports lit-html 3.3.2, not 3.3.1 (it asks for ^3.3.0)`, for each move
+/// whose importer is still there.
+fn report_moves(plan: &Plan, before: &Lock, after: &Lock) {
+    let source_of = |key: &str| {
+        before
+            .get(key)
+            .and_then(|entry| Source::from_url(&entry.source).ok())
+    };
+    let mut lines = Vec::new();
+    for step in &plan.moves {
+        if after.get(&step.importer).is_none() {
+            continue;
+        }
+        let (Some(importer), Some(from), Some(to), Some(to_entry)) = (
+            source_of(&step.importer),
+            source_of(&step.from),
+            source_of(&step.to),
+            before.get(&step.to),
+        ) else {
+            continue;
+        };
+        let mut line = format!(
+            "  {} {} imports {} {}",
+            importer.package, importer.version, to.package, to.version
+        );
+        if matches!(to.target, Target::File(_)) {
+            line.push_str(&format!(" from {}", to_entry.file));
+        }
+        if from.version != to.version {
+            line.push_str(&format!(", not {}", from.version));
+        }
+        line.push_str(&format!(" (it asks for {})", step.ranges.join(" and ")));
+        lines.push(line);
+    }
+    if !lines.is_empty() {
+        println!("One copy of each module:");
+        for line in lines {
+            println!("{line}");
+        }
+    }
 }
 
 /// The shortest name the import map gives `entry`: `chart.js`, `@hotwired/turbo`.
@@ -396,14 +632,13 @@ fn shown(web: &Path, file: &str) -> String {
     web.join(file).display().to_string()
 }
 
-/// Two versions of one package among the ESM builds load two copies of it. jsDelivr resolves each
-/// build's dependency ranges when it builds it, so packages built at different times import different
-/// versions, and the app cannot change what a build imports.
-fn warn_twice(lock: &Lock) {
+/// Two versions of one package load two copies of it. After the moves, what is left has a reason:
+/// an importer's range, an importer that does not say, or the app asking for the older one.
+fn warn_twice(lock: &Lock, stays: &[Stay]) {
     let mut versions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (_, entry) in &lock.entries {
-        if let Ok(source) = Source::from_url(&entry.source)
-            && source.is_esm()
+        if entry.is_module()
+            && let Ok(source) = Source::from_url(&entry.source)
         {
             versions
                 .entry(source.package)
@@ -411,15 +646,80 @@ fn warn_twice(lock: &Lock) {
                 .insert(source.version);
         }
     }
+    let package_of = |key: &str| {
+        lock.get(key)
+            .and_then(|entry| Source::from_url(&entry.source).ok())
+    };
     for (package, versions) in versions {
-        if versions.len() > 1 {
-            let list: Vec<String> = versions.into_iter().collect();
-            eprintln!(
-                "  warning: {package} loads twice, {}: jsDelivr built the packages that import it \
-                 against different versions, so the page downloads both",
-                list.join(" and ")
+        if versions.len() < 2 {
+            continue;
+        }
+        let mut list: Vec<String> = versions.into_iter().collect();
+        list.sort_by_key(|version| range::version(version));
+        let newest = list.last().cloned().unwrap_or_default();
+        let mut reasons: Vec<String> = Vec::new();
+        for stay in stays {
+            let (Some(importer), Some(imported)) =
+                (package_of(&stay.importer), package_of(&stay.imported))
+            else {
+                continue;
+            };
+            if imported.package != package {
+                continue;
+            }
+            let reason = match &stay.why {
+                Why::Outside(ranges) => format!(
+                    "{} {} asks for {}",
+                    importer.package,
+                    importer.version,
+                    ranges.join(" and ")
+                ),
+                Why::Unknown => format!(
+                    "{} {} does not say which versions of {package} it accepts",
+                    importer.package, importer.version
+                ),
+                Why::Changed => format!(
+                    "{} does not match vendor.lock; run `rwfw vendor verify`",
+                    lock.get(&stay.importer)
+                        .map(|entry| entry.file.as_str())
+                        .unwrap_or_default()
+                ),
+            };
+            if !reasons.contains(&reason) {
+                reasons.push(reason);
+            }
+        }
+        for (_, entry) in &lock.entries {
+            if let Ok(source) = Source::from_url(&entry.source)
+                && !entry.dependency
+                && entry.is_module()
+                && source.package == package
+                && source.version != newest
+            {
+                let reason = format!(
+                    "the app asked for {}; `rwfw vendor add {package}@{newest}` moves it",
+                    source.version
+                );
+                if !reasons.contains(&reason) {
+                    reasons.push(reason);
+                }
+            }
+        }
+        if reasons.is_empty() {
+            reasons.push(
+                "jsDelivr built the packages that import it against different versions".to_string(),
             );
         }
+        let times = match list.len() {
+            2 => "twice".to_string(),
+            n => format!("{n} times"),
+        };
+        let (last, first) = list.split_last().expect("two versions or more");
+        eprintln!(
+            "  warning: {package} loads {times}, {} and {last}: {}",
+            first.join(", "),
+            reasons.join("; ")
+        );
     }
 }
 

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
+use super::dedupe::Declared;
 use super::lock::{CDN_ORIGIN, Source, Target, check_package};
 
 const API_ORIGIN: &str = "https://data.jsdelivr.com";
@@ -80,6 +81,15 @@ impl Cdn {
         };
         super::lock::check_version(&version)?;
         Ok(version)
+    }
+
+    /// What the `package.json` of `package@version` asks of its dependencies (R11a).
+    pub async fn declared(&self, package: &str, version: &str) -> Result<Declared> {
+        let npm_path = format!("/npm/{package}@{version}/package.json");
+        let bytes = self.download(&npm_path).await?;
+        let json: serde_json::Value = serde_json::from_slice(&bytes)
+            .with_context(|| format!("{CDN_ORIGIN}{npm_path} is not JSON"))?;
+        Ok(declared_in(&json))
     }
 
     /// The bytes at `npm_path` (`/npm/…`), at most [`MAX_FILE_BYTES`].
@@ -299,6 +309,86 @@ pub fn unresolved_imports(text: &str) -> Vec<String> {
     found
 }
 
+/// The ranges a `package.json` gives each dependency in `dependencies`, `peerDependencies` and
+/// `optionalDependencies`. A value that is not a string is kept as `?`, which is no range.
+pub fn declared_in(json: &serde_json::Value) -> Declared {
+    let mut declared = Declared::new();
+    for section in ["dependencies", "peerDependencies", "optionalDependencies"] {
+        let Some(names) = json.get(section).and_then(|value| value.as_object()) else {
+            continue;
+        };
+        for (name, range) in names {
+            declared
+                .entry(name.clone())
+                .or_default()
+                .push(range.as_str().unwrap_or("?").to_string());
+        }
+    }
+    declared
+}
+
+/// The file of the package an ESM build of `source` was made from, as jsDelivr's header says:
+/// ` * Original file: /npm/@hotwired/stimulus@3.2.2/dist/stimulus.js` gives `dist/stimulus.js`.
+pub fn original_file(text: &str, source: &Source) -> Option<String> {
+    let header = text.strip_prefix("/**")?;
+    let header = &header[..header.find("*/")?];
+    let named = header.lines().find_map(|line| {
+        line.trim()
+            .trim_start_matches('*')
+            .trim()
+            .strip_prefix("Original file: /npm/")
+    })?;
+    let original = Source::from_npm_path(named.trim()).ok()?;
+    match original.target {
+        Target::File(path)
+            if original.package == source.package && original.version == source.version =>
+        {
+            Some(path)
+        }
+        _ => None,
+    }
+}
+
+/// `text` with its imports of `/<from>` pointing at `/<to>`; `None` when it has none.
+pub fn retarget(text: &str, from: &str, to: &str) -> Option<String> {
+    let mut out = text.to_string();
+    let mut found = false;
+    for quote in ['"', '\''] {
+        let old = format!("{quote}/{from}{quote}");
+        if out.contains(&old) {
+            found = true;
+            out = out.replace(&old, &format!("{quote}/{to}{quote}"));
+        }
+    }
+    found.then_some(out)
+}
+
+/// The `/vendor/…` paths a vendored ESM build imports, once each, in order.
+pub fn vendor_imports(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut found: Vec<&str> = Vec::new();
+    let mut at = 0;
+    while let Some(offset) = text[at..].find("/vendor/") {
+        let start = at + offset;
+        at = start + 1;
+        let Some(&quote) = start.checked_sub(1).and_then(|i| bytes.get(i)) else {
+            continue;
+        };
+        if quote != b'"' && quote != b'\'' {
+            continue;
+        }
+        let Some(len) = text[start..].find(quote as char) else {
+            continue;
+        };
+        let path = &text[start..start + len];
+        if !found.contains(&path) {
+            found.push(path);
+        }
+        at = start + len;
+    }
+    found
+}
+
 /// What the app asked for: the ESM build or a file of the package.
 pub fn asked_target(file: Option<&str>) -> Result<Target> {
     match file {
@@ -368,6 +458,62 @@ mod tests {
              const m=import(\"/vendor/@lit/reactive-element@2.0.4.js\");\
              const w=\"/npm/x@1.0.0/file.wasm\";const p=\"see /npm/ docs\";"
         );
+    }
+
+    #[test]
+    fn the_header_names_the_file_the_build_came_from() {
+        let stimulus = Source::from_npm_path("@hotwired/stimulus@3.2.2/+esm").unwrap();
+        let text = "/**\n * Bundled by jsDelivr using Rollup v4.62.2 and esbuild v0.28.1.\n \
+                    * Original file: /npm/@hotwired/stimulus@3.2.2/dist/stimulus.js\n *\n \
+                    * Do NOT use SRI with dynamically generated files!\n */\nclass G{}";
+        assert_eq!(
+            original_file(text, &stimulus).as_deref(),
+            Some("dist/stimulus.js")
+        );
+        // Another package or version in the header, or none, says nothing.
+        let other = Source::from_npm_path("@hotwired/stimulus@3.2.3/+esm").unwrap();
+        assert_eq!(original_file(text, &other), None);
+        assert_eq!(original_file("class G{}", &stimulus), None);
+        assert_eq!(
+            original_file(
+                "/** x */\n// Original file: /npm/@hotwired/stimulus@3.2.2/dist/stimulus.js",
+                &stimulus
+            ),
+            None,
+            "only the header counts"
+        );
+    }
+
+    #[test]
+    fn an_import_moves_to_another_copy_in_every_quote() {
+        let text = "import{a}from\"/vendor/lit-html@3.3.1.js\";export*from'/vendor/lit-html@3.3.1.js';\
+                    const m=import(\"/vendor/lit-html@3.3.1.js\");import\"/vendor/lit-html@3.3.1.js.map\";";
+        assert_eq!(
+            retarget(text, "vendor/lit-html@3.3.1.js", "vendor/lit-html@3.3.2.js").unwrap(),
+            "import{a}from\"/vendor/lit-html@3.3.2.js\";export*from'/vendor/lit-html@3.3.2.js';\
+             const m=import(\"/vendor/lit-html@3.3.2.js\");import\"/vendor/lit-html@3.3.1.js.map\";"
+        );
+        assert_eq!(retarget(text, "vendor/x.js", "vendor/y.js"), None);
+        assert_eq!(
+            vendor_imports(text),
+            ["/vendor/lit-html@3.3.1.js", "/vendor/lit-html@3.3.1.js.map"]
+        );
+    }
+
+    #[test]
+    fn every_section_of_the_package_json_counts() {
+        let json = serde_json::json!({
+            "dependencies": { "lit-html": "^3.3.0", "a": "^1" },
+            "peerDependencies": { "@hotwired/stimulus": ">= 3" },
+            "optionalDependencies": { "a": "~1.2", "b": { "not": "a string" } },
+            "devDependencies": { "typescript": "^5" },
+        });
+        let declared = declared_in(&json);
+        assert_eq!(declared["lit-html"], ["^3.3.0"]);
+        assert_eq!(declared["@hotwired/stimulus"], [">= 3"]);
+        assert_eq!(declared["a"], ["^1", "~1.2"]);
+        assert_eq!(declared["b"], ["?"]);
+        assert!(!declared.contains_key("typescript"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! R10: `rwfw vendor add`, `remove` and `verify`, run as the binary against a local server that
-//! answers like jsDelivr (`RWFW_VENDOR_CDN`, `RWFW_VENDOR_API`).
+//! R10 and R11a: `rwfw vendor add`, `remove` and `verify`, run as the binary against a local server
+//! that answers like jsDelivr (`RWFW_VENDOR_CDN`, `RWFW_VENDOR_API`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -14,6 +14,18 @@ use axum::response::{IntoResponse, Response};
 const BUNDLED: &str = "/**\n * Bundled by jsDelivr using Rollup v4.62.2 and esbuild v0.28.1.\n *\n * Do NOT use SRI with dynamically generated files!\n */\n";
 const TURBO_13: &str = "/*!\nTurbo 8.0.13\n */\nexport const version = \"8.0.13\";\n";
 const TURBO_20: &str = "/*!\nTurbo 8.0.20\n */\nexport const version = \"8.0.20\";\n";
+const STIMULUS_322: &str = "export class Controller {}\nexport const version = \"3.2.2\";\n";
+const STIMULUS_323: &str = "export class Controller {}\nexport const version = \"3.2.3\";\n";
+const STIMULUS_400: &str = "export class Controller {}\nexport const version = \"4.0.0\";\n";
+
+/// A `package.json` that asks `ranges` of its dependencies.
+fn package_json(section: &str, ranges: &[(&str, &str)]) -> String {
+    let ranges: serde_json::Map<String, serde_json::Value> = ranges
+        .iter()
+        .map(|(name, range)| (name.to_string(), serde_json::Value::from(*range)))
+        .collect();
+    serde_json::json!({ "name": "x", section: ranges }).to_string()
+}
 
 /// What the fake jsDelivr serves.
 fn files() -> HashMap<String, String> {
@@ -75,6 +87,119 @@ fn files() -> HashMap<String, String> {
             "/npm/broken@1.0.0/+esm",
             esm(r#"import"/npm/missing@1.0.0/+esm";"#),
         ),
+        // R11a: what the package.json files ask, and builds made against older copies.
+        (
+            "/npm/chart.js@4.4.0/+esm",
+            esm(r#"import{Color as c}from"/npm/@kurkle/color@0.3.2/+esm";export const Chart="4.4.0";"#),
+        ),
+        ("/npm/@kurkle/color@0.3.2/+esm", esm("export class Color{v=2}")),
+        (
+            "/npm/chart.js@4.4.0/package.json",
+            package_json("dependencies", &[("@kurkle/color", "^0.3.0")]),
+        ),
+        (
+            "/npm/chart.js@4.4.9/package.json",
+            package_json("dependencies", &[("@kurkle/color", "^0.3.0")]),
+        ),
+        (
+            "/npm/chart.js@4.5.0/package.json",
+            package_json("dependencies", &[("@kurkle/color", "^0.3.0")]),
+        ),
+        (
+            "/npm/chartjs-plugin-x@1.0.0/package.json",
+            package_json("peerDependencies", &[("chart.js", "^4.0.0")]),
+        ),
+        (
+            "/npm/pinned@1.0.0/+esm",
+            esm(r#"import{Color as c}from"/npm/@kurkle/color@0.3.2/+esm";export default 1;"#),
+        ),
+        (
+            "/npm/pinned@1.0.0/package.json",
+            package_json("dependencies", &[("@kurkle/color", "0.3.2")]),
+        ),
+        (
+            "/npm/nopkg@1.0.0/+esm",
+            esm(r#"import{Color as c}from"/npm/@kurkle/color@0.3.4/+esm";export default 1;"#),
+        ),
+        (
+            "/npm/lit@3.3.3/+esm",
+            esm(
+                r#"import"/npm/@lit/reactive-element@2.1.2/+esm";import"/npm/lit-html@3.3.2/+esm";export*from"/npm/lit-element@4.2.2/lit-element.js/+esm";export*from"/npm/lit-html@3.3.2/is-server.js/+esm";"#,
+            ),
+        ),
+        (
+            "/npm/lit-element@4.2.2/lit-element.js/+esm",
+            esm(
+                r#"import{ReactiveElement as o}from"/npm/@lit/reactive-element@2.1.1/+esm";export*from"/npm/@lit/reactive-element@2.1.1/+esm";import{render as i}from"/npm/lit-html@3.3.1/+esm";export*from"/npm/lit-html@3.3.1/+esm";export class LitElement{}"#,
+            ),
+        ),
+        ("/npm/@lit/reactive-element@2.1.1/+esm", esm("export class ReactiveElement{v=1}")),
+        ("/npm/@lit/reactive-element@2.1.2/+esm", esm("export class ReactiveElement{v=2}")),
+        ("/npm/lit-html@3.3.1/+esm", esm("export const html=1;")),
+        ("/npm/lit-html@3.3.2/+esm", esm("export const html=2;")),
+        ("/npm/lit-html@3.3.3/+esm", esm("export const html=3;")),
+        (
+            "/npm/lit-html@3.3.2/is-server.js/+esm",
+            esm("export const isServer=false;"),
+        ),
+        (
+            "/npm/lit@3.3.3/package.json",
+            package_json(
+                "dependencies",
+                &[
+                    ("@lit/reactive-element", "^2.1.0"),
+                    ("lit-element", "^4.2.0"),
+                    ("lit-html", "^3.3.0"),
+                ],
+            ),
+        ),
+        (
+            "/npm/lit-element@4.2.2/package.json",
+            package_json(
+                "dependencies",
+                &[
+                    ("@lit-labs/ssr-dom-shim", "^1.5.0"),
+                    ("@lit/reactive-element", "^2.1.0"),
+                    ("lit-html", "^3.3.0"),
+                ],
+            ),
+        ),
+        (
+            "/npm/@lit-labs/motion@1.0.0/+esm",
+            esm(r#"import{html}from"/npm/lit-html@3.3.3/+esm";export const animate=1;"#),
+        ),
+        (
+            "/npm/@lit-labs/motion@1.0.0/package.json",
+            package_json("dependencies", &[("lit-html", "^3.1.0")]),
+        ),
+        (
+            "/npm/@hotwired/stimulus@3.2.2/dist/stimulus.js",
+            STIMULUS_322.to_string(),
+        ),
+        (
+            "/npm/@hotwired/stimulus@3.2.3/dist/stimulus.js",
+            STIMULUS_323.to_string(),
+        ),
+        (
+            "/npm/@hotwired/stimulus@4.0.0/dist/stimulus.js",
+            STIMULUS_400.to_string(),
+        ),
+        (
+            "/npm/@hotwired/stimulus@3.2.2/+esm",
+            "/**\n * Bundled by jsDelivr using Rollup v4.62.2 and esbuild v0.28.1.\n \
+             * Original file: /npm/@hotwired/stimulus@3.2.2/dist/stimulus.js\n *\n \
+             * Do NOT use SRI with dynamically generated files!\n */\n\
+             class G{}export{G as Controller};\n//# sourceMappingURL=/sm/0123.map"
+                .to_string(),
+        ),
+        (
+            "/npm/@stimulus-components/clipboard@5.0.0/+esm",
+            esm(r#"import{Controller as t}from"/npm/@hotwired/stimulus@3.2.2/+esm";export default class extends t{}"#),
+        ),
+        (
+            "/npm/@stimulus-components/clipboard@5.0.0/package.json",
+            package_json("peerDependencies", &[("@hotwired/stimulus", "^3.0.0")]),
+        ),
     ]
     .into_iter()
     .map(|(path, body)| (path.to_string(), body))
@@ -83,9 +208,16 @@ fn files() -> HashMap<String, String> {
 
 fn versions() -> HashMap<&'static str, Vec<&'static str>> {
     HashMap::from([
-        ("chart.js", vec!["4.4.9", "4.5.0"]),
+        ("chart.js", vec!["4.4.0", "4.4.9", "4.5.0"]),
+        ("@kurkle/color", vec!["0.3.2", "0.3.4", "0.3.5"]),
         ("chartjs-plugin-x", vec!["1.0.0"]),
-        ("lit", vec!["3.2.1"]),
+        ("pinned", vec!["1.0.0"]),
+        ("nopkg", vec!["1.0.0"]),
+        // `add lit` stays on 3.2.1: the last one is the latest.
+        ("lit", vec!["3.3.3", "3.2.1"]),
+        ("@lit-labs/motion", vec!["1.0.0"]),
+        ("@hotwired/stimulus", vec!["3.2.2", "3.2.3", "4.0.0"]),
+        ("@stimulus-components/clipboard", vec!["5.0.0"]),
         ("@hotwired/turbo", vec!["8.0.13", "8.0.20"]),
         ("flatpickr", vec!["4.6.13"]),
         ("broken", vec!["1.0.0"]),
@@ -552,13 +684,291 @@ async fn remove_keeps_what_another_package_imports() {
 }
 
 #[tokio::test]
-async fn two_versions_of_one_package_are_reported() {
+async fn two_versions_of_one_package_are_reported_with_the_reason() {
     let app = App::new().await;
     app.ok(&["vendor", "add", "chart.js@4.4.9"]).await;
+    let (stdout, stderr) = app.ok(&["vendor", "add", "chartjs-plugin-x"]).await;
+    // chart.js moves up to the newer color the plugin brought, but the app asked for its own
+    // chart.js, older than the plugin's.
+    assert!(
+        stdout.contains(
+            "One copy of each module:\n  chart.js 4.4.9 imports @kurkle/color 0.3.5, not 0.3.4 (it asks for ^0.3.0)"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stderr.contains(
+            "chart.js loads twice, 4.4.9 and 4.5.0: the app asked for 4.4.9; \
+             `rwfw vendor add chart.js@4.5.0` moves it"
+        ),
+        "{stderr}"
+    );
+    assert!(!app.web("vendor/@kurkle/color@0.3.4.js").exists());
+    app.ok(&["vendor", "verify"]).await;
+
+    // Doing what it says leaves one chart.js, the one the plugin imports.
+    let (_, stderr) = app.ok(&["vendor", "add", "chart.js@4.5.0"]).await;
+    assert!(!stderr.contains("loads twice"), "{stderr}");
+    let lock = app.lock();
+    assert!(
+        lock.contains("[\"chart.js\"]\nversion = \"4.5.0\"")
+            && !lock.contains("[\"chart.js@4.5.0\"]"),
+        "{lock}"
+    );
+    assert!(lock.contains("requires = [\"chart.js\"]"), "{lock}");
+    assert!(!app.web("vendor/chart.js@4.4.9.js").exists());
+    app.ok(&["vendor", "verify"]).await;
+}
+
+#[tokio::test]
+async fn the_lit_of_today_comes_in_five_files() {
+    let app = App::new().await;
+    let (stdout, stderr) = app.ok(&["vendor", "add", "lit@3.3.3"]).await;
+    assert_eq!(
+        stdout,
+        "lit 3.3.3 → crates/app/web/vendor/lit@3.3.3.js\n\
+         \x20 @lit/reactive-element 2.1.2 → crates/app/web/vendor/@lit/reactive-element@2.1.2.js\n\
+         \x20 lit-html 3.3.2 → crates/app/web/vendor/lit-html@3.3.2.js\n\
+         \x20 lit-element 4.2.2 → crates/app/web/vendor/lit-element@4.2.2/lit-element.js\n\
+         \x20 lit-html 3.3.2 → crates/app/web/vendor/lit-html@3.3.2/is-server.js\n\
+         One copy of each module:\n\
+         \x20 lit-element 4.2.2 imports @lit/reactive-element 2.1.2, not 2.1.1 (it asks for ^2.1.0)\n\
+         \x20 lit-element 4.2.2 imports lit-html 3.3.2, not 3.3.1 (it asks for ^3.3.0)\n\
+         \nImport it from \"/vendor/lit@3.3.3.js\".\n"
+    );
+    assert!(!stderr.contains("loads twice"), "{stderr}");
+    assert!(!app.web("vendor/lit-html@3.3.1.js").exists());
+    assert!(!app.web("vendor/@lit/reactive-element@2.1.1.js").exists());
+    let element = app.read("crates/app/web/vendor/lit-element@4.2.2/lit-element.js");
+    assert!(
+        element.contains(r#"from"/vendor/@lit/reactive-element@2.1.2.js";export*from"/vendor/@lit/reactive-element@2.1.2.js";"#)
+            && element.contains(r#"from"/vendor/lit-html@3.3.2.js";export*from"/vendor/lit-html@3.3.2.js";"#),
+        "{element}"
+    );
+    let lock = app.lock();
+    assert!(
+        lock.contains(&format!(
+            "[\"lit-element@4.2.2/lit-element.js\"]\nversion = \"4.2.2\"\n\
+             file = \"vendor/lit-element@4.2.2/lit-element.js\"\n\
+             source = \"https://cdn.jsdelivr.net/npm/lit-element@4.2.2/lit-element.js/+esm\"\n\
+             integrity = \"{}\"\nrequires = [\"@lit/reactive-element@2.1.2\", \"lit-html@3.3.2\"]\n",
+            integrity(element.as_bytes())
+        )),
+        "{lock}"
+    );
+    assert_eq!(lock.matches("\n[").count(), 5, "{lock}");
+    // Only the importer with a choice had its package.json read.
+    assert_eq!(app.downloads_of("/npm/lit-element@4.2.2/package.json"), 1);
+    assert_eq!(app.downloads_of("/npm/lit@3.3.3/package.json"), 0);
+    app.ok(&["vendor", "verify"]).await;
+
+    // A later package brings a newer lit-html: the files already here move to it.
+    let (stdout, _) = app.ok(&["vendor", "add", "@lit-labs/motion"]).await;
+    assert!(
+        stdout.contains("  lit 3.3.3 imports lit-html 3.3.3, not 3.3.2 (it asks for ^3.3.0)")
+            && stdout.contains(
+                "  lit-element 4.2.2 imports lit-html 3.3.3, not 3.3.2 (it asks for ^3.3.0)"
+            ),
+        "{stdout}"
+    );
+    assert!(!app.web("vendor/lit-html@3.3.2.js").exists());
+    assert!(
+        app.web("vendor/lit-html@3.3.2/is-server.js").is_file(),
+        "only 3.3.2 has is-server.js"
+    );
+    assert!(
+        app.read("crates/app/web/vendor/lit@3.3.3.js")
+            .contains(r#"import"/vendor/lit-html@3.3.3.js";"#)
+    );
+    app.ok(&["vendor", "verify"]).await;
+}
+
+/// The lock `rwfw new` writes: Stimulus as the package's `dist/stimulus.js`, under a fixed name.
+fn with_the_apps_stimulus(app: &App) {
+    app.write("crates/app/web/vendor/stimulus.min.js", STIMULUS_322);
+    app.write(
+        "crates/app/web/vendor.lock",
+        &format!(
+            "[stimulus]\nversion = \"3.2.2\"\nfile = \"vendor/stimulus.min.js\"\n\
+             source = \"https://cdn.jsdelivr.net/npm/@hotwired/stimulus@3.2.2/dist/stimulus.js\"\n\
+             integrity = \"{}\"\n",
+            integrity(STIMULUS_322.as_bytes())
+        ),
+    );
+}
+
+#[tokio::test]
+async fn a_stimulus_component_uses_the_apps_stimulus() {
+    let app = App::new().await;
+    with_the_apps_stimulus(&app);
+    let (stdout, _) = app
+        .ok(&["vendor", "add", "@stimulus-components/clipboard"])
+        .await;
+    assert!(
+        stdout.starts_with(
+            "@stimulus-components/clipboard 5.0.0 → crates/app/web/vendor/@stimulus-components/clipboard@5.0.0.js\n\
+             One copy of each module:\n\
+             \x20 @stimulus-components/clipboard 5.0.0 imports @hotwired/stimulus 3.2.2 from \
+             vendor/stimulus.min.js (it asks for ^3.0.0)\n"
+        ),
+        "{stdout}"
+    );
+    assert!(!app.web("vendor/@hotwired").exists(), "no second Stimulus");
+    let clipboard = app.read("crates/app/web/vendor/@stimulus-components/clipboard@5.0.0.js");
+    assert!(
+        clipboard.contains(r#"from"/vendor/stimulus.min.js";"#),
+        "{clipboard}"
+    );
+    assert!(
+        app.lock().contains("requires = [\"stimulus\"]"),
+        "{}",
+        app.lock()
+    );
+    app.ok(&["vendor", "verify"]).await;
+
+    // An upgrade inside the component's range: the same file, and it follows.
+    let (stdout, _) = app.ok(&["vendor", "add", "@hotwired/stimulus@3.2.3"]).await;
+    assert!(
+        stdout.contains("@hotwired/stimulus 3.2.2 → 3.2.3 → crates/app/web/vendor/stimulus.min.js"),
+        "{stdout}"
+    );
+    assert_eq!(
+        app.read("crates/app/web/vendor/stimulus.min.js"),
+        STIMULUS_323
+    );
+    app.ok(&["vendor", "verify"]).await;
+
+    // Outside of it, the old copy cannot stay under the same name: nothing changes.
+    let lock = app.lock();
+    let error = app
+        .fails(&["vendor", "add", "@hotwired/stimulus@4.0.0"])
+        .await;
+    assert!(
+        error.contains(
+            "@stimulus-components/clipboard 5.0.0 imports vendor/stimulus.min.js and asks for \
+             @hotwired/stimulus ^3.0.0, which 4.0.0 is outside of; nothing was changed"
+        ),
+        "{error}"
+    );
+    assert_eq!(app.lock(), lock);
+    assert_eq!(
+        app.read("crates/app/web/vendor/stimulus.min.js"),
+        STIMULUS_323
+    );
+}
+
+#[tokio::test]
+async fn an_upgrade_of_a_copy_another_package_imports_keeps_the_page_whole() {
+    let app = App::new().await;
+    app.ok(&["vendor", "add", "chart.js@4.4.0"]).await;
+    app.ok(&["vendor", "add", "pinned"]).await;
+    app.ok(&["vendor", "add", "@kurkle/color@0.3.2"]).await;
+    let (stdout, stderr) = app.ok(&["vendor", "add", "@kurkle/color@0.3.4"]).await;
+    // chart.js takes the new copy; pinned asks for exactly 0.3.2 and keeps it.
+    assert!(
+        stdout.contains(
+            "  chart.js 4.4.0 imports @kurkle/color 0.3.4, not 0.3.2 (it asks for ^0.3.0)"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stderr.contains("@kurkle/color loads twice, 0.3.2 and 0.3.4: pinned 1.0.0 asks for 0.3.2"),
+        "{stderr}"
+    );
+    assert!(
+        app.read("crates/app/web/vendor/chart.js@4.4.0.js")
+            .contains(r#"from"/vendor/@kurkle/color@0.3.4.js""#)
+    );
+    assert!(
+        app.read("crates/app/web/vendor/pinned@1.0.0.js")
+            .contains(r#"from"/vendor/@kurkle/color@0.3.2.js""#)
+    );
+    let lock = app.lock();
+    assert!(
+        lock.contains("[\"@kurkle/color\"]\nversion = \"0.3.4\"")
+            && lock.contains("[\"@kurkle/color@0.3.2\"]\nversion = \"0.3.2\""),
+        "{lock}"
+    );
+    app.ok(&["vendor", "verify"]).await;
+
+    // Without pinned, the old copy goes.
+    app.ok(&["vendor", "remove", "pinned"]).await;
+    assert!(!app.web("vendor/@kurkle/color@0.3.2.js").exists());
+    app.ok(&["vendor", "verify"]).await;
+}
+
+#[tokio::test]
+async fn asking_for_the_copy_another_package_imports_needs_no_range() {
+    let app = App::new().await;
+    app.ok(&["vendor", "add", "nopkg"]).await;
+    app.ok(&["vendor", "add", "@kurkle/color@0.3.2"]).await;
+    // The upgrade lands on the copy nopkg imports: one entry, though nopkg has no package.json.
+    let (_, stderr) = app.ok(&["vendor", "add", "@kurkle/color@0.3.4"]).await;
+    assert!(!stderr.contains("loads twice"), "{stderr}");
+    let lock = app.lock();
+    assert!(
+        lock.contains("requires = [\"@kurkle/color\"]")
+            && !lock.contains("[\"@kurkle/color@0.3.4\"]"),
+        "{lock}"
+    );
+    assert!(!app.web("vendor/@kurkle/color@0.3.2.js").exists());
+    assert_eq!(app.downloads_of("/npm/nopkg@1.0.0/package.json"), 0);
+    app.ok(&["vendor", "verify"]).await;
+}
+
+#[tokio::test]
+async fn a_package_json_that_does_not_answer_writes_nothing() {
+    let app = App::new().await;
+    app.ok(&["vendor", "add", "nopkg"]).await;
+    let lock = app.lock();
+    let error = app.fails(&["vendor", "add", "chart.js@4.5.0"]).await;
+    assert!(
+        error.contains("https://cdn.jsdelivr.net/npm/nopkg@1.0.0/package.json answered 404"),
+        "{error}"
+    );
+    assert_eq!(app.lock(), lock);
+    assert!(!app.web("vendor/chart.js@4.5.0.js").exists());
+}
+
+#[tokio::test]
+async fn a_file_that_does_not_match_the_lock_is_not_rewritten() {
+    let app = App::new().await;
+    app.ok(&["vendor", "add", "chart.js@4.4.9"]).await;
+    let chart = app.web("vendor/chart.js@4.4.9.js");
+    let edited = format!(
+        "{}// edited\n",
+        app.read("crates/app/web/vendor/chart.js@4.4.9.js")
+    );
+    std::fs::write(&chart, &edited).unwrap();
     let (_, stderr) = app.ok(&["vendor", "add", "chartjs-plugin-x"]).await;
     assert!(
-        stderr.contains("chart.js loads twice, 4.4.9 and 4.5.0"),
+        stderr.contains(
+            "@kurkle/color loads twice, 0.3.4 and 0.3.5: vendor/chart.js@4.4.9.js does not match \
+             vendor.lock; run `rwfw vendor verify`"
+        ),
         "{stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(&chart).unwrap(), edited);
+    assert!(app.web("vendor/@kurkle/color@0.3.4.js").is_file());
+}
+
+#[tokio::test]
+async fn verify_finds_an_import_of_a_file_that_is_gone() {
+    let app = App::new().await;
+    app.ok(&["vendor", "add", "chart.js@4.4.9"]).await;
+    let lock = app.lock();
+    let start = lock.find("\n[\"@kurkle/color@0.3.4\"]").unwrap();
+    app.write(
+        "crates/app/web/vendor.lock",
+        &lock[..start + 1].replace("requires = [\"@kurkle/color@0.3.4\"]\n", ""),
+    );
+    let error = app.fails(&["vendor", "verify"]).await;
+    assert!(
+        error.contains(
+            "crates/app/web/vendor/chart.js@4.4.9.js\n      imports /vendor/@kurkle/color@0.3.4.js, \
+             which is not in vendor.lock"
+        ),
+        "{error}"
     );
 }
 
@@ -742,7 +1152,8 @@ async fn the_web_folder_can_be_named() {
 }
 
 /// Against the real jsDelivr, with `RWFW_VENDOR_NETWORK=1`: a package with an import, one with
-/// subpaths, and the remote check of the Turbo and Stimulus RWFW ships.
+/// subpaths, one copy of each module for Lit and a Stimulus component, and the remote check of the
+/// Turbo and Stimulus RWFW ships.
 #[tokio::test]
 async fn real_jsdelivr() {
     if std::env::var("RWFW_VENDOR_NETWORK").ok().as_deref() != Some("1") {
@@ -778,7 +1189,60 @@ async fn real_jsdelivr() {
     assert!(app.web("vendor/lit-html@3.2.0/is-server.js").is_file());
     run(&["vendor", "verify"], &app.dir);
 
+    // R11a: jsDelivr built lit-element against older copies than lit; one of each stays.
+    std::fs::create_dir_all(app.dir.join("lit/web")).unwrap();
+    let stdout = run(
+        &["vendor", "add", "lit@3.3.3", "--web", "lit/web"],
+        &app.dir,
+    );
+    assert!(stdout.contains("One copy of each module:"), "{stdout}");
+    let lock = app.read("lit/web/vendor.lock");
+    for package in ["lit-html", "@lit/reactive-element"] {
+        let versions = lock
+            .lines()
+            .filter(|line| {
+                line.starts_with(&format!(
+                    "source = \"https://cdn.jsdelivr.net/npm/{package}@"
+                ))
+            })
+            .filter_map(|line| {
+                line.split('@')
+                    .nth(if package.starts_with('@') { 2 } else { 1 })
+            })
+            .filter_map(|rest| rest.split('/').next())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(versions.len(), 1, "{package}: {versions:?}\n{lock}");
+    }
+    run(&["vendor", "verify", "--web", "lit/web"], &app.dir);
+
+    // A Stimulus component in a copy of the RWFW app's web folder uses its Stimulus.
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let site = app.dir.join("site/web");
+    std::fs::create_dir_all(site.join("vendor")).unwrap();
+    for file in [
+        "vendor.lock",
+        "vendor/turbo.min.js",
+        "vendor/stimulus.min.js",
+    ] {
+        std::fs::copy(repo.join("crates/rwfw-app/web").join(file), site.join(file)).unwrap();
+    }
+    let stdout = run(
+        &[
+            "vendor",
+            "add",
+            "@stimulus-components/clipboard@5.0.0",
+            "--web",
+            "site/web",
+        ],
+        &app.dir,
+    );
+    assert!(stdout.contains("from vendor/stimulus.min.js"), "{stdout}");
+    assert!(
+        !site.join("vendor/@hotwired").exists(),
+        "no second Stimulus"
+    );
+    run(&["vendor", "verify", "--web", "site/web"], &app.dir);
+
     let stdout = run(
         &[
             "vendor",

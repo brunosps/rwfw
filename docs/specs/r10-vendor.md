@@ -358,7 +358,7 @@ O aviso aos apps sai junto com o da release.
    quebrar. ~~A import map do R11 resolve isso: ela pode apontar a URL de uma versão para a outra, e o
    navegador carrega uma só.~~ Corrigido na spec do R11: o mapa consegue apontar uma versão para a outra,
    mas só é seguro quando a faixa de versão de quem importa aceita a escolhida, e o mapa não sabe as
-   faixas. Ficou para um item do CLI que lê o `package.json` de quem importa.
+   faixas. Ficou para o [R11a](r11a-vendor-dedupe.md), que lê o `package.json` de quem importa.
 2. **`add` e `remove` lidam com um pacote que já é dependência.**
    - `rwfw vendor add @kurkle/color` quando o `chart.js` já trouxe a mesma versão não baixa nada. A entrada
      deixa de ser `dependency` e passa a ser pedida pelo app, e a saída diz `(it was already here, imported
@@ -377,6 +377,9 @@ O aviso aos apps sai junto com o da release.
    URL do `https://cdn.jsdelivr.net`.
 5. **Reescrita do lock.** Campos que o rwfw não conhece são mantidos na entrada. Comentários além do
    cabeçalho se perdem na primeira reescrita, e o `UPGRADING.md` avisa.
+6. **Visto no R11a.** O upgrade de uma dependência que outro pacote importa apagava o arquivo que ele
+   importava, ao contrário do que a parte 4 desta spec pedia, e o `verify` não via. O R11a corrige os
+   dois, antes de o R10 sair numa alpha.
 
 Verificado também:
 

@@ -929,31 +929,69 @@ Updated crates/app/web/assets/chart_controller.js
 An import by name needs no change: the import map follows the lock. An import by the old path, and an old
 integrity, are replaced with the new ones, as exact text, in `web/templates/**/*.j2` and
 `web/assets/**/*.js` of the app and of each module (`crates/modules/*/web`). Review the files listed after
-`Updated` in `git diff`. The files of the old version that no other package imports are deleted. Turbo and
-Stimulus keep their fixed names, because `boot.js` and the controllers import them by path:
+`Updated` in `git diff`. A vendored file of another package that imports the old version moves to the new
+one when its `package.json` range takes it, and keeps the old version, as a dependency, when it does not.
+The rest of the old version is deleted.
+
+Turbo and Stimulus keep their fixed names, because `boot.js` and the controllers import them by path:
 `rwfw vendor add @hotwired/turbo@8.0.20` writes over `vendor/turbo.min.js`, and the import map gives it its
-new version and integrity.
+new version and integrity. The old copy cannot stay under that name, so when a vendored package imports the
+file and its range does not take the new version, `add` changes nothing:
+
+```text
+$ rwfw vendor add @hotwired/stimulus@4.0.0
+Error: @stimulus-components/clipboard 5.0.0 imports vendor/stimulus.min.js and asks for @hotwired/stimulus ^3.0.0, which 4.0.0 is outside of; nothing was changed
+```
 
 **`remove <package>`** removes what the app asked for, then the dependencies nothing else imports, and
 lists any template or script that still names a deleted file. A package that another one imports stays,
 as a dependency.
 
-**Two copies of a dependency.** jsDelivr resolves a build's dependency ranges when it builds it, so
-packages built at different times can import different versions of the same dependency. Both versions are
-vendored, and `add` warns:
+**One copy of each module.** jsDelivr resolves a build's dependency ranges when it builds it, so packages
+built at different times import different versions of the same dependency: `lit` 3.3.3 imports `lit-html`
+3.3.2, and the `lit-element` it imports was built against 3.3.1. After every `add`, each import between
+vendored files moves to the newest copy of the same module that the importer's `package.json` accepts (in
+`dependencies`, `peerDependencies` or `optionalDependencies`), the way npm keeps one copy in
+`node_modules`. The copies nobody imports any more are not written, or are deleted:
 
 ```text
-  warning: lit-html loads twice, 3.3.1 and 3.3.2: jsDelivr built the packages that import it against different versions, so the page downloads both
+$ rwfw vendor add lit@3.3.3
+lit 3.3.3 → crates/app/web/vendor/lit@3.3.3.js
+  @lit/reactive-element 2.1.2 → crates/app/web/vendor/@lit/reactive-element@2.1.2.js
+  lit-html 3.3.2 → crates/app/web/vendor/lit-html@3.3.2.js
+  lit-element 4.2.2 → crates/app/web/vendor/lit-element@4.2.2/lit-element.js
+  lit-html 3.3.2 → crates/app/web/vendor/lit-html@3.3.2/is-server.js
+One copy of each module:
+  lit-element 4.2.2 imports @lit/reactive-element 2.1.2, not 2.1.1 (it asks for ^2.1.0)
+  lit-element 4.2.2 imports lit-html 3.3.2, not 3.3.1 (it asks for ^3.3.0)
 ```
 
-The app cannot change what a build imports. Most libraries work with two copies, at the cost of the
-download. A library that keeps state in its module (a registry, a singleton) can break, so check its
-notes. Lit is one where this happens today, and it renders.
+The copy can also be a file the app vendored with `--file`, when it is the file the build was made from
+(jsDelivr's header names it) and it imports nothing by name. A Stimulus component from npm
+(`@stimulus-components/*`, `stimulus-use`) imports the build of `@hotwired/stimulus`, made from
+`dist/stimulus.js`, which is the app's `vendor/stimulus.min.js`. The component then extends the app's
+`Controller`, and the page loads one Stimulus:
+
+```text
+  @stimulus-components/clipboard 5.0.0 imports @hotwired/stimulus 3.2.2 from vendor/stimulus.min.js (it asks for ^3.0.0)
+```
+
+An import never moves to an older version. It stays where it is when the range does not take the newer
+copy, or is in a form the CLI does not read (a git URL, `npm:`, `workspace:`, a tag), or when the file that
+imports does not match the lock. Then the page loads both copies, and `add` says why:
+
+```text
+  warning: chart.js loads twice, 4.4.9 and 4.5.0: the app asked for 4.4.9; `rwfw vendor add chart.js@4.5.0` moves it
+```
+
+Most libraries work with two copies, at the cost of the download. A library that keeps state in its module
+(a registry, a singleton) can break, so check its notes.
 
 **`verify`** reads no network. It fails (exit code 1) when a file is missing or its SHA-384 is not the
 lock's, when an entry's `source` is not a `https://cdn.jsdelivr.net/npm/` URL or its `file` is not under
-`vendor/`, when a `requires` names an entry the lock does not have, or when a `<link>` or `<script>` in a
-template gives a vendored file an `integrity` that is not the lock's:
+`vendor/`, when a `requires` names an entry the lock does not have, when a vendored ESM build imports a
+`/vendor/` file the lock does not have, or when a `<link>` or `<script>` in a template gives a vendored
+file an `integrity` that is not the lock's:
 
 ```text
 vendor check failed: 2 problems to fix
