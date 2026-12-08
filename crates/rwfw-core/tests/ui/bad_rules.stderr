@@ -1,0 +1,29 @@
+error: #[input] takes only `authorize = ...`
+ --> tests/ui/bad_rules.rs:4:9
+  |
+4 | #[input(authorise = anyone)]
+  |         ^^^^^^^^^
+
+error: `can` needs the permission: `authorize = can("blog.posts.create")`
+  --> tests/ui/bad_rules.rs:10:21
+   |
+10 | #[input(authorize = can)]
+   |                     ^^^
+
+error: `can` takes one permission name: `authorize = can("blog.posts.create")`
+  --> tests/ui/bad_rules.rs:16:21
+   |
+16 | #[input(authorize = can(permission))]
+   |                     ^^^^^^^^^^^^^^^
+
+error: unknown `authorize` rule; use `anyone`, `authenticated`, `can("permission")` or the path of an `async fn(&mut Authorize<'_>) -> Result<bool, AppError>`
+  --> tests/ui/bad_rules.rs:22:21
+   |
+22 | #[input(authorize = "anyone")]
+   |                     ^^^^^^^^
+
+error: #[input] takes a struct without generics
+  --> tests/ui/bad_rules.rs:30:19
+   |
+30 | pub struct Generic<T> {
+   |                   ^^^
