@@ -47,7 +47,7 @@ async fn get(
             nonce: auth.nonce,
             pkce_verifier: auth.pkce_verifier,
             return_to,
-            expires_at: (chrono::Utc::now() + chrono::Duration::minutes(10)).fixed_offset(),
+            expires_at: (rwfw_core::clock::now() + chrono::Duration::minutes(10)).fixed_offset(),
         })
         .await
     {

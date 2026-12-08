@@ -44,7 +44,7 @@ impl UserRepository {
 
     pub async fn create(&self, data: CreateUser) -> anyhow::Result<user::Model> {
         let password_hash = LocalAuthStrategy::hash_password(&data.password)?;
-        let now = chrono::Utc::now().fixed_offset();
+        let now = rwfw_core::clock::now().fixed_offset();
         let model = ActiveModel {
             id: Set(uuid::Uuid::new_v4()),
             name: Set(data.name),
@@ -57,7 +57,7 @@ impl UserRepository {
     }
 
     pub async fn create_oauth_user(&self, data: CreateOauthUser) -> anyhow::Result<user::Model> {
-        let now = chrono::Utc::now().fixed_offset();
+        let now = rwfw_core::clock::now().fixed_offset();
         let model = ActiveModel {
             id: Set(uuid::Uuid::new_v4()),
             name: Set(data.name),
@@ -82,7 +82,7 @@ impl UserRepository {
         if let Some(email) = data.email {
             active.email = Set(email);
         }
-        active.updated_at = Set(chrono::Utc::now().fixed_offset());
+        active.updated_at = Set(rwfw_core::clock::now().fixed_offset());
         Ok(active.update(&self.db).await?)
     }
 }

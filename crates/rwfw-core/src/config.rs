@@ -12,6 +12,9 @@ pub struct ServerConfig {
 #[derive(Debug, Clone, Deserialize)]
 pub struct DatabaseConfig {
     pub url: String,
+    /// Most connections in the Postgres pool; 16 when absent. SQLite always uses one.
+    #[serde(default)]
+    pub max_connections: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -189,12 +192,24 @@ impl AppConfig {
             .unwrap_or_default()
     }
 
+    /// The environment: the `env` key when set (the test harness sets `test`), else the
+    /// `RWFW_ENV` variable, else `development`.
+    pub fn env(&self) -> String {
+        self.inner
+            .get_string("env")
+            .ok()
+            .map(|env| env.trim().to_string())
+            .filter(|env| !env.is_empty())
+            .or_else(|| std::env::var("RWFW_ENV").ok())
+            .unwrap_or_else(|| "development".into())
+    }
+
     pub fn is_development(&self) -> bool {
-        std::env::var("RWFW_ENV").unwrap_or_else(|_| "development".into()) == "development"
+        self.env() == "development"
     }
 
     pub fn is_test(&self) -> bool {
-        std::env::var("RWFW_ENV").unwrap_or_else(|_| "development".into()) == "test" || cfg!(test)
+        self.env() == "test" || cfg!(test)
     }
 
     /// Secret key used to sign stateless reactive component tokens.
@@ -250,6 +265,22 @@ impl AppConfig {
             crate::db::sqlite_url_from_path(path)
         };
         Self::for_test(&url)
+    }
+
+    /// The configuration a test app starts from: `config/default` and `config/test` under
+    /// `dir` (the package of the test), then the `RWFW__*` variables. No `.env`: that file is
+    /// for development.
+    #[cfg(feature = "testing")]
+    pub(crate) fn load_for_test(dir: &std::path::Path) -> anyhow::Result<Self> {
+        let file = |name: &str| {
+            File::with_name(&dir.join("config").join(name).to_string_lossy()).required(false)
+        };
+        let config = Config::builder()
+            .add_source(file("default"))
+            .add_source(file("test"))
+            .add_source(config::Environment::with_prefix("RWFW").separator("__"))
+            .build()?;
+        Ok(Self { inner: config })
     }
 
     /// Return a copy with one key overridden (dotted path, e.g.
@@ -316,6 +347,25 @@ mod tests {
             AppConfig::for_test("sqlite::memory:").unwrap().app_url(),
             None
         );
+    }
+
+    #[test]
+    fn the_env_key_wins_over_rwfw_env() {
+        let config = AppConfig::for_test("sqlite::memory:").unwrap();
+        let test = config.clone().with_override("env", "test").unwrap();
+        assert_eq!(test.env(), "test");
+        assert!(!test.is_development());
+        assert!(test.is_test());
+        let production = config.with_override("env", "production").unwrap();
+        assert!(!production.is_development());
+    }
+
+    #[test]
+    fn database_max_connections_is_optional() {
+        let config = AppConfig::for_test("sqlite::memory:").unwrap();
+        assert_eq!(config.database().unwrap().max_connections, None);
+        let config = config.with_override("database.max_connections", 4).unwrap();
+        assert_eq!(config.database().unwrap().max_connections, Some(4));
     }
 
     #[test]

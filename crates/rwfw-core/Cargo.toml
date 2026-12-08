@@ -17,6 +17,8 @@ default = ["postgres", "sqlite"]
 # (and, for SQLite, the bundled libsqlite3-sys) from its build.
 postgres = ["sea-orm/sqlx-postgres"]
 sqlite = ["sea-orm/sqlx-sqlite"]
+# Test support (`rwfw_core::testing`): an app turns it on in its dev-dependencies only.
+testing = ["dep:scraper"]
 
 [dependencies]
 axum = { workspace = true }
@@ -63,6 +65,8 @@ rwfw-shared = { path = "../rwfw-shared", version = "=0.1.0-alpha.12" }
 hyper = "1"
 http = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# The CSS selectors of the test asserts (feature `testing`).
+scraper = { version = "0.29", optional = true }
 
 [dev-dependencies]
 # `#[input]` from the outside: the macro with its runtime, and the code it refuses.

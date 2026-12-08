@@ -113,6 +113,33 @@ pub async fn take(db: &DatabaseConnection, token: &str) -> anyhow::Result<Option
     Ok(Some(serde_json::from_str(&data)?))
 }
 
+/// The row of `token` without deleting it: what a test checks after a redirect. `None` when
+/// there is none, or it is past its time.
+#[cfg(feature = "testing")]
+pub(crate) async fn peek(db: &DatabaseConnection, token: &str) -> anyhow::Result<Option<Carried>> {
+    let backend = db.get_database_backend();
+    let sql = format!(
+        "SELECT data, expires_at FROM {FLASH_TABLE} WHERE id = {}",
+        crate::sql::placeholder(backend, 1),
+    );
+    let Some(row) = db
+        .query_one(Statement::from_sql_and_values(
+            backend,
+            sql,
+            [crate::auth::session_token_hash(token).into()],
+        ))
+        .await?
+    else {
+        return Ok(None);
+    };
+    let data: String = row.try_get("", "data")?;
+    let expires_at: String = row.try_get("", "expires_at")?;
+    if expires_at <= crate::sql::now_iso() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_str(&data)?))
+}
+
 /// Whether the `rwfw_flash` table can be read: the core migration has run.
 pub async fn table_ready(db: &DatabaseConnection) -> bool {
     let backend = db.get_database_backend();

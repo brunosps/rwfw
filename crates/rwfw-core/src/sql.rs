@@ -45,13 +45,15 @@ pub fn bool_literal(backend: DatabaseBackend, value: bool) -> &'static str {
 /// The `+00:00` offset (not `Z`) matches what SeaORM/sqlx-sqlite writes and
 /// parses for `DateTimeWithTimeZone` columns, so values written here via raw SQL
 /// round-trip through the ORM (e.g. reading `auth_users` seeded by raw SQL).
+///
+/// The time is [`crate::clock::now`], which a test can move.
 pub fn now_iso() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false)
+    crate::clock::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false)
 }
 
 /// ISO-8601 timestamp `seconds` in the future. Replaces `NOW() + INTERVAL`.
 pub fn now_plus_seconds_iso(seconds: i64) -> String {
-    (chrono::Utc::now() + chrono::Duration::seconds(seconds))
+    (crate::clock::now() + chrono::Duration::seconds(seconds))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, false)
 }
 

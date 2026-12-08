@@ -11,17 +11,31 @@ use std::time::Duration;
 /// `sqlite`; both by default); selection happens at runtime.
 pub async fn connect(config: &AppConfig) -> anyhow::Result<DatabaseConnection> {
     let database = config.database()?;
-    connect_url(&database.url).await
+    connect_url_with(&database.url, database.max_connections).await
 }
 
 /// Connect to an explicit URL (used by tests, the CLI, and the Tauri host).
 pub async fn connect_url(url: &str) -> anyhow::Result<DatabaseConnection> {
+    connect_url_with(url, None).await
+}
+
+/// Connect to an explicit URL with at most `max_connections` in a Postgres pool (16 when
+/// `None`). A SQLite pool always has one.
+pub async fn connect_url_with(
+    url: &str,
+    max_connections: Option<u32>,
+) -> anyhow::Result<DatabaseConnection> {
     let url = normalize_url(url);
     ensure_driver_compiled(&url)?;
     let mut opts = ConnectOptions::new(url.clone());
     // A single-writer pool for SQLite avoids SQLITE_BUSY storms and keeps the
     // per-connection PRAGMAs below effective for the only pooled connection.
-    opts.max_connections(if is_sqlite(&url) { 1 } else { 16 })
+    let max_connections = if is_sqlite(&url) {
+        1
+    } else {
+        max_connections.unwrap_or(16).max(1)
+    };
+    opts.max_connections(max_connections)
         .acquire_timeout(Duration::from_secs(8))
         .sqlx_logging(false);
 

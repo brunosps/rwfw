@@ -46,7 +46,7 @@ impl OauthRepository {
             pkce_verifier: Set(data.pkce_verifier),
             return_to: Set(data.return_to),
             expires_at: Set(data.expires_at),
-            created_at: Set(chrono::Utc::now().fixed_offset()),
+            created_at: Set(rwfw_core::clock::now().fixed_offset()),
         };
         model.insert(&self.db).await?;
         Ok(())
@@ -71,7 +71,7 @@ impl OauthRepository {
             .exec(&self.db)
             .await?;
 
-        if row.expires_at <= chrono::Utc::now().fixed_offset() {
+        if row.expires_at <= rwfw_core::clock::now().fixed_offset() {
             return Ok(None);
         }
 
@@ -136,7 +136,7 @@ impl OauthRepository {
         user_id: uuid::Uuid,
         identity: &ExternalIdentity,
     ) -> anyhow::Result<()> {
-        let now = chrono::Utc::now().fixed_offset();
+        let now = rwfw_core::clock::now().fixed_offset();
         IdentityActiveModel {
             id: Set(uuid::Uuid::new_v4()),
             user_id: Set(user_id),
@@ -163,7 +163,7 @@ impl OauthRepository {
         active.email = Set(Some(identity.email.clone()));
         active.email_verified = Set(identity.email_verified);
         active.claims = Set(identity.claims.clone());
-        active.updated_at = Set(chrono::Utc::now().fixed_offset());
+        active.updated_at = Set(rwfw_core::clock::now().fixed_offset());
         active.update(&self.db).await?;
         Ok(())
     }
