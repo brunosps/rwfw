@@ -172,6 +172,44 @@ fn default_require_verified_email() -> bool {
     true
 }
 
+/// Extractor of `POST /auth/login`: answers 404 with no body when `auth.password_login` is off,
+/// the same as a route that does not exist. It goes before the form's input in the handler, so
+/// the body is not read.
+pub struct PasswordLoginOn;
+
+impl axum::extract::FromRequestParts<AppState> for PasswordLoginOn {
+    type Rejection = axum::http::StatusCode;
+
+    async fn from_request_parts(
+        _parts: &mut axum::http::request::Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        if AuthConfig::from_state(state).password_login {
+            Ok(Self)
+        } else {
+            Err(axum::http::StatusCode::NOT_FOUND)
+        }
+    }
+}
+
+/// Extractor of `POST /auth/register`: answers 404 with no body when `auth.registration` is off.
+pub struct RegistrationOpen;
+
+impl axum::extract::FromRequestParts<AppState> for RegistrationOpen {
+    type Rejection = axum::http::StatusCode;
+
+    async fn from_request_parts(
+        _parts: &mut axum::http::request::Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        if AuthConfig::from_state(state).registration {
+            Ok(Self)
+        } else {
+            Err(axum::http::StatusCode::NOT_FOUND)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,43 +262,5 @@ mod tests {
         assert_eq!(auth.clone().login_providers().len(), 1);
         auth.sso = false;
         assert!(auth.login_providers().is_empty());
-    }
-}
-
-/// Extractor of `POST /auth/login`: answers 404 with no body when `auth.password_login` is off,
-/// the same as a route that does not exist. It goes before the form's input in the handler, so
-/// the body is not read.
-pub struct PasswordLoginOn;
-
-impl axum::extract::FromRequestParts<AppState> for PasswordLoginOn {
-    type Rejection = axum::http::StatusCode;
-
-    async fn from_request_parts(
-        _parts: &mut axum::http::request::Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        if AuthConfig::from_state(state).password_login {
-            Ok(Self)
-        } else {
-            Err(axum::http::StatusCode::NOT_FOUND)
-        }
-    }
-}
-
-/// Extractor of `POST /auth/register`: answers 404 with no body when `auth.registration` is off.
-pub struct RegistrationOpen;
-
-impl axum::extract::FromRequestParts<AppState> for RegistrationOpen {
-    type Rejection = axum::http::StatusCode;
-
-    async fn from_request_parts(
-        _parts: &mut axum::http::request::Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        if AuthConfig::from_state(state).registration {
-            Ok(Self)
-        } else {
-            Err(axum::http::StatusCode::NOT_FOUND)
-        }
     }
 }
