@@ -1330,15 +1330,19 @@ image (`Dockerfile.prod`) is Rust-only and serves `web/` from disk.
 
 ## Testing
 
-- **Integration tests** (`crates/rwfw-app/tests/`) spawn the real app and drive it with `reqwest`
-  (cookie-aware), asserting rendered HTML, redirects, `422` re-renders, CSRF, sessions, and SSE. They are
-  gated behind `RWFW_TEST_DATABASE_URL` (point it at Postgres; e.g. `docker compose -f compose.dev.yaml up -d db`).
+- **Routes, forms and pages** are tested in memory with `#[rwfw_macros::test]` and `TestApp`: each
+  test gets the app with a database and a clock of its own, sends requests and checks the responses
+  with CSS selectors, turbo-stream, errors, flash and database asserts. The guide is
+  [TESTING.md](TESTING.md) (`rwfw docs testing`).
 - **Browser e2e** (`crates/rwfw-app/tests/e2e.rs`) drives headless Chromium with
   [`chromiumoxide`](https://crates.io/crates/chromiumoxide) — **no Playwright/Node**. It runs under the strict CSP,
   verifying that Turbo and Stimulus boot without `'unsafe-inline'` and that Turbo Drive navigates without a
   full reload. Gated behind `RWFW_E2E=1`; with it set, a Chromium that fails to launch fails the test.
 
+In the RWFW repository, the tests run on SQLite by default and on Postgres with `RWFW_TEST_DATABASE_URL`:
+
 ```bash
-RWFW_TEST_DATABASE_URL=postgres://rwfw:rwfw@localhost:54329/rwfw_test cargo test --workspace
-RWFW_E2E=1 RWFW_TEST_DATABASE_URL=... cargo test -p rwfw-app --test e2e
+cargo test --workspace
+RWFW_TEST_DATABASE_URL=postgres://rwfw:rwfw@localhost:54329/rwfw_dev cargo test --workspace
+RWFW_E2E=1 cargo test -p rwfw-app --test e2e
 ```
