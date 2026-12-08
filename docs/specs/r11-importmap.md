@@ -262,7 +262,7 @@ Sem `vendor.lock`, o mapa sai só com os arquivos de `web/assets`, sem erro.
 - **Uma cópia só de cada dependência.** O achado 1 do R10 diz que o R11 resolveria isso, e não resolve sozinho:
   falta saber as faixas de versão. O `rwfw vendor add` pode ler o `package.json` de quem importa no jsdelivr e,
   quando todas as faixas aceitam a versão mais nova, apontar todo mundo para ela. É trabalho do CLI, não da
-  import map. Proponho um item próprio no roadmap, logo depois do R11.
+  import map. Entrou no roadmap como R11a, logo depois do R11.
 - **CSS vendorizado com `?v=` e `integrity`** (uma função `vendor()` para o `<link>` de um `--file` `.css`). O nome
   do arquivo já tem a versão, então hoje o custo é só a revalidação pelo `ETag`.
 - **Nomes próprios do app no mapa**, como o `rwfw-reactive` do api-broker, e os `scopes` da import map.
