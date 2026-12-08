@@ -112,9 +112,9 @@ export default class extends Controller {
       return
     }
     if (request !== this.request) return
-    this.request = null
 
     if (response.headers.get("Precognition") !== "true") {
+      this.request = null
       // A success or the 415 of Form/Json: the route has no #[input]. Anything else (the login,
       // an error page) is left alone.
       if (response.ok || response.status === 415) {
@@ -126,18 +126,20 @@ export default class extends Controller {
       }
       return
     }
+    let errors = null
     if (response.status === 204) {
-      this.show(only, {})
+      errors = {}
     } else if (response.status === 422) {
-      let errors = {}
       try {
         errors = (await response.json()).errors || {}
       } catch {
         return
       }
-      if (request.signal.aborted) return
-      this.show(only, errors)
     }
+    // A newer request may have started while the body was read.
+    if (request !== this.request) return
+    this.request = null
+    if (errors) this.show(only, errors)
   }
 
   show(names, errors) {
