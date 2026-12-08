@@ -133,7 +133,7 @@ upgrade de uma dependência que outro pacote importa, que no R10 apagava o arqui
 
 Do R03 ao R11a, tudo saiu na 0.1.0-alpha.10 (08/12/2026).
 
-O R12 ficou pronto em 08/12/2026 e sai na alpha seguinte. O atributo é `rwfw_macros::input`, porque não há
+O R12 ficou pronto em 08/12/2026 e saiu na 0.1.0-alpha.11 (08/12/2026). O atributo é `rwfw_macros::input`, porque não há
 crate `rwfw`. O `errors` e o `old` não vão na sessão: vão numa tabela do core, a `rwfw_flash`, porque o login
 e o cadastro são postados por quem ainda não tem sessão. O flash foi para a mesma tabela. A URL de volta é o
 campo `_back` do form ou o `Referer`, sem gravar a URL anterior a cada página vista.
