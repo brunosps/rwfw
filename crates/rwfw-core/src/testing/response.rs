@@ -157,8 +157,8 @@ impl TestResponse {
 
     // --- redirect -----------------------------------------------------------------------
 
-    /// A redirect (301, 302, 303, 307 or 308) to `path`. The `Location` may be the path or
-    /// the full URL on the test host.
+    /// A redirect (3xx) to `path`. The `Location` may be the path or the full URL on the test
+    /// host.
     #[track_caller]
     pub fn assert_redirect(self, path: &str) -> Self {
         if !self.status.is_redirection() {
@@ -191,22 +191,7 @@ impl TestResponse {
 
     /// The `Location` as a path, when it is on the test host.
     fn location_path(&self) -> Option<String> {
-        let location = self.header(LOCATION.as_str())?;
-        if location.starts_with('/') && !location.starts_with("//") {
-            return Some(location.to_string());
-        }
-        for scheme in ["http://", "https://"] {
-            if let Some(rest) = location.strip_prefix(scheme)
-                && let Some(path) = rest.strip_prefix(HOST_NAME)
-            {
-                return Some(if path.is_empty() {
-                    "/".into()
-                } else {
-                    path.into()
-                });
-            }
-        }
-        None
+        path_on_test_host(self.header(LOCATION.as_str())?)
     }
 
     // --- body ---------------------------------------------------------------------------
@@ -601,9 +586,45 @@ fn css_string(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+/// `location` as a path, when it names the test host: a path, or an `http(s)://` URL on
+/// that host without a port.
+fn path_on_test_host(location: &str) -> Option<String> {
+    if location.starts_with('/') && !location.starts_with("//") {
+        return Some(location.to_string());
+    }
+    for scheme in ["http://", "https://"] {
+        let Some(rest) = location
+            .strip_prefix(scheme)
+            .and_then(|rest| rest.strip_prefix(HOST_NAME))
+        else {
+            continue;
+        };
+        return match rest.chars().next() {
+            None => Some("/".into()),
+            Some('/') => Some(rest.into()),
+            Some('?') => Some(format!("/{rest}")),
+            Some(_) => None,
+        };
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_location_is_a_path_or_a_url_on_the_test_host() {
+        let path = |location: &str| path_on_test_host(location);
+        assert_eq!(path("/posts?page=2").as_deref(), Some("/posts?page=2"));
+        assert_eq!(path("http://localhost/posts").as_deref(), Some("/posts"));
+        assert_eq!(path("https://localhost").as_deref(), Some("/"));
+        assert_eq!(path("http://localhost?a=1").as_deref(), Some("/?a=1"));
+        assert_eq!(path("//evil.test/posts"), None);
+        assert_eq!(path("http://localhost.evil.test/posts"), None);
+        assert_eq!(path("http://localhost:3000/posts"), None);
+        assert_eq!(path("https://example.com/posts"), None);
+    }
 
     #[test]
     fn visible_text_skips_scripts_and_collapses() {

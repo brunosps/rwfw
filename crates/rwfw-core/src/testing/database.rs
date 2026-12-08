@@ -47,19 +47,16 @@ pub(crate) enum Server {
 /// The server, in order: `RWFW_TEST_DATABASE_URL`, then the `database.url` of
 /// `config/default` and `config/test`, then SQLite.
 pub(crate) fn server(config: &AppConfig) -> anyhow::Result<Server> {
-    let from_env = std::env::var(TEST_DATABASE_URL)
-        .ok()
-        .filter(|url| !url.trim().is_empty());
-    let from_config = config
-        .database()
-        .ok()
-        .map(|database| database.url)
-        .filter(|url| !url.trim().is_empty());
-    server_from(from_env.or(from_config))
+    let from_env = std::env::var(TEST_DATABASE_URL).ok();
+    let from_config = config.database().ok().map(|database| database.url);
+    server_from(from_env, from_config)
 }
 
-fn server_from(url: Option<String>) -> anyhow::Result<Server> {
-    let Some(url) = url else {
+/// `RWFW_TEST_DATABASE_URL`, then the configuration's `database.url`, then SQLite. A blank
+/// value counts as absent.
+fn server_from(from_env: Option<String>, from_config: Option<String>) -> anyhow::Result<Server> {
+    let present = |url: Option<String>| url.filter(|url| !url.trim().is_empty());
+    let Some(url) = present(from_env).or_else(|| present(from_config)) else {
         return sqlite_server();
     };
     let url = url.trim().to_string();
@@ -126,6 +123,9 @@ impl TestDatabase {
 impl Drop for TestDatabase {
     fn drop(&mut self) {
         if keep_databases() {
+            if let Kind::Sqlite { path } = &self.kind {
+                sqlite::mark_kept(path);
+            }
             eprintln!("rwfw test: kept the {}", self.describe());
             return;
         }
@@ -661,9 +661,7 @@ mod sqlite {
             else {
                 continue;
             };
-            let gone = if Path::new("/proc/self").exists() {
-                !Path::new(&format!("/proc/{pid}")).exists()
-            } else {
+            let old = || {
                 entry
                     .metadata()
                     .and_then(|meta| meta.modified())
@@ -671,9 +669,26 @@ mod sqlite {
                     .and_then(|modified| modified.elapsed().ok())
                     .is_some_and(|age| age > LEFTOVER_AGE)
             };
+            let gone = if path.join(KEPT_MARKER).exists() {
+                old()
+            } else if Path::new("/proc/self").exists() {
+                !Path::new(&format!("/proc/{pid}")).exists()
+            } else {
+                old()
+            };
             if gone {
                 let _ = std::fs::remove_dir_all(&path);
             }
+        }
+    }
+
+    /// A folder with this file holds a file kept by `RWFW_TEST_KEEP_DB`: the sweep leaves it
+    /// for a day, as it leaves a Postgres clone, even after its process ended.
+    const KEPT_MARKER: &str = "KEPT";
+
+    pub(super) fn mark_kept(path: &Path) {
+        if let Some(folder) = path.parent() {
+            let _ = std::fs::write(folder.join(KEPT_MARKER), b"");
         }
     }
 
@@ -695,16 +710,35 @@ mod tests {
 
     #[test]
     fn the_server_comes_from_the_url() {
-        assert_eq!(server_from(None).unwrap(), Server::Sqlite);
+        let url = |value: &str| Some(value.to_string());
+        assert_eq!(server_from(None, None).unwrap(), Server::Sqlite);
         assert_eq!(
-            server_from(Some("sqlite://data/app.db".into())).unwrap(),
+            server_from(None, url("sqlite://data/app.db")).unwrap(),
             Server::Sqlite
         );
         assert_eq!(
-            server_from(Some(" postgres://u:p@h:5432/app ".into())).unwrap(),
+            server_from(None, url(" postgres://u:p@h:5432/app ")).unwrap(),
             Server::Postgres("postgres://u:p@h:5432/app".into())
         );
-        assert!(server_from(Some("mysql://h/app".into())).is_err());
+        assert!(server_from(None, url("mysql://h/app")).is_err());
+    }
+
+    #[test]
+    fn the_variable_wins_over_the_configuration() {
+        let url = |value: &str| Some(value.to_string());
+        assert_eq!(
+            server_from(url("postgres://h/env"), url("postgres://h/config")).unwrap(),
+            Server::Postgres("postgres://h/env".into())
+        );
+        assert_eq!(
+            server_from(url("sqlite://env.db"), url("postgres://h/config")).unwrap(),
+            Server::Sqlite
+        );
+        assert_eq!(
+            server_from(url("  "), url("postgres://h/config")).unwrap(),
+            Server::Postgres("postgres://h/config".into())
+        );
+        assert_eq!(server_from(url(""), None).unwrap(), Server::Sqlite);
     }
 
     #[test]

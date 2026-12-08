@@ -132,7 +132,7 @@ the test panics.
 copy, deleted at the end. The path in the URL is not used.
 
 **Keep it.** `RWFW_TEST_KEEP_DB=1 cargo test the_failing_test` keeps the database of each test and
-prints its name, to look at it.
+prints its name or its file, to look at it. A kept database goes after a day, like a clone left behind.
 
 **From the test.** `app.db()` is a pool on the test's database, to prepare data or check it;
 `app.database_url()` is its URL.
