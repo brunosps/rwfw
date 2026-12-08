@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{Result, bail};
 
 use super::add::read_lock;
-use super::jsdelivr::Cdn;
+use super::jsdelivr::{self, Cdn};
 use super::lock::{CDN_ORIGIN, Source, integrity_of};
 use super::refs;
 
@@ -24,6 +24,7 @@ pub async fn verify(web: &Path, remote: bool) -> Result<()> {
     let mut problems = Vec::new();
     let mut notes = Vec::new();
     let keys: BTreeSet<&str> = lock.entries.iter().map(|(key, _)| key.as_str()).collect();
+    let files = lock.files();
     let shown_lock = lock_path.display().to_string();
 
     for (key, entry) in &lock.entries {
@@ -64,6 +65,19 @@ pub async fn verify(web: &Path, remote: bool) -> Result<()> {
                         ),
                     });
                 }
+                // An ESM build imports the other vendored files by their path: each one has to
+                // be there.
+                let is_esm = Source::from_url(&entry.source).is_ok_and(|source| source.is_esm());
+                if is_esm && let Ok(text) = std::str::from_utf8(&bytes) {
+                    for import in jsdelivr::vendor_imports(text) {
+                        if !files.contains(import.trim_start_matches('/')) {
+                            problems.push(Problem {
+                                location: path.display().to_string(),
+                                problem: format!("imports {import}, which is not in vendor.lock"),
+                            });
+                        }
+                    }
+                }
             }
         }
         for required in &entry.requires {
@@ -77,7 +91,6 @@ pub async fn verify(web: &Path, remote: bool) -> Result<()> {
     }
 
     // The integrity the templates give the browser is the lock's.
-    let files = lock.files();
     for template in refs::reference_files(&refs::web_roots(web)) {
         if template.extension().and_then(|e| e.to_str()) != Some("j2") {
             continue;

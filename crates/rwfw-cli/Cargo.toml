@@ -30,6 +30,9 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 toml = { workspace = true }
 base64 = { workspace = true }
 sha2 = { workspace = true }
+# The versions in npm ranges (already in the tree); the ranges themselves follow npm's grammar,
+# read in `vendor/range.rs`.
+semver = "1"
 
 [dev-dependencies]
 axum = { workspace = true }
