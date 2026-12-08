@@ -1,6 +1,8 @@
 # R11a — Uma cópia só de cada módulo vendorizado
 
-Status: proposta em 07/12/2026, aguardando aprovação.
+Status: ✅ pronto em 08/12/2026 na branch `feat/r11a-vendor-dedupe`; sai na próxima alpha, com o R10 e o
+R11. Spec aprovada em 07/12/2026. A implementação seguiu a spec, com os ajustes que estão em "Achados na
+implementação".
 
 Item R11a do [ROADMAP](../ROADMAP.md), onda 1, depois do R11. Ele nasceu do achado 1 do R10: pacotes que o
 jsdelivr montou em datas diferentes importam versões diferentes da mesma dependência, e o `rwfw vendor add`
@@ -279,3 +281,54 @@ previstos para o R10 ganham uma linha: um componente Stimulus do npm usa o Stimu
 
 - As partes 1 a 6 estão no código e na doc, com os testes passando em SQLite e Postgres.
 - O R11a está ✅ no roadmap.
+
+## Achados na implementação
+
+1. **O plano já resolve o caso de o app pedir a versão que outro pacote importa.** Na mesma versão, a cópia
+   que o app pediu fica acima da dependência, e quem importa a dependência vai para ela. Mas isso exige o
+   `package.json` de quem importa. Por isso o `add` primeiro junta numa entrada só a dependência e a
+   entrada pedida que têm o mesmo `source`, sem olhar faixa: é o mesmo arquivo. Um teste cobre o caso de
+   quem importa não ter `package.json`.
+2. **O motivo das cópias que ficam vem de um segundo plano, feito depois das trocas.** Uma troca que não
+   chega à cópia mais nova também se explica. Por exemplo, `a` pede `^1.0.0`, sobe de 1.0.0 para 1.1.0 e
+   não vai para a 2.0.0; o aviso diz `a 1.0.0 asks for ^1.0.0`.
+3. **O aviso para o app que pediu a versão velha cita a versão.** A spec sugeria
+   `run rwfw vendor add lit-html to follow the others`. O texto ficou
+   ``the app asked for 4.4.9; `rwfw vendor add chart.js@4.5.0` moves it``, porque a última versão do npm pode
+   passar da que os outros importam. Seguir o comando deixa uma entrada só, e há teste disso.
+4. **A lista de arquivos do `add` só mostra o que fica.** As cópias descartadas foram baixadas para ler os
+   imports e o cabeçalho, mas não aparecem nem são gravadas.
+5. **A checagem nova do `verify` olha só os builds ESM.** Um arquivo pedido com `--file` vem byte a byte
+   do pacote e pode ter `/vendor/` num texto qualquer, então ele fica de fora.
+6. **CHANGELOG.** As três linhas entraram em Added, junto do R10. O R10 ainda não saiu, então o bug do
+   upgrade nunca chegou a uma alpha, e não cabe em Fixed.
+
+Verificado também:
+
+- **No navegador.** Um app gerado com `--rwfw-path` vendorizou `lit@3.3.3` e
+  `@stimulus-components/clipboard` contra o jsdelivr de verdade. O resultado foi 8 arquivos no lock: Turbo,
+  Stimulus, cinco do Lit e o clipboard. Uma página do blog importa os dois pelo nome, sob a CSP estrita.
+  - No Chromium 156 e no Firefox 159:
+    - o `<hello-lit>` renderiza;
+    - `litHtmlVersions` é `["3.3.2"]` e `reactiveElementVersions` é `["2.1.2"]`;
+    - `Clipboard.prototype instanceof Controller` é `true` para o `Controller` de `/vendor/stimulus.min.js`;
+    - o clique copia o texto e troca o botão para `Copied!`;
+    - só `/vendor/stimulus.min.js` aparece entre os recursos com `stimulus` no nome, além do próprio
+      clipboard.
+  - O console do Chromium fica vazio. A captura funciona: uma linha de `console.log` posta para o teste
+    apareceu.
+  - Com as cópias que o R10 deixaria, montadas à mão com o lock atualizado, a mesma página dá
+    `["3.3.2", "3.3.1"]` e `["2.1.2", "2.1.1"]`.
+  - Com o arquivo do `lit-element` mudado sem atualizar o lock, o navegador o recusa pela `integrity` da
+    import map.
+- **Contra o jsdelivr de verdade** (`RWFW_VENDOR_NETWORK=1`):
+  - `add lit@3.3.3` fica com uma versão de `lit-html` e uma de `@lit/reactive-element`;
+  - `add @stimulus-components/clipboard@5.0.0` numa cópia da pasta `web` do `rwfw-app` não grava Stimulus;
+  - o `verify` passa nos dois.
+- **Cada regra tem um teste que falha sem ela.** Foram conferidas, desligando uma de cada vez:
+  - a faixa;
+  - a cópia velha que fica para quem importa;
+  - a checagem do upgrade com nome fixo;
+  - o arquivo pedido com `--file` no lugar do build;
+  - a junção pelo `source`;
+  - a checagem nova do `verify`.
