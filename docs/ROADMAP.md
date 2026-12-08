@@ -156,11 +156,16 @@ ganhou o `check`, uma regra assíncrona que consulta o banco. O corpo do pedido 
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R14 | `#[rwfw::test]`: app em memória, banco isolado por teste, `Clock` controlável, asserts de HTML e turbo-stream, paralelo | — | ⬜ | [r14](specs/r14-testes.md) |
+| R14 | `#[rwfw::test]`: app em memória, banco isolado por teste, `Clock` controlável, asserts de HTML e turbo-stream, paralelo | — | ✅ | [r14](specs/r14-testes.md) |
 | R14a | `#[derive(Factory)]`: estados, sequências e relações; o scaffold gera a factory e o teste do recurso | R14 | ⬜ | — |
 | R15 | Migrations: `down` opcional, `rwfw migrate rollback` e `status`, mantendo ledger e checksum | — | ⬜ | — |
 | R16 | `sql!` com bind seguro (variáveis capturadas viram parâmetros) | — | ⬜ | — |
 | R17 | Escopo de tenant: tenant por request, `SET LOCAL app.tenant_id` + RLS no Postgres | R14, R16 | ⬜ | — |
+
+O R14 ficou pronto em 08/12/2026 e saiu na 0.1.0-alpha.13 (08/12/2026). O atributo é `rwfw_macros::test`, porque
+não há crate `rwfw`. Cada teste tem o próprio banco: um clone de um template migrado no Postgres
+(`CREATE DATABASE … TEMPLATE`) e uma cópia de arquivo no SQLite. O relógio é um por app de teste, lido pelo
+`rwfw_core::clock::now()`. As factories ficaram para o R14a.
 
 ### Onda 3 — Postgres como infraestrutura
 

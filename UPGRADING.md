@@ -3,7 +3,7 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
-## 0.1.0-alpha.12 → Unreleased
+## 0.1.0-alpha.12 → 0.1.0-alpha.13
 
 Nothing breaks: `testing` is a new feature, off unless an app turns it on, and outside a test
 `rwfw_core::clock::now()` is the system time. `rwfw docs testing` is the guide.
