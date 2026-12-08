@@ -231,8 +231,8 @@ base layout and mark them `data-turbo-track="reload"`:
   showing the new HTML with the old CSS and JS.
 - Put `data-turbo-track` only in the layout every page shares: a tracked tag that some pages have and
   others do not turns every visit between them into a full page load.
-- Leave the `modulepreload` links and the `import` lines of `boot.js` as they are: a module imported by
-  path keeps its plain URL, revalidated by its `ETag`.
+- Leave the `import` lines of `boot.js` as they are. Without the import map (below), a module imported by
+  path keeps its plain URL, revalidated by its `ETag`; with it, the map gives that URL its version.
 - Once a template uses `asset('…')` with a literal path, `RwfwApp::build()` fails when the file is not in
   `web/assets` (or in the overlay or the embed), with the file, the line and a suggestion. A file the
   build generates, such as a Tailwind output that is not committed, has to exist before the app starts.
@@ -254,12 +254,63 @@ Nothing breaks: the `vendor.lock` an app has is read as it is. Three things it c
   `web/vendor/stimulus.min.js`, update the lock and replace the `integrity` in the layout. Read the
   library's release notes before moving a major version.
 - **Add a library.** `rwfw vendor add chart.js` brings it and its dependencies into `web/vendor`; import
-  the path it prints. See "Third-party JavaScript" in `rwfw docs frontend`.
+  the name or the path it prints. See "Third-party JavaScript" in `rwfw docs frontend`.
 
 The first `add` or `remove` rewrites `vendor.lock`: it gets the new header, keeps every entry and field,
 and drops any other comment. A script that reads the lock keeps working, since it is still TOML with the
 same four fields; only entries `add` creates have the new optional fields `requires` and `dependency`.
 A folder of the app's own files under `web/vendor` stays as it is, and `verify` lists it as a note.
+
+### Import map: `importmap()` (recommended)
+
+Nothing breaks: an app whose templates do not call `importmap()` keeps its layout and its fixed CSP
+header. Both kinds of layout the known apps have can take it.
+
+**A layout from alpha.7 on (no inline script).** Replace the two `modulepreload` links with one call,
+before `{% block head %}`:
+
+```jinja
+{{ importmap(preload=["@hotwired/turbo", "@hotwired/stimulus"]) }}
+{% block head %}{% endblock %}
+```
+
+Remove the old links: their URL has no version, so they would download Turbo and Stimulus a second time.
+`boot.js` and the controllers keep their imports by path, and the map gives each path its version: Turbo,
+Stimulus and the controllers come from the browser's cache on the next full page load, instead of a `304`
+each. Under the strict CSP the server adds the map's hash to `script-src` by itself. A library that
+`rwfw vendor add` brought can now be imported by its name.
+
+**An import map written by hand** (the layouts from before alpha.7, with `'unsafe-inline'` in the CSP):
+replace the `<script type="importmap">…</script>` with `{{ importmap() }}`, in the same place, before any
+module. The names `@hotwired/turbo` and `@hotwired/stimulus` stay, now with the version and the
+integrity. A name that is not a vendored package, such as `rwfw-reactive`, is not in the generated map:
+import that file by its path, `/assets/reactive.js`. A CSP with `'unsafe-inline'` stays as it is, and the
+map runs without a hash.
+
+Moving to the strict CSP (`rwfw_core::config::STRICT_CONTENT_SECURITY_POLICY`) still means moving the
+other inline scripts to files: the `<script type="module">` that starts Stimulus becomes
+`web/assets/boot.js`, loaded with `<script type="module" src="{{ asset('boot.js') }}">`, and the same for
+any other inline script, such as a theme switcher. The import map is no longer one of them.
+
+**A handler that sets its own `Content-Security-Policy`** on a page with the map adds its hash:
+
+```rust
+let csp = state.assets.import_map().add_to_csp(MY_CSP);
+```
+
+Once a template calls `importmap()`, `RwfwApp::build()` fails when `vendor.lock` does not read or names a
+JS file that `web/vendor` does not have; `rwfw vendor verify` says which. A binary that embeds its `web/`
+files, as `rwfw-app` does, gives its `AssetEmbed` the lock and the list of assets, so it builds the same
+map without `web/`:
+
+```rust
+AssetEmbed::new(vendor, asset)
+    .with_vendor_lock(include_str!("../web/vendor.lock"))
+    .with_asset_list(|| Assets::iter().collect())
+```
+
+`grep -rn 'type="importmap"\|modulepreload' crates/*/web/templates` finds what to replace. See "The import
+map" in `rwfw docs frontend`.
 
 ## 0.1.0-alpha.8 → 0.1.0-alpha.9
 

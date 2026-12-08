@@ -10,12 +10,14 @@ description: "Build RWFW pages: MiniJinja templates, layouts, forms and validati
 3. Rules that matter here:
    - no npm, Node or bundler; a third-party library comes in with `rwfw vendor add <package>[@<version>]`
      (or `--file <path>` for one file of the package, such as a stylesheet), never with `curl` or a CDN
-     URL in the HTML. Import the path the command prints, with its version
-     (`import { Chart } from "/vendor/chart.js@4.4.9.js"`); `rwfw vendor add` on the same package
-     upgrades it and rewrites those paths, and `rwfw vendor remove <package>` takes it out. Never edit
-     `web/vendor` or `web/vendor.lock` by hand (section "Third-party JavaScript" of the guide);
+     URL in the HTML. Import it by the name the command prints (`import { Chart } from "chart.js"`),
+     which the layout's import map resolves; `rwfw vendor add` on the same package upgrades it without
+     touching that import, and `rwfw vendor remove <package>` takes it out. Never edit `web/vendor` or
+     `web/vendor.lock` by hand (section "Third-party JavaScript" of the guide);
    - no inline `<script>` and no `on*=` attributes, because the Content Security Policy blocks them;
-     behavior goes in a Stimulus controller;
+     behavior goes in a Stimulus controller. The layout's `{{ importmap(..) }}` is the one inline script,
+     allowed by its hash: keep it before `{% block head %}` and before any module (section "The import
+     map" of the guide);
    - every form carries `<input type="hidden" name="_csrf" value="{{ csrf_token }}">`; a failed
      validation re-renders the same template with status 422, `errors` and `old`;
    - update and delete forms keep `method="post"` and carry `<input type="hidden" name="_method"
@@ -28,7 +30,8 @@ description: "Build RWFW pages: MiniJinja templates, layouts, forms and validati
      query, and the boot fails when a link names no route (section "Links and redirects" of the guide);
    - a file of `web/assets` (CSS, JS, image) is linked as `{{ asset('app.css') }}`, never as
      `/assets/app.css` written by hand: the URL carries the file's hash and is cached for a year, and the
-     boot fails when the file is not there. A module that `boot.js` imports keeps its plain path (section
+     boot fails when the file is not there. A module imports another file of `web/assets` by its path
+     (`import Poll from "/assets/poll.js"`), and the import map gives that path its version (section
      "Assets & the shell" of the guide);
    - a `<turbo-frame id="x">` goes inside a template block named `x`, so a request from the frame gets
      only that block; keep any `if` that guards the frame inside the block (section "Turbo Frames and

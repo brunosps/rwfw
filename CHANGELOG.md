@@ -78,6 +78,21 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
   files with jsDelivr. (R10)
 - `vendor.lock` entries can have `requires`, the entries the file imports, and `dependency = true`, for
   an entry that came in with another package. (R10)
+- `{{ importmap(preload=[…]) }}` in templates writes the page's import map, built from `web/vendor.lock`
+  and the JS files of `web/assets`: each JS file maps to its URL with `?v=`, each package the app vendored
+  gets its name (`import { Chart } from "chart.js"`), the lock's SHA-384 goes under `integrity`, and each
+  name of `preload` gets a `modulepreload`. The map has `data-turbo-track="reload"`. (R11)
+- When a template calls `importmap()`, the `script-src` of each HTML response gets the map's sha256 hash,
+  so the map runs under a CSP without `'unsafe-inline'`. A policy that allows inline scripts stays as
+  configured, and a handler that sets its own CSP keeps it. (R11)
+- A `/vendor` URL whose `v` is the file's version is cached with `public, max-age=31536000, immutable`,
+  like `/assets`. (R11)
+- When a template calls `importmap()`, `RwfwApp::build()` checks that `vendor.lock` reads and that
+  `/vendor` serves each JS file it names. (R11)
+- `AssetStore::import_map()` gives the map of the files served now, with its text, its CSP hash and
+  `ImportMap::add_to_csp`; `rwfw_core::assets::csp_with_source` adds a hash to a policy by the same
+  rules. `rwfw_core::assets::lock` reads `vendor.lock`. `AssetEmbed::with_vendor_lock` and
+  `with_asset_list` let a binary without `web/` build the same map. (R11)
 
 ### Changed
 
@@ -109,6 +124,12 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
   (R09)
 - The `vendor.lock` header of `rwfw-app` and of `rwfw new app` names `rwfw vendor add`, `remove` and
   `verify`; it used to name `rwfw add component`, which never existed. (R10)
+- The base layout of `rwfw-app` and of `rwfw new app` calls
+  `{{ importmap(preload=["@hotwired/turbo", "@hotwired/stimulus"]) }}` before `{% block head %}`, instead
+  of two `modulepreload` links with the integrity written by hand. Turbo, Stimulus and the controllers
+  load with `?v=` and come from the browser's cache on the next full page load. (R11)
+- `rwfw vendor add` ends with `Import it as "chart.js".` when a template of the app calls `importmap()`.
+  (R11)
 
 ### Fixed
 
