@@ -28,10 +28,13 @@ pub fn template_embed() -> TemplateEmbed {
     )
 }
 
-/// The embedded static assets passed to `RwfwApp::asset_embed`.
+/// The embedded static assets passed to `RwfwApp::asset_embed`, with the `vendor.lock` and the
+/// list of assets, so the binary without `web/` builds the same import map.
 pub fn asset_embed() -> AssetEmbed {
     AssetEmbed::new(
         |path| Vendor::get(path).map(|f| f.data),
         |path| Assets::get(path).map(|f| f.data),
     )
+    .with_vendor_lock(include_str!("../web/vendor.lock"))
+    .with_asset_list(|| Assets::iter().collect())
 }

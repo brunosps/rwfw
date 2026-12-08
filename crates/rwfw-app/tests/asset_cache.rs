@@ -70,9 +70,9 @@ async fn the_layout_links_its_css_and_js_with_their_version() {
         let url = &url[..url.find('"').unwrap()];
         assert!(url.contains("?v="), "{url} has no version");
     }
-    // The imports and their preload keep the URL boot.js imports.
+    // The preloads name the URL the import map gives boot.js's imports, with the version.
     assert!(
-        page.contains("<link rel=\"modulepreload\" href=\"/vendor/turbo.min.js\""),
+        page.contains("<link rel=\"modulepreload\" href=\"/vendor/turbo.min.js?v="),
         "{page}"
     );
 }
@@ -125,8 +125,8 @@ async fn the_current_version_is_cached_for_a_year_and_any_other_revalidates() {
 }
 
 #[tokio::test]
-async fn vendor_revalidates_with_its_etag() {
-    let app = app_or_skip!("vendor_revalidates_with_its_etag");
+async fn vendor_without_a_version_revalidates_with_its_etag() {
+    let app = app_or_skip!("vendor_without_a_version_revalidates_with_its_etag");
     let response = app.get("/vendor/turbo.min.js").send().await.unwrap();
     assert_eq!(response.status().as_u16(), 200);
     assert_eq!(header(&response, "cache-control"), REVALIDATE);

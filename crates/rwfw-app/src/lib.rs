@@ -9,7 +9,8 @@ extern crate mod_blog;
 extern crate mod_demo;
 extern crate mod_home;
 
-mod embed;
+/// The templates and static files compiled into the binary.
+pub mod embed;
 
 pub fn registered_modules() -> Vec<Box<dyn Module>> {
     inventory::iter::<ModuleRegistration>
