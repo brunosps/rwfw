@@ -80,6 +80,11 @@ Avisos enviados:
 | 08/12/2026 | alpha.11 | `brunosps-lettrebox` | alpha.11 no ar; app na alpha.3; receita para migrar os 16 forms (`#[input]`, GET sem `old`, `old.x` com `default`), lista de membros volta no erro, `migrate` |
 | 08/12/2026 | alpha.11 | `brunosps-neodrive` | alpha.11 no ar; `server/` só API, 422 JSON igual; `migrate` obrigatório; `#[input]` opcional troca o 400 do `normalize_required` por 422 com campo |
 | 08/12/2026 | alpha.11 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal usa path dep e já recebeu o R12 pela main: precisa rodar o `migrate` (tabela `rwfw_flash`) |
+| 08/12/2026 | alpha.12 | `brunosps-coffrebox` | alpha.12 no ar (R13); nada obrigatório; protocolo Precognition (204 ou 422 por campo) disponível para o JS próprio nas rotas com `#[input]`; avisos da alpha.11 seguem valendo |
+| 08/12/2026 | alpha.12 | `brunosps-vizzita` | alpha.12 no ar; api-broker pode ligar a validação ao vivo nos forms do dashboard já em `#[input]` (copiar `precognition.js`, registrar no `boot.js`, atualizar a cópia do `field`); `check` para "já cadastrado"; nunca no `salvar_teto` enquanto usar `render_status` |
+| 08/12/2026 | alpha.12 | `brunosps-lettrebox` | alpha.12 no ar; passos da alpha.11 primeiro (app na alpha.3); depois, receita para ligar a validação ao vivo form por form e mover "já existe" para o `check` |
+| 08/12/2026 | alpha.12 | `brunosps-neodrive` | alpha.12 no ar; `server/` sem nada obrigatório; protocolo Precognition disponível para o cliente nas rotas com `#[input]` |
+| 08/12/2026 | alpha.12 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal pode ligar a validação ao vivo nos forms em `#[input]` (copiar `precognition.js` e a cópia do `field`) |
 
 ## Ordem
 
