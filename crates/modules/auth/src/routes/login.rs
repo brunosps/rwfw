@@ -1,8 +1,7 @@
 use crate::config::AuthConfig;
 use crate::strategies::local::LocalAuthStrategy;
 use crate::use_cases::login_user::{LoginUserInput, LoginUserUseCase};
-use axum::extract::{Form, Query, State};
-use axum::http::StatusCode;
+use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
@@ -34,47 +33,25 @@ async fn get(
     )
 }
 
-/// POST /auth/login - Process login. 404 when `auth.password_login` is off.
-async fn post(State(state): State<AppState>, v: View, Form(input): Form<LoginUserInput>) -> Response {
+/// POST /auth/login - Process login. `LoginUserInput` answers 404 when `auth.password_login` is
+/// off, and sends a form with errors (a wrong password included) back to the login page.
+async fn post(State(state): State<AppState>, input: LoginUserInput) -> Result<Response, AppError> {
     let config = AuthConfig::from_state(&state);
-    if !config.password_login {
-        return StatusCode::NOT_FOUND.into_response();
-    }
     let strategy = LocalAuthStrategy::new();
-    let use_case = LoginUserUseCase;
-    let email = input.email.clone();
     let return_to = input.return_to.as_deref().and_then(safe_return_to);
     let target = return_to.as_deref().unwrap_or("/home").to_string();
 
-    match use_case.execute(&strategy, &state.db, input).await {
-        Ok(output) => {
-            let ttl = config.session_ttl;
-            match rwfw_core::auth::create_session(&state.db, output.user_id, ttl, None, None).await {
-                Ok(token) => {
-                    let mut response = Redirect::to(&target).into_response();
-                    rwfw_core::auth::append_set_cookie(
-                        &mut response,
-                        rwfw_core::auth::session_cookie(&token, ttl, !state.config.is_development()),
-                    );
-                    response
-                }
-                Err(error) => AppError::Internal(error).into_response(),
-            }
-        }
-        Err(AppError::Validation(errors)) => v.render_status(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "auth/login",
-            serde_json::json!({
-                "passwordLogin": config.password_login,
-                "registration": config.registration,
-                "ssoProviders": config.clone().login_providers(),
-                "errors": rwfw_core::validation::first_messages(errors),
-                "old": { "email": email },
-                "return_to": return_to
-            }),
-        ),
-        Err(error) => error.into_response(),
-    }
+    let output = LoginUserUseCase.execute(&strategy, &state.db, input).await?;
+    let ttl = config.session_ttl;
+    let token = rwfw_core::auth::create_session(&state.db, output.user_id, ttl, None, None)
+        .await
+        .map_err(AppError::Internal)?;
+    let mut response = Redirect::to(&target).into_response();
+    rwfw_core::auth::append_set_cookie(
+        &mut response,
+        rwfw_core::auth::session_cookie(&token, ttl, !state.config.is_development()),
+    );
+    Ok(response)
 }
 
 fn safe_return_to(value: &str) -> Option<String> {

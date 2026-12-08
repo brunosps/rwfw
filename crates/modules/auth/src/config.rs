@@ -226,3 +226,27 @@ mod tests {
         assert!(auth.login_providers().is_empty());
     }
 }
+
+/// `#[input]` rule of the login form: anyone may send it while `auth.password_login` is on.
+/// When it is off the route answers 404 before the body is read.
+pub async fn password_login_on(
+    auth: &mut rwfw_core::input::Authorize<'_>,
+) -> Result<bool, rwfw_core::error::AppError> {
+    if AuthConfig::from_state(auth.state()).password_login {
+        Ok(true)
+    } else {
+        Err(rwfw_core::error::AppError::NotFound("Password login is off".into()))
+    }
+}
+
+/// `#[input]` rule of the sign-up form: anyone may send it while `auth.registration` is on.
+/// When it is off the route answers 404 before the body is read.
+pub async fn registration_open(
+    auth: &mut rwfw_core::input::Authorize<'_>,
+) -> Result<bool, rwfw_core::error::AppError> {
+    if AuthConfig::from_state(auth.state()).registration {
+        Ok(true)
+    } else {
+        Err(rwfw_core::error::AppError::NotFound("Registration is closed".into()))
+    }
+}

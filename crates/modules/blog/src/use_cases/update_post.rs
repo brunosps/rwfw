@@ -3,11 +3,21 @@ use crate::repositories::post_repo::{PostRepository, UpdatePost};
 use rwfw_core::error::AppError;
 use validator::Validate;
 
+/// The edit form. `#[input]` checks the permission and the rules below before the handler runs.
+#[rwfw_macros::input(authorize = can("blog.posts.update"))]
 #[derive(Debug, serde::Deserialize, Validate)]
 pub struct UpdatePostInput {
-    #[validate(length(min = 1, max = 200, message = "Title is required"))]
+    // The edit form always sends both fields. An empty field arrives as `None`, so
+    // `required` is what refuses an emptied title.
+    #[validate(
+        required(message = "Title is required"),
+        length(min = 1, max = 200, message = "Title is required")
+    )]
     pub title: Option<String>,
-    #[validate(length(min = 10, message = "Body must be at least 10 characters"))]
+    #[validate(
+        required(message = "Body must be at least 10 characters"),
+        length(min = 10, message = "Body must be at least 10 characters")
+    )]
     pub body: Option<String>,
     pub published: Option<bool>,
 }
