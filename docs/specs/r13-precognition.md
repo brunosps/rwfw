@@ -1,10 +1,11 @@
-# R13 — Validação ao vivo (Precognition) com a struct do `#[input]`
-
-Status: spec em revisão, branch `feat/r13-precognition`. Três escolhas foram feitas antes de escrever (08/12/2026):
+Status: ✅ pronto em 08/12/2026, na branch `feat/r13-precognition`; ainda não saiu em release. A spec foi aprovada
+no mesmo dia. Antes de escrevê-la, três escolhas foram feitas:
 
 - a resposta é o JSON do protocolo do Laravel, e não turbo-stream;
 - entra uma regra assíncrona, `check`, para o que consulta o banco;
 - o corpo do pedido precognitivo fica escondido de quem não é `#[input]`.
+
+O que mudou no caminho está em "Achados", no fim.
 
 Item R13 do [ROADMAP](../ROADMAP.md), onda 1. Decidido na rodada 3: um controller Stimulus pronto envia o form com
 `Precognition: true` ao sair do campo; o rwfw roda só a validação da struct, devolve o erro do campo e não executa
@@ -352,3 +353,36 @@ O UPGRADING traz os trechos.
 - O blog, o cadastro, o componente `field` e o scaffold usam a validação ao vivo.
 - O guia, a skill, o CHANGELOG, o UPGRADING e o ROADMAP estão atualizados.
 - O gate passa.
+
+## Achados
+
+1. **A camada ficou dentro do CSRF.**
+   - O que muda em relação ao item 5: o CSRF lê o `_csrf` do corpo verdadeiro antes de a camada escondê-lo, e
+     um pedido JSON continua isento.
+   - O `X-CSRF-Token` deixou de ser obrigatório no pedido precognitivo. O controller manda o header assim mesmo.
+   - Fora do CSRF, um app com JS próprio que manda JSON passaria a levar 403.
+   - A camada continua antes das props compartilhadas e das rotas.
+2. **O "ao sair do campo" é o evento `change`, não o `focusout`.**
+   - Num campo de texto, o `change` dispara na saída só quando o valor mudou desde o foco. É o "tocado" do
+     cliente do Laravel.
+   - Passar pelo campo com Tab sem digitar não valida nada.
+   - Select, checkbox e radio disparam o `change` na hora.
+3. **`Authorize::precognitive_fields()` virou `Authorize::validates(campo)`.** O `check` só precisa saber se
+   deve olhar um campo. `validates` responde isso direto e é verdadeiro fora da validação ao vivo.
+4. **O lugar do erro é um `div` sem classe de `display`.**
+   - O `[hidden]` do preflight do Tailwind tem a mesma especificidade de `.flex` e vem antes, então perde.
+   - No `<x-field>`, o `div` marcado leva o `hidden`, e o `<p class="flex ...">` fica dentro dele.
+   - O guia avisa quem marca o próprio elemento.
+5. **Redirects não desligam o controller.**
+   - O controller pede com `redirect: "manual"`, então uma sessão vencida (redirect para o login) chega como
+     resposta opaca e é ignorada.
+   - O controller só se desliga quando a resposta é 2xx ou 415 sem `Precognition: true`.
+   - Na mesma linha, o log do servidor ignora o redirect para `/auth/login`, 401, 403 e erros 5xx.
+6. **O cadastro só consulta o banco com e-mail bem formado.** O `email_is_free` pula o e-mail que o
+   `validator` recusaria (`ValidateEmail`) e o e-mail fora de `Precognition-Validate-Only`. Assim, digitar o
+   nome não consulta a tabela de usuários.
+7. **No scaffold, a borda de erro é `border-rose-300`.** O `app.css` compilado não tem `border-red-*`.
+   - O scaffold troca entre `border-gray-300` e `border-rose-300`, que estão no `app.css`.
+   - Fora do R13: o `focus:border-blue-500` que o scaffold já usava também não está no `app.css`, então o
+     foco do form gerado não muda a borda.
+

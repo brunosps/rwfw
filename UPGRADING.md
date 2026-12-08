@@ -3,6 +3,58 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.11 → Unreleased
+
+Nothing breaks: without `data-controller="precognition"` on a form, no precognitive request is sent. One
+change of behavior: a request with `Precognition: true` to a route that reads `Form<T>` or `Json<T>` now
+gets 415 instead of reaching the handler.
+
+### Turn on live validation in an existing app (optional)
+
+1. Copy `web/assets/precognition.js` from a new app (`rwfw new app tmp`) or from
+   `crates/rwfw-app/web/assets/` in the rwfw repository to `crates/app/web/assets/`, and register it in
+   `boot.js`:
+
+   ```js
+   import PrecognitionController from "/assets/precognition.js"
+   window.Stimulus.register("precognition", PrecognitionController)
+   ```
+
+2. Update the app's copy of `web/templates/components/field/index.html.j2` from the same place. The error
+   element is now always rendered, hidden when empty, and marked `data-precognition-error-for`; the input
+   gets `aria-describedby`, `aria-invalid` and `data-invalid-class` / `data-valid-class`. A form written
+   without `<x-field>` marks its own error elements (see "Live validation" in `rwfw docs frontend`).
+3. On a form whose handler takes an `#[input]`, add `data-controller="precognition"`:
+
+   ```jinja
+   <form method="post" action="{{ route('/notes') }}" data-controller="precognition">
+   ```
+
+   Never on a form whose handler takes `Form<T>` or no input: move it to `#[input]` first (section
+   "Move a form to `#[input]`" below). Such a route answers 415, and the log names it.
+
+### Move a database rule to `check` (recommended)
+
+A rule the use case checks against the database ("email already taken", "slug in use") can move to the
+input, so live validation shows it too:
+
+```rust
+#[rwfw_macros::input(authorize = anyone, check = email_is_free)]
+#[derive(Debug, serde::Deserialize, validator::Validate)]
+pub struct SignupInput { /* .. */ }
+
+async fn email_is_free(input: &SignupInput, auth: &mut Authorize<'_>) -> Result<(), AppError> {
+    if !auth.validates("email") || input.email.is_empty() {
+        return Ok(());
+    }
+    // query with auth.state().db; Err(AppError::Validation(..)) when taken
+    Ok(())
+}
+```
+
+Keep the check in the use case too when two requests can race (a unique index decides). See "Rules that
+need the app: `check`" in `rwfw docs frontend`.
+
 ## 0.1.0-alpha.10 → 0.1.0-alpha.11
 
 ### Run `rwfw migrate` (required)

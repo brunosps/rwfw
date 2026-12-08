@@ -175,7 +175,8 @@ root route and `mod-auth`.
 
 A form's handler takes an input struct marked `#[rwfw_macros::input]`. The attribute makes the struct an
 extractor that authorizes the request, reads the body and validates it before the handler runs, so the
-handler only sees input that is allowed and valid.
+handler only sees input that is allowed and valid. The same struct validates the form live, as the user
+leaves each field ([Live validation](#live-validation)).
 
 ```rust
 // crates/modules/blog/src/use_cases/create_post.rs
@@ -202,7 +203,7 @@ async fn post(
 
 ```jinja
 {# crates/modules/blog/web/templates/create.html.j2 #}
-<form method="post" action="{{ route('/blog/posts') }}" class="space-y-6">
+<form method="post" action="{{ route('/blog/posts') }}" data-controller="precognition" class="space-y-6">
   <input type="hidden" name="_csrf" value="{{ csrf_token }}">
   <x-field name="title" label="Title" :value="old.title | default('')" />
   <x-field name="body" label="Content" type="textarea" :value="old.body | default('')" />
@@ -245,7 +246,51 @@ async fn owns_post(auth: &mut Authorize<'_>) -> Result<bool, AppError> {
 The rule runs before the body is read, so it cannot see what was sent. A rule that depends on the body
 (who may grant the `owner` role) belongs in the use case, which returns `AppError::Forbidden`.
 
-### The order: authorize, read, validate
+### Rules that need the app: `check`
+
+`validator`'s rules are synchronous and see only the struct. A rule that asks the database, such as "email
+already taken", goes in `check`, the path of an
+`async fn(&Input, &mut Authorize<'_>) -> Result<(), AppError>`:
+
+```rust
+// crates/modules/auth/src/use_cases/register_user.rs
+#[rwfw_macros::input(authorize = anyone, check = email_is_free)]
+#[derive(Debug, serde::Deserialize, Validate)]
+pub struct RegisterUserInput {
+    #[validate(email(message = "Invalid email address"))]
+    pub email: String,
+    #[validate(must_match(other = "password", message = "Passwords do not match"))]
+    pub password_confirmation: String,
+    // ..
+}
+
+async fn email_is_free(input: &RegisterUserInput, auth: &mut Authorize<'_>) -> Result<(), AppError> {
+    if !auth.validates("email") || !validator::ValidateEmail::validate_email(&input.email) {
+        return Ok(());
+    }
+    let repo = UserRepository::new(auth.state().db.clone());
+    if repo.find_by_email(&input.email).await.map_err(AppError::Internal)?.is_some() {
+        return Err(AppError::Validation(HashMap::from([(
+            "email".to_string(),
+            vec!["Email already taken".to_string()],
+        )])));
+    }
+    Ok(())
+}
+```
+
+- **Errors.** `Err(AppError::Validation(..))` gives errors of fields. Another `AppError` answers as usual
+  (a database failure is a 500).
+- **When it runs.** After the validation, whenever the body was read: on submit and in live validation.
+  The values may have failed the validation, so the fn skips what it cannot look up (an empty or malformed
+  email). Its errors join the validation's, after them: a field shows the validation's message first.
+- **`auth.validates("email")`** is false only in live validation, for a field the user has not touched.
+  A `check` that costs (a query, a call to another service) skips that field.
+- **The handler runs only when `check` passes.** Two sign-ups with the same email at the same time both pass
+  it, so the use case still handles the race (the unique index decides).
+- `Authorize` is the one of `authorize`: `user()`, `can(..)`, `state()`, `parts()`, `path::<T>().await`.
+
+### The order: authorize, read, validate, check
 
 1. **Authorize.** Nobody signed in and the rule says no: a page goes to
    `/auth/login?return_to=<the form's page>`, an API gets 401. Signed in and the rule says no: 403.
@@ -254,7 +299,10 @@ The rule runs before the body is read, so it cannot see what was sent. A rule th
    - A value that does not fit its field is an error of that field: "Invalid value for price", or "The title
      field is required." when it is missing.
    - A body that names no field, such as broken JSON, gets 400.
-3. **Validate** with `Validate::validate`. A failure is `AppError::Validation`.
+3. **Validate** with `Validate::validate`.
+4. **Check** with the input's `check`, when it has one.
+
+A failure in 3 or 4 is `AppError::Validation`, with the errors of both.
 
 Authorizing first is the order of Laravel's `FormRequest`: who may not send the form does not learn its
 rules.
@@ -287,8 +335,8 @@ When the answer is `AppError::Validation` and the request is an HTML form, the a
 - `errors`: `{field: first message}`;
 - `old`: the fields as they were sent, as text. A repeated field is a list.
 
-This covers the errors of `#[input]` and the ones the handler or the use case returns later, such as "email
-already taken" or "wrong password".
+This covers the errors of `#[input]` (its `check` included) and the ones the handler or the use case
+returns later, such as "wrong password".
 
 A request is an HTML form when all of these hold:
 
@@ -367,6 +415,99 @@ the `rwfw_flash` table, which the core's own migration creates (`rwfw migrate`).
 returns `AppError::Validation`. A handler that renders the form again itself with
 `v.render_status(422, ..)` keeps working: only `AppError::Validation` goes back.
 
+### Live validation
+
+A form that validates live shows the error of a field as the user leaves it, without a reload. Add
+`data-controller="precognition"` to the form; its handler must take an `#[input]`:
+
+```jinja
+<form method="post" action="{{ route('/blog/posts') }}" data-controller="precognition">
+  <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+  <x-field name="title" label="Title" :value="old.title | default('')" />
+  <x-field name="body" label="Content" type="textarea" :value="old.body | default('')" />
+  <button type="submit">Create Post</button>
+</form>
+```
+
+The controller (`web/assets/precognition.js`, registered in `boot.js`) sends the form with
+`Precognition: true`. The route's `#[input]` authorizes, reads, validates and checks as on submit, answers
+with the result, and the handler does not run. Nothing is saved, and nothing goes to the next page: the
+flash, `errors` and `old` stay as they were.
+
+**When it validates.**
+
+- A field the user left changed (its `change` event): the controller validates it.
+- A select, a checkbox or a radio: as soon as it changes.
+- A field that shows an error: also while the user types in it, 400 ms after the last key, so the error
+  goes as soon as it is fixed.
+
+**What it validates.** Only the fields the user touched. A field that came back from the server with an
+error (`aria-invalid="true"`) counts as touched. A field never touched never shows an error.
+
+**What it sends.**
+
+- The body is the whole form as `application/x-www-form-urlencoded`, like the submit, without its files.
+  It goes as a POST to the form's `action`; `_method` stays in the body.
+- The headers are `Precognition: true`, `Precognition-Validate-Only` (the touched fields, separated by
+  commas), `Accept: application/json` and `X-CSRF-Token` (from the layout's
+  `<meta name="csrf-token">`).
+- One request at a time: a new one cancels the one before, and a submit cancels it too.
+
+**Where the error goes.**
+
+- `<x-field>` has a place for it: an element marked `data-precognition-error-for="<field name>"`, hidden
+  when empty, with the text in its `[data-precognition-message]`.
+- The input gets `aria-invalid="true"` and `aria-describedby` pointing at that element.
+- Its classes swap between `data-valid-class` and `data-invalid-class`. These are classes the template
+  already uses, so `app.css` needs no new rule.
+- A form written by hand marks its own elements. Without a marked element, the controller only sets
+  `aria-invalid` on the field:
+
+```jinja
+<input id="email" name="email" type="email" aria-describedby="email-error"
+       data-invalid-class="border-rose-300" data-valid-class="border-slate-300"
+       class="border {{ 'border-rose-300' if errors.email else 'border-slate-300' }}">
+<p id="email-error" data-precognition-error-for="email"{% if not errors.email %} hidden{% endif %}>{{ errors.email }}</p>
+```
+
+Keep `display` classes (`flex`, `block`) off the marked element: Tailwind's `hidden` rule loses to them.
+Put them on a child, as `<x-field>` does.
+
+**The submit does not change.** It goes as without the controller, and a form with errors goes back to its
+page ([above](#a-form-with-errors-goes-back-to-its-page)).
+
+**The protocol** is Laravel's Precognition, so a page with its own JavaScript (or Laravel's client) can use
+it without the controller:
+
+- **Request:** the form's method and body, with `Precognition: true` and, optionally,
+  `Precognition-Validate-Only: title,body`. Without that header every field is validated; an empty one
+  validates none.
+- **Valid:** `204 No Content` with `Precognition-Success: true`.
+- **Invalid:** `422` with `{"errors": {"field": ["message", ...]}}`, the body of any 422. A field covers the
+  ones inside it: `author` covers `author.name` and `tags` covers `tags[0]`.
+- **Every answer from the `#[input]`:** `Precognition: true`, `Vary: Precognition` and
+  `Cache-Control: no-store`. Without permission: 401 or 403 JSON, with the same headers.
+
+**A route without `#[input]` never gets the body.** A layer of the core (`rwfw_core::precognition`)
+takes the body of a precognitive POST, PUT, PATCH or DELETE before the routes and keeps it for `#[input]`
+alone. axum's `Form<T>` and `Json<T>` then refuse the request with 415, so a handler that would save never
+runs.
+
+- An answer without `Precognition: true` (the 415, or a handler that runs) is logged with the method and the
+  path. The controller turns itself off for that form, with an error in the console.
+- A handler with no body extractor at all still runs: never put the attribute on a form whose handler does
+  not read its fields.
+- The layer sits inside the CSRF check, which reads the `_csrf` field of the real body first. The
+  controller sends the `X-CSRF-Token` header anyway.
+
+**Limits.**
+
+- serde stops at the first value that does not fit its field (a number field with letters). That error
+  comes back even for a field the user has not touched, since the other fields went unchecked. The
+  controller shows only the touched fields, so they look valid until the submit.
+- Files are not sent, and nested names with wildcards (`users.*.email`) are not supported.
+- A `check` runs on every field the user leaves; skip a costly part with `auth.validates(..)`.
+
 ### CSRF and the busy label
 
 - **CSRF:** every form includes `<input type="hidden" name="_csrf" value="{{ csrf_token }}">`.
@@ -440,18 +581,20 @@ A component is a folder `web/templates/components/<name>/index.html.j2` declarin
 MiniJinja include.
 
 ```jinja
-{# crates/<app>/web/templates/components/field/index.html.j2 #}
+{# crates/<app>/web/templates/components/field/index.html.j2, shortened #}
 {#def name, label, type="text", value="", required=true #}
 <div>
   <label for="{{ name }}" class="block text-sm font-medium text-gray-700">{{ label }}</label>
-  {% if type == "textarea" %}
-  <textarea id="{{ name }}" name="{{ name }}" {% if required %}required{% endif %}>{{ value }}</textarea>
-  {% else %}
-  <input id="{{ name }}" name="{{ name }}" type="{{ type }}" value="{{ value }}" {% if required %}required{% endif %}>
-  {% endif %}
-  {% if errors[name] %}<p class="mt-1 text-sm text-red-600">{{ errors[name] }}</p>{% endif %}
+  <input id="{{ name }}" name="{{ name }}" type="{{ type }}" value="{{ value }}"
+         aria-describedby="{{ name }}-error"{% if errors[name] %} aria-invalid="true"{% endif %}
+         {% if required %}required{% endif %}>
+  <div id="{{ name }}-error" data-precognition-error-for="{{ name }}"{% if not errors[name] %} hidden{% endif %}>
+    <p class="mt-1 text-sm text-red-600" data-precognition-message>{{ errors[name] }}</p>
+  </div>
 </div>
 ```
+
+The error's place is always there, hidden when empty, so [live validation](#live-validation) can fill it.
 
 ```jinja
 {# usage #}
@@ -883,10 +1026,12 @@ import { Application } from "/vendor/stimulus.min.js"
 import ReactiveController from "/assets/reactive.js"
 import LazyController from "/assets/lazy.js"
 import PollController from "/assets/poll.js"
+import PrecognitionController from "/assets/precognition.js"
 window.Stimulus = Application.start()
 window.Stimulus.register("reactive", ReactiveController)
 window.Stimulus.register("lazy", LazyController)
 window.Stimulus.register("poll", PollController)
+window.Stimulus.register("precognition", PrecognitionController)
 ```
 
 - **One inline script, allowed by its hash.** Every other script comes from a file, so the CSP can use

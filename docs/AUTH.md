@@ -78,6 +78,16 @@ The rule runs before the body is read. When it says no, nobody signed in gets th
 `return_to` set to the form's page) or 401 from an API, and a signed-in user gets 403. It is the same
 check as `user.can(..)` in a handler, made before the handler runs, so a form route cannot forget it.
 
+Live validation (`data-controller="precognition"` on the form) goes through the same rule: a request it may
+not send gets 401 or 403 JSON before the body is read.
+
+**`check`, next to `authorize`.** A rule about the values that needs the database goes in
+`check = path::to::fn`, an `async fn(&Input, &mut Authorize<'_>) -> Result<(), AppError>` that runs after
+the validation, on submit and live. The sign-up form checks "Email already taken" there
+([FRONTEND.md](FRONTEND.md), "Rules that need the app: `check`"). Like the submit, the live check tells
+whoever asks whether an email has an account. Turn on the `/auth/*` rate limit
+(`security.rate_limit.enabled`) if that matters to the app.
+
 ## SSO buttons and the logout form
 
 Both can end on the identity provider, another site: the SSO start redirects to its login page, and the

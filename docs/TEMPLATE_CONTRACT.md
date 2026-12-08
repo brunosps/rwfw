@@ -57,6 +57,9 @@ Each field exposes:
   (FRONTEND.md, "Forms & validation").
 - The form fills each field from `old` first (`old.name | default(item.name)`); a checkbox reads `old` only
   after a submit with errors.
+- The form validates live (`data-controller="precognition"`): each field has its error element
+  (`data-precognition-error-for`), hidden when empty, and the input carries `aria-invalid`,
+  `aria-describedby` and the border classes to swap (FRONTEND.md, "Live validation").
 - Create/update/delete routes redirect with flash confirmations.
 - Update is `PUT /<module>/<table>/{id}` and delete is `DELETE /<module>/<table>/{id}`. The edit form and
   the delete buttons post with a `_method` field (FRONTEND.md, "PUT, PATCH and DELETE from a form").

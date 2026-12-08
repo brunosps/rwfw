@@ -126,7 +126,7 @@ O R02 saiu na 0.1.0-alpha.9 (06/12/2026), junto com a remoção da casca `rwfw_c
 | R11 | Import map gerada do `vendor.lock`, inline com hash sha256 na CSP | R10 | ✅ | [r11](specs/r11-importmap.md) |
 | R11a | Uma cópia só de cada dependência vendorizada: o `rwfw vendor add` lê a faixa de versão no `package.json` de quem importa (jsdelivr) e, quando todas aceitam a mais nova, aponta todos para ela | R10, R11 | ✅ | [r11a](specs/r11a-vendor-dedupe.md) |
 | R12 | `#[rwfw::input]`: validação + autorização obrigatória; erro em HTML faz redirect back com errors e old na sessão, em API devolve 422 JSON | R06 | ✅ | [r12](specs/r12-input.md) |
-| R13 | Validação ao vivo (Precognition) com a mesma struct de input | R03, R12 | ⬜ | — |
+| R13 | Validação ao vivo (Precognition) com a mesma struct de input | R03, R12 | ✅ | [r13](specs/r13-precognition.md) |
 
 O R11a entrou depois do R11, em 07/12/2026. Pacotes que o jsdelivr construiu em momentos diferentes importam
 versões diferentes da mesma dependência, e o R10 vendoriza as duas: o `lit` traz o `lit-html` 3.3.1 e 3.3.2. O
@@ -216,7 +216,8 @@ campo `_back` do form ou o `Referer`, sem gravar a URL anterior a cada página v
   60 s), que não serve para `old`: limite de 4 KB e não pode carregar senha.
 - **Validação ao vivo (R13):** controller Stimulus pronto envia o form com `Precognition: true` ao sair do
   campo; o rwfw roda só a validação da struct e devolve o erro do campo como turbo-stream, sem executar o
-  handler.
+  handler. (Na spec do R13, a resposta virou o JSON do protocolo do Laravel, que serve também a quem usa JS
+  próprio, e entrou o `check`, a regra assíncrona do `#[input]` que consulta o banco.)
 - **Assets (R09):** `asset("app.css")` gera URL com hash do conteúdo, e o servidor manda cache longo e
   imutável. É o que o Vite dá ao Laravel.
 - **JS de terceiros (R10, R11):** `rwfw vendor add <pacote>@<versão>` baixa o ESM do jsdelivr e grava o SRI no
