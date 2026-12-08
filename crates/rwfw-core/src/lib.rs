@@ -1,6 +1,7 @@
 pub mod app;
 pub mod assets;
 pub mod auth;
+pub mod clock;
 pub mod config;
 pub mod csrf;
 pub mod db;
@@ -23,6 +24,8 @@ pub mod repository;
 pub mod routes;
 pub mod security;
 pub mod sql;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod use_case;
 pub mod validation;
 pub mod view;

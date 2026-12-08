@@ -5,6 +5,7 @@ pub mod build;
 pub mod dev;
 pub mod docs;
 pub mod generate;
+pub(crate) mod manifest;
 pub mod migrate;
 pub mod new_app;
 pub mod new_module;

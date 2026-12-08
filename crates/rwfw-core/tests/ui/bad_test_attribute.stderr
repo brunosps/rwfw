@@ -1,0 +1,35 @@
+error: #[rwfw_macros::test] takes `app = path::to::factory` and `flavor = "current_thread"` or `"multi_thread"`
+ --> tests/ui/bad_test_attribute.rs:8:21
+  |
+8 | #[rwfw_macros::test(database = "postgres")]
+  |                     ^^^^^^^^
+
+error: #[rwfw_macros::test] takes an `async fn`
+  --> tests/ui/bad_test_attribute.rs:12:1
+   |
+12 | fn not_async() {}
+   | ^^
+
+error: `app = ...` builds the app for a test that takes it: add `app: TestApp`
+  --> tests/ui/bad_test_attribute.rs:14:27
+   |
+14 | #[rwfw_macros::test(app = factory)]
+   |                           ^^^^^^^
+
+error: #[rwfw_macros::test] takes no parameter, or one: `app: TestApp`
+  --> tests/ui/bad_test_attribute.rs:18:25
+   |
+18 | async fn two_parameters(app: TestApp, other: TestApp) {}
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `flavor` is "current_thread" or "multi_thread"
+  --> tests/ui/bad_test_attribute.rs:20:30
+   |
+20 | #[rwfw_macros::test(flavor = "single")]
+   |                              ^^^^^^^^
+
+error: `app` needs the factory: `app = path::to::fn`, an `async fn() -> TestApp`
+  --> tests/ui/bad_test_attribute.rs:23:21
+   |
+23 | #[rwfw_macros::test(app)]
+   |                     ^^^

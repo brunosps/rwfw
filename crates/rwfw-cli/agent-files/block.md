@@ -28,6 +28,8 @@ Rules:
   new migration.
 - Sign-in, sessions and users go through `rwfw_core::auth`; never write `auth_sessions` yourself.
 - Every RWFW crate, in every `Cargo.toml`, uses the same version from the same source.
+- Tests of routes are `#[rwfw_macros::test]` with `TestApp` (`rwfw docs testing`): the app in memory, a
+  database per test. Code reads the time with `rwfw_core::clock::now()`, which a test can move.
 
 Before you finish: `cargo check --workspace`, `cargo test --workspace` and `rwfw vendor verify`;
 `rwfw dev` serves the app.

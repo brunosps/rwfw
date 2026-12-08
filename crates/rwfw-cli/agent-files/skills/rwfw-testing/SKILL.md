@@ -1,0 +1,27 @@
+---
+name: rwfw-testing
+description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, turbo-streams, the database, or anything that depends on the time. Use before adding a test or changing code that reads the current time."
+---
+<!-- rwfw:generated -->
+
+1. Run `rwfw docs testing` and read the whole guide; it is the version of RWFW this app uses.
+2. Rules that matter here:
+   - a test of a route is `#[rwfw_macros::test] async fn name(app: TestApp)`, with
+     `use rwfw_core::testing::TestApp;`, in `crates/app/tests/`. The app runs in memory with a
+     database of its own, so tests run in parallel; never share a database between tests, never add a
+     `serial` lock, never make emails unique with a counter;
+   - requests go through `app.get(..)`, `app.post(..).form(..)` and the like, then `.await`. CSRF and
+     cookies are handled: never fetch a page only to read its token. Sign in with `app.sign_in(user_id)`
+     or `app.sign_in_admin()`;
+   - check pages with the asserts (`assert_redirect`, `assert_errors`, `assert_flash`,
+     `assert_select`, `assert_see_text`, `assert_turbo_stream`, `app.assert_database_has`), not with
+     `contains` on the body: a CSS selector does not break when a class changes;
+   - code reads the time with `rwfw_core::clock::now()`, never `chrono::Utc::now()`, so a test can
+     move it with `app.travel(..)`, `app.travel_to(..)` and `app.freeze()`. `NOW()` in SQL and `Instant`
+     do not follow the test clock;
+   - a setting a test needs goes through `TestApp::builder().config(key, value)` in a factory named by
+     `#[rwfw_macros::test(app = path::to::factory)]`; never `std::env::set_var`;
+   - an app on Postgres tests on Postgres: `config/test.yaml` names the server, and the test user needs
+     `CREATEDB`. Each test gets a clone of a migrated template, dropped at the end.
+3. Verify: `cargo test --workspace`. To look at the database of a failed test, run it again with
+   `RWFW_TEST_KEEP_DB=1`.

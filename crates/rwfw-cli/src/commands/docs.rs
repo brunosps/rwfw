@@ -469,6 +469,7 @@ mod tests {
                 "reactive",
                 "sso",
                 "template-contract",
+                "testing",
                 "upgrading",
             ]
         );

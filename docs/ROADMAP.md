@@ -156,7 +156,8 @@ ganhou o `check`, uma regra assíncrona que consulta o banco. O corpo do pedido 
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R14 | `#[rwfw::test]`: app em memória, banco isolado por teste, `Clock` controlável, asserts de HTML e turbo-stream, paralelo; `#[derive(Factory)]` | — | ⬜ | — |
+| R14 | `#[rwfw::test]`: app em memória, banco isolado por teste, `Clock` controlável, asserts de HTML e turbo-stream, paralelo | — | ⬜ | [r14](specs/r14-testes.md) |
+| R14a | `#[derive(Factory)]`: estados, sequências e relações; o scaffold gera a factory e o teste do recurso | R14 | ⬜ | — |
 | R15 | Migrations: `down` opcional, `rwfw migrate rollback` e `status`, mantendo ledger e checksum | — | ⬜ | — |
 | R16 | `sql!` com bind seguro (variáveis capturadas viram parâmetros) | — | ⬜ | — |
 | R17 | Escopo de tenant: tenant por request, `SET LOCAL app.tenant_id` + RLS no Postgres | R14, R16 | ⬜ | — |
@@ -190,6 +191,15 @@ ganhou o `check`, uma regra assíncrona que consulta o banco. O corpo do pedido 
 | R30 | Painel de filas em `/admin/queues` | R19, R28, R29 | ⬜ | — |
 | R31 | Feature flags no Postgres | R21 | ⬜ | — |
 | R32 | OpenTelemetry (requests, queries, jobs) | R19 | ⬜ | — |
+
+### Onda 6 — identidade e acesso
+
+| ID | Item | Depende de | Status | Spec |
+|---|---|---|---|---|
+| R33 | Autorização por recurso: papel por tenant ou por recurso (um projeto, por exemplo), além dos papéis globais; um "principal" (usuário ou token) que o `#[input]` e os canais checam | R17 | ⬜ | — |
+| R34 | Link mágico por e-mail: login sem senha, uso único, validade curta, só o hash guardado, limite por e-mail e por IP; serve ao convidado de fora | R21, R22 | ⬜ | — |
+| R35 | Tokens de API com escopo: Bearer por tenant e recurso, com papel ou permissões, nome, validade e último uso; mostrado uma vez, guardado como hash, revogável e rotacionável, limite por token, nunca no log | R17, R21, R33 | ⬜ | — |
+| R36 | SSO por tenant no banco: OIDC por organização (issuer, client id, secret cifrado), domínio de e-mail verificado que leva ao IdP certo, SSO obrigatório opcional | R17 | ⬜ | — |
 
 ## Decisões por tema
 
@@ -283,6 +293,21 @@ ganhou o `check`, uma regra assíncrona que consulta o banco. O corpo do pedido 
   template.
 - **OpenTelemetry (R32):** traces OTLP de requests, queries e jobs com o mesmo correlation id, ligado por
   config.
+
+### Identidade e acesso (rodada 8, 08/12/2026)
+
+Pedido do clia studio, um SaaS novo em que agentes publicam protótipos por MCP e o cliente aprova versões. O
+studio só começa com o roadmap inteiro pronto, então a onda 6 vem no fim sem atrasar nada.
+
+- **Autorização por recurso (R33):** no studio, os papéis são por projeto (Gestor, Autor, Desenvolvedor,
+  Revisor, Observador, Aprovador). O RBAC de hoje só tem papéis globais. O R33 vem antes dos tokens, porque o
+  token tem papel num recurso.
+- **Link mágico (R34):** também é o login do convidado de fora, o cliente que aprova, sem criar senha. O token é
+  guardado só como hash, como a sessão no S01.
+- **Tokens de API (R35):** para agentes chamarem o app por Bearer, como o servidor MCP do studio. O extractor
+  devolve o principal do R33.
+- **SSO por tenant (R36):** hoje o OIDC é um só para o app, no arquivo de config. No studio, cada organização do
+  plano Empresa liga o próprio IdP (Google Workspace, Microsoft Entra, Keycloak, OIDC genérico).
 
 ### Testes, dados e agentes (rodada 7)
 

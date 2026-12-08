@@ -29,6 +29,9 @@ pub struct AppState {
     pub assets: Arc<crate::assets::AssetStore>,
     /// HMAC key for stateless reactive component tokens.
     pub reactive_secret_key: Option<Vec<u8>>,
+    /// The app's clock: the system clock, or a test's (see [`crate::clock`]). Every request
+    /// runs inside it. A task the app spawns carries it with `state.clock.clone().scope(..)`.
+    pub clock: crate::clock::Clock,
     modules_nav: Arc<Vec<ModuleNav>>,
 }
 
@@ -263,6 +266,7 @@ impl RwfwApp {
             asset_embed: self.asset_embed.clone(),
             assets,
             reactive_secret_key,
+            clock: crate::clock::Clock::current(),
             modules_nav: Arc::new(modules_nav),
         };
 
@@ -330,6 +334,11 @@ impl RwfwApp {
             );
         }
         router = crate::security::apply_security_headers(router, &security);
+        // Outermost: every layer above and the handler read the app's clock.
+        router = router.layer(middleware::from_fn_with_state(
+            state.clock.clone(),
+            crate::clock::clock_middleware,
+        ));
 
         let router = router.with_state(state);
 

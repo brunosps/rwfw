@@ -47,7 +47,7 @@ pub async fn run(name: &str) -> anyhow::Result<()> {
         "]\n\n[workspace.package]",
         &format!("    \"{}\",\n", path_for_toml(&module_dir)),
     )?;
-    append_once(
+    crate::commands::manifest::add_dependency(
         &app_dir.join("Cargo.toml"),
         &format!(
             "{crate_name} = {{ path = \"{}\" }}\n",

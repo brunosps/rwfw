@@ -4,6 +4,7 @@ mod input;
 mod reactive;
 mod route;
 mod routes;
+mod test;
 
 /// Proc macro that generates an Axum Router from the file structure in `src/routes/`.
 ///
@@ -72,6 +73,33 @@ pub fn route(input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn input(attr: TokenStream, item: TokenStream) -> TokenStream {
     input::input_impl(attr, item)
+}
+
+/// A test with the app in memory, on a database and a clock of its own.
+///
+/// ```ignore
+/// use rwfw_core::testing::TestApp;
+///
+/// #[rwfw_macros::test]
+/// async fn the_home_page_opens(app: TestApp) {
+///     app.get("/").await.assert_ok();
+/// }
+/// ```
+///
+/// - It becomes a `#[test]` that runs the body on a tokio runtime, `current_thread` unless
+///   `flavor = "multi_thread"`.
+/// - With `app: TestApp`, the app comes from the package's `build_router` and `run_migrations`
+///   (the two fns a generated `lib.rs` exports), read with the package's `config/test.yaml`.
+///   `app = path::to::fn` names another factory, an `async fn() -> TestApp` that usually calls
+///   `TestApp::builder()`. The body runs inside the app's clock.
+/// - Without a parameter, it only runs the body, like `#[tokio::test]`.
+/// - The fn returns `()` or a `Result<(), E>` with `E: Debug`.
+///
+/// The app needs `rwfw-core` with the `testing` feature in its dev-dependencies. See
+/// `rwfw_core::testing` and the guide `docs/TESTING.md`.
+#[proc_macro_attribute]
+pub fn test(attr: TokenStream, item: TokenStream) -> TokenStream {
+    test::test_impl(attr, item)
 }
 
 #[proc_macro_derive(ReactiveComponent, attributes(reactive))]

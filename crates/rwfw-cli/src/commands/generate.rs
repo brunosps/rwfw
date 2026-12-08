@@ -600,7 +600,7 @@ impl {{ name_pascal }}Repository {
     }
 
     pub async fn create(&self, data: Create{{ name_pascal }}) -> anyhow::Result<{{ name_snake }}::Model> {
-        let now = chrono::Utc::now().fixed_offset();
+        let now = rwfw_core::clock::now().fixed_offset();
         let model = ActiveModel {
 {% for field in fields %}            {{ field.name }}: Set(data.{{ field.name }}),
 {% endfor %}            created_at: Set(now),
@@ -618,7 +618,7 @@ impl {{ name_pascal }}Repository {
 
         let mut active: ActiveModel = item.into();
 {% for field in fields %}        active.{{ field.name }} = Set(data.{{ field.name }});
-{% endfor %}        active.updated_at = Set(chrono::Utc::now().fixed_offset());
+{% endfor %}        active.updated_at = Set(rwfw_core::clock::now().fixed_offset());
         Ok(active.update(&self.db).await?)
     }
 
@@ -1525,16 +1525,7 @@ fn upsert_mod_decl(path: &Path, module: &str) -> anyhow::Result<()> {
 }
 
 fn ensure_module_dependency(cargo_toml: &Path, line: &str) -> anyhow::Result<()> {
-    let mut content = fs::read_to_string(cargo_toml)?;
-    if content.contains(line) {
-        return Ok(());
-    }
-    if !content.ends_with('\n') {
-        content.push('\n');
-    }
-    content.push_str(line);
-    fs::write(cargo_toml, content)?;
-    Ok(())
+    crate::commands::manifest::add_dependency(cargo_toml, line)
 }
 
 fn write_new(path: &Path, content: &str) -> anyhow::Result<()> {

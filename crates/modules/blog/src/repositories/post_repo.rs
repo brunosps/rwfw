@@ -44,7 +44,7 @@ impl PostRepository {
     }
 
     pub async fn create(&self, data: CreatePost) -> anyhow::Result<post::Model> {
-        let now = chrono::Utc::now().fixed_offset();
+        let now = rwfw_core::clock::now().fixed_offset();
         let model = ActiveModel {
             title: Set(data.title),
             body: Set(data.body),
@@ -73,7 +73,7 @@ impl PostRepository {
         if let Some(published) = data.published {
             active.published = Set(published);
         }
-        active.updated_at = Set(chrono::Utc::now().fixed_offset());
+        active.updated_at = Set(rwfw_core::clock::now().fixed_offset());
         Ok(active.update(&self.db).await?)
     }
 
