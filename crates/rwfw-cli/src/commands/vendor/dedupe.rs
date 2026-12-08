@@ -361,7 +361,10 @@ mod tests {
         }
     }
 
-    fn declared(entries: &[(&str, &str, &[(&str, &str)])]) -> DeclaredBy {
+    /// `(package, version, [(dependency, range)])`
+    type Asks<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+
+    fn declared(entries: &[Asks]) -> DeclaredBy {
         entries
             .iter()
             .map(|(package, version, ranges)| {

@@ -186,12 +186,11 @@ fn files() -> HashMap<String, String> {
         ),
         (
             "/npm/@hotwired/stimulus@3.2.2/+esm",
-            format!(
-                "/**\n * Bundled by jsDelivr using Rollup v4.62.2 and esbuild v0.28.1.\n \
-                 * Original file: /npm/@hotwired/stimulus@3.2.2/dist/stimulus.js\n *\n \
-                 * Do NOT use SRI with dynamically generated files!\n */\n\
-                 class G{{}}export{{G as Controller}};\n//# sourceMappingURL=/sm/0123.map"
-            ),
+            "/**\n * Bundled by jsDelivr using Rollup v4.62.2 and esbuild v0.28.1.\n \
+             * Original file: /npm/@hotwired/stimulus@3.2.2/dist/stimulus.js\n *\n \
+             * Do NOT use SRI with dynamically generated files!\n */\n\
+             class G{}export{G as Controller};\n//# sourceMappingURL=/sm/0123.map"
+                .to_string(),
         ),
         (
             "/npm/@stimulus-components/clipboard@5.0.0/+esm",
