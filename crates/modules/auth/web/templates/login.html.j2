@@ -26,7 +26,9 @@
   {% endif %}
 
   {% if password_login %}
-  <form method="post" action="{{ route('/auth/login') }}" class="space-y-6">
+  {#- Posted without Turbo: this page reloads on a Turbo visit (`layouts/auth.html.j2`), so Turbo would
+      read the errors of a failed sign-in in its fetch and then load the page again without them. #}
+  <form method="post" action="{{ route('/auth/login') }}" data-turbo="false" class="space-y-6">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
 
