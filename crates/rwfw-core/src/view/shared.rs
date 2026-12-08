@@ -109,11 +109,14 @@ pub async fn shared_props_middleware(
         request.extensions_mut().insert(user.clone());
     }
 
-    // A prefetch leaves the row for the page itself.
+    // A prefetch, or live validation, leaves the row for the page itself. Live validation also
+    // leaves nothing for the next page: its answer is for the form's script
+    // (`crate::precognition`).
+    let precognitive = crate::precognition::is_precognitive(request.headers());
     let flash_token = cookie_value(request.headers(), FLASH_COOKIE)
         .filter(|token| !token.is_empty())
         .map(str::to_string)
-        .filter(|_| !flash::is_prefetch(request.headers()));
+        .filter(|_| !flash::is_prefetch(request.headers()) && !precognitive);
     let carried = match &flash_token {
         Some(token) => match flash::take(&state.db, token).await {
             Ok(carried) => carried.unwrap_or_default(),
@@ -125,7 +128,7 @@ pub async fn shared_props_middleware(
         None => Carried::default(),
     };
 
-    let form = Submission::of(&request);
+    let form = Submission::of(&request).filter(|_| !precognitive);
     if form.is_some() {
         request = keep_form_body(request).await;
     }
@@ -140,6 +143,9 @@ pub async fn shared_props_middleware(
     request.extensions_mut().insert(SharedProps(shared));
 
     let mut response = next.run(request).await;
+    if precognitive {
+        return response;
+    }
 
     let leave = match (&form, response.extensions().get::<ValidationFailed>()) {
         (Some(form), Some(failed)) => Some(form.back(&state, failed, body.as_ref())),

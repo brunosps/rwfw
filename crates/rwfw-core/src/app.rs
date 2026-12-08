@@ -280,6 +280,12 @@ impl RwfwApp {
             state.clone(),
             crate::view::shared::shared_props_middleware,
         ));
+        // Live validation: the body of a precognitive request goes to `#[input]` alone. Inside
+        // CSRF, which reads the `_csrf` field of the real body first; outside shared props,
+        // which then see the request as it reaches the routes.
+        router = router.layer(middleware::from_fn(
+            crate::precognition::precognition_middleware,
+        ));
         // CSRF runs outermost: it issues the token (cookie + request extension)
         // before shared props read it, and verifies double-submit on form posts.
         router = router.layer(middleware::from_fn(crate::csrf::csrf_middleware));

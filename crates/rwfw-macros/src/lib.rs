@@ -59,11 +59,16 @@ pub fn route(input: TokenStream) -> TokenStream {
 ///   - `can("perm")`: a signed-in user with the RBAC permission (an admin has all);
 ///   - a path to `async fn(auth: &mut Authorize<'_>) -> Result<bool, AppError>`, for a rule about
 ///     the record (`auth.user()`, `auth.state()`, `auth.path().await?`).
+/// - `check` is optional: a path to
+///   `async fn(input: &CreatePostInput, auth: &mut Authorize<'_>) -> Result<(), AppError>` for
+///   the rules `validator` cannot see, such as a value already in the database. Return
+///   `Err(AppError::Validation(..))` for errors of fields.
 /// - It writes `FromRequest` for the struct: the handler takes `input: CreatePostInput`, as its
 ///   last argument. The struct still derives `Deserialize` and `Validate` itself.
-/// - The extractor authorizes, then reads the body (form or JSON), then validates. A form posted
-///   from a page that fails goes back to it with `errors` and `old`; an API gets 422 JSON.
-///   See `rwfw_core::input`.
+/// - The extractor authorizes, then reads the body (form or JSON), then validates and checks. A
+///   form posted from a page that fails goes back to it with `errors` and `old`; an API gets 422
+///   JSON. A request with `Precognition: true` (live validation) gets the validation alone, and
+///   the handler does not run. See `rwfw_core::input` and `rwfw_core::precognition`.
 #[proc_macro_attribute]
 pub fn input(attr: TokenStream, item: TokenStream) -> TokenStream {
     input::input_impl(attr, item)

@@ -31,4 +31,16 @@ pub struct Generic<T> {
     pub value: T,
 }
 
+#[input(authorize = anyone, check)]
+#[derive(serde::Deserialize, Validate)]
+pub struct CheckWithoutRule {
+    pub name: String,
+}
+
+#[input(authorize = anyone, check = "email_is_free")]
+#[derive(serde::Deserialize, Validate)]
+pub struct CheckAString {
+    pub name: String,
+}
+
 fn main() {}

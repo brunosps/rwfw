@@ -3,6 +3,8 @@ use proc_macro2::Span;
 use quote::quote;
 use syn::{Expr, ExprCall, ExprLit, ExprPath, ItemStruct, Lit, parse_macro_input};
 
+const CHECK: &str = "an `async fn(&Input, &mut Authorize<'_>) -> Result<(), AppError>`";
+
 const FORMS: &str = "`anyone`, `authenticated`, `can(\"permission\")` or the path of an \
                      `async fn(&mut Authorize<'_>) -> Result<bool, AppError>`";
 
@@ -24,12 +26,23 @@ fn expand(
     item: &ItemStruct,
 ) -> syn::Result<proc_macro2::TokenStream> {
     let mut rule = None;
+    let mut check = None;
     let parser = syn::meta::parser(|meta| {
         if meta.path.is_ident("authorize") {
             rule = Some(meta.value()?.parse::<Expr>()?);
             Ok(())
+        } else if meta.path.is_ident("check") {
+            let value = meta.value().map_err(|_| {
+                meta.error(format!(
+                    "`check` needs the rule: `check = path::to::fn`, {CHECK}"
+                ))
+            })?;
+            check = Some(value.parse::<syn::Path>().map_err(|error| {
+                syn::Error::new(error.span(), format!("`check` takes the path of {CHECK}"))
+            })?);
+            Ok(())
         } else {
-            Err(meta.error("#[input] takes only `authorize = ...`"))
+            Err(meta.error("#[input] takes `authorize = ...` and, optionally, `check = ...`"))
         }
     });
     syn::parse::Parser::parse2(parser, attr)?;
@@ -48,6 +61,18 @@ fn expand(
         ));
     }
     let call = rule_call(&rule)?;
+    let check = check.map(|path| {
+        quote! {
+            fn check(
+                &self,
+                auth: &mut ::rwfw_core::input::Authorize<'_>,
+            ) -> impl ::core::future::Future<
+                Output = ::core::result::Result<(), ::rwfw_core::error::AppError>,
+            > + ::core::marker::Send {
+                #path(self, auth)
+            }
+        }
+    });
 
     Ok(quote! {
         impl ::rwfw_core::input::Input for #ident {
@@ -58,6 +83,8 @@ fn expand(
             > + ::core::marker::Send {
                 #call
             }
+
+            #check
         }
 
         impl ::rwfw_core::__private::axum::extract::FromRequest<::rwfw_core::app::AppState> for #ident {
