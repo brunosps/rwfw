@@ -11,6 +11,7 @@ mod common;
 
 use std::time::Duration;
 
+use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
 use chromiumoxide::{Browser, BrowserConfig};
 use common::{MockIdp, TestApp};
 use futures::StreamExt;
@@ -1430,8 +1431,8 @@ async fn polling_pauses_with_the_tab_hidden_and_stops_when_the_job_is_done() {
 
 /// Put the session cookie in the browser and open `/home` signed in.
 /// R12: a form that fails validation comes back to its own page with the errors and what was
-/// typed. Turbo follows the redirect to the same URL and morphs the page, so the window stays.
-/// The errors are read once: opening the page again shows it clean.
+/// typed. Turbo follows the redirect to the same URL and morphs the page, so the window and the
+/// scroll stay. The errors are read once: opening the page again shows it clean.
 #[tokio::test]
 async fn a_form_with_errors_comes_back_to_its_page_with_what_was_typed() {
     if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
@@ -1449,6 +1450,10 @@ async fn a_form_with_errors_comes_back_to_its_page_with_what_was_typed() {
     let (_, session) = app.admin_session(None).await;
     sign_in(&page, &app, &session).await;
 
+    // A short window makes the form taller than the screen, so there is a scroll to keep.
+    page.execute(SetDeviceMetricsOverrideParams::new(800, 320, 1.0, false))
+        .await
+        .expect("short window");
     page.goto(app.url("/blog/posts/create"))
         .await
         .expect("goto create");
@@ -1469,12 +1474,17 @@ async fn a_form_with_errors_comes_back_to_its_page_with_what_was_typed() {
     )
     .await
     .expect("fill the form");
-    page.find_element("form[action='/blog/posts'] button[type=submit]")
+    let button = page
+        .find_element("form[action='/blog/posts'] button[type=submit]")
         .await
-        .expect("create button")
-        .click()
-        .await
-        .expect("click create");
+        .expect("create button");
+    button.scroll_into_view().await.expect("button in view");
+    let scrolled = eval(&page, "window.scrollY").await.as_f64().unwrap();
+    assert!(
+        scrolled > 50.0,
+        "the page is not taller than the window: {scrolled}"
+    );
+    button.click().await.expect("click create");
 
     wait_until(
         &page,
@@ -1484,11 +1494,16 @@ async fn a_form_with_errors_comes_back_to_its_page_with_what_was_typed() {
     let state = eval(
         &page,
         "({ path: location.pathname, marker: window.__rwfw_marker || null,
-            morphs: window.__morphs,
+            morphs: window.__morphs, scroll: window.scrollY,
             body: document.querySelector('textarea[name=body]').value })",
     )
     .await;
     assert_eq!(state["path"], "/blog/posts/create");
+    let scroll = state["scroll"].as_f64().unwrap();
+    assert!(
+        (scroll - scrolled).abs() < 2.0,
+        "scroll moved from {scrolled} to {scroll}"
+    );
     assert_eq!(state["marker"], "kept", "the page reloaded: {state}");
     assert!(
         state["morphs"].as_i64().unwrap_or(0) > 0,
