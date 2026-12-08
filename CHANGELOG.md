@@ -39,6 +39,11 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 - The tests of `rwfw-app` and `rwfw-core` run on the harness, on SQLite by default and on Postgres with
   `RWFW_TEST_DATABASE_URL`; the smoke runs the tests of a generated app on Postgres and on SQLite. (R14)
 
+### Fixed
+
+- `rwfw new module` and `rwfw generate scaffold` add a dependency to the `[dependencies]` table of the
+  manifest instead of its end, where a `[dev-dependencies]` table would take it. (R14)
+
 ## 0.1.0-alpha.12 (2026-12-08)
 
 ### Added

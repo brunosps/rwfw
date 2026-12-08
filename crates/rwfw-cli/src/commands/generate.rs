@@ -1525,16 +1525,7 @@ fn upsert_mod_decl(path: &Path, module: &str) -> anyhow::Result<()> {
 }
 
 fn ensure_module_dependency(cargo_toml: &Path, line: &str) -> anyhow::Result<()> {
-    let mut content = fs::read_to_string(cargo_toml)?;
-    if content.contains(line) {
-        return Ok(());
-    }
-    if !content.ends_with('\n') {
-        content.push('\n');
-    }
-    content.push_str(line);
-    fs::write(cargo_toml, content)?;
-    Ok(())
+    crate::commands::manifest::add_dependency(cargo_toml, line)
 }
 
 fn write_new(path: &Path, content: &str) -> anyhow::Result<()> {

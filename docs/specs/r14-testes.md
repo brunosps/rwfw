@@ -564,3 +564,9 @@ O UPGRADING traz os trechos.
 15. **Os asserts de erro e de flash são síncronos.**
     - Quando a resposta põe o cookie do flash, o harness lê a linha do `rwfw_flash` na hora, sem tirá-la.
     - A página seguinte ainda recebe os erros.
+16. **O `rwfw new module` punha a dependência do módulo nos `[dev-dependencies]`.**
+    - Ele acrescentava a linha no fim do `Cargo.toml` do app, e o fim agora é a tabela `[dev-dependencies]` que o
+      item 8 criou. O app não compilava (`can't find crate for mod_billing`), e o smoke pegou.
+    - O mesmo valeria para um app antigo que seguisse o UPGRADING, e para o scaffold num módulo com
+      `[dev-dependencies]`.
+    - Os dois comandos agora põem a linha no fim da tabela `[dependencies]` (`commands/manifest.rs`).

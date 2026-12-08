@@ -410,10 +410,8 @@ impl AppTemplateContext {
                 .dependency_without_defaults("crates/rwfw-core", &[database.feature()]),
             rwfw_shared_dep: dependency_source.dependency("rwfw-shared"),
             rwfw_macros_dep: dependency_source.dependency("rwfw-macros"),
-            rwfw_core_testing_dep: dependency_source.dependency_without_defaults(
-                "crates/rwfw-core",
-                &[database.feature(), "testing"],
-            ),
+            rwfw_core_testing_dep: dependency_source
+                .dependency_without_defaults("crates/rwfw-core", &[database.feature(), "testing"]),
             mod_auth_dep: dependency_source
                 .dependency_without_defaults("crates/modules/auth", &[database.feature(), "oidc"]),
             rwfw_tauri_dep: dependency_source
@@ -1165,10 +1163,12 @@ database:
 "#,
             name = test_database_name(context),
         ),
-        DatabaseKind::Sqlite => r#"# Each test gets a SQLite file of its own in the temp dir, a copy of a migrated
+        DatabaseKind::Sqlite => {
+            r#"# Each test gets a SQLite file of its own in the temp dir, a copy of a migrated
 # template, deleted at the end.
 "#
-        .to_string(),
+            .to_string()
+        }
     };
     format!(
         r#"# Read by `cargo test` (`#[rwfw_macros::test]`), over `config/default.yaml` if there is
