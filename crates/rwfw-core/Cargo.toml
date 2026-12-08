@@ -72,6 +72,10 @@ scraper = { version = "0.29", optional = true }
 name = "testing"
 required-features = ["testing"]
 
+[[test]]
+name = "input"
+required-features = ["testing"]
+
 [dev-dependencies]
 # `#[input]` from the outside: the macro with its runtime, and the code it refuses.
 rwfw-macros = { path = "../rwfw-macros" }

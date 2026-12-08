@@ -234,10 +234,27 @@ fn report_keys(report: &MigrationReport) -> std::collections::HashSet<(String, S
         .collect()
 }
 
+/// The migrations in the ledger of a Postgres template.
 async fn ledger_keys(
     db: &DatabaseConnection,
 ) -> anyhow::Result<std::collections::HashSet<(String, String)>> {
     let backend = db.get_database_backend();
+    // A `migrate` that runs no migration leaves no ledger: nothing in it to compare.
+    let present = db
+        .query_one(Statement::from_string(
+            backend,
+            format!(
+                "SELECT to_regclass('{}') IS NOT NULL AS present",
+                crate::migration::MIGRATION_LEDGER_TABLE
+            ),
+        ))
+        .await?
+        .map(|row| row.try_get::<bool>("", "present"))
+        .transpose()?
+        .unwrap_or(false);
+    if !present {
+        return Ok(Default::default());
+    }
     let rows = db
         .query_all(Statement::from_string(
             backend,

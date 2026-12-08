@@ -124,7 +124,7 @@ the test panics.
   nothing; when that database does not exist, the harness works from the `postgres` database.
 - The server needs Postgres 13 or later, and the user needs `CREATEDB` (the `rwfw` user of the dev
   compose is a superuser). On Postgres 15 and later a clone takes 50 to 90 ms for a template of 30
-  tables; on 13 and 14, 300 to 500 ms.
+  tables; on 13 and 14, which copy the files, 300 to 500 ms.
 - A test killed with Ctrl-C leaves its clone. The next test process drops the clones older than a
   day.
 
@@ -179,7 +179,7 @@ test and shows the status, the `Location`, the `Content-Type` and the start of t
 |---|---|
 | `assert_status(code)` | the status is `code` |
 | `assert_ok()`, `assert_no_content()`, `assert_forbidden()`, `assert_not_found()`, `assert_unprocessable()` | 200, 204, 403, 404, 422 |
-| `assert_redirect(path)` | a redirect (301, 302, 303, 307, 308) to `path`, written as a path or as a URL on the test host |
+| `assert_redirect(path)` | a 3xx to `path`, written as a path or as a URL on the test host |
 | `assert_header(name, value)` | the header has that value |
 | `assert_see(text)`, `assert_dont_see(text)` | the raw body has (not) `text` |
 | `assert_see_text(text)`, `assert_dont_see_text(text)` | the text of the page has (not) `text`: no tags, no `<script>` or `<style>`, entities decoded, whitespace collapsed |
