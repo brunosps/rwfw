@@ -8,7 +8,7 @@
 
   <h1 class="text-3xl font-bold mb-8">New Post</h1>
 
-  <form method="post" action="{{ route('/blog/posts') }}" class="bg-white rounded-lg shadow-sm border p-8 space-y-6">
+  <form method="post" action="{{ route('/blog/posts') }}" data-controller="precognition" class="bg-white rounded-lg shadow-sm border p-8 space-y-6">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     <x-field name="title" label="Title" :value="old.title | default('')" />
     <x-field name="body" label="Content" type="textarea" :value="old.body | default('')" />

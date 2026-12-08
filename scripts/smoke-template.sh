@@ -123,6 +123,9 @@ grep -q "DATE NOT NULL" crates/modules/blog/src/migrations/*_create_products.sql
 grep -q "routing::get(get).put(put).delete(delete)" 'crates/modules/blog/src/routes/products/[id].rs'
 grep -q 'set method = "put"' crates/modules/blog/web/templates/products/edit.html.j2
 grep -q 'name="_method" value="delete"' crates/modules/blog/web/templates/products/show.html.j2
+# The scaffold form validates live, with a place for each error (R13).
+grep -q 'data-controller="precognition"' crates/modules/blog/web/templates/products/_form.html.j2
+grep -q 'data-precognition-error-for="name"' crates/modules/blog/web/templates/products/_form.html.j2
 # Links and redirects name their route; the boot checks them (R07).
 grep -q "route('/blog/products/{id}', id=item.id)" crates/modules/blog/web/templates/products/show.html.j2
 grep -q 'route!("/blog/products")' 'crates/modules/blog/src/routes/products/[id].rs'
@@ -133,6 +136,11 @@ grep -q 'register("lazy", LazyController)' crates/app/web/assets/boot.js
 grep -q 'register("poll", PollController)' crates/app/web/assets/boot.js
 test -f crates/app/web/assets/lazy.js
 test -f crates/app/web/assets/poll.js
+# Live validation: the controller, registered in boot.js, and the place of the error in
+# <x-field> (R13).
+grep -q 'register("precognition", PrecognitionController)' crates/app/web/assets/boot.js
+test -f crates/app/web/assets/precognition.js
+grep -q 'data-precognition-error-for="{{ name }}"' crates/app/web/templates/components/field/index.html.j2
 # The layout links its CSS and JS through asset(), which versions the URL, and Turbo
 # reloads the page when they change (R09).
 grep -q "href=\"{{ asset('app.css') }}\" data-turbo-track=\"reload\"" crates/app/web/templates/layouts/base.html.j2

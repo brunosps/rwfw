@@ -1228,24 +1228,32 @@ pub(crate) const BUILTIN_PAGE_INDEX_TEMPLATE: &str = r#"{{ "{%" }} extends "layo
 {{ "{%" }} endblock {{ "%}" }}
 "#;
 
-pub(crate) const BUILTIN_FORM_TEMPLATE: &str = r#"<form method="post" action="{{ "{{" }} action {{ "}}" }}" class="space-y-5 rounded-lg border border-gray-200 bg-white p-6 shadow-sm">
+pub(crate) const BUILTIN_FORM_TEMPLATE: &str = r#"{{ '{#' }} Live validation (data-controller="precognition"): each field shows its error as the user
+   leaves it, in its [data-precognition-error-for] element, and its border swaps between
+   data-valid-class and data-invalid-class. {{ '#}' }}
+<form method="post" action="{{ "{{" }} action {{ "}}" }}" data-controller="precognition" class="space-y-5 rounded-lg border border-gray-200 bg-white p-6 shadow-sm">
   <input type="hidden" name="_csrf" value="{{ "{{" }} csrf_token {{ "}}" }}">
   {{ "{%" }} if method {{ "%}" }}<input type="hidden" name="_method" value="{{ "{{" }} method {{ "}}" }}">{{ "{%" }} endif {{ "%}" }}
 {% for field in fields %}{% if field.is_bool %}  <label class="flex items-center gap-3 rounded-md border border-gray-200 px-4 py-3">
     <input id="{{ field.name }}" name="{{ field.name }}" type="checkbox" value="on"
            {{ "{%" }} if (old.{{ field.name }} is defined) if old else item.{{ field.name }} {{ "%}" }}checked{{ "{%" }} endif {{ "%}" }}
+           aria-describedby="{{ field.name }}-error"{{ "{%" }} if errors.{{ field.name }} {{ "%}" }} aria-invalid="true"{{ "{%" }} endif {{ "%}" }}
            class="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500">
     <span class="text-sm font-medium text-gray-800">{{ field.title }}{% if field.optional %} <span class="text-xs font-normal text-gray-500">(optional)</span>{% endif %}</span>
   </label>
-  {{ "{%" }} if errors.{{ field.name }} {{ "%}" }}<p class="text-sm text-red-600">{{ "{{" }} errors.{{ field.name }} {{ "}}" }}</p>{{ "{%" }} endif {{ "%}" }}
+  <p id="{{ field.name }}-error" data-precognition-error-for="{{ field.name }}" class="text-sm text-red-600"{{ "{%" }} if not errors.{{ field.name }} {{ "%}" }} hidden{{ "{%" }} endif {{ "%}" }}>{{ "{{" }} errors.{{ field.name }} {{ "}}" }}</p>
 {% else %}  <div>
     <label for="{{ field.name }}" class="mb-1 block text-sm font-medium text-gray-700">{{ field.title }}{% if field.optional %} <span class="text-xs font-normal text-gray-500">(optional)</span>{% endif %}</label>
 {% if field.is_text %}    <textarea id="{{ field.name }}" name="{{ field.name }}" rows="6"
-              class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none">{{ "{{" }} old.{{ field.name }} | default(item.{{ field.name }}) | default('') {{ "}}" }}</textarea>
+              aria-describedby="{{ field.name }}-error"{{ "{%" }} if errors.{{ field.name }} {{ "%}" }} aria-invalid="true"{{ "{%" }} endif {{ "%}" }}
+              data-invalid-class="border-rose-300" data-valid-class="border-gray-300"
+              class="w-full rounded-md border {{ "{%" }} if errors.{{ field.name }} {{ "%}" }}border-rose-300{{ "{%" }} else {{ "%}" }}border-gray-300{{ "{%" }} endif {{ "%}" }} px-3 py-2 text-sm focus:border-blue-500 focus:outline-none">{{ "{{" }} old.{{ field.name }} | default(item.{{ field.name }}) | default('') {{ "}}" }}</textarea>
 {% else %}    <input id="{{ field.name }}" name="{{ field.name }}" type="{{ field.input_type }}"{% if field.has_input_step %} step="{{ field.input_step }}"{% endif %}
            value="{{ "{{" }} old.{{ field.name }} | default(item.{{ field.name }}) | default('') {{ "}}" }}"
-           class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none">
-{% endif %}    {{ "{%" }} if errors.{{ field.name }} {{ "%}" }}<p class="mt-1 text-sm text-red-600">{{ "{{" }} errors.{{ field.name }} {{ "}}" }}</p>{{ "{%" }} endif {{ "%}" }}
+           aria-describedby="{{ field.name }}-error"{{ "{%" }} if errors.{{ field.name }} {{ "%}" }} aria-invalid="true"{{ "{%" }} endif {{ "%}" }}
+           data-invalid-class="border-rose-300" data-valid-class="border-gray-300"
+           class="w-full rounded-md border {{ "{%" }} if errors.{{ field.name }} {{ "%}" }}border-rose-300{{ "{%" }} else {{ "%}" }}border-gray-300{{ "{%" }} endif {{ "%}" }} px-3 py-2 text-sm focus:border-blue-500 focus:outline-none">
+{% endif %}    <p id="{{ field.name }}-error" data-precognition-error-for="{{ field.name }}" class="mt-1 text-sm text-red-600"{{ "{%" }} if not errors.{{ field.name }} {{ "%}" }} hidden{{ "{%" }} endif {{ "%}" }}>{{ "{{" }} errors.{{ field.name }} {{ "}}" }}</p>
   </div>
 {% endif %}{% endfor %}  <div class="flex items-center gap-3 pt-2">
     <button type="submit" data-turbo-submits-with="Saving..." class="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">{{ "{{" }} submit_label {{ "}}" }}</button>

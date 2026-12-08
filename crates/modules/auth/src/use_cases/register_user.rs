@@ -1,11 +1,14 @@
 use crate::models::user;
 use crate::repositories::user_repo::{CreateUser, UserRepository};
 use rwfw_core::error::AppError;
+use rwfw_core::input::Authorize;
+use std::collections::HashMap;
 use validator::Validate;
 
 /// The sign-up form: anyone may send it (the route answers 404 first when registration is closed,
-/// see `RegistrationOpen`).
-#[rwfw_macros::input(authorize = anyone)]
+/// see `RegistrationOpen`). The page validates it live (`data-controller="precognition"`), the
+/// taken email included.
+#[rwfw_macros::input(authorize = anyone, check = email_is_free)]
 #[derive(Debug, serde::Deserialize, Validate)]
 pub struct RegisterUserInput {
     #[validate(length(min = 1, max = 255, message = "Name is required"))]
@@ -14,8 +17,38 @@ pub struct RegisterUserInput {
     pub email: String,
     #[validate(length(min = 8, message = "Password must be at least 8 characters"))]
     pub password: String,
+    #[validate(must_match(other = "password", message = "Passwords do not match"))]
     pub password_confirmation: String,
     pub return_to: Option<String>,
+}
+
+/// "Email already taken", on submit and live. Only for a well-formed email, and only when the
+/// email is one of the fields being validated. The use case checks again for two sign-ups at
+/// once.
+async fn email_is_free(
+    input: &RegisterUserInput,
+    auth: &mut Authorize<'_>,
+) -> Result<(), AppError> {
+    if !auth.validates("email") || !validator::ValidateEmail::validate_email(&input.email) {
+        return Ok(());
+    }
+    let repo = UserRepository::new(auth.state().db.clone());
+    if repo
+        .find_by_email(&input.email)
+        .await
+        .map_err(AppError::Internal)?
+        .is_some()
+    {
+        return Err(email_taken());
+    }
+    Ok(())
+}
+
+fn email_taken() -> AppError {
+    AppError::Validation(HashMap::from([(
+        "email".to_string(),
+        vec!["Email already taken".to_string()],
+    )]))
 }
 
 pub struct RegisterUserOutput {
@@ -30,35 +63,15 @@ impl RegisterUserUseCase {
         repo: &UserRepository,
         input: RegisterUserInput,
     ) -> Result<RegisterUserOutput, AppError> {
-        // Validate input
-        input
-            .validate()
-            .map_err(rwfw_core::validation::into_app_error)?;
-
-        // Check password confirmation
-        if input.password != input.password_confirmation {
-            return Err(AppError::Validation(
-                [(
-                    "password_confirmation".into(),
-                    vec!["Passwords do not match".into()],
-                )]
-                .into_iter()
-                .collect(),
-            ));
-        }
-
-        // Check if email already exists
+        // The input arrives valid and checked (`#[input]`); this covers a sign-up with the same
+        // email that got in between.
         if repo
             .find_by_email(&input.email)
             .await
-            .map_err(|e| AppError::Internal(e))?
+            .map_err(AppError::Internal)?
             .is_some()
         {
-            return Err(AppError::Validation(
-                [("email".into(), vec!["Email already taken".into()])]
-                    .into_iter()
-                    .collect(),
-            ));
+            return Err(email_taken());
         }
 
         // Create user
