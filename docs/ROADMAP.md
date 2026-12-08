@@ -77,7 +77,7 @@ Avisos enviados:
 | 08/12/2026 | alpha.10 | clia-wks | **não enviado**: o clia-wks não tem inbox no ai-memory (`brunosps-clia-wks` não existe). O portal usa path dep e já está na alpha.10; o R12 chega pela main e pede `migrate` |
 | 08/12/2026 | alpha.11 | `brunosps-coffrebox` | alpha.11 no ar (R12); `migrate` obrigatório (tabela `rwfw_flash`); forms JSON e ApiError próprio não mudam; `data-turbo="false"` se sobrescreve login/cadastro do mod-auth |
 | 08/12/2026 | alpha.11 | `brunosps-vizzita` | alpha.11 no ar; api-broker: `migrate` (o flash da cópia do auth vai para a tabela), `forms.secret_fields: [cpf, cnpj]`, `render_status` do `salvar_teto` não muda, migrar os 11 forms um por vez; S01 segue pendente |
-| 08/12/2026 | alpha.11 | `brunosps-lettrebox` | alpha.11 no ar; app na alpha.3; receita para migrar os 16 forms (`#[input]`, GET sem `old`, `old.x | default(..)`), lista de membros volta no erro, `migrate` |
+| 08/12/2026 | alpha.11 | `brunosps-lettrebox` | alpha.11 no ar; app na alpha.3; receita para migrar os 16 forms (`#[input]`, GET sem `old`, `old.x` com `default`), lista de membros volta no erro, `migrate` |
 | 08/12/2026 | alpha.11 | `brunosps-neodrive` | alpha.11 no ar; `server/` só API, 422 JSON igual; `migrate` obrigatório; `#[input]` opcional troca o 400 do `normalize_required` por 422 com campo |
 | 08/12/2026 | alpha.11 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal usa path dep e já recebeu o R12 pela main: precisa rodar o `migrate` (tabela `rwfw_flash`) |
 
