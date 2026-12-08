@@ -3,8 +3,9 @@ use crate::repositories::user_repo::{CreateUser, UserRepository};
 use rwfw_core::error::AppError;
 use validator::Validate;
 
-/// The sign-up form: anyone may send it while registration is open.
-#[rwfw_macros::input(authorize = crate::config::registration_open)]
+/// The sign-up form: anyone may send it (the route answers 404 first when registration is closed,
+/// see `RegistrationOpen`).
+#[rwfw_macros::input(authorize = anyone)]
 #[derive(Debug, serde::Deserialize, Validate)]
 pub struct RegisterUserInput {
     #[validate(length(min = 1, max = 255, message = "Name is required"))]

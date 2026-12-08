@@ -227,30 +227,40 @@ mod tests {
     }
 }
 
-/// `#[input]` rule of the login form: anyone may send it while `auth.password_login` is on.
-/// When it is off the route answers 404 before the body is read.
-pub async fn password_login_on(
-    auth: &mut rwfw_core::input::Authorize<'_>,
-) -> Result<bool, rwfw_core::error::AppError> {
-    if AuthConfig::from_state(auth.state()).password_login {
-        Ok(true)
-    } else {
-        Err(rwfw_core::error::AppError::NotFound(
-            "Password login is off".into(),
-        ))
+/// Extractor of `POST /auth/login`: answers 404 with no body when `auth.password_login` is off,
+/// the same as a route that does not exist. It goes before the form's input in the handler, so
+/// the body is not read.
+pub struct PasswordLoginOn;
+
+impl axum::extract::FromRequestParts<AppState> for PasswordLoginOn {
+    type Rejection = axum::http::StatusCode;
+
+    async fn from_request_parts(
+        _parts: &mut axum::http::request::Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        if AuthConfig::from_state(state).password_login {
+            Ok(Self)
+        } else {
+            Err(axum::http::StatusCode::NOT_FOUND)
+        }
     }
 }
 
-/// `#[input]` rule of the sign-up form: anyone may send it while `auth.registration` is on.
-/// When it is off the route answers 404 before the body is read.
-pub async fn registration_open(
-    auth: &mut rwfw_core::input::Authorize<'_>,
-) -> Result<bool, rwfw_core::error::AppError> {
-    if AuthConfig::from_state(auth.state()).registration {
-        Ok(true)
-    } else {
-        Err(rwfw_core::error::AppError::NotFound(
-            "Registration is closed".into(),
-        ))
+/// Extractor of `POST /auth/register`: answers 404 with no body when `auth.registration` is off.
+pub struct RegistrationOpen;
+
+impl axum::extract::FromRequestParts<AppState> for RegistrationOpen {
+    type Rejection = axum::http::StatusCode;
+
+    async fn from_request_parts(
+        _parts: &mut axum::http::request::Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        if AuthConfig::from_state(state).registration {
+            Ok(Self)
+        } else {
+            Err(axum::http::StatusCode::NOT_FOUND)
+        }
     }
 }

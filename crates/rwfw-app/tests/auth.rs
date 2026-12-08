@@ -418,6 +418,11 @@ async fn sign_in_routes_can_be_turned_off() {
         .await
         .expect("POST /auth/login");
     assert_eq!(res.status().as_u16(), 404, "POST /auth/login");
+    assert_eq!(
+        res.text().await.unwrap(),
+        "",
+        "POST /auth/login: the same empty 404 as a missing route"
+    );
 
     let res = app
         .post("/auth/register")
@@ -432,6 +437,11 @@ async fn sign_in_routes_can_be_turned_off() {
         .await
         .expect("POST /auth/register");
     assert_eq!(res.status().as_u16(), 404, "POST /auth/register");
+    assert_eq!(
+        res.text().await.unwrap(),
+        "",
+        "POST /auth/register: the same empty 404 as a missing route"
+    );
 
     for path in [
         "/auth/sso/acme/start",

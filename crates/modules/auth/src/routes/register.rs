@@ -1,4 +1,4 @@
-use crate::config::AuthConfig;
+use crate::config::{AuthConfig, RegistrationOpen};
 use crate::repositories::user_repo::UserRepository;
 use crate::use_cases::register_user::{RegisterUserInput, RegisterUserUseCase};
 use axum::extract::{Query, State};
@@ -35,10 +35,10 @@ async fn get(
     )
 }
 
-/// POST /auth/register - Process registration. `RegisterUserInput` answers 404 when
-/// `auth.registration` is off, and sends a form with errors (a taken email included) back to the
-/// sign-up page.
+/// POST /auth/register - Process registration. 404 when `auth.registration` is off
+/// (`RegistrationOpen`); a form with errors (a taken email included) goes back to the sign-up page.
 async fn post(
+    _open: RegistrationOpen,
     State(state): State<AppState>,
     input: RegisterUserInput,
 ) -> Result<Response, AppError> {

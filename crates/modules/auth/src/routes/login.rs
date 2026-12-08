@@ -1,4 +1,4 @@
-use crate::config::AuthConfig;
+use crate::config::{AuthConfig, PasswordLoginOn};
 use crate::strategies::local::LocalAuthStrategy;
 use crate::use_cases::login_user::{LoginUserInput, LoginUserUseCase};
 use axum::extract::{Query, State};
@@ -33,9 +33,13 @@ async fn get(
     )
 }
 
-/// POST /auth/login - Process login. `LoginUserInput` answers 404 when `auth.password_login` is
-/// off, and sends a form with errors (a wrong password included) back to the login page.
-async fn post(State(state): State<AppState>, input: LoginUserInput) -> Result<Response, AppError> {
+/// POST /auth/login - Process login. 404 when `auth.password_login` is off (`PasswordLoginOn`);
+/// a form with errors (a wrong password included) goes back to the login page.
+async fn post(
+    _on: PasswordLoginOn,
+    State(state): State<AppState>,
+    input: LoginUserInput,
+) -> Result<Response, AppError> {
     let config = AuthConfig::from_state(&state);
     let strategy = LocalAuthStrategy::new();
     let return_to = input.return_to.as_deref().and_then(safe_return_to);

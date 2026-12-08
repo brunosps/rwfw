@@ -2,9 +2,10 @@ use crate::strategies::{AuthRequest, AuthStrategy};
 use rwfw_core::error::AppError;
 use validator::Validate;
 
-/// The login form: anyone may send it while password login is on. A wrong password comes back
-/// from the use case as a validation error, and the form goes back with the email kept.
-#[rwfw_macros::input(authorize = crate::config::password_login_on)]
+/// The login form: anyone may send it (the route answers 404 first when password login is off,
+/// see `PasswordLoginOn`). A wrong password comes back from the use case as a validation error,
+/// and the form goes back with the email kept.
+#[rwfw_macros::input(authorize = anyone)]
 #[derive(Debug, serde::Deserialize, Validate)]
 pub struct LoginUserInput {
     #[validate(email(message = "Invalid email address"))]
