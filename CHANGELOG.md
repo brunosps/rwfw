@@ -43,6 +43,10 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
 - `rwfw new module` and `rwfw generate scaffold` add a dependency to the `[dependencies]` table of the
   manifest instead of its end, where a `[dev-dependencies]` table would take it. (R14)
+- `mod-auth`'s `RegisterUserUseCase` checks the sign-up rules again (name, email, a password of 8 or more
+  characters, the confirmation), as it did up to 0.1.0-alpha.11. In 0.1.0-alpha.12 only the
+  `/auth/register` route checked them, so code that called the use case directly, such as a seed or an
+  admin screen, created users with any password.
 
 ## 0.1.0-alpha.12 (2026-12-08)
 

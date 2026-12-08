@@ -469,3 +469,40 @@ async fn session_hash_migration_converts_old_rows(app: TestApp) {
         _ => assert!(tokens.is_empty(), "SQLite drops the clear-text sessions"),
     }
 }
+
+/// The rules of the sign-up hold for code that calls the use case without the route.
+#[rwfw_macros::test]
+async fn the_register_use_case_checks_the_rules_on_its_own(app: TestApp) {
+    use mod_auth::repositories::user_repo::UserRepository;
+    use mod_auth::use_cases::register_user::{RegisterUserInput, RegisterUserUseCase};
+    use rwfw_core::error::AppError;
+
+    let repo = UserRepository::new(app.db().clone());
+    let input = |password: &str, confirmation: &str| RegisterUserInput {
+        name: "Ana".into(),
+        email: "ana@example.com".into(),
+        password: password.into(),
+        password_confirmation: confirmation.into(),
+        return_to: None,
+    };
+
+    let refused = RegisterUserUseCase
+        .execute(&repo, input("123", "456"))
+        .await;
+    let Err(AppError::Validation(errors)) = refused else {
+        panic!("a short password and a wrong confirmation must be refused");
+    };
+    assert!(errors.contains_key("password"), "{errors:?}");
+    assert!(errors.contains_key("password_confirmation"), "{errors:?}");
+    app.assert_database_missing("auth_users", json!({ "email": "ana@example.com" }))
+        .await;
+
+    let Ok(_) = RegisterUserUseCase
+        .execute(&repo, input(PASSWORD, PASSWORD))
+        .await
+    else {
+        panic!("a valid sign-up must pass");
+    };
+    app.assert_database_has("auth_users", json!({ "email": "ana@example.com" }))
+        .await;
+}

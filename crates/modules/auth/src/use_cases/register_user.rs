@@ -63,8 +63,15 @@ impl RegisterUserUseCase {
         repo: &UserRepository,
         input: RegisterUserInput,
     ) -> Result<RegisterUserOutput, AppError> {
-        // The input arrives valid and checked (`#[input]`); this covers a sign-up with the same
-        // email that got in between.
+        // `#[input]` checks these rules for the route. A caller that builds the input itself (a
+        // seed, an admin screen, a test) gets them here: name, email, password length and the
+        // confirmation (`must_match`).
+        input
+            .validate()
+            .map_err(rwfw_core::validation::into_app_error)?;
+
+        // `email_is_free` checked the email for the route; this covers a sign-up with the same
+        // email that got in between, and a caller that skips the route.
         if repo
             .find_by_email(&input.email)
             .await

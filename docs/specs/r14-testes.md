@@ -570,3 +570,11 @@ O UPGRADING traz os trechos.
     - O mesmo valeria para um app antigo que seguisse o UPGRADING, e para o scaffold num módulo com
       `[dev-dependencies]`.
     - Os dois comandos agora põem a linha no fim da tabela `[dependencies]` (`commands/manifest.rs`).
+17. **O cadastro chamado direto não checava a senha (veio da alpha.12, corrigido aqui).**
+    - No R13, as regras do cadastro saíram do `RegisterUserUseCase` e ficaram só no `#[input]`, que roda pela
+      rota `/auth/register`.
+    - Um seed ou uma tela de admin que chamasse o caso de uso criava usuário com qualquer senha.
+    - O `execute` volta a chamar `input.validate()`, que com o `must_match` cobre também a confirmação. Pela
+      rota, a validação roda duas vezes; ela não consulta o banco.
+    - O teste `the_register_use_case_checks_the_rules_on_its_own` chama o caso de uso direto e falha sem a
+      correção.
