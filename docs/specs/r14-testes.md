@@ -1,5 +1,5 @@
-Status: ✅ pronto em 08/12/2026, na branch `feat/r14-test`; falta a release. A spec foi aprovada no mesmo dia.
-Antes de escrevê-la, três escolhas foram feitas:
+Status: ✅ pronto em 08/12/2026, na branch `feat/r14-test`; saiu na 0.1.0-alpha.13 (08/12/2026). A spec foi
+aprovada no mesmo dia. Antes de escrevê-la, três escolhas foram feitas:
 
 - cada teste tem o próprio banco: um clone de um template migrado no Postgres, uma cópia de arquivo no SQLite;
 - o relógio é um por app de teste, e não um do processo;
