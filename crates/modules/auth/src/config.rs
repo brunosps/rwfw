@@ -235,7 +235,9 @@ pub async fn password_login_on(
     if AuthConfig::from_state(auth.state()).password_login {
         Ok(true)
     } else {
-        Err(rwfw_core::error::AppError::NotFound("Password login is off".into()))
+        Err(rwfw_core::error::AppError::NotFound(
+            "Password login is off".into(),
+        ))
     }
 }
 
@@ -247,6 +249,8 @@ pub async fn registration_open(
     if AuthConfig::from_state(auth.state()).registration {
         Ok(true)
     } else {
-        Err(rwfw_core::error::AppError::NotFound("Registration is closed".into()))
+        Err(rwfw_core::error::AppError::NotFound(
+            "Registration is closed".into(),
+        ))
     }
 }

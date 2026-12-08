@@ -159,7 +159,9 @@ impl App {
         let config = AppConfig::for_test_sqlite(path.to_str().unwrap()).unwrap();
         let db = rwfw_core::db::connect(&config).await.unwrap();
         if migrated {
-            rwfw_core::migration::run_pending_migrations(&db, &[]).await.unwrap();
+            rwfw_core::migration::run_pending_migrations(&db, &[])
+                .await
+                .unwrap();
         }
         let router = RwfwApp::new(config)
             .module(Box::new(Pages))
@@ -178,20 +180,30 @@ impl App {
     }
 
     /// A form posted by Turbo from `/t/page`.
-    async fn post_form(&self, method: &str, path: &str, body: &str, user: Option<&str>) -> Response {
+    async fn post_form(
+        &self,
+        method: &str,
+        path: &str,
+        body: &str,
+        user: Option<&str>,
+    ) -> Response {
         let mut request = Request::builder()
             .method(method)
             .uri(path)
             .header(HOST, "localhost")
             .header(REFERER, "http://localhost/t/page")
-            .header(ACCEPT, "text/vnd.turbo-stream.html, text/html, application/xhtml+xml")
+            .header(
+                ACCEPT,
+                "text/vnd.turbo-stream.html, text/html, application/xhtml+xml",
+            )
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
             .header(COOKIE, "rwfw_csrf=tok")
             .header("x-csrf-token", "tok");
         if let Some(user) = user {
             request = request.header("x-test-user", user);
         }
-        self.send(request.body(Body::from(body.to_string())).unwrap()).await
+        self.send(request.body(Body::from(body.to_string())).unwrap())
+            .await
     }
 
     /// The page, as the browser asks for it after the redirect.
@@ -252,7 +264,12 @@ fn location(response: &Response) -> &str {
 async fn a_form_with_errors_goes_back_to_its_page_with_errors_and_old() {
     let app = App::new(true).await;
     let response = app
-        .post_form("POST", "/t/contact", "_csrf=tok&name=&email=bad&password=hunter2", None)
+        .post_form(
+            "POST",
+            "/t/contact",
+            "_csrf=tok&name=&email=bad&password=hunter2",
+            None,
+        )
         .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&response), "/t/page");
@@ -266,7 +283,10 @@ async fn a_form_with_errors_goes_back_to_its_page_with_errors_and_old() {
     let (page, response) = app.page(Some(&token), false).await;
     assert_eq!(page["errors"]["name"], "Name is required");
     assert_eq!(page["errors"]["email"], "Email is invalid");
-    assert_eq!(page["old"], serde_json::json!({ "name": "", "email": "bad" }));
+    assert_eq!(
+        page["old"],
+        serde_json::json!({ "name": "", "email": "bad" })
+    );
     assert!(flash_cookie(&response).unwrap().contains("Max-Age=0"));
 
     let (again, _) = app.page(Some(&token), false).await;
@@ -278,7 +298,12 @@ async fn a_form_with_errors_goes_back_to_its_page_with_errors_and_old() {
 async fn a_valid_form_reaches_the_handler_and_its_flash_reaches_the_next_page() {
     let app = App::new(true).await;
     let response = app
-        .post_form("POST", "/t/contact", "name=Ana&email=ana%40example.test", None)
+        .post_form(
+            "POST",
+            "/t/contact",
+            "name=Ana&email=ana%40example.test",
+            None,
+        )
         .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&response), "/t/thanks");
@@ -291,11 +316,19 @@ async fn a_valid_form_reaches_the_handler_and_its_flash_reaches_the_next_page() 
 async fn an_error_from_the_handler_goes_back_the_same_way() {
     let app = App::new(true).await;
     let response = app
-        .post_form("POST", "/t/signup", "name=Ana&email=ana%40example.test&password=x", None)
+        .post_form(
+            "POST",
+            "/t/signup",
+            "name=Ana&email=ana%40example.test&password=x",
+            None,
+        )
         .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let (page, _) = app.page(Some(&token(&response)), false).await;
-    assert_eq!(page["errors"]["email"], "ana@example.test is already registered");
+    assert_eq!(
+        page["errors"]["email"],
+        "ana@example.test is already registered"
+    );
     assert_eq!(page["old"]["email"], "ana@example.test");
     assert!(page["old"].get("password").is_none());
 }
@@ -304,11 +337,21 @@ async fn an_error_from_the_handler_goes_back_the_same_way() {
 async fn the_back_field_names_the_page() {
     let app = App::new(true).await;
     let response = app
-        .post_form("POST", "/t/contact", "_back=%2Ft%2Fother%3Fstep%3D2&name=", None)
+        .post_form(
+            "POST",
+            "/t/contact",
+            "_back=%2Ft%2Fother%3Fstep%3D2&name=",
+            None,
+        )
         .await;
     assert_eq!(location(&response), "/t/other?step=2");
     let response = app
-        .post_form("POST", "/t/contact", "_back=https%3A%2F%2Fevil.test%2F&name=", None)
+        .post_form(
+            "POST",
+            "/t/contact",
+            "_back=https%3A%2F%2Fevil.test%2F&name=",
+            None,
+        )
         .await;
     assert_eq!(location(&response), "/t/page");
 }
@@ -316,7 +359,9 @@ async fn the_back_field_names_the_page() {
 #[tokio::test]
 async fn a_prefetch_leaves_the_errors_for_the_page() {
     let app = App::new(true).await;
-    let response = app.post_form("POST", "/t/contact", "name=&email=a%40b.test", None).await;
+    let response = app
+        .post_form("POST", "/t/contact", "name=&email=a%40b.test", None)
+        .await;
     let token = token(&response);
     let (prefetched, response) = app.page(Some(&token), true).await;
     assert_eq!(prefetched["errors"], serde_json::json!({}));
@@ -337,9 +382,14 @@ async fn an_api_gets_422_json() {
     let response = app.send(request).await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(flash_cookie(&response).is_none());
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
     let json: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(json["errors"]["name"], serde_json::json!(["Name is required"]));
+    assert_eq!(
+        json["errors"]["name"],
+        serde_json::json!(["Name is required"])
+    );
 
     // A form body that asks for JSON gets JSON too.
     let request = Request::builder()
@@ -365,11 +415,15 @@ async fn authorization_comes_first() {
     assert_eq!(location(&response), "/auth/login?return_to=%2Ft%2Fpage");
 
     // Without the permission the body is never validated: 403, not the missing text.
-    let response = app.post_form("POST", "/t/notes", "text=", Some("other")).await;
+    let response = app
+        .post_form("POST", "/t/notes", "text=", Some("other"))
+        .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(app.stored().await.is_empty());
 
-    let response = app.post_form("POST", "/t/notes", "text=hi", Some("notes.create")).await;
+    let response = app
+        .post_form("POST", "/t/notes", "text=hi", Some("notes.create"))
+        .await;
     assert_eq!(response.status(), StatusCode::OK);
 
     let request = Request::builder()
@@ -379,16 +433,22 @@ async fn authorization_comes_first() {
         .body(Body::from(r#"{"name":"Ana"}"#))
         .unwrap();
     assert_eq!(app.send(request).await.status(), StatusCode::UNAUTHORIZED);
-    let response = app.post_form("POST", "/t/profile", "name=Ana", Some("")).await;
+    let response = app
+        .post_form("POST", "/t/profile", "name=Ana", Some(""))
+        .await;
     assert_eq!(response.status(), StatusCode::OK);
 }
 
 #[tokio::test]
 async fn a_rule_of_the_app_reads_the_route() {
     let app = App::new(true).await;
-    let mine = app.post_form("PUT", "/t/posts/7", "title=x", Some("")).await;
+    let mine = app
+        .post_form("PUT", "/t/posts/7", "title=x", Some(""))
+        .await;
     assert_eq!(mine.status(), StatusCode::OK);
-    let other = app.post_form("PUT", "/t/posts/8", "title=x", Some("")).await;
+    let other = app
+        .post_form("PUT", "/t/posts/8", "title=x", Some(""))
+        .await;
     assert_eq!(other.status(), StatusCode::FORBIDDEN);
     let anonymous = app.post_form("PUT", "/t/posts/7", "title=x", None).await;
     assert_eq!(location(&anonymous), "/auth/login?return_to=%2Ft%2Fpage");
@@ -409,7 +469,12 @@ async fn without_the_migration_a_form_error_stays_a_422() {
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(flash_cookie(&response).is_none());
     let response = app
-        .post_form("POST", "/t/contact", "name=Ana&email=ana%40example.test", None)
+        .post_form(
+            "POST",
+            "/t/contact",
+            "name=Ana&email=ana%40example.test",
+            None,
+        )
         .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert!(flash_cookie(&response).is_none());

@@ -59,7 +59,10 @@ mod tests {
 
     #[derive(Validate)]
     struct Named {
-        #[validate(custom(function = "crate::validation::not_blank", message = "Name is required"))]
+        #[validate(custom(
+            function = "crate::validation::not_blank",
+            message = "Name is required"
+        ))]
         name: String,
     }
 

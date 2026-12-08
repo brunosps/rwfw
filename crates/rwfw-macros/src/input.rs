@@ -19,7 +19,10 @@ pub fn input_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
     .into()
 }
 
-fn expand(attr: proc_macro2::TokenStream, item: &ItemStruct) -> syn::Result<proc_macro2::TokenStream> {
+fn expand(
+    attr: proc_macro2::TokenStream,
+    item: &ItemStruct,
+) -> syn::Result<proc_macro2::TokenStream> {
     let mut rule = None;
     let parser = syn::meta::parser(|meta| {
         if meta.path.is_ident("authorize") {
@@ -74,7 +77,9 @@ fn expand(attr: proc_macro2::TokenStream, item: &ItemStruct) -> syn::Result<proc
 fn rule_call(rule: &Expr) -> syn::Result<proc_macro2::TokenStream> {
     let rules = quote!(::rwfw_core::input::rules);
     match rule {
-        Expr::Path(ExprPath { path, qself: None, .. }) => {
+        Expr::Path(ExprPath {
+            path, qself: None, ..
+        }) => {
             if path.is_ident("anyone") {
                 Ok(quote!(#rules::anyone(auth)))
             } else if path.is_ident("authenticated") {
@@ -88,9 +93,7 @@ fn rule_call(rule: &Expr) -> syn::Result<proc_macro2::TokenStream> {
                 Ok(quote!(#path(auth)))
             }
         }
-        Expr::Call(ExprCall { func, args, .. })
-            if matches!(&**func, Expr::Path(ExprPath { path, .. }) if path.is_ident("can")) =>
-        {
+        Expr::Call(ExprCall { func, args, .. }) if matches!(&**func, Expr::Path(ExprPath { path, .. }) if path.is_ident("can")) => {
             match args.iter().collect::<Vec<_>>().as_slice() {
                 [
                     Expr::Lit(ExprLit {

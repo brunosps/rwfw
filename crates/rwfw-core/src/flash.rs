@@ -60,7 +60,10 @@ pub async fn store(db: &DatabaseConnection, carried: &Carried) -> anyhow::Result
     let placeholder = |n| crate::sql::placeholder(backend, n);
     db.execute(Statement::from_sql_and_values(
         backend,
-        format!("DELETE FROM {FLASH_TABLE} WHERE expires_at < {}", placeholder(1)),
+        format!(
+            "DELETE FROM {FLASH_TABLE} WHERE expires_at < {}",
+            placeholder(1)
+        ),
         [crate::sql::now_iso().into()],
     ))
     .await?;
@@ -123,7 +126,9 @@ pub async fn table_ready(db: &DatabaseConnection) -> bool {
 
 pub(crate) fn cookie(token: &str, secure: bool) -> String {
     let secure = if secure { "; Secure" } else { "" };
-    format!("{FLASH_COOKIE}={token}; Path=/; Max-Age={FLASH_TTL_SECONDS}; SameSite=Lax; HttpOnly{secure}")
+    format!(
+        "{FLASH_COOKIE}={token}; Path=/; Max-Age={FLASH_TTL_SECONDS}; SameSite=Lax; HttpOnly{secure}"
+    )
 }
 
 pub(crate) fn expired_cookie() -> String {
@@ -132,12 +137,14 @@ pub(crate) fn expired_cookie() -> String {
 
 /// A Turbo prefetch (or a browser's) leaves the row for the page itself.
 pub(crate) fn is_prefetch(headers: &HeaderMap) -> bool {
-    ["x-sec-purpose", "sec-purpose", "purpose"].iter().any(|name| {
-        headers
-            .get(*name)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.contains("prefetch"))
-    })
+    ["x-sec-purpose", "sec-purpose", "purpose"]
+        .iter()
+        .any(|name| {
+            headers
+                .get(*name)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.contains("prefetch"))
+        })
 }
 
 /// The media type of the body, lowercase, without parameters.
@@ -153,7 +160,9 @@ pub(crate) fn wants_json(path: &str, headers: &HeaderMap) -> bool {
     if path == "/api" || path.starts_with("/api/") {
         return true;
     }
-    if content_type(headers).is_some_and(|mime| mime == "application/json" || mime.ends_with("+json")) {
+    if content_type(headers)
+        .is_some_and(|mime| mime == "application/json" || mime.ends_with("+json"))
+    {
         return true;
     }
     let accept = headers
@@ -177,7 +186,11 @@ pub(crate) fn is_html_form(method: &Method, path: &str, headers: &HeaderMap) -> 
 
 /// The page a form goes back to: its `_back` field when that is a local path, else the
 /// `Referer` when it comes from this app, else `/`.
-pub(crate) fn back_url(headers: &HeaderMap, form: &[(String, String)], app_url: Option<&str>) -> String {
+pub(crate) fn back_url(
+    headers: &HeaderMap,
+    form: &[(String, String)],
+    app_url: Option<&str>,
+) -> String {
     if let Some(back) = form
         .iter()
         .find(|(name, _)| name == BACK_FIELD)
@@ -216,7 +229,10 @@ fn same_origin_path(referer: &str, headers: &HeaderMap, app_url: Option<&str>) -
     let host = headers.get(HOST).and_then(|value| value.to_str().ok());
     let app = app_url
         .and_then(|url| url.parse::<Uri>().ok())
-        .and_then(|url| url.authority().map(|authority| authority.as_str().to_string()));
+        .and_then(|url| {
+            url.authority()
+                .map(|authority| authority.as_str().to_string())
+        });
     let same = host.is_some_and(|host| host.eq_ignore_ascii_case(authority))
         || app.is_some_and(|app| app.eq_ignore_ascii_case(authority));
     if !same {
@@ -265,7 +281,10 @@ fn kept(name: &str, secret_fields: &[String]) -> bool {
         return false;
     }
     let base = lower.strip_suffix("[]").unwrap_or(&lower);
-    let key = match base.strip_suffix(']').and_then(|rest| rest.rsplit_once('[')) {
+    let key = match base
+        .strip_suffix(']')
+        .and_then(|rest| rest.rsplit_once('['))
+    {
         Some((_, key)) => key,
         None => base,
     };
@@ -320,27 +339,55 @@ mod tests {
 
     #[test]
     fn back_prefers_the_field_then_the_referer_then_the_root() {
-        let page = headers(&[("host", "app.test"), ("referer", "http://app.test/blog/posts/new?draft=1")]);
-        assert_eq!(back_url(&page, &form(&[("_back", "/blog/posts/7/edit")]), None), "/blog/posts/7/edit");
-        assert_eq!(back_url(&page, &form(&[("title", "x")]), None), "/blog/posts/new?draft=1");
+        let page = headers(&[
+            ("host", "app.test"),
+            ("referer", "http://app.test/blog/posts/new?draft=1"),
+        ]);
+        assert_eq!(
+            back_url(&page, &form(&[("_back", "/blog/posts/7/edit")]), None),
+            "/blog/posts/7/edit"
+        );
+        assert_eq!(
+            back_url(&page, &form(&[("title", "x")]), None),
+            "/blog/posts/new?draft=1"
+        );
         assert_eq!(back_url(&headers(&[("host", "app.test")]), &[], None), "/");
     }
 
     #[test]
     fn back_refuses_another_origin() {
-        for back in ["//evil.test/x", "https://evil.test/x", "/\\evil.test", "javascript:alert(1)", "/a b", "/caf\u{e9}"] {
+        for back in [
+            "//evil.test/x",
+            "https://evil.test/x",
+            "/\\evil.test",
+            "javascript:alert(1)",
+            "/a b",
+            "/caf\u{e9}",
+        ] {
             assert_eq!(local_path(back), None, "{back}");
         }
         let other = headers(&[("host", "app.test"), ("referer", "https://evil.test/blog")]);
-        assert_eq!(back_url(&other, &form(&[("_back", "//evil.test")]), None), "/");
-        let userinfo = headers(&[("host", "app.test"), ("referer", "https://app.test@evil.test/x")]);
+        assert_eq!(
+            back_url(&other, &form(&[("_back", "//evil.test")]), None),
+            "/"
+        );
+        let userinfo = headers(&[
+            ("host", "app.test"),
+            ("referer", "https://app.test@evil.test/x"),
+        ]);
         assert_eq!(back_url(&userinfo, &[], None), "/");
     }
 
     #[test]
     fn back_accepts_the_referer_of_the_public_url() {
-        let proxied = headers(&[("host", "127.0.0.1:3000"), ("referer", "https://app.example.com/contact")]);
-        assert_eq!(back_url(&proxied, &[], Some("https://app.example.com")), "/contact");
+        let proxied = headers(&[
+            ("host", "127.0.0.1:3000"),
+            ("referer", "https://app.example.com/contact"),
+        ]);
+        assert_eq!(
+            back_url(&proxied, &[], Some("https://app.example.com")),
+            "/contact"
+        );
         assert_eq!(back_url(&proxied, &[], None), "/");
     }
 
@@ -395,7 +442,12 @@ mod tests {
     #[test]
     fn old_input_lists_repeated_fields() {
         let (old, _) = old_input(
-            &form(&[("tags", "a"), ("tags", "b"), ("roles[]", "admin"), ("tags", "c")]),
+            &form(&[
+                ("tags", "a"),
+                ("tags", "b"),
+                ("roles[]", "admin"),
+                ("tags", "c"),
+            ]),
             &[],
         );
         assert_eq!(
@@ -428,7 +480,10 @@ mod tests {
     #[test]
     fn prefetch_is_recognised() {
         assert!(is_prefetch(&headers(&[("x-sec-purpose", "prefetch")])));
-        assert!(is_prefetch(&headers(&[("sec-purpose", "prefetch;prerender")])));
+        assert!(is_prefetch(&headers(&[(
+            "sec-purpose",
+            "prefetch;prerender"
+        )])));
         assert!(!is_prefetch(&headers(&[("accept", "text/html")])));
     }
 
@@ -510,7 +565,10 @@ mod tests {
         db.execute(expire(&stale)).await.unwrap();
         store(&db, &sample()).await.unwrap();
         let count = db
-            .query_one(Statement::from_string(backend, format!("SELECT COUNT(*) AS n FROM {FLASH_TABLE}")))
+            .query_one(Statement::from_string(
+                backend,
+                format!("SELECT COUNT(*) AS n FROM {FLASH_TABLE}"),
+            ))
             .await
             .unwrap()
             .unwrap();

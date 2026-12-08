@@ -99,8 +99,7 @@ pub async fn run_pending_migrations(
 ) -> anyhow::Result<MigrationReport> {
     ensure_ledger(db).await?;
 
-    let mut report =
-        run_module_migrations(db, CORE_MIGRATIONS_MODULE, core_migrations()).await?;
+    let mut report = run_module_migrations(db, CORE_MIGRATIONS_MODULE, core_migrations()).await?;
     for module in modules {
         report.extend(run_module_migrations(db, module.name(), module.migrations()).await?);
     }

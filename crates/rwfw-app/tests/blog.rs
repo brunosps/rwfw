@@ -115,7 +115,8 @@ async fn create_post_with_errors_goes_back_to_the_form() {
 async fn create_post_needs_the_permission() {
     let app = app_or_skip!("create_post_needs_the_permission");
     // Someone exists already, so the sign-up below is not the first (admin) user.
-    app.seed_user("blog-someone@test.local", "supersecret123").await;
+    app.seed_user("blog-someone@test.local", "supersecret123")
+        .await;
     let email = format!("blog-writer-{}@test.local", std::process::id());
     let token = app.csrf_token("/auth/register").await;
     let res = app

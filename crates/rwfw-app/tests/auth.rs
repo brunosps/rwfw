@@ -72,7 +72,9 @@ async fn login_invalid_credentials_go_back_with_the_email() {
     app.seed_user("login-bad@test.local", "supersecret123")
         .await;
 
-    let token = app.csrf_token("/auth/login?return_to=%2Fblog%2Fposts").await;
+    let token = app
+        .csrf_token("/auth/login?return_to=%2Fblog%2Fposts")
+        .await;
     let res = app
         .post("/auth/login")
         .header("x-csrf-token", &token)
@@ -105,7 +107,14 @@ async fn login_invalid_credentials_go_back_with_the_email() {
     );
 
     // Shown once: a reload has no error.
-    let again = app.get(&location).send().await.unwrap().text().await.unwrap();
+    let again = app
+        .get(&location)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
     assert!(!again.contains("Invalid email or password"));
 }
 

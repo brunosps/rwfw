@@ -44,9 +44,7 @@ use crate::error::AppError;
 pub trait Input: DeserializeOwned + Validate + Send + Sized {
     /// Whether this request may send the input. `Ok(false)` answers like a missing login when
     /// nobody is signed in, and 403 otherwise.
-    fn authorize(
-        auth: &mut Authorize<'_>,
-    ) -> impl Future<Output = Result<bool, AppError>> + Send;
+    fn authorize(auth: &mut Authorize<'_>) -> impl Future<Output = Result<bool, AppError>> + Send;
 }
 
 /// What an authorization rule sees: the signed-in user, the app, and the route's parameters.
@@ -263,10 +261,12 @@ mod tests {
         let (_, errors) = errors_of(read::<Post>(FORM, b"views=1").unwrap_err());
         assert_eq!(errors["title"], vec!["The title field is required."]);
 
-        let (_, errors) = errors_of(read::<Post>(JSON, br#"{"title":"Hi","views":"x"}"#).unwrap_err());
+        let (_, errors) =
+            errors_of(read::<Post>(JSON, br#"{"title":"Hi","views":"x"}"#).unwrap_err());
         assert_eq!(errors["views"], vec!["Invalid value for views"]);
 
-        let (_, errors) = errors_of(read::<Post>(JSON, br#"{"title":"Hi","author":{}}"#).unwrap_err());
+        let (_, errors) =
+            errors_of(read::<Post>(JSON, br#"{"title":"Hi","author":{}}"#).unwrap_err());
         assert_eq!(errors["author.name"], vec!["The name field is required."]);
     }
 
