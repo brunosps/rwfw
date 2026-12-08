@@ -17,6 +17,7 @@ description: "Create or change an RWFW module: its routes (src/routes), migratio
    - never edit a migration that already ran, on any machine; append a new one, with a `.sqlite.sql` body
      when the app supports SQLite;
    - prefix table names with the module name;
-   - declare permissions in `permissions()` and check them with `user.can(..)` in the route.
+   - declare permissions in `permissions()`; a form checks one with `#[rwfw_macros::input(authorize =
+     can(..))]` on its input, another route with `user.can(..)`.
 4. Verify: `cargo check --workspace`, `cargo test --workspace`, `rwfw migrate`, then open the pages under
    `rwfw dev`.

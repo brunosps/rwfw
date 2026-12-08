@@ -4,6 +4,51 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## Unreleased
+
+### Added
+
+- `#[rwfw_macros::input(authorize = ..)]` on a struct makes it an extractor that authorizes the request
+  before reading the body, reads a form or JSON body and validates it (`validator`), so the handler gets
+  only input that is allowed and valid. `authorize` is required, and the struct does not compile without
+  it: `anyone`, `authenticated`, `can("permission")`, or the path of an
+  `async fn(&mut Authorize<'_>) -> Result<bool, AppError>`. A form fills a `Vec<T>` from a repeated field,
+  an empty value of an `Option<T>` field is `None`, and a value that does not fit is an error of its field.
+  `rwfw_core::input` holds the `Input` trait, `Authorize` and the rules. (R12)
+- A form posted from a page whose answer is `AppError::Validation` goes back to that page with
+  `303 See Other`, and the page gets the `errors` and `old` shared props. The page is the form's `_back`
+  field, the `Referer` of the same origin, or `/`. A JSON body, `Accept: application/json` and `/api/*`
+  keep the 422 JSON. (R12)
+- Shared prop `old`: the fields of the form that failed, as sent. It leaves out `_csrf`, `_method`,
+  `_back`, any name with `password` and the names in the new `forms.secret_fields` setting, and holds at
+  most 64 KB. (R12)
+- `rwfw_flash` table, created by a migration of the core (module `rwfw`) that runs before the modules'
+  migrations. (R12)
+- `rwfw_core::validation::not_blank`, a `validator` rule for a required text field. (R12)
+
+### Changed
+
+- The flash of `with_success`, `with_error` and `with_info` goes in the `rwfw_flash` table with the
+  `errors` and `old` of a failed form. The `rwfw_flash` cookie carries only a random token (HttpOnly,
+  SameSite=Lax, 5 minutes), whose SHA-256 the table keeps; it used to carry the message in hex for 60 s.
+  The next page reads the row once, and a prefetch does not read it. (R12)
+- `mod-blog` creates and updates posts, and `mod-auth` signs in and registers, through `#[input]`. A wrong
+  password or a taken email goes back to the form with the email filled in and the password empty. (R12)
+- The login and sign-up forms post with `data-turbo="false"`: their pages reload on a Turbo visit, so
+  Turbo would read the errors of a failed submit and then show the page without them. (R12)
+- `rwfw generate scaffold` and the `blog` and `shop` examples of `rwfw new` generate `#[input]` inputs and
+  handlers that return `AppError::Validation` instead of rendering the form again with 422. The scaffold
+  adds `validator` to the module's `Cargo.toml`. The `.rwfw/templates` that `rwfw new` writes are now the
+  same as the built-in templates. (R12)
+
+### Fixed
+
+- `POST /blog/posts` did not check `blog.posts.create`: any signed-in user could create a post. (R12)
+
+### Removed
+
+- The shared props no longer read the `rwfw_errors` cookie, which nothing wrote. (R12)
+
 ## 0.1.0-alpha.10 (2026-12-08)
 
 ### Added

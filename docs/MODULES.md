@@ -152,7 +152,10 @@ Extractors you will see in route files:
   page guide is `rwfw docs frontend`.
 - `user: CurrentUser`: the signed-in user; requests without a session are sent to the login page. See
   `rwfw docs auth`.
-- `Path(..)`, `Form(..)`, `Query(..)`: the usual axum extractors.
+- `input: CreatePostInput`: a struct marked `#[rwfw_macros::input(authorize = ..)]`, which authorizes,
+  reads and validates the form or JSON body before the handler runs; it goes last. See "Forms &
+  validation" in `rwfw docs frontend`.
+- `Path(..)`, `Query(..)`: the usual axum extractors.
 
 The macro reads the folder when the crate compiles. A route file that is only added, with no other change
 in the crate, may not trigger a rebuild; if a new page answers 404, touch the module's `src/lib.rs`.
@@ -233,7 +236,9 @@ rwfw rbac grant editor blog.posts.manage
 rwfw rbac assign someone@example.com editor
 ```
 
-Routes check them on the current user:
+A form's input checks one before the handler runs, with `#[rwfw_macros::input(authorize =
+can("blog.posts.manage"))]` ([FRONTEND.md](FRONTEND.md), "Forms & validation"). Other routes check it on
+the current user:
 
 ```rust
 if !user.can("blog.posts.manage") {

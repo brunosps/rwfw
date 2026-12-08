@@ -9,8 +9,8 @@ The generator reads project templates first and falls back to built-in CLI templ
 - `model.rs.tera`: SeaORM entity model.
 - `migration.sql.tera`: module-owned SQL migration file.
 - `repository.rs.tera`: SeaORM repository.
-- `use_case_create.rs.tera`: create input, validation, parsing, and use-case.
-- `use_case_update.rs.tera`: update input, validation, parsing, and use-case.
+- `use_case_create.rs.tera`: create input (`#[rwfw_macros::input]`), validation, parsing, and use-case.
+- `use_case_update.rs.tera`: update input (`#[rwfw_macros::input]`), validation, parsing, and use-case.
 - `use_case_delete.rs.tera`: delete use-case.
 - `route_index.rs.tera`: index and create POST routes.
 - `route_create.rs.tera`: create page route.
@@ -50,7 +50,13 @@ Each field exposes:
 - String and text fields participate in the generated search query.
 - Index pages receive `items`, `filters`, and `pagination`.
 - Optional fields generate nullable SQL columns and `Option<T>` model/repository types.
-- Required non-boolean fields are validated as non-empty before parsing.
+- The create and update inputs carry `#[rwfw_macros::input(authorize = can("<module>.<table>.create"))]`
+  (`.update` for the update), so the permission and the rules run before the handler. Required
+  non-boolean fields use `rwfw_core::validation::not_blank`; parsing errors (a bad date or number) come
+  from the use case. Either way a form with errors goes back to its page with `errors` and `old`
+  (FRONTEND.md, "Forms & validation").
+- The form fills each field from `old` first (`old.name | default(item.name)`); a checkbox reads `old` only
+  after a submit with errors.
 - Create/update/delete routes redirect with flash confirmations.
 - Update is `PUT /<module>/<table>/{id}` and delete is `DELETE /<module>/<table>/{id}`. The edit form and
   the delete buttons post with a `_method` field (FRONTEND.md, "PUT, PATCH and DELETE from a form").

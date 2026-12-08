@@ -9,12 +9,16 @@ description: "Work on sign-in, registration, sessions, users, roles and permissi
 2. Rules that matter here:
    - sign-in, sessions and users go through `rwfw_core::auth`; never read or write `auth_sessions` or the
      session cookie yourself;
-   - a route that needs a user takes `CurrentUser`; permission checks use `user.can("<permission>")`;
+   - a route that needs a user takes `CurrentUser`; permission checks use `user.can("<permission>")`,
+     and a form's input declares who may send it with `#[rwfw_macros::input(authorize = anyone |
+     authenticated | can("<permission>") | path::to::rule)]` (section "Who may send a form" of the auth
+     guide);
    - OIDC client ids and secrets come from the environment variables the provider names
      (`client_id_env`, `client_secret_env`), never from the YAML files;
    - to drop password login, registration or SSO, switch it off in the `auth:` section of
      `config/<env>.yaml` instead of deleting routes.
    - a logout form and an SSO button in the app's own templates carry `data-turbo="false"`, because
-     their answer can redirect to the identity provider, which Turbo cannot follow (section "SSO
-     buttons and the logout form" of the auth guide).
+     their answer can redirect to the identity provider, which Turbo cannot follow; so do the login and
+     sign-up forms, whose pages reload on a Turbo visit (section "SSO buttons and the logout form" of
+     the auth guide).
 3. Verify: `cargo test --workspace`, then sign in, sign out and hit a protected page under `rwfw dev`.

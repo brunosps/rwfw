@@ -120,7 +120,7 @@ O R02 saiu na 0.1.0-alpha.9 (06/12/2026), junto com a remoção da casca `rwfw_c
 | R10 | `rwfw vendor add` / `rwfw vendor verify` (jsdelivr, versão fixa, SRI no `vendor.lock`) | — | ✅ | [r10](specs/r10-vendor.md) |
 | R11 | Import map gerada do `vendor.lock`, inline com hash sha256 na CSP | R10 | ✅ | [r11](specs/r11-importmap.md) |
 | R11a | Uma cópia só de cada dependência vendorizada: o `rwfw vendor add` lê a faixa de versão no `package.json` de quem importa (jsdelivr) e, quando todas aceitam a mais nova, aponta todos para ela | R10, R11 | ✅ | [r11a](specs/r11a-vendor-dedupe.md) |
-| R12 | `#[rwfw::input]`: validação + autorização obrigatória; erro em HTML faz redirect back com errors e old na sessão, em API devolve 422 JSON | R06 | ⬜ | — |
+| R12 | `#[rwfw::input]`: validação + autorização obrigatória; erro em HTML faz redirect back com errors e old na sessão, em API devolve 422 JSON | R06 | ✅ | [r12](specs/r12-input.md) |
 | R13 | Validação ao vivo (Precognition) com a mesma struct de input | R03, R12 | ⬜ | — |
 
 O R11a entrou depois do R11, em 07/12/2026. Pacotes que o jsdelivr construiu em momentos diferentes importam
@@ -132,6 +132,11 @@ mecanismo faz um componente Stimulus do npm usar o Stimulus do app em vez de tra
 upgrade de uma dependência que outro pacote importa, que no R10 apagava o arquivo importado.
 
 Do R03 ao R11a, tudo saiu na 0.1.0-alpha.10 (08/12/2026).
+
+O R12 ficou pronto em 08/12/2026 e sai na alpha seguinte. O atributo é `rwfw_macros::input`, porque não há
+crate `rwfw`. O `errors` e o `old` não vão na sessão: vão numa tabela do core, a `rwfw_flash`, porque o login
+e o cadastro são postados por quem ainda não tem sessão. O flash foi para a mesma tabela. A URL de volta é o
+campo `_back` do form ou o `Referer`, sem gravar a URL anterior a cada página vista.
 
 ### Onda 2 — testes e dados
 
@@ -201,7 +206,8 @@ Do R03 ao R11a, tudo saiu na 0.1.0-alpha.10 (08/12/2026).
   (`anyone`, `authenticated`, permissão RBAC ou fn); sem ela não compila. O handler só recebe input válido e
   autorizado.
 - **Erro de formulário (R12):** como no Laravel, redirect back com `errors` e `old` guardados na **sessão** e
-  URL anterior também na sessão. API recebe 422 JSON. Hoje flash e errors vão num cookie sem assinatura (hex,
+  URL anterior também na sessão. API recebe 422 JSON. (Na spec do R12, a sessão virou a tabela `rwfw_flash`, e
+  a URL anterior virou o `_back` ou o `Referer`.) Hoje flash e errors vão num cookie sem assinatura (hex,
   60 s), que não serve para `old`: limite de 4 KB e não pode carregar senha.
 - **Validação ao vivo (R13):** controller Stimulus pronto envia o form com `Precognition: true` ao sair do
   campo; o rwfw roda só a validação da struct e devolve o erro do campo como turbo-stream, sem executar o

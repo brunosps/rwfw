@@ -1,8 +1,8 @@
 # R12 — `#[input]`: validação, autorização obrigatória e erro de formulário que volta para a página
 
-Status: spec aprovada em 08/12/2026, em implementação na branch `feat/r12-input`. Na aprovação, a URL de volta
-ficou com o `_back` e o `Referer`, sem gravar a URL anterior a cada página (item 3). A 0.1.0-alpha.10 sai antes,
-com o R03 ao R11a, e o R12 vai na alpha.11.
+Status: ✅ pronto em 08/12/2026, na branch `feat/r12-input`. A spec foi aprovada no mesmo dia. Na aprovação, a
+URL de volta ficou com o `_back` e o `Referer`, sem gravar a URL anterior a cada página (item 3). A 0.1.0-alpha.10
+saiu antes, com o R03 ao R11a, e o R12 vai na alpha.11. O que mudou no caminho está em "Achados", no fim.
 
 Item R12 do [ROADMAP](../ROADMAP.md), onda 1. Decidido na rodada 3:
 
@@ -118,7 +118,7 @@ async fn post(
   ```rust
   async fn owns_post(auth: &mut Authorize<'_>) -> Result<bool, AppError> {
       let Some(user) = auth.user() else { return Ok(false) };
-      let id: i32 = auth.path()?;
+      let id: i32 = auth.path().await?;
       let repo = PostRepository::new(auth.state().db.clone());
       Ok(repo.find_by_id(id).await?.is_some_and(|post| post.author_id == user.id))
   }
@@ -393,3 +393,42 @@ Os templates sobrescritos de login e cadastro continuam funcionando.
 - O mod-blog, o mod-auth e os geradores usam o padrão novo.
 - O guia, a skill, o CHANGELOG e o ROADMAP estão atualizados.
 - O gate passa.
+
+## Achados
+
+1. **O `POST /blog/posts` não checava `blog.posts.create`.** Qualquer usuário logado criava post. O
+   `#[input(authorize = can("blog.posts.create"))]` fecha isso, e o CHANGELOG lista como correção.
+2. **Valor vazio vira `None`.** O `serde_html_form` entrega `None` para `campo=` quando o campo é `Option<T>`,
+   como o `ConvertEmptyStringsToNull` do Laravel; um `String` continua `""`. A regra do `validator` num
+   `Option` só roda no `Some`, então o update do blog ganhou `required(..)` para recusar o título apagado.
+   No shop, `category_id=` (sem categoria) passou a funcionar: o `Form<T>` do axum recusava o form inteiro.
+3. **Uma prop `old` ou `errors` do handler substitui a compartilhada.** O GET do cadastro passava `old.email`
+   (o e-mail vindo do login) e apagava o `old` do erro; passou a mandar `email`. O GET do checkout do shop
+   mandava `"old": null` e perdeu essa linha. O guia e o UPGRADING avisam.
+4. **`Authorize::path` é `async`**, porque o `Path` do axum é um extractor async. O exemplo do item 1 ficou
+   `auth.path().await?`.
+5. **Login e cadastro desligados.** A primeira versão punha o teste do `auth.password_login` e do
+   `auth.registration` na regra do `authorize`, que só sabe responder com `AppError`: o 404 ganhou corpo JSON
+   ("Password login is off") e deixou de parecer uma rota que não existe. Os testes `PasswordLoginOn` e
+   `RegistrationOpen` viraram extractors que vêm antes do input e respondem 404 vazio, e os inputs ficaram com
+   `authorize = anyone`, como o item 7 pedia.
+6. **Página que recarrega perde os erros.** O login e o cadastro têm `turbo-visit-control: reload` (R04). Com
+   o Turbo, o fetch segue o 303, lê a linha da `rwfw_flash` e apaga, e o reload que vem depois mostra a página
+   sem erro e sem o e-mail. O e2e pegou. Os dois forms postam com `data-turbo="false"`, e o guia diz que um
+   form numa página assim faz o mesmo.
+7. **O `Content-Length` nem sempre vem.** Um pedido montado em teste, sem o header, deixava o `old` e o `_back`
+   vazios. A camada usa o `size_hint` do corpo para decidir se lê o form.
+8. **O flash depende da camada e da tabela.** O `with_success` e os outros só marcam a resposta; quem grava é a
+   camada das props compartilhadas. Uma rota fora dela, ou um app sem a tabela, perde a mensagem (com log).
+9. **Os templates do `.rwfw/templates` eram cópias.** O `rwfw new` escrevia use cases e repository de uma cópia
+   própria das constantes do `generate`, e o smoke gerou um scaffold com a rota nova e a use case antiga. Agora
+   as duas saem da mesma constante.
+10. **O smoke não gera o shop.** O `scripts/smoke-template.sh` cria só o exemplo blog. O shop foi gerado e
+    testado à mão em Postgres: checkout com erro (volta com o nome digitado e limpa no reload), produto novo e
+    edição com erro (checkbox como foi enviado), carrinho com quantidade inválida e visitante no admin (vai
+    para o login com `return_to`).
+11. **Checkbox desmarcado não vem no form.** Depois de um envio com erro, `old.featured | default(product.featured)`
+    voltaria a marcar o que o usuário desmarcou. O scaffold e o shop leem o `old` só quando ele não está vazio
+    (`if old`).
+12. **Fora do R12, achado no caminho:** o `TEMPLATE_CONTRACT.md` e o `CLI_CONTRACT.md` dizem que o scaffold
+    redireciona com flash depois de criar, editar e apagar, e o scaffold nunca fez isso.

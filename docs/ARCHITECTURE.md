@@ -85,8 +85,9 @@ client bundler, no React, and no V8 SSR. See the [Frontend guide](FRONTEND.md) f
   `{#def … #}` prop declaration, a default slot (`{{ content }}`) + named slots, and an attribute bag (the
   `attrs` filter merges classes). A dev-only `/components` catalog lists them.
 - **Interactivity**: Hotwire — vendored Turbo + Stimulus loaded as ES modules from `/vendor`, versioned and checked by SRI through the import map that `importmap()` writes from `web/vendor.lock` (no npm; no inline script besides the map, whose hash the CSP gets). Turbo Drive gives
-  SPA-like navigation; HTML forms post normally (with `_method` for PUT, PATCH and DELETE) and re-render at
-  `422` on validation errors; CSRF uses a
+  SPA-like navigation; HTML forms post normally (with `_method` for PUT, PATCH and DELETE), and a form with
+  errors goes back to its page with `errors` and `old`, kept in the `rwfw_flash` table (`#[input]`,
+  FRONTEND.md "Forms & validation"); CSRF uses a
   double-submit token (`X-CSRF-Token`, echoed by Turbo from the `<meta>` tag, or the `_csrf` field of a form
   posted without Turbo). Morph on refresh, prefetch, sensitive pages and the links that leave Turbo are
   set by the layouts and two middlewares (FRONTEND.md, "Navigation policy"). Real-time updates use Turbo

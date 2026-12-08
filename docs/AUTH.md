@@ -44,7 +44,8 @@ auth:
   sso: true              # /auth/sso/*
 ```
 
-- A route that is off answers 404 with no body, the same as a route that does not exist.
+- A route that is off answers 404 with no body, the same as a route that does not exist, before the form is
+  read (`PasswordLoginOn` and `RegistrationOpen` in `mod-auth`).
 - `GET /auth/login` and `GET /auth/register` keep answering, so an app can override their templates
   (`auth/login`, `auth/register`). The default templates get `passwordLogin`, `registration` and
   `ssoProviders`, and hide whatever is off.
@@ -54,6 +55,28 @@ auth:
 An `auth:` section that does not parse (for example `session_ttl: "one day"`) logs
 `Invalid auth config` and turns all three routes off until it is fixed. A typo must not turn back on a
 route the app meant to disable. An app with no `auth:` section gets the defaults.
+
+## Who may send a form: `authorize`
+
+A form's input says who may send it, and the struct does not compile without it
+([FRONTEND.md](FRONTEND.md), "Forms & validation"):
+
+```rust
+#[rwfw_macros::input(authorize = can("blog.posts.create"))]
+#[derive(Debug, serde::Deserialize, Validate)]
+pub struct CreatePostInput { /* .. */ }
+```
+
+| Rule | Who passes |
+|---|---|
+| `anyone` | anyone, signed in or not (the login and sign-up forms) |
+| `authenticated` | a signed-in user |
+| `can("permission")` | a signed-in user with the permission; an admin has every one |
+| `path::to::rule` | your `async fn(&mut Authorize<'_>) -> Result<bool, AppError>` says yes |
+
+The rule runs before the body is read. When it says no, nobody signed in gets the login page (with
+`return_to` set to the form's page) or 401 from an API, and a signed-in user gets 403. It is the same
+check as `user.can(..)` in a handler, made before the handler runs, so a form route cannot forget it.
 
 ## SSO buttons and the logout form
 
@@ -71,5 +94,9 @@ reach another origin, so both use a normal browser navigation:
 ```
 
 The default login template and `layouts/app.html.j2` already do this; an app with its own login template
-or logout form adds the attribute. The SSO start ignores a prefetch (`204`, nothing stored), and the
+or logout form adds the attribute.
+
+The login and sign-up forms post with `data-turbo="false"` too, for another reason: their pages reload
+on a Turbo visit (`turbo-visit-control`), so Turbo would read the errors of a failed sign-in in its fetch
+and then load the page again without them. An app's own login or sign-up template keeps the attribute. The SSO start ignores a prefetch (`204`, nothing stored), and the
 logout response carries `Cache-Control: no-store`. See "Navigation policy" in `rwfw docs frontend`.
