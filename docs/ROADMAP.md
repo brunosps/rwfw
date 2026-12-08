@@ -70,6 +70,11 @@ Avisos enviados:
 | 06/12/2026 | alpha.9 | `brunosps-neodrive` | alpha.9 no ar; `server/` na alpha.7, sem `inertia`; S01 e `serve_in_background_with` da alpha.8; sem `rwfw.toml`, `agents sync` precisa de `--dir` |
 | 06/12/2026 | alpha.9 | `brunosps-vizzita` | complemento sobre o Connect (`edge-agent`): só usa `ViewRenderer`/`Layers`/`TemplateEmbed` e `hash_password`/`verify_password`; compila e passa nos testes de `connect_auth` e `connect_host` com a alpha.9; nada a fazer |
 | 06/12/2026 | alpha.9 | clia-wks | **não enviado**: o clia-wks não tem inbox no ai-memory. O portal usa path dep para `~/code/rwfw`, já está na alpha.9 e não usa `inertia` |
+| 08/12/2026 | alpha.10 | `brunosps-coffrebox` | alpha.10 no ar (R03–R11a), nada quebra; pino ainda na tag alpha.7; `{% block meta %}` → `{% block description %}`, `app.url`, trecho de head, `asset()`, `importmap()`, `.rwfw/templates`; aviso antecipado do R12 (tabela `rwfw_flash`, `migrate`; forms por JSON não mudam) |
+| 08/12/2026 | alpha.10 | `brunosps-vizzita` | alpha.10 no ar; api-broker: `data-turbo="false"` no logout e SSO da cópia do auth, sufixo de título, import map à mão → `importmap()` com `rwfw-reactive` por caminho, script do lock só aceita `@hotwired/*`; S01 segue pendente; R12: `migrate` e `forms.secret_fields: [cpf, cnpj]` |
+| 08/12/2026 | alpha.10 | `brunosps-lettrebox` | alpha.10 no ar; app na alpha.3; logout/SSO, `importmap()`, títulos, `.rwfw/templates`; R12 resolve os 16 forms (errors por campo, `old`, lista de membros que some) |
+| 08/12/2026 | alpha.10 | `brunosps-neodrive` | alpha.10 no ar; `server/` só API, nada a fazer; R12 troca o 400 do `normalize_required` por 422 com campo, e pede `migrate` |
+| 08/12/2026 | alpha.10 | clia-wks | **não enviado**: o clia-wks não tem inbox no ai-memory (`brunosps-clia-wks` não existe). O portal usa path dep e já está na alpha.10; o R12 chega pela main e pede `migrate` |
 
 ## Ordem
 
