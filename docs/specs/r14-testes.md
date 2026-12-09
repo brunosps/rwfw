@@ -591,3 +591,8 @@ O UPGRADING traz os trechos.
       falha sem a correção.
     - Achado depois da tag 0.1.0-alpha.13 e antes da publicação no crates.io. A alpha.13 ficou só como tag, e o
       R14 saiu na alpha.14.
+19. **Um teste do `input.rs` falhava por acaso em 1,5% das rodadas.**
+    - Ele conferia que o cookie do flash não continha o e-mail enviado, `bad`.
+    - O cookie é um token de 64 caracteres hexadecimais, que às vezes contém `bad`. O defeito já existia antes do
+      R14 e caiu no gate do Postgres da alpha.14.
+    - O e-mail do teste passou a ser `not-an-email`, que não cabe num token hexadecimal.
