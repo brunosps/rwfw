@@ -491,3 +491,21 @@ async fn the_status_command_fails_on_a_changed_migration(app: TestApp) {
     );
     assert!(String::from_utf8(out).unwrap().contains("changed"));
 }
+
+#[rwfw_macros::test(app = app)]
+async fn a_migration_of_comments_only_runs_and_rolls_back(app: TestApp) {
+    // What `rwfw generate migration` writes before the developer fills it in.
+    let empty = Migration::with_sqlite(
+        "1",
+        "add_due_date",
+        "-- add_due_date: the change.\n",
+        "-- the same.\n",
+    )
+    .down("-- what undoes it.\n");
+    let list = modules(&[Fixed("a", vec![empty])]);
+    let report = run_pending_migrations(app.db(), &list).await.unwrap();
+    assert_eq!(report.applied.len(), 1);
+    migration::rollback(app.db(), &list, Rollback::LastBatch)
+        .await
+        .unwrap();
+}

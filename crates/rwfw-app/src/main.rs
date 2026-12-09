@@ -5,9 +5,18 @@ async fn main() -> anyhow::Result<()> {
     let config = AppConfig::load()?;
     init_logging(&config);
 
+    // `rwfw migrate`, `rwfw migrate status` and `rwfw migrate rollback` run here
+    // (`rwfw_core::command`).
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() == Some("__rwfw") {
-        return run_rwfw_command(args.next().as_deref(), &config).await;
+        let args: Vec<String> = args.collect();
+        return rwfw_core::command::run(
+            &args,
+            &config,
+            rwfw_app::run_migrations,
+            rwfw_app::registered_modules,
+        )
+        .await;
     }
 
     serve(config).await
@@ -41,30 +50,4 @@ async fn serve(config: AppConfig) -> anyhow::Result<()> {
     axum::serve(listener, router).await?;
 
     Ok(())
-}
-
-async fn run_rwfw_command(command: Option<&str>, config: &AppConfig) -> anyhow::Result<()> {
-    match command {
-        Some("migrate") => {
-            println!("Running migrations...");
-            let report = rwfw_app::run_migrations(config).await?;
-
-            for migration in &report.applied {
-                println!(
-                    "Applied {}:{} {}",
-                    migration.module, migration.version, migration.name
-                );
-            }
-
-            if report.applied.is_empty() {
-                println!("No pending migrations.");
-            } else {
-                println!("Applied {} migration(s).", report.applied.len());
-            }
-
-            Ok(())
-        }
-        Some(other) => anyhow::bail!("Unknown RWFW app command: {other}"),
-        None => anyhow::bail!("Missing RWFW app command"),
-    }
 }

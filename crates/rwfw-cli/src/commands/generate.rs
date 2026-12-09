@@ -2,7 +2,6 @@ use anyhow::Context;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tera::{Context as TeraContext, Tera};
 
 const PROJECT_TEMPLATES_DIR: &str = ".rwfw/templates";
@@ -87,7 +86,7 @@ fn generate_model_files(
     let pascal = to_pascal(&snake);
     let table = pluralize(&snake);
     let table_name = format!("{}_{table}", module.replace('-', "_"));
-    let migration_version = migration_version();
+    let migration_version = migration_version(&module_dir);
     let context = ResourceContext {
         module,
         module_dir,
@@ -193,17 +192,132 @@ fn generate_model_files(
         );
         None
     };
+    let down_file = if writes_down_migration(Path::new(PROJECT_TEMPLATES_DIR)) {
+        let file = format!("{}_create_{}.down.sql", migration_version, context.table);
+        let content = render_resource_template(
+            "migration.down.sql.tera",
+            &context,
+            Some(&migration_version),
+            fields,
+            render_builtin_resource_template(
+                "migration.down.sql.tera",
+                &context,
+                Some(&migration_version),
+                fields,
+                BUILTIN_MIGRATION_DOWN_TEMPLATE,
+            )?,
+        )?;
+        write_new(
+            &context.module_dir.join(format!("src/migrations/{file}")),
+            &content,
+        )?;
+        Some(file)
+    } else {
+        eprintln!(
+            "warning: {PROJECT_TEMPLATES_DIR}/migration.sql.tera has no down \
+             (migration.down.sql.tera), so `rwfw migrate rollback` cannot undo this migration. \
+             UPGRADING.md shows how to take the new templates."
+        );
+        None
+    };
     upsert_migrations_mod(
         &context.module_dir.join("src/migrations/mod.rs"),
         &migration_version,
         &format!("create_{}_table", context.table),
         &migration_file,
         sqlite_file.as_deref(),
+        down_file.as_deref(),
     )?;
 
     generate_factory(&context, fields)?;
 
     Ok(context)
+}
+
+/// A project's own `migration.sql.tera` may name a schema, so the built-in down, which drops
+/// `table_name`, would miss its table: the down is written only next to a template of its own.
+fn writes_down_migration(templates: &Path) -> bool {
+    !templates.join("migration.sql.tera").exists()
+        || templates.join("migration.down.sql.tera").exists()
+}
+
+/// `rwfw generate migration <name> --module <module>`: an empty migration, with its SQLite twin
+/// and its down, at the end of the module's list.
+pub fn run_migration(name: &str, module: &str) -> anyhow::Result<()> {
+    for path in generate_migration(Path::new("."), name, module)? {
+        println!("  {}", path.display());
+    }
+    Ok(())
+}
+
+/// The files of `rwfw generate migration`, under the app at `root`. Returns their paths.
+fn generate_migration(root: &Path, name: &str, module: &str) -> anyhow::Result<Vec<PathBuf>> {
+    let name = name.trim();
+    let snake_case = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && !name.starts_with(|c: char| c.is_ascii_digit() || c == '_');
+    if !snake_case {
+        anyhow::bail!("A migration name is snake_case, such as add_due_date, not `{name}`");
+    }
+    let module = to_kebab(module);
+    let module_dir = root.join("crates/modules").join(&module);
+    if !module_dir.exists() {
+        anyhow::bail!("Module does not exist: {}", module_dir.display());
+    }
+    let migrations = module_dir.join("src/migrations");
+    let mod_rs = migrations.join("mod.rs");
+    if !mod_rs.exists() {
+        anyhow::bail!(
+            "{} does not exist; `rwfw new module` writes it, with `migrations()`",
+            mod_rs.display()
+        );
+    }
+    if fs::read_to_string(&mod_rs)?.contains(&format!("\"{name}\"")) {
+        anyhow::bail!("Module {module} already has a migration named {name}");
+    }
+
+    let version = migration_version(&module_dir);
+    let prefix = format!("{}_", module.replace('-', "_"));
+    let files = [
+        (
+            format!("{version}_{name}.sql"),
+            format!(
+                "-- {name}: the change, for Postgres. A new table takes the module's prefix\n\
+                 -- ({prefix}...) and no schema, so the same SQL works on SQLite (docs/MODULES.md).\n"
+            ),
+        ),
+        (
+            format!("{version}_{name}.sqlite.sql"),
+            format!("-- {name}: the same change, for SQLite.\n"),
+        ),
+        (
+            format!("{version}_{name}.down.sql"),
+            format!(
+                "-- {name}: what undoes it, which `rwfw migrate rollback` runs. When SQLite needs\n\
+                 -- other SQL, add a .down.sqlite.sql with `.down_sqlite(include_str!(..))`. A change\n\
+                 -- that cannot be undone (data that goes away) has no down: remove this file and\n\
+                 -- the `.down(..)`.\n"
+            ),
+        ),
+    ];
+    for (file, content) in &files {
+        write_new(&migrations.join(file), content)?;
+    }
+    upsert_migrations_mod(
+        &mod_rs,
+        &version,
+        name,
+        &files[0].0,
+        Some(&files[1].0),
+        Some(&files[2].0),
+    )?;
+    println!("Generated migration `{name}` in module `{module}`:");
+    Ok(files
+        .iter()
+        .map(|(file, _)| migrations.join(file))
+        .collect())
 }
 
 /// A project's own `migration.sql.tera` predates the SQLite twin: its model may still name a
@@ -1627,6 +1741,9 @@ pub(crate) const BUILTIN_MIGRATION_TEMPLATE: &str = r#"CREATE TABLE IF NOT EXIST
 );
 "#;
 
+/// The down of a generated table, the same on both databases (R15).
+pub(crate) const BUILTIN_MIGRATION_DOWN_TEMPLATE: &str = "DROP TABLE IF EXISTS {{ table_name }};\n";
+
 pub(crate) const BUILTIN_MIGRATION_SQLITE_TEMPLATE: &str = r#"CREATE TABLE IF NOT EXISTS {{ table_name }} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
 {% for field in fields %}    {{ field.name }} {{ field.sqlite_type }},
@@ -1780,6 +1897,7 @@ fn upsert_migrations_mod(
     name: &str,
     file: &str,
     sqlite_file: Option<&str>,
+    down_file: Option<&str>,
 ) -> anyhow::Result<()> {
     let mut content = if path.exists() {
         fs::read_to_string(path)?
@@ -1791,15 +1909,19 @@ fn upsert_migrations_mod(
         return Ok(());
     }
 
-    let entry = match sqlite_file {
+    let mut entry = match sqlite_file {
         Some(sqlite_file) => format!(
             "        Migration::with_sqlite(\n            \"{version}\",\n            \"{name}\",\n            \
-             include_str!(\"{file}\"),\n            include_str!(\"{sqlite_file}\"),\n        ),\n"
+             include_str!(\"{file}\"),\n            include_str!(\"{sqlite_file}\"),\n        )"
         ),
-        None => format!(
-            "        Migration::new(\"{version}\", \"{name}\", include_str!(\"{file}\")),\n"
-        ),
+        None => {
+            format!("        Migration::new(\"{version}\", \"{name}\", include_str!(\"{file}\"))")
+        }
     };
+    if let Some(down_file) = down_file {
+        entry.push_str(&format!("\n        .down(include_str!(\"{down_file}\"))"));
+    }
+    entry.push_str(",\n");
     if let Some(index) = content.find("    ]") {
         content.insert_str(index, &entry);
     } else if let Some(index) = content.rfind("]\n}") {
@@ -2083,12 +2205,19 @@ fn owned_rust_type(kind: &str, optional: bool) -> String {
     }
 }
 
-fn migration_version() -> String {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0);
-    format!("{seconds}")
+/// A new migration version: the UTC date and time (`20261209153000`), as the guide and the apps
+/// write them, a second later while the module already has that one. The order the migrations
+/// run in is the order of the list, not of the versions.
+fn migration_version(module_dir: &Path) -> String {
+    let existing = fs::read_to_string(module_dir.join("src/migrations/mod.rs")).unwrap_or_default();
+    let mut at = chrono::Utc::now();
+    loop {
+        let version = at.format("%Y%m%d%H%M%S").to_string();
+        if !existing.contains(&format!("\"{version}\"")) {
+            return version;
+        }
+        at += chrono::Duration::seconds(1);
+    }
 }
 
 fn pluralize(value: &str) -> String {
@@ -2295,8 +2424,25 @@ mod tests {
     fn the_migration_entry_names_the_sqlite_twin() {
         let path = std::env::temp_dir().join(format!("rwfw-migrations-{}.rs", std::process::id()));
         let _ = fs::remove_file(&path);
-        upsert_migrations_mod(&path, "1", "create_a", "1_a.sql", Some("1_a.sqlite.sql")).unwrap();
-        upsert_migrations_mod(&path, "2", "create_b", "2_b.sql", None).unwrap();
+        upsert_migrations_mod(
+            &path,
+            "1",
+            "create_a",
+            "1_a.sql",
+            Some("1_a.sqlite.sql"),
+            None,
+        )
+        .unwrap();
+        upsert_migrations_mod(&path, "2", "create_b", "2_b.sql", None, None).unwrap();
+        upsert_migrations_mod(
+            &path,
+            "3",
+            "create_c",
+            "3_c.sql",
+            Some("3_c.sqlite.sql"),
+            Some("3_c.down.sql"),
+        )
+        .unwrap();
         let content = fs::read_to_string(&path).unwrap();
         let _ = fs::remove_file(&path);
         assert!(
@@ -2309,5 +2455,109 @@ mod tests {
         assert!(
             content.contains("Migration::new(\"2\", \"create_b\", include_str!(\"2_b.sql\")),")
         );
+        assert!(
+            content.contains(
+                "            include_str!(\"3_c.sqlite.sql\"),\n        )\n        \
+                 .down(include_str!(\"3_c.down.sql\")),\n"
+            ),
+            "{content}"
+        );
+    }
+
+    #[test]
+    fn the_down_of_a_generated_table_drops_it() {
+        assert_eq!(
+            render(BUILTIN_MIGRATION_DOWN_TEMPLATE),
+            "DROP TABLE IF EXISTS shop_admin_products;\n"
+        );
+    }
+
+    fn temp_app(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("rwfw-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("crates/modules/shop-admin/src/migrations")).unwrap();
+        fs::write(
+            root.join("crates/modules/shop-admin/src/migrations/mod.rs"),
+            "use rwfw_core::migration::Migration;\n\npub fn migrations() -> Vec<Migration> {\n    vec![\n    ]\n}\n",
+        )
+        .unwrap();
+        root
+    }
+
+    #[test]
+    fn a_version_is_the_date_and_never_repeats_in_the_module() {
+        let root = temp_app("versions");
+        let module = root.join("crates/modules/shop-admin");
+        let first = migration_version(&module);
+        assert_eq!(first.len(), 14, "{first}");
+        assert!(first.starts_with("20"), "{first}");
+        fs::write(
+            module.join("src/migrations/mod.rs"),
+            format!("Migration::new(\"{first}\", \"a\", include_str!(\"a.sql\")),"),
+        )
+        .unwrap();
+        let second = migration_version(&module);
+        assert!(second > first, "{first} then {second}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn generate_migration_writes_up_sqlite_and_down() {
+        let root = temp_app("generate-migration");
+        let paths = generate_migration(&root, "add_due_date", "shop-admin").unwrap();
+        let names: Vec<String> = paths
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        let version = names[0][..14].to_string();
+        assert_eq!(
+            names,
+            [
+                format!("{version}_add_due_date.sql"),
+                format!("{version}_add_due_date.sqlite.sql"),
+                format!("{version}_add_due_date.down.sql"),
+            ]
+        );
+        let up = fs::read_to_string(&paths[0]).unwrap();
+        assert!(up.contains("(shop_admin_...)"), "{up}");
+        let list = fs::read_to_string(root.join("crates/modules/shop-admin/src/migrations/mod.rs"))
+            .unwrap();
+        assert!(
+            list.contains(&format!(
+                "Migration::with_sqlite(\n            \"{version}\",\n            \"add_due_date\","
+            )),
+            "{list}"
+        );
+        assert!(list.contains(&format!(
+            ".down(include_str!(\"{version}_add_due_date.down.sql\")),"
+        )));
+
+        let again = generate_migration(&root, "add_due_date", "shop-admin").unwrap_err();
+        assert!(
+            again
+                .to_string()
+                .contains("already has a migration named add_due_date")
+        );
+        for bad in ["AddDueDate", "add-due-date", "1st", ""] {
+            assert!(
+                generate_migration(&root, bad, "shop-admin").is_err(),
+                "{bad}"
+            );
+        }
+        assert!(generate_migration(&root, "x", "nowhere").is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_project_migration_template_without_a_down_writes_none() {
+        let dir = std::env::temp_dir().join(format!("rwfw-down-templates-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(writes_down_migration(&dir));
+        fs::write(dir.join("migration.sql.tera"), "CREATE SCHEMA x;").unwrap();
+        assert!(!writes_down_migration(&dir));
+        fs::write(dir.join("migration.down.sql.tera"), "DROP TABLE x;").unwrap();
+        assert!(writes_down_migration(&dir));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

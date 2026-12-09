@@ -16,8 +16,11 @@ enum Commands {
     Dev,
     /// Build for production
     Build,
-    /// Run database migrations
-    Migrate,
+    /// Run database migrations; `status` and `rollback` look at them and undo them
+    Migrate {
+        #[command(subcommand)]
+        what: Option<MigrateCommands>,
+    },
     /// Run database seeds
     Seed {
         #[command(subcommand)]
@@ -178,6 +181,13 @@ enum GenerateCommands {
         module: String,
         fields: Vec<String>,
     },
+    /// Generate an empty migration (up, SQLite and down) and its entry in the module
+    Migration {
+        /// snake_case, such as add_due_date
+        name: String,
+        #[arg(long)]
+        module: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -196,6 +206,21 @@ enum RbacCommands {
     Grant { role: String, permission: String },
     /// Assign a role to a user by email
     Assign { email: String, role: String },
+}
+
+#[derive(Subcommand)]
+enum MigrateCommands {
+    /// Show each migration: applied, pending, changed after it ran, or missing from the code
+    Status,
+    /// Undo the last batch of migrations (what the last `rwfw migrate` applied) with their downs
+    Rollback {
+        /// Undo the last N migrations instead, across batches
+        #[arg(long)]
+        step: Option<usize>,
+        /// Run it with `env: production`; without this it only lists what it would undo
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -268,7 +293,23 @@ async fn main() -> anyhow::Result<()> {
     match cli.command {
         Commands::Dev => commands::dev::run().await?,
         Commands::Build => commands::build::run().await?,
-        Commands::Migrate => commands::migrate::run().await?,
+        Commands::Migrate { what } => {
+            let args = match what {
+                None => vec!["migrate".to_string()],
+                Some(MigrateCommands::Status) => vec!["migrate:status".to_string()],
+                Some(MigrateCommands::Rollback { step, force }) => {
+                    let mut args = vec!["migrate:rollback".to_string()];
+                    if let Some(step) = step {
+                        args.extend(["--step".to_string(), step.to_string()]);
+                    }
+                    if force {
+                        args.push("--force".to_string());
+                    }
+                    args
+                }
+            };
+            commands::migrate::run(&args).await?
+        }
         Commands::Seed { what } => match what {
             Some(SeedCommands::Admin {
                 name,
@@ -333,6 +374,9 @@ async fn main() -> anyhow::Result<()> {
                 module,
                 fields,
             } => commands::generate::run_scaffold(&name, &module, &fields).await?,
+            GenerateCommands::Migration { name, module } => {
+                commands::generate::run_migration(&name, &module)?
+            }
         },
         Commands::Rbac { what } => match what {
             RbacCommands::ListPermissions => commands::rbac::list_permissions().await?,

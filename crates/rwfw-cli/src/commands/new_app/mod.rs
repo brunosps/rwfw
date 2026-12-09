@@ -137,6 +137,10 @@ pub fn run(
         scaffold_migration_sqlite_template(),
     )?;
     write_file(
+        &app_dir.join(".rwfw/templates/migration.down.sql.tera"),
+        scaffold_migration_down_template(),
+    )?;
+    write_file(
         &app_dir.join(".rwfw/templates/factory.rs.tera"),
         scaffold_factory_template(),
     )?;
