@@ -145,8 +145,10 @@ pub mod __private {
         fn definition(n: u64, rng: &mut StdRng) -> Self;
     }
 
+    type StepFn<T> = dyn Fn(&mut T, usize) + Send + Sync;
+
     /// A setter or a state: it changes a row, given its index in the call.
-    pub struct Step<T>(Box<dyn Fn(&mut T, usize) + Send + Sync>);
+    pub struct Step<T>(Box<StepFn<T>>);
 
     impl<T> Step<T> {
         pub fn new(step: impl Fn(&mut T, usize) + Send + Sync + 'static) -> Self {
