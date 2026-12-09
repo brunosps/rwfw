@@ -1,0 +1,65 @@
+error: #[derive(Factory)] needs `#[factory(model = Type)]`, a SeaORM entity, or `#[factory(table = "schema.table")]`
+ --> tests/ui/bad_factory.rs:5:8
+  |
+5 | struct NoTarget {
+  |        ^^^^^^^^
+
+error: a factory writes to `model = Type` or to `table = "name"`, not both
+  --> tests/ui/bad_factory.rs:10:33
+   |
+10 | #[factory(model = Note, table = "notes")]
+   |                                 ^^^^^^^
+
+error: `returns` goes with `table`: a `model` factory returns the model
+  --> tests/ui/bad_factory.rs:16:35
+   |
+16 | #[factory(model = Note, returns = Note)]
+   |                                   ^^^^
+
+error: #[factory(..)] on the struct takes `model = Type` (a SeaORM entity), `table = "schema.table"`, `returns = Type` and `timestamps`
+  --> tests/ui/bad_factory.rs:22:28
+   |
+22 | #[factory(table = "notes", schema = "app")]
+   |                            ^^^^^^
+
+error: #[factory(..)] on a field takes `default = expr`, `fake`, `fake = expr`, `belongs_to = Factory`, `key = field` and `setter = name`
+  --> tests/ui/bad_factory.rs:30:15
+   |
+30 |     #[factory(sample = "x")]
+   |               ^^^^^^
+
+error: a field takes one of `default`, `fake` and `belongs_to`
+  --> tests/ui/bad_factory.rs:38:5
+   |
+38 |     name: String,
+   |     ^^^^
+
+error: `key` names the field of the parent a `belongs_to` reads
+  --> tests/ui/bad_factory.rs:44:21
+   |
+44 |     #[factory(key = uuid)]
+   |                     ^^^^
+
+error: the builder has a `state()` of its own: name this field's setter with `#[factory(setter = with_state)]`
+  --> tests/ui/bad_factory.rs:51:5
+   |
+51 |     state: String,
+   |     ^^^^^
+
+error: #[derive(Factory)] goes on a struct with named fields: each one is a column
+  --> tests/ui/bad_factory.rs:56:8
+   |
+56 | struct Tuple(String);
+   |        ^^^^^
+
+error: #[derive(Factory)] goes on a struct with named fields: each one is a column
+  --> tests/ui/bad_factory.rs:60:6
+   |
+60 | enum NotAStruct {
+   |      ^^^^^^^^^^
+
+error: #[derive(Factory)] goes on a struct without generics
+  --> tests/ui/bad_factory.rs:66:15
+   |
+66 | struct Generic<T> {
+   |               ^^^

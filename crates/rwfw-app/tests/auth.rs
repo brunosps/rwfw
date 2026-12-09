@@ -5,7 +5,7 @@
 //! Postgres with `RWFW_TEST_DATABASE_URL`.
 
 use rwfw_core::auth::session_token_hash;
-use rwfw_core::testing::TestApp;
+use rwfw_core::testing::{TestApp, UserFactory};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
 use serde_json::json;
 
@@ -13,20 +13,13 @@ const PASSWORD: &str = "supersecret123";
 /// The sign-out button of the layout: only a signed-in page has it.
 const SIGNED_IN: &str = r#"button[title="Sign out"]"#;
 
-/// A user with a known password, for the login form.
+/// A user with a known password, for the login form. Not an admin (R14a).
 async fn seed_user(app: &TestApp, email: &str) {
-    use rwfw_core::auth::{EnsureAdminUserInput, ensure_admin_user};
-    ensure_admin_user(
-        app.db(),
-        EnsureAdminUserInput {
-            name: "Test User",
-            email,
-            password: PASSWORD,
-            update_password: true,
-        },
-    )
-    .await
-    .expect("seed user");
+    UserFactory::new()
+        .email(email)
+        .password(PASSWORD)
+        .create(app)
+        .await;
 }
 
 #[rwfw_macros::test]
@@ -51,6 +44,52 @@ async fn login_succeeds_and_sets_session(app: TestApp) {
 
     // Session cookie now lets us see the authenticated layout.
     app.get("/home").await.assert_select(SIGNED_IN);
+}
+
+/// A factory user signs in with the password it came with: the default one, whose hash is
+/// made once a process.
+#[rwfw_macros::test]
+async fn a_factory_user_signs_in_with_its_password(app: TestApp) {
+    let users = UserFactory::new().create_many(&app, 2).await;
+
+    for user in &users {
+        app.post("/auth/login")
+            .form(&[
+                ("email", user.email.as_str()),
+                ("password", user.password.as_str()),
+            ])
+            .await
+            .assert_redirect("/home");
+        app.sign_out().await;
+    }
+}
+
+/// `role` creates the role when the app has none of that name; `admin` gives every
+/// permission.
+#[rwfw_macros::test]
+async fn a_factory_user_gets_its_roles(app: TestApp) {
+    let editor = UserFactory::new().role("editor").create(&app).await;
+    app.assert_database_has("auth_roles", json!({"name": "editor"}))
+        .await;
+    let post = [
+        ("title", "By a role"),
+        ("body", "A body long enough for the rules."),
+    ];
+    app.sign_in(editor.id).await;
+    app.post("/blog/posts").form(&post).await.assert_forbidden();
+
+    let admin = UserFactory::new().admin().create(&app).await;
+    app.sign_in(admin.id).await;
+    app.post("/blog/posts").form(&post).await.assert_status(303);
+}
+
+#[rwfw_macros::test]
+#[should_panic(expected = "Permission not found: blog.posts.publish")]
+async fn a_permission_no_module_declares_fails_the_test(app: TestApp) {
+    UserFactory::new()
+        .permission("blog.posts.publish")
+        .create(&app)
+        .await;
 }
 
 #[rwfw_macros::test]

@@ -1,3 +1,5 @@
+#[cfg(feature = "testing")]
+pub mod factories;
 pub mod migrations;
 pub mod models;
 pub mod queries;

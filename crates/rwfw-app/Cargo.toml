@@ -26,6 +26,8 @@ rust-embed = { version = "8", features = ["interpolate-folder-path", "debug-embe
 [dev-dependencies]
 # `#[rwfw_macros::test]` and `TestApp`.
 rwfw-core = { path = "../rwfw-core", features = ["testing"] }
+# The blog's factories.
+mod-blog = { path = "../modules/blog", features = ["testing"] }
 chrono = { workspace = true }
 reqwest = { version = "0.12", features = ["json", "cookies"] }
 serde_json = { workspace = true }

@@ -5,6 +5,10 @@ edition.workspace = true
 # Dogfood app and example modules: they live in the repository, not on crates.io.
 publish = false
 
+[features]
+# The factories of `src/factories/`, for tests: an app turns it on in its dev-dependencies.
+testing = ["rwfw-core/testing"]
+
 [dependencies]
 rwfw-core = { path = "../../rwfw-core" }
 rwfw-shared = { path = "../../rwfw-shared" }

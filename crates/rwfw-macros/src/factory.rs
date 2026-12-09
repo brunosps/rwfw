@@ -520,10 +520,9 @@ fn field_attributes(field: &syn::Field) -> syn::Result<Field> {
     }
     match (parent, key) {
         (Some(parent), key) => {
-            source = Source::BelongsTo {
-                parent,
-                key: key.unwrap_or_else(|| Ident::new("id", Span::call_site())),
-            };
+            // The error of a parent without the key points at the parent.
+            let key = key.unwrap_or_else(|| Ident::new("id", parent.span()));
+            source = Source::BelongsTo { parent, key };
         }
         (None, Some(key)) => {
             return Err(syn::Error::new_spanned(

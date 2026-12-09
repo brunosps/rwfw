@@ -4,9 +4,11 @@
 //! (R06), which work with and without Turbo.
 //!
 //! Each test gets the app in memory on a database of its own (R14): SQLite by default,
-//! Postgres with `RWFW_TEST_DATABASE_URL`.
+//! Postgres with `RWFW_TEST_DATABASE_URL`. A post or a user that only sets the scene comes
+//! from a factory (R14a).
 
-use rwfw_core::testing::TestApp;
+use mod_blog::factories::PostFactory;
+use rwfw_core::testing::{TestApp, UserFactory};
 use sea_orm::ConnectionTrait as _;
 use serde_json::json;
 
@@ -26,6 +28,17 @@ async fn post_list_is_public(app: TestApp) {
         // Anonymous visitors see the sign-in prompt instead of the New Post button.
         .assert_see_text("Sign in")
         .assert_dont_select(r#"a[href="/blog/posts/create"]"#);
+}
+
+#[rwfw_macros::test]
+async fn post_list_shows_the_posts(app: TestApp) {
+    let posts = PostFactory::new().create_many(&app, 3).await;
+
+    let page = app.get("/blog/posts").await.assert_ok();
+    let page = posts
+        .iter()
+        .fold(page, |page, post| page.assert_see_text(&post.title));
+    page.assert_select_count("#posts article", 3);
 }
 
 #[rwfw_macros::test]
@@ -119,24 +132,32 @@ async fn live_validation_answers_without_creating_the_post(app: TestApp) {
 /// before the form is read (until R12 the handler only asked for a login).
 #[rwfw_macros::test]
 async fn create_post_needs_the_permission(app: TestApp) {
-    // An admin exists already, so the sign-up below is not the first (admin) user.
-    app.sign_in_admin().await;
-    app.sign_out().await;
-
-    app.post("/auth/register")
-        .form(&[
-            ("name", "Writer"),
-            ("email", "writer@example.com"),
-            ("password", "supersecret123"),
-            ("password_confirmation", "supersecret123"),
-        ])
-        .await
-        .assert_status(303);
+    let reader = UserFactory::new().create(&app).await;
+    app.sign_in(reader.id).await;
 
     app.post("/blog/posts")
         .form(&[("title", ""), ("body", "")])
         .await
         .assert_forbidden();
+}
+
+#[rwfw_macros::test]
+async fn a_user_with_the_permission_creates_a_post(app: TestApp) {
+    let writer = UserFactory::new()
+        .permission("blog.posts.create")
+        .create(&app)
+        .await;
+    app.sign_in(writer.id).await;
+
+    app.post("/blog/posts")
+        .form(&[("title", "By a writer"), ("body", BODY)])
+        .await
+        .assert_status(303);
+    app.assert_database_has(
+        "blog_posts",
+        json!({"title": "By a writer", "author_id": writer.id.to_string()}),
+    )
+    .await;
 }
 
 /// The SSE stream needs a real connection: `app.serve()` runs the same app on a port, and a
@@ -193,7 +214,7 @@ async fn sse_stream_broadcasts_new_post(app: TestApp) {
 #[rwfw_macros::test]
 async fn delete_post(app: TestApp) {
     app.sign_in_admin().await;
-    let location = create_post(&app, "To Delete").await;
+    let location = a_post(&app, "To Delete").await;
 
     app.delete(&location).await.assert_redirect("/blog/posts");
     app.get(&location).await.assert_not_found();
@@ -201,22 +222,16 @@ async fn delete_post(app: TestApp) {
         .await;
 }
 
-/// Create a post as the signed-in admin; returns its URL.
-async fn create_post(app: &TestApp, title: &str) -> String {
-    let created = app
-        .post("/blog/posts")
-        .form(&[("title", title), ("body", BODY)])
-        .await
-        .assert_status(303);
-    let location = created.header("location").unwrap().to_string();
-    assert!(location.starts_with("/blog/posts/"), "{created:?}");
-    location
+/// A post written by a factory, for a test about what comes after; returns its URL.
+async fn a_post(app: &TestApp, title: &str) -> String {
+    let post = PostFactory::new().title(title).create(app).await;
+    format!("/blog/posts/{}", post.id)
 }
 
 #[rwfw_macros::test]
 async fn the_edit_form_updates_with_a_method_field(app: TestApp) {
     app.sign_in_admin().await;
-    let location = create_post(&app, "Before").await;
+    let location = a_post(&app, "Before").await;
     let edit = format!("{location}/edit");
 
     app.get(&edit)
@@ -276,7 +291,7 @@ async fn the_edit_form_updates_with_a_method_field(app: TestApp) {
 #[rwfw_macros::test]
 async fn the_delete_form_deletes_with_a_method_field(app: TestApp) {
     app.sign_in_admin().await;
-    let location = create_post(&app, "Short lived").await;
+    let location = a_post(&app, "Short lived").await;
 
     app.get(&location).await.assert_ok();
     let token = app
@@ -301,7 +316,10 @@ async fn a_post_is_stamped_with_the_app_clock(app: TestApp) {
     app.travel_to(at);
     // Signed in after the travel: a session from before it would have expired.
     app.sign_in_admin().await;
-    create_post(&app, "From the future").await;
+    app.post("/blog/posts")
+        .form(&[("title", "From the future"), ("body", BODY)])
+        .await
+        .assert_status(303);
 
     let backend = app.db().get_database_backend();
     let row = app
