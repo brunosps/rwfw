@@ -28,6 +28,11 @@ pub(super) fn write_blog_example(
         blog_create_posts_table_sqlite_sql(),
     )?;
     write_file(
+        &app_dir
+            .join("crates/modules/blog/src/migrations/20260101000000_create_posts_table.down.sql"),
+        "DROP TABLE IF EXISTS blog_posts;\n".to_string(),
+    )?;
+    write_file(
         &app_dir.join("crates/modules/blog/src/models/mod.rs"),
         blog_models_mod_rs(),
     )?;
@@ -204,9 +209,18 @@ async fn main() -> anyhow::Result<()> {
     let config = AppConfig::load()?;
     init_logging(&config);
 
+    // `rwfw migrate`, `rwfw migrate status` and `rwfw migrate rollback` run here
+    // (`rwfw_core::command`).
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() == Some("__rwfw") {
-        return run_rwfw_command(args.next().as_deref(), &config).await;
+        let args: Vec<String> = args.collect();
+        return rwfw_core::command::run(
+            &args,
+            &config,
+            __APP_CRATE_IDENT__::run_migrations,
+            __APP_CRATE_IDENT__::registered_modules,
+        )
+        .await;
     }
 
     serve(config).await
@@ -239,32 +253,6 @@ async fn serve(config: AppConfig) -> anyhow::Result<()> {
     axum::serve(listener, router).await?;
 
     Ok(())
-}
-
-async fn run_rwfw_command(command: Option<&str>, config: &AppConfig) -> anyhow::Result<()> {
-    match command {
-        Some("migrate") => {
-            println!("Running migrations...");
-            let report = __APP_CRATE_IDENT__::run_migrations(config).await?;
-
-            for migration in &report.applied {
-                println!(
-                    "Applied {}:{} {}",
-                    migration.module, migration.version, migration.name
-                );
-            }
-
-            if report.applied.is_empty() {
-                println!("No pending migrations.");
-            } else {
-                println!("Applied {} migration(s).", report.applied.len());
-            }
-
-            Ok(())
-        }
-        Some(other) => anyhow::bail!("Unknown RWFW app command: {other}"),
-        None => anyhow::bail!("Missing RWFW app command"),
-    }
 }
 "#
 }
@@ -466,7 +454,8 @@ pub fn migrations() -> Vec<Migration> {
             "create_posts_table",
             include_str!("20260101000000_create_posts_table.sql"),
             include_str!("20260101000000_create_posts_table.sqlite.sql"),
-        ),
+        )
+        .down(include_str!("20260101000000_create_posts_table.down.sql")),
     ]
 }
 "#

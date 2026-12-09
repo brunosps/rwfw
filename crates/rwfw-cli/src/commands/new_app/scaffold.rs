@@ -8,6 +8,10 @@ pub(super) fn scaffold_migration_template() -> String {
     crate::commands::generate::BUILTIN_MIGRATION_TEMPLATE.to_string()
 }
 
+pub(super) fn scaffold_migration_down_template() -> String {
+    crate::commands::generate::BUILTIN_MIGRATION_DOWN_TEMPLATE.to_string()
+}
+
 pub(super) fn scaffold_migration_sqlite_template() -> String {
     crate::commands::generate::BUILTIN_MIGRATION_SQLITE_TEMPLATE.to_string()
 }

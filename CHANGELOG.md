@@ -4,6 +4,41 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## Unreleased
+
+### Added
+
+- A migration can carry the SQL that undoes it: `.down(sql)`, and `.down_sqlite(sql)` when SQLite needs
+  another, in `<version>_<name>.down.sql` files. The checksum covers the up only, so a down can be added to
+  a migration that ran. (R15)
+- `rwfw migrate rollback` undoes the last batch (what the last `rwfw migrate` applied), or the last N
+  migrations with `--step N`, newest first. It checks them all first and refuses, undoing nothing, when one
+  has no down or is no longer in the code. With `env: production` it only lists them unless `--force`.
+  (R15)
+- `rwfw migrate status` lists each migration as `applied`, `pending`, `changed` (ran with another up) or
+  `missing` (in the ledger, not in the code), with its batch and whether it has a down; it fails on a
+  `changed` one. `rwfw_core::migration::status`, `rollback` and `plan_rollback` are the same as API, and
+  `status` only reads, for a readiness check. (R15)
+- `rwfw generate migration <name> --module <module>` writes an empty migration, its SQLite twin and its
+  down, and the entry in the module's list. `rwfw generate model` and `scaffold` write the down of the
+  table (`DROP TABLE IF EXISTS`), and `rwfw new` copies the template `migration.down.sql.tera`. (R15)
+- `rwfw_core::command::run` runs the `__rwfw` commands of the app's binary (`migrate`, `migrate:status`,
+  `migrate:rollback`); the `main.rs` that `rwfw new` writes hands them to it. (R15)
+- `Migration::without_transaction()` for what Postgres refuses in a transaction. (R15)
+
+### Changed
+
+- Each migration, and each down, runs in a transaction with its ledger row: one that fails leaves nothing
+  behind, also on SQLite, where each statement used to commit on its own. On Postgres it takes an advisory
+  lock first, so replicas that boot together and all migrate apply each migration once. (R15)
+- The ledger gains `batch` and `seq`, added to an existing one; both accept null, so an image with an
+  older RWFW keeps writing to it, and its rows count as batch 1. (R15)
+- The checksum of a migration comes from the `siphasher` crate, with the algorithm and values
+  `DefaultHasher` gave, which Rust does not promise to keep. (R15)
+- Generated migration versions are the UTC date and time (`20261209153000`) instead of seconds since
+  1970. (R15)
+- The `blog` module's migrations have downs. (R15)
+
 ## 0.1.0-alpha.15 (2026-12-09)
 
 ### Added

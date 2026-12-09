@@ -3,6 +3,61 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.15 → Unreleased
+
+Nothing breaks. `rwfw migrate` works as before, the ledger gains two columns that accept null, and the
+checksums are the same. Two changes of behavior:
+
+- each migration runs in a transaction with its ledger row. A migration that must run outside one (Postgres
+  refuses `CREATE INDEX CONCURRENTLY` and `VACUUM` in a transaction) needs `.without_transaction()`, and
+  such a statement goes alone in its migration. A migration with its own `BEGIN`/`COMMIT` breaks: take them
+  out;
+- on Postgres, `migrate` takes an advisory lock, so replicas that boot together wait for each other instead
+  of one failing on the ledger.
+
+### rwfw migrate status and rollback
+
+They run inside the app's binary, whose `main.rs` hands them to the core. An app made before this release
+answers `rwfw migrate status` with "only knows `__rwfw migrate`". In `crates/app/src/main.rs`, replace the
+`__rwfw` branch and the `run_rwfw_command` fn with:
+
+```rust
+let mut args = std::env::args().skip(1);
+if args.next().as_deref() == Some("__rwfw") {
+    let args: Vec<String> = args.collect();
+    return rwfw_core::command::run(&args, &config, app::run_migrations, app::registered_modules)
+        .await;
+}
+```
+
+with the name of the app's lib crate in place of `app`. `run_migrations(&AppConfig)` is the fn the tests
+already use; `registered_modules()` returns the modules (`Vec<Box<dyn Module>>`). An app that sorts its
+modules for `migrate` keeps doing it in `run_migrations`.
+
+### Give a migration its down (optional)
+
+Next to `<version>_<name>.sql`, write `<version>_<name>.down.sql` with what undoes it, and add
+`.down(include_str!("<version>_<name>.down.sql"))` to its entry. When SQLite needs other SQL, add
+`.down_sqlite(include_str!(..))` too. The checksum does not change, so this works for a migration that ran.
+A migration that changes data or creates an extension may stay without one; `rollback` refuses to cross it.
+
+### Use the status in a readiness check (optional)
+
+```rust
+use rwfw_core::migration::{MigrationState, status};
+
+let ready = status(&db, &modules)
+    .await?
+    .iter()
+    .all(|migration| !matches!(migration.state, MigrationState::Pending | MigrationState::Changed));
+```
+
+### Take the down in an app with `.rwfw/templates`
+
+An app with its own `migration.sql.tera` and no `migration.down.sql.tera` gets no down from the generators,
+with a warning. Copy `migration.down.sql.tera` from a new app (`rwfw new app tmp`), or write one that drops
+the table the app's `migration.sql.tera` creates.
+
 ## 0.1.0-alpha.14 → 0.1.0-alpha.15
 
 Nothing breaks: factories come with the `testing` feature, and the generators change only what they write

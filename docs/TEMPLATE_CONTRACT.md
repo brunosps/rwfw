@@ -12,6 +12,10 @@ The generator reads project templates first and falls back to built-in CLI templ
   `Migration::with_sqlite`). A project with its own `migration.sql.tera` and no
   `migration.sqlite.sql.tera` gets the Postgres file only, with a warning: its template may still name a
   schema, which SQLite has not.
+- `migration.down.sql.tera`: what undoes the migration (`.down.sql`, listed with `.down(..)`), which
+  `rwfw migrate rollback` runs. A project with its own `migration.sql.tera` and no
+  `migration.down.sql.tera` gets no down, with a warning: its template may name a schema, which the built-in
+  down would miss.
 - `factory.rs.tera`: the model's factory, `src/factories/<name_snake>.rs` (TESTING.md, "Factories").
 - `test.rs.tera`: the scaffold's test, `crates/app/tests/<module>_<table>.rs`. A test file already there
   is left alone.
