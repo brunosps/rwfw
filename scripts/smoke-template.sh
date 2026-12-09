@@ -77,7 +77,7 @@ test -f compose.dev.yaml
 test -f docker/entrypoint.sh
 test -f .rwfw/templates/page_show.html.j2.tera
 # The scaffold's factory, test and SQLite migration come with the app (R14a).
-for template in factory.rs.tera test.rs.tera migration.sqlite.sql.tera; do
+for template in factory.rs.tera test.rs.tera migration.sqlite.sql.tera migration.down.sql.tera; do
   test -f ".rwfw/templates/$template"
 done
 grep -q "rwfw seed admin" README.md
@@ -135,6 +135,9 @@ check_scaffold() {
   fi
   grep -q "id INTEGER PRIMARY KEY AUTOINCREMENT" crates/modules/blog/src/migrations/*_create_products.sqlite.sql
   grep -q 'table_name = "blog_products"' crates/modules/blog/src/models/product.rs
+  # The down the rollback runs (R15).
+  grep -q "DROP TABLE IF EXISTS blog_products" crates/modules/blog/src/migrations/*_create_products.down.sql
+  grep -q '_create_products.down.sql"))' crates/modules/blog/src/migrations/mod.rs
   # The factory, behind the module's `testing` feature, and the test that uses it (R14a).
   grep -q "pub struct ProductFactory" crates/modules/blog/src/factories/product.rs
   grep -q 'testing = \["rwfw-core/testing"\]' crates/modules/blog/Cargo.toml
@@ -193,12 +196,39 @@ if [[ "${RWFW_SMOKE_SKIP_TESTS:-0}" != "1" ]]; then
       echo "config/test.yaml of a SQLite app names a database" >&2
       exit 1
     fi
+    # The app's own tables first, so the scaffold below is a batch of its own (R15).
+    run_rwfw migrate
     # The same scaffold, whose migration has a SQLite twin (R14a).
     run_rwfw generate scaffold Product --module blog "${PRODUCT_FIELDS[@]}"
     check_scaffold
     # The CI points RWFW_TEST_DATABASE_URL at its Postgres, which an app built for SQLite
     # refuses.
     env -u RWFW_TEST_DATABASE_URL cargo test --workspace
+
+    # Migrations go both ways (R15): status, the rollback of the last batch, migrate again.
+    product_status() {
+      run_rwfw migrate status | awk '$3 == "create_products_table" { print $4, $5, $6 }'
+    }
+    run_rwfw migrate
+    test "$(product_status)" = "applied 2 yes"
+    run_rwfw migrate rollback
+    test "$(product_status)" = "pending - yes"
+    run_rwfw migrate
+    test "$(product_status)" = "applied 2 yes"
+    # The first batch has the auth tables, which have no down: the rollback refuses it whole.
+    run_rwfw migrate rollback
+    if run_rwfw migrate rollback >"$TMP_DIR/rollback.log" 2>&1; then
+      echo "rollback undid the first batch, which has migrations without a down" >&2
+      exit 1
+    fi
+    grep -q "has no down migration" "$TMP_DIR/rollback.log"
+    grep -q "Nothing was rolled back." "$TMP_DIR/rollback.log"
+    # A migration from `rwfw generate migration` compiles, runs and rolls back.
+    run_rwfw generate migration add_product_sku --module blog
+    run_rwfw migrate
+    run_rwfw migrate status | grep -Eq '^blog +[0-9]{14} +add_product_sku +applied +[0-9]+ +yes$'
+    run_rwfw migrate rollback --step 1
+    run_rwfw migrate status | grep -Eq '^blog +[0-9]{14} +add_product_sku +pending +- +yes$'
   )
 fi
 

@@ -9,6 +9,8 @@ rwfw new app demo --example blog --rwfw-path /path/to/rwfw
 rwfw dev
 rwfw build
 rwfw migrate
+rwfw migrate status
+rwfw migrate rollback [--step N] [--force]
 rwfw seed admin --email admin@example.com --password rwfw-admin-123
 rwfw auth sso add keycloak --provider keycloak --issuer-url http://localhost:8081/realms/rwfw --client-id-env KEYCLOAK_CLIENT_ID --client-secret-env KEYCLOAK_CLIENT_SECRET
 ```
@@ -47,7 +49,18 @@ exactly (`=0.1.0-alpha.15`).
 rwfw new module billing
 rwfw generate model Product --module billing --fields "name:string price:decimal"
 rwfw generate scaffold Product --module billing name:string summary:text? price:decimal active:bool
+rwfw generate migration add_due_date --module billing
 ```
+
+`rwfw migrate`, `status` and `rollback` run inside the app's binary (`cargo run -p <app> -- __rwfw
+migrate`, `migrate:status`, `migrate:rollback`), whose `main.rs` hands them to `rwfw_core::command`. An app
+whose `main.rs` predates them still migrates; `status` and `rollback` tell it which lines to add
+(UPGRADING.md). `rollback` undoes the last batch, or the last N migrations with `--step`, and refuses when
+one of them has no down; with `env: production` it needs `--force`. `rwfw docs modules`, "Migrations",
+explains them.
+
+`rwfw generate migration <name> --module <module>` writes an empty migration (`.sql`, `.sqlite.sql`,
+`.down.sql`) and its entry at the end of the module's `migrations()`.
 
 ## Guides and Coding Agents
 
@@ -105,7 +118,8 @@ rwfw auth sso add keycloak \
 `rwfw generate scaffold` creates:
 
 - SeaORM model, on the table `<module>_<resource>` (`blog_products`), without a schema.
-- One module-owned SQL migration, with its SQLite twin (`.sqlite.sql`).
+- One module-owned SQL migration, with its SQLite twin (`.sqlite.sql`) and its down (`.down.sql`,
+  `DROP TABLE IF EXISTS`). The version is the UTC date and time.
 - The model's factory in `src/factories/`, behind the module's `testing` feature, and the line that turns
   the feature on in the dev-dependencies of `crates/app` (`rwfw docs testing`, "Factories").
   `rwfw generate model` writes the model, the migrations and the factory too.

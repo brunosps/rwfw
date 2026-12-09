@@ -186,7 +186,8 @@ prefix. Mount those routes on the module's router itself, or link to them by han
 
 ## Migrations
 
-Each module owns its SQL. A migration is one file per backend, listed in `src/migrations/mod.rs`:
+Each module owns its SQL. A migration is one file per backend, listed in `src/migrations/mod.rs`, with the
+SQL that undoes it:
 
 ```rust
 use rwfw_core::migration::Migration;
@@ -198,7 +199,8 @@ pub fn migrations() -> Vec<Migration> {
             "create_posts_table",
             include_str!("20260101000000_create_posts_table.sql"),
             include_str!("20260101000000_create_posts_table.sqlite.sql"),
-        ),
+        )
+        .down(include_str!("20260101000000_create_posts_table.down.sql")),
     ]
 }
 ```
@@ -206,19 +208,75 @@ pub fn migrations() -> Vec<Migration> {
 - `Migration::new(version, name, sql)` runs the same SQL on every backend. `Migration::with_sqlite(..)`
   adds a SQLite body for the statements that differ (`SERIAL` against `INTEGER PRIMARY KEY AUTOINCREMENT`,
   `NOW()` against `strftime(..)`, `TIMESTAMPTZ` against `TEXT`).
-- The version is any string unique within the module. The list runs in the order written, so append new
-  migrations at the end.
-- `rwfw migrate` applies what is pending and records each migration in
-  the `rwfw_migrations` ledger, keyed by module name and version.
-- The ledger stores a checksum of the Postgres body. If a migration that already ran changes, the next
-  `rwfw migrate` stops with `Migration checksum mismatch`. **Never edit a migration that already ran**, on
-  any machine: add a new one that alters the table.
-- There are no down migrations. To undo, write a new migration.
+- `.down(sql)` is what undoes the migration, on every backend, and `.down_sqlite(sql)` the SQLite body when
+  it differs. The files are `<version>_<name>.down.sql` and `.down.sqlite.sql`. A down is optional: a
+  migration that changes data, or creates an extension other tables need, may have none.
+- The version is any string unique within the module; the generators write the UTC date and time
+  (`20261209153000`). The list runs in the order written, so append new migrations at the end.
 - Prefix table names with the module name (`blog_posts`) and keep them in the default schema, so the same
   SQL works on SQLite, which has no schemas.
 
-`rwfw generate model` and `rwfw generate scaffold` write both files and the `mod.rs` entry for you, on a
-table named this way.
+### Running them
+
+- `rwfw migrate` applies what is pending, all in one batch, and records each migration in the
+  `rwfw_migrations` ledger, keyed by module name and version, with its batch and order.
+- Each migration runs in a transaction with its ledger row, so one that fails leaves nothing behind. A
+  migration with its own `BEGIN` or `COMMIT` breaks this: leave them out. `.without_transaction()` runs it
+  outside one, for what Postgres refuses in a transaction (`CREATE INDEX CONCURRENTLY`, `VACUUM`). Postgres
+  still runs a body of several statements as one implicit transaction, so such a statement goes alone in
+  its migration.
+- On Postgres, each migration takes a lock before it reads the ledger. Replicas that boot together and all
+  run `migrate` apply each migration once: the others wait, then skip it.
+- The ledger stores a checksum of the Postgres body (not of the down). If a migration that already ran
+  changes, the next `rwfw migrate` stops with `Migration checksum mismatch`.
+
+### Status and rollback
+
+```bash
+rwfw migrate status             # each migration: applied, pending, changed, missing
+rwfw migrate rollback           # undo the last batch: what the last `rwfw migrate` applied
+rwfw migrate rollback --step 2  # undo the last 2 migrations, across batches
+```
+
+- `status` lists the migrations that ran, in the order they ran, then the pending ones. `changed` is one
+  that ran with another up (the next `migrate` stops on it); `missing` is in the ledger but not in the code.
+  It fails when one is `changed`.
+- `rollback` runs the downs newest first and removes their ledger rows, each in a transaction. It checks
+  them all before it starts: when one has no down, or is no longer in the code, it refuses and undoes
+  nothing. The migrations of RWFW itself and of mod-auth have no down, so the first batch of an app does
+  not roll back: that is recreating the database.
+- With `env: production`, `rollback` lists what it would undo and stops; `--force` runs it.
+- Inside a container without the CLI, the app's binary runs the same commands:
+  `rwfw-app __rwfw migrate:status`, `rwfw-app __rwfw migrate:rollback --step 1 --force`.
+- `rwfw_core::migration::status(&db, &modules)` returns the same list, and only reads: a readiness check
+  can fail while a migration is `pending` or `changed`.
+
+**Never edit a migration that ran outside your machine**: add a new one that alters the table. On your
+machine, before you push it, `rwfw migrate rollback`, edit, then `rwfw migrate`.
+
+### Writing one
+
+```bash
+rwfw generate migration add_due_date --module billing
+```
+
+writes `<version>_add_due_date.sql`, `.sqlite.sql` and `.down.sql`, each with a comment of what goes in
+it, and the entry at the end of the module's list. `rwfw generate model` and `rwfw generate scaffold` write
+the table's migration, its SQLite twin and its down (`DROP TABLE IF EXISTS`).
+
+To check the downs of your migrations in a test, migrate, roll back and migrate again on the test's
+database:
+
+```rust
+use rwfw_core::migration::{self, Rollback};
+
+#[rwfw_macros::test]
+async fn the_last_batch_rolls_back_and_forth(app: TestApp) {
+    let modules = my_app::registered_modules();
+    migration::rollback(app.db(), &modules, Rollback::Steps(2)).await.unwrap();
+    migration::run_pending_migrations(app.db(), &modules).await.unwrap();
+}
+```
 
 ## Permissions
 

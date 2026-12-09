@@ -14,10 +14,14 @@ description: "Create or change an RWFW module: its routes (src/routes), migratio
    - link and redirect to a route by its full path with `route()` in templates and `route!` in Rust; a
      route written by hand in `routes()` wraps its path in `rwfw_core::routes::declare(..)` so the boot
      knows it (`rwfw docs modules`, "Routes");
-   - never edit a migration that already ran, on any machine; append a new one, with a `.sqlite.sql` body
-     when the app supports SQLite;
+   - a new migration comes from `rwfw generate migration <name> --module <module>`: the `.sql`, the
+     `.sqlite.sql` when the app supports SQLite, and a `.down.sql` that undoes it. Leave the down out
+     only when the change cannot be undone, such as data that goes away;
+   - never edit a migration that ran outside this machine; append a new one. One that ran only here:
+     `rwfw migrate rollback`, edit, `rwfw migrate`. No `BEGIN` or `COMMIT` in a migration: each one
+     already runs in a transaction;
    - prefix table names with the module name;
    - declare permissions in `permissions()`; a form checks one with `#[rwfw_macros::input(authorize =
      can(..))]` on its input, another route with `user.can(..)`.
-4. Verify: `cargo check --workspace`, `cargo test --workspace`, `rwfw migrate`, then open the pages under
-   `rwfw dev`.
+4. Verify: `cargo check --workspace`, `cargo test --workspace`, `rwfw migrate`, `rwfw migrate status`,
+   then open the pages under `rwfw dev`.
