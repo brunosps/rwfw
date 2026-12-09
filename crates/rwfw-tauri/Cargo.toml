@@ -25,7 +25,7 @@ sqlite = ["rwfw-core/sqlite"]
 desktop = ["dep:tauri"]
 
 [dependencies]
-rwfw-core = { path = "../rwfw-core", version = "=0.1.0-alpha.15", default-features = false }
+rwfw-core = { path = "../rwfw-core", version = "=0.1.0-alpha.16", default-features = false }
 axum = { workspace = true }
 tokio = { workspace = true }
 tokio-util = "0.7"

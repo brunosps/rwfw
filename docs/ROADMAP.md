@@ -168,7 +168,7 @@ ganhou o `check`, uma regra assíncrona que consulta o banco. O corpo do pedido 
 |---|---|---|---|---|
 | R14 | `#[rwfw::test]`: app em memória, banco isolado por teste, `Clock` controlável, asserts de HTML e turbo-stream, paralelo | — | ✅ | [r14](specs/r14-testes.md) |
 | R14a | `#[derive(Factory)]`: estados, sequências e relações; o scaffold gera a factory e o teste do recurso | R14 | ✅ | [r14a](specs/r14a-factories.md) |
-| R15 | Migrations: `down` opcional, `rwfw migrate rollback` e `status`, mantendo ledger e checksum | — | 🟨 | [r15](specs/r15-migrations.md) |
+| R15 | Migrations: `down` opcional, `rwfw migrate rollback` e `status`, mantendo ledger e checksum | — | ✅ | [r15](specs/r15-migrations.md) |
 | R16 | `sql!` com bind seguro (variáveis capturadas viram parâmetros) | — | ⬜ | — |
 | R17 | Escopo de tenant: tenant por request, `SET LOCAL app.tenant_id` + RLS no Postgres | R14, R16 | ⬜ | — |
 
@@ -183,6 +183,14 @@ O R14a ficou pronto em 09/12/2026 e saiu na 0.1.0-alpha.15 (09/12/2026). A facto
 cru. Os dados de exemplo vêm do crate `fake`, reexportado, com uma semente por teste que o `RWFW_TEST_SEED`
 repete. O scaffold gera a factory e o teste do recurso e passou a seguir o `docs/MODULES.md`: tabela com o
 prefixo do módulo, sem schema, e migration do SQLite.
+
+O R15 ficou pronto em 09/12/2026 e saiu na 0.1.0-alpha.16 (09/12/2026). Uma migration pode ter down
+(`.down(..)`, num `.down.sql`), e o `rwfw migrate rollback` desfaz o último lote, ou as N últimas com
+`--step`. Ele recusa tudo quando falta um down e pede `--force` em produção. O `rwfw migrate status` e o
+`migration::status` mostram cada migration como aplicada, pendente, alterada ou ausente do código. Cada
+migration roda numa transação com a linha do ledger, sob um lock no Postgres, e o checksum saiu do
+`DefaultHasher` sem mudar os valores. O `rwfw generate migration` escreve a migration vazia, e o model e o
+scaffold escrevem o down.
 
 ### Onda 3 — Postgres como infraestrutura
 

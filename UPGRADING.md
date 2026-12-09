@@ -3,7 +3,7 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
-## 0.1.0-alpha.15 → Unreleased
+## 0.1.0-alpha.15 → 0.1.0-alpha.16
 
 Nothing breaks. `rwfw migrate` works as before, the ledger gains two columns that accept null, and the
 checksums are the same. Two changes of behavior:

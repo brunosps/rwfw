@@ -1,7 +1,6 @@
 # R15 — Migrations: down, rollback e status
 
-Status: aprovada em 09/12/2026 e implementada na branch `feat/r15-migrations`, à espera do merge. Antes de
-escrevê-la, cinco escolhas foram feitas:
+Status: pronta em 09/12/2026, saiu na 0.1.0-alpha.16. Antes de escrevê-la, cinco escolhas foram feitas:
 
 - o SQL de desfazer fica num arquivo próprio (`.down.sql`), ligado à migration por `.down(..)`. O checksum
   continua só sobre o up;

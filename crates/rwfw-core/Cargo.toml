@@ -64,7 +64,7 @@ minijinja-autoreload = "2"
 notify = "8"
 tokio-stream = { version = "0.1", features = ["sync"] }
 validator = { version = "0.20", features = ["derive"] }
-rwfw-shared = { path = "../rwfw-shared", version = "=0.1.0-alpha.15" }
+rwfw-shared = { path = "../rwfw-shared", version = "=0.1.0-alpha.16" }
 hyper = "1"
 http = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
@@ -73,7 +73,7 @@ scraper = { version = "0.29", optional = true }
 # Factories (feature `testing`): the sample data, and `#[derive(Factory)]` re-exported next to
 # the trait.
 fake = { version = "5", features = ["chrono", "uuid"], optional = true }
-rwfw-macros = { path = "../rwfw-macros", version = "=0.1.0-alpha.15", optional = true }
+rwfw-macros = { path = "../rwfw-macros", version = "=0.1.0-alpha.16", optional = true }
 
 [[test]]
 name = "testing"
