@@ -78,7 +78,9 @@ impl Migration {
     }
 
     /// Run this migration, and its down, outside a transaction: for what Postgres refuses in
-    /// one (`CREATE INDEX CONCURRENTLY`, `VACUUM`). A failure halfway leaves what ran.
+    /// one (`CREATE INDEX CONCURRENTLY`, `VACUUM`). Postgres still runs a body of several
+    /// statements in an implicit transaction, so such a statement goes alone in its migration.
+    /// On SQLite each statement commits on its own, and a failure halfway leaves what ran.
     pub const fn without_transaction(mut self) -> Self {
         self.transaction = false;
         self
@@ -321,7 +323,7 @@ fn failure(migration: &Migration) -> &'static str {
     if migration.transaction {
         "failed and was rolled back"
     } else {
-        "failed outside a transaction, so what ran before the error stays"
+        "failed outside a transaction, so part of it may have run"
     }
 }
 

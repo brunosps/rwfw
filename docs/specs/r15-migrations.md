@@ -1,6 +1,7 @@
 # R15 — Migrations: down, rollback e status
 
-Status: rascunho de 09/12/2026, esperando aprovação. Antes de escrevê-la, cinco escolhas foram feitas:
+Status: aprovada em 09/12/2026, em implementação na branch `feat/r15-migrations`. Antes de escrevê-la,
+cinco escolhas foram feitas:
 
 - o SQL de desfazer fica num arquivo próprio (`.down.sql`), ligado à migration por `.down(..)`. O checksum
   continua só sobre o up;
@@ -27,10 +28,12 @@ Lido no código do rwfw e dos apps em 09/12/2026.
    `applied_at`. O `applied_at` tem milissegundos e vem do relógio do app, e num teste com o relógio
    congelado todas as linhas têm a mesma hora.
 3. **Não há transação.** O runner roda o corpo com `execute_unprepared` e grava a linha do ledger depois:
-   - se o corpo falha no meio, no Postgres as instruções que já rodaram ficam, e nada vai para o ledger. O
-     próximo `migrate` roda tudo de novo e para no que não é idempotente. O api-broker tem uma migration sem
-     `IF NOT EXISTS` e 4 `ADD COLUMN` sem guarda;
-   - se o corpo passa e o `INSERT` no ledger falha, a migration fica aplicada sem registro.
+   - no SQLite, cada instrução confirma sozinha. Se o corpo falha no meio, as instruções que já rodaram
+     ficam, e nada vai para o ledger. O próximo `migrate` roda tudo de novo e para no que não é idempotente.
+     O api-broker tem uma migration sem `IF NOT EXISTS` e 4 `ADD COLUMN` sem guarda;
+   - no Postgres, um corpo de várias instruções vai numa mensagem só e roda numa transação implícita, então
+     ele já não fica pela metade (visto no teste do R15);
+   - nos dois bancos, se o corpo passa e o `INSERT` no ledger falha, a migration fica aplicada sem registro.
 4. **Não há lock.** O entrypoint que o `rwfw new` gera migra no boot (`RWFW_RUN_MIGRATIONS=1`), e 4 dos 5
    apps sobem assim:
    - com duas réplicas, as duas leem o ledger, aplicam a mesma migration, e uma falha na chave do ledger;
@@ -176,7 +179,9 @@ blog    20261210090000  add_due_date        pending  -      yes
   - no Postgres, `CREATE INDEX CONCURRENTLY`, `VACUUM` e `ALTER TYPE ... ADD VALUE` antes do 12;
   - no SQLite, uma reconstrução de tabela que precise de `PRAGMA foreign_keys = OFF`.
 
-  Sem transação, uma falha no meio deixa o que já rodou, como hoje, e a mensagem diz isso.
+  Sem transação, uma falha no meio pode deixar parte da migration, e a mensagem diz isso. No SQLite, cada
+  instrução confirma sozinha. O Postgres roda um corpo de várias instruções numa transação implícita mesmo
+  assim, então um `CREATE INDEX CONCURRENTLY` precisa estar sozinho na migration.
 - **Uma migration com `BEGIN` ou `COMMIT` próprio quebra dentro da transação.** Nenhuma dos apps tem, e o
   guia diz para não pôr.
 
@@ -265,7 +270,7 @@ if args.next().as_deref() == Some("__rwfw") {
   in the code now."
 - **Migration que falhou:**
   - em transação: "Migration billing:20261209153000 (add_due_date) failed and was rolled back: <erro>";
-  - sem transação: "… failed outside a transaction: what ran before the error stays: <erro>".
+  - sem transação: "… failed outside a transaction, so part of it may have run: <erro>".
 - **`main.rs` antigo:** "This app's main.rs only knows `__rwfw migrate`. UPGRADING.md shows the lines that add
   `rwfw migrate status` and `rollback`."
 
@@ -401,3 +406,12 @@ Nada quebra para quem não usa:
 - O gate passa.
 
 ## Achados
+
+Do que apareceu durante a implementação, em 09/12/2026:
+
+- **O Postgres já rodava o corpo da migration numa transação implícita.** O `execute_unprepared` manda o
+  corpo numa mensagem só, e o Postgres executa uma mensagem de várias instruções numa transação implícita.
+  O corpo não ficava pela metade, só a linha do ledger ficava fora dele. No SQLite, cada instrução confirma
+  sozinha, e o problema era real. Com o R15, o corpo e o ledger andam juntos nos dois bancos.
+- **`CREATE INDEX CONCURRENTLY` precisa estar sozinho na migration.** Mesmo com `.without_transaction()`, um
+  corpo de várias instruções roda numa transação implícita no Postgres, que recusa essa instrução lá dentro.
