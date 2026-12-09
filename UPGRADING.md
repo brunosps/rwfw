@@ -3,6 +3,12 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.13 → 0.1.0-alpha.14
+
+Nothing to do. 0.1.0-alpha.13 was not published to crates.io; from 0.1.0-alpha.12, follow the
+section below. On Postgres, the test templates are now one per checkout of the app. The ones named the
+old way (`<db>_tpl_*`) are dropped after a week without use.
+
 ## 0.1.0-alpha.12 → 0.1.0-alpha.13
 
 Nothing breaks: `testing` is a new feature, off unless an app turns it on, and outside a test

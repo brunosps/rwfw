@@ -4,7 +4,20 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
-## 0.1.0-alpha.13 (2026-12-08)
+## 0.1.0-alpha.14 (2026-12-08)
+
+0.1.0-alpha.13 has a git tag but was not published to crates.io: its changes, below, ship in this
+release.
+
+### Fixed
+
+- Each checkout of an app (a git worktree) gets a test template of its own on Postgres: the folder of
+  the package under test is part of its name. Two worktrees with different migrations testing at once
+  on one server shared the template, and the one without a migration rebuilt it while the other cloned
+  it. The harness drops the templates no test process used for a week; the last use is in the comment
+  of the template. (R14)
+
+## 0.1.0-alpha.13 (2026-12-08, not published to crates.io)
 
 ### Added
 
