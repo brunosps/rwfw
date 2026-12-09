@@ -1,4 +1,4 @@
-Status: ✅ pronto em 08/12/2026, na branch `feat/r14-test`; saiu na 0.1.0-alpha.14 (08/12/2026). A tag
+Status: ✅ pronto em 08/12/2026, na branch `feat/r14-test`; saiu na 0.1.0-alpha.14 (09/12/2026). A tag
 0.1.0-alpha.13 não foi ao crates.io por causa do achado 18. A spec foi aprovada no mesmo dia. Antes de escrevê-la, três escolhas foram feitas:
 
 - cada teste tem o próprio banco: um clone de um template migrado no Postgres, uma cópia de arquivo no SQLite;

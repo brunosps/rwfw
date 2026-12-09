@@ -4,7 +4,7 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
-## 0.1.0-alpha.14 (2026-12-08)
+## 0.1.0-alpha.14 (2026-12-09)
 
 0.1.0-alpha.13 has a git tag but was not published to crates.io: its changes, below, ship in this
 release.

@@ -85,6 +85,11 @@ Avisos enviados:
 | 08/12/2026 | alpha.12 | `brunosps-lettrebox` | alpha.12 no ar; passos da alpha.11 primeiro (app na alpha.3); depois, receita para ligar a validação ao vivo form por form e mover "já existe" para o `check` |
 | 08/12/2026 | alpha.12 | `brunosps-neodrive` | alpha.12 no ar; `server/` sem nada obrigatório; protocolo Precognition disponível para o cliente nas rotas com `#[input]` |
 | 08/12/2026 | alpha.12 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal pode ligar a validação ao vivo nos forms em `#[input]` (copiar `precognition.js` e a cópia do `field`) |
+| 09/12/2026 | alpha.14 | `brunosps-coffrebox` | alpha.14 no ar (R14; a alpha.13 ficou só como tag); app na alpha.7; clone por teste no lugar do testcontainers, `travel` no lugar de voltar datas no SQL e do `sleep` do TOTP, `.config()` no lugar do `set_var`, jar no lugar dos helpers de cookie; procurar `RegisterUserUseCase` chamado direto |
+| 09/12/2026 | alpha.14 | `brunosps-vizzita` | alpha.14 no ar; api-broker: banco por teste no lugar do SQLite por arquivo e do Postgres compartilhado, `clock` no lugar do `Relogio`, `testing::serve` no lugar dos cinco stubs; a cópia própria do mod-auth não recebe a correção do `RegisterUserUseCase` |
+| 09/12/2026 | alpha.14 | `brunosps-lettrebox` | alpha.14 no ar; passos da alpha.11 primeiro (app na alpha.3); clone por teste no lugar do testcontainers e do `LETTREBOX_IT`; fakes de e-mail só com o R22; procurar `RegisterUserUseCase` chamado direto |
+| 09/12/2026 | alpha.14 | `brunosps-neodrive` | alpha.14 no ar; `server/` pode testar em Postgres (clone por teste) no lugar do SQLite `:memory:`, `.config()` no lugar do `ENV_LOCK`, um harness no lugar dos dois; procurar `RegisterUserUseCase` chamado direto |
+| 09/12/2026 | alpha.14 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal usa o mod-auth por path e pode começar os testes pelo `#[rwfw_macros::test]` (quase não tem testes) |
 
 ## Ordem
 
@@ -162,7 +167,7 @@ ganhou o `check`, uma regra assíncrona que consulta o banco. O corpo do pedido 
 | R16 | `sql!` com bind seguro (variáveis capturadas viram parâmetros) | — | ⬜ | — |
 | R17 | Escopo de tenant: tenant por request, `SET LOCAL app.tenant_id` + RLS no Postgres | R14, R16 | ⬜ | — |
 
-O R14 ficou pronto em 08/12/2026 e saiu na 0.1.0-alpha.14 (08/12/2026). A tag 0.1.0-alpha.13 não foi ao crates.io:
+O R14 ficou pronto em 08/12/2026 e saiu na 0.1.0-alpha.14 (09/12/2026). A tag 0.1.0-alpha.13 não foi ao crates.io:
 o template de teste passou a ser um por checkout antes da publicação. O atributo é `rwfw_macros::test`, porque
 não há crate `rwfw`. Cada teste tem o próprio banco: um clone de um template migrado no Postgres
 (`CREATE DATABASE … TEMPLATE`) e uma cópia de arquivo no SQLite. O relógio é um por app de teste, lido pelo
