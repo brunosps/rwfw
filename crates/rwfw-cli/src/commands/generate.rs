@@ -29,6 +29,13 @@ struct Field {
     is_searchable: bool,
     input_step: String,
     has_input_step: bool,
+    /// The column type of the SQLite migration.
+    sqlite_type: String,
+    /// The `#[factory(..)]` of the field in the generated factory; empty for none.
+    factory_attr: String,
+    /// A valid value for the forms of the generated test, and another for the update.
+    form_value: String,
+    changed_value: String,
 }
 
 pub async fn run_model(name: &str, module: &str, fields: Option<&str>) -> anyhow::Result<()> {
@@ -51,7 +58,18 @@ struct ResourceContext {
     module_dir: PathBuf,
     snake: String,
     pascal: String,
+    /// The name in the URL: `products`.
     table: String,
+    /// The name in the database, with the module's prefix (`docs/MODULES.md`):
+    /// `blog_products`.
+    table_name: String,
+}
+
+impl ResourceContext {
+    /// The module's crate as Rust names it: `mod_blog`.
+    fn module_crate(&self) -> String {
+        format!("mod_{}", self.module.replace('-', "_"))
+    }
 }
 
 fn generate_model_files(
@@ -68,6 +86,7 @@ fn generate_model_files(
     let snake = to_snake(name);
     let pascal = to_pascal(&snake);
     let table = pluralize(&snake);
+    let table_name = format!("{}_{table}", module.replace('-', "_"));
     let migration_version = migration_version();
     let context = ResourceContext {
         module,
@@ -75,6 +94,7 @@ fn generate_model_files(
         snake,
         pascal,
         table,
+        table_name,
     };
 
     fs::create_dir_all(context.module_dir.join("src/models"))?;
@@ -110,7 +130,13 @@ fn generate_model_files(
         &context,
         Some(&migration_version),
         fields,
-        model_rs(&context.module, &context.table, &context.pascal, fields),
+        render_builtin_resource_template(
+            "model.rs.tera",
+            &context,
+            Some(&migration_version),
+            fields,
+            BUILTIN_MODEL_TEMPLATE,
+        )?,
     )?;
     write_new(
         &context
@@ -125,7 +151,13 @@ fn generate_model_files(
         &context,
         Some(&migration_version),
         fields,
-        migration_sql(&context.module, &context.table, fields),
+        render_builtin_resource_template(
+            "migration.sql.tera",
+            &context,
+            Some(&migration_version),
+            fields,
+            BUILTIN_MIGRATION_TEMPLATE,
+        )?,
     )?;
     write_new(
         &context
@@ -133,17 +165,139 @@ fn generate_model_files(
             .join(format!("src/migrations/{migration_file}")),
         &migration_content,
     )?;
+    let sqlite_file = if writes_sqlite_migration(Path::new(PROJECT_TEMPLATES_DIR)) {
+        let file = format!("{}_create_{}.sqlite.sql", migration_version, context.table);
+        let content = render_resource_template(
+            "migration.sqlite.sql.tera",
+            &context,
+            Some(&migration_version),
+            fields,
+            render_builtin_resource_template(
+                "migration.sqlite.sql.tera",
+                &context,
+                Some(&migration_version),
+                fields,
+                BUILTIN_MIGRATION_SQLITE_TEMPLATE,
+            )?,
+        )?;
+        write_new(
+            &context.module_dir.join(format!("src/migrations/{file}")),
+            &content,
+        )?;
+        Some(file)
+    } else {
+        eprintln!(
+            "warning: {PROJECT_TEMPLATES_DIR}/migration.sql.tera has no SQLite twin \
+             (migration.sqlite.sql.tera), so the migration runs on Postgres only. \
+             UPGRADING.md shows how to take the new templates."
+        );
+        None
+    };
     upsert_migrations_mod(
         &context.module_dir.join("src/migrations/mod.rs"),
         &migration_version,
         &format!("create_{}_table", context.table),
         &migration_file,
+        sqlite_file.as_deref(),
     )?;
+
+    generate_factory(&context, fields)?;
 
     Ok(context)
 }
 
+/// A project's own `migration.sql.tera` predates the SQLite twin: its model may still name a
+/// schema, which SQLite has not, so the twin is written only next to a template of its own.
+fn writes_sqlite_migration(templates: &Path) -> bool {
+    !templates.join("migration.sql.tera").exists()
+        || templates.join("migration.sqlite.sql.tera").exists()
+}
+
+/// The factory of the model (R14a): `src/factories/<name>.rs`, behind the module's `testing`
+/// feature, which the app turns on in its dev-dependencies.
+fn generate_factory(context: &ResourceContext, fields: &[Field]) -> anyhow::Result<()> {
+    let factories = context.module_dir.join("src/factories");
+    fs::create_dir_all(&factories)?;
+    let content = render_resource_template(
+        "factory.rs.tera",
+        context,
+        None,
+        fields,
+        render_builtin_resource_template(
+            "factory.rs.tera",
+            context,
+            None,
+            fields,
+            BUILTIN_FACTORY_TEMPLATE,
+        )?,
+    )?;
+    write_new(&factories.join(format!("{}.rs", context.snake)), &content)?;
+    upsert_factories_mod(&factories.join("mod.rs"), &context.snake, &context.pascal)?;
+    add_cfg_module_decl(
+        &context.module_dir.join("src/lib.rs"),
+        "factories",
+        "testing",
+    )?;
+    crate::commands::manifest::add_feature(
+        &context.module_dir.join("Cargo.toml"),
+        "testing",
+        "testing = [\"rwfw-core/testing\"]\n",
+    )?;
+
+    let app_dir = crate::commands::app::crate_dir();
+    let crate_name = format!("mod-{}", context.module);
+    let path = crate::commands::new_module::relative_path(&app_dir, &context.module_dir);
+    crate::commands::manifest::add_dev_dependency(
+        &app_dir.join("Cargo.toml"),
+        &crate_name,
+        &format!(
+            "{crate_name} = {{ path = \"{}\", features = [\"testing\"] }}\n",
+            crate::commands::new_module::path_for_toml(&path)
+        ),
+    )?;
+    Ok(())
+}
+
+/// The test of a scaffold: its pages and forms, on the factory. A test file already there is
+/// the app's, so it stays.
+fn generate_scaffold_test(context: &ResourceContext, fields: &[Field]) -> anyhow::Result<()> {
+    let tests = crate::commands::app::crate_dir().join("tests");
+    fs::create_dir_all(&tests)?;
+    let path = tests.join(format!(
+        "{}_{}.rs",
+        context.module.replace('-', "_"),
+        context.table
+    ));
+    if path.exists() {
+        eprintln!(
+            "warning: {} exists; the scaffold left it alone",
+            path.display()
+        );
+        return Ok(());
+    }
+    let content = render_resource_template(
+        "test.rs.tera",
+        context,
+        None,
+        fields,
+        render_builtin_resource_template(
+            "test.rs.tera",
+            context,
+            None,
+            fields,
+            BUILTIN_TEST_TEMPLATE,
+        )?,
+    )?;
+    fs::write(&path, content)?;
+    Ok(())
+}
+
 fn generate_scaffold_files(context: &ResourceContext, fields: &[Field]) -> anyhow::Result<()> {
+    generate_scaffold_pages(context, fields)?;
+    generate_scaffold_test(context, fields)
+}
+
+fn generate_scaffold_pages(context: &ResourceContext, fields: &[Field]) -> anyhow::Result<()> {
     fs::create_dir_all(
         context
             .module_dir
@@ -501,7 +655,35 @@ fn render_template_source(
 
     let mut context = TeraContext::new();
     context.insert("module", &resource.module);
+    context.insert("module_crate", &resource.module_crate());
     context.insert("table", &resource.table);
+    context.insert("table_name", &resource.table_name);
+    // The generated test reads the first required text field on the pages, and leaves the
+    // first required field empty to see its error.
+    context.insert(
+        "display_field",
+        &fields
+            .iter()
+            .find(|field| field.is_searchable && !field.optional),
+    );
+    context.insert(
+        "required_field",
+        &fields
+            .iter()
+            .find(|field| !field.optional && !field.is_bool),
+    );
+    context.insert(
+        "factory_sentence",
+        &fields
+            .iter()
+            .any(|field| field.factory_attr.contains("Sentence(")),
+    );
+    context.insert(
+        "factory_paragraph",
+        &fields
+            .iter()
+            .any(|field| field.factory_attr.contains("Paragraph(")),
+    );
     context.insert("name_snake", &resource.snake);
     context.insert("name_pascal", &resource.pascal);
     context.insert("migration_version", &migration_version.unwrap_or_default());
@@ -1413,50 +1595,166 @@ fn find_matching_bracket(content: &str, open_index: usize) -> Option<usize> {
     None
 }
 
-fn model_rs(module: &str, table: &str, pascal: &str, fields: &[Field]) -> String {
-    let mut field_lines = String::new();
-    for field in fields {
-        if field.kind == "text" {
-            field_lines.push_str("    #[sea_orm(column_type = \"Text\")]\n");
-        }
-        field_lines.push_str(&format!("    pub {}: {},\n", field.name, field.rust_type));
-    }
-
-    format!(
-        r#"use sea_orm::entity::prelude::*;
-use serde::{{Deserialize, Serialize}};
+pub(crate) const BUILTIN_MODEL_TEMPLATE: &str = r#"use sea_orm::entity::prelude::*;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize, Deserialize)]
-#[sea_orm(table_name = "{table}", schema_name = "{module}")]
-pub struct Model {{
+#[sea_orm(table_name = "{{ table_name }}")]
+pub struct Model {
     #[sea_orm(primary_key)]
     pub id: i32,
-{field_lines}    pub created_at: DateTimeWithTimeZone,
+{% for field in fields %}{% if field.is_text %}    #[sea_orm(column_type = "Text")]
+{% endif %}    pub {{ field.name }}: {{ field.rust_type }},
+{% endfor %}    pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
-}}
+}
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-pub enum Relation {{}}
+pub enum Relation {}
 
-impl ActiveModelBehavior for ActiveModel {{}}
+impl ActiveModelBehavior for ActiveModel {}
 
-pub type {pascal} = Model;
-"#
-    )
+pub type {{ name_pascal }} = Model;
+"#;
+
+/// The table has the module's prefix and no schema, so the SQLite twin below can make it
+/// too (`docs/MODULES.md`).
+pub(crate) const BUILTIN_MIGRATION_TEMPLATE: &str = r#"CREATE TABLE IF NOT EXISTS {{ table_name }} (
+    id SERIAL PRIMARY KEY,
+{% for field in fields %}    {{ field.name }} {{ field.sql_type }},
+{% endfor %}    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+"#;
+
+pub(crate) const BUILTIN_MIGRATION_SQLITE_TEMPLATE: &str = r#"CREATE TABLE IF NOT EXISTS {{ table_name }} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+{% for field in fields %}    {{ field.name }} {{ field.sqlite_type }},
+{% endfor %}    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f+00:00','now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))
+);
+"#;
+
+pub(crate) const BUILTIN_FACTORY_TEMPLATE: &str = r#"use rwfw_core::testing::Factory;
+{% if factory_sentence %}use rwfw_core::testing::fake::faker::lorem::en::Sentence;
+{% endif %}{% if factory_paragraph %}use rwfw_core::testing::fake::faker::lorem::en::Paragraph;
+{% endif %}
+use crate::models::{{ name_snake }}::{{ name_pascal }};
+
+/// A {{ name_snake }} with sample data, for tests (`rwfw docs testing`):
+///
+/// ```ignore
+/// let {{ name_snake }} = {{ name_pascal }}Factory::new().create(&app).await;
+/// ```
+#[derive(Clone, Debug, Factory)]
+#[factory(model = {{ name_pascal }}, timestamps)]
+pub struct {{ name_pascal }}Factory {
+{% for field in fields %}{% if field.factory_attr %}    {{ field.factory_attr }}
+{% endif %}    pub {{ field.name }}: {{ field.owned_rust_type }},
+{% endfor %}}
+"#;
+
+pub(crate) const BUILTIN_TEST_TEMPLATE: &str = r#"//! {{ name_pascal }} of the {{ module }} module: the pages and forms of `rwfw generate scaffold`,
+//! on the factory it wrote (`rwfw docs testing`).
+
+use {{ module_crate }}::factories::{{ name_pascal }}Factory;
+use rwfw_core::testing::{TestApp, UserFactory};
+
+const INDEX: &str = "/{{ module }}/{{ table }}";
+
+fn page(id: i32) -> String {
+    format!("{INDEX}/{id}")
 }
 
-fn migration_sql(module: &str, table: &str, fields: &[Field]) -> String {
-    let mut sql = format!(
-        "CREATE SCHEMA IF NOT EXISTS {module};\n\nCREATE TABLE IF NOT EXISTS {module}.{table} (\n    id SERIAL PRIMARY KEY,\n"
-    );
-    for field in fields {
-        sql.push_str(&format!("    {} {},\n", field.name, field.sql_type));
+#[rwfw_macros::test]
+async fn the_list_shows_the_{{ table }}(app: TestApp) {
+    let items = {{ name_pascal }}Factory::new().create_many(&app, 2).await;
+    app.sign_in_admin().await;
+
+    let mut list = app.get(INDEX).await.assert_ok();
+    for item in &items {
+        list = list.assert_select(&format!("a[href='{}']", page(item.id)));
     }
-    sql.push_str(
-        "    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),\n    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n);\n",
-    );
-    sql
 }
+
+#[rwfw_macros::test]
+async fn a_{{ name_snake }}_has_its_page(app: TestApp) {
+    let item = {{ name_pascal }}Factory::new().create(&app).await;
+    app.sign_in_admin().await;
+
+    app.get(&page(item.id))
+        .await
+        .assert_ok(){% if display_field %}
+        .assert_see_text(&item.{{ display_field.name }}){% endif %};
+}
+
+#[rwfw_macros::test]
+async fn the_form_creates_a_{{ name_snake }}(app: TestApp) {
+    app.sign_in_admin().await;
+
+    let form: &[(&str, &str)] = &[
+{% for field in fields %}        ("{{ field.name }}", "{{ field.form_value }}"),
+{% endfor %}    ];
+    app.post(INDEX).form(form).await.assert_redirect(INDEX);
+    app.assert_database_count("{{ table_name }}", 1).await;
+{% if display_field %}    app.assert_database_has(
+        "{{ table_name }}",
+        serde_json::json!({ "{{ display_field.name }}": "{{ display_field.form_value }}" }),
+    )
+    .await;
+{% endif %}}
+{% if required_field %}
+#[rwfw_macros::test]
+async fn the_form_goes_back_with_the_errors(app: TestApp) {
+    app.sign_in_admin().await;
+    let create = format!("{INDEX}/create");
+
+    let form: &[(&str, &str)] = &[
+{% for field in fields %}        ("{{ field.name }}", "{% if field.name != required_field.name %}{{ field.form_value }}{% endif %}"),
+{% endfor %}    ];
+    app.post(INDEX)
+        .from(&create)
+        .form(form)
+        .await
+        .assert_redirect(&create)
+        .assert_errors(&["{{ required_field.name }}"]);
+    app.assert_database_count("{{ table_name }}", 0).await;
+}
+{% endif %}
+#[rwfw_macros::test]
+async fn the_form_updates_a_{{ name_snake }}(app: TestApp) {
+    let item = {{ name_pascal }}Factory::new().create(&app).await;
+    app.sign_in_admin().await;
+
+    let form: &[(&str, &str)] = &[
+{% for field in fields %}        ("{{ field.name }}", "{{ field.changed_value }}"),
+{% endfor %}    ];
+    app.put(&page(item.id)).form(form).await.assert_redirect(INDEX);
+{% if display_field %}    app.assert_database_has(
+        "{{ table_name }}",
+        serde_json::json!({ "id": item.id, "{{ display_field.name }}": "{{ display_field.changed_value }}" }),
+    )
+    .await;
+{% endif %}}
+
+#[rwfw_macros::test]
+async fn delete_removes_the_{{ name_snake }}(app: TestApp) {
+    let item = {{ name_pascal }}Factory::new().create(&app).await;
+    app.sign_in_admin().await;
+
+    app.delete(&page(item.id)).await.assert_redirect(INDEX);
+    app.assert_database_missing("{{ table_name }}", serde_json::json!({ "id": item.id }))
+        .await;
+}
+
+#[rwfw_macros::test]
+async fn a_user_without_the_permission_is_refused(app: TestApp) {
+    let user = UserFactory::new().create(&app).await;
+    app.sign_in(user.id).await;
+
+    app.get(INDEX).await.assert_forbidden();
+}
+"#;
 
 fn upsert_models_mod(path: &Path, snake: &str, pascal: &str) -> anyhow::Result<()> {
     let mut content = if path.exists() {
@@ -1476,7 +1774,13 @@ fn upsert_models_mod(path: &Path, snake: &str, pascal: &str) -> anyhow::Result<(
     Ok(())
 }
 
-fn upsert_migrations_mod(path: &Path, version: &str, name: &str, file: &str) -> anyhow::Result<()> {
+fn upsert_migrations_mod(
+    path: &Path,
+    version: &str,
+    name: &str,
+    file: &str,
+    sqlite_file: Option<&str>,
+) -> anyhow::Result<()> {
     let mut content = if path.exists() {
         fs::read_to_string(path)?
     } else {
@@ -1487,8 +1791,15 @@ fn upsert_migrations_mod(path: &Path, version: &str, name: &str, file: &str) -> 
         return Ok(());
     }
 
-    let entry =
-        format!("        Migration::new(\"{version}\", \"{name}\", include_str!(\"{file}\")),\n");
+    let entry = match sqlite_file {
+        Some(sqlite_file) => format!(
+            "        Migration::with_sqlite(\n            \"{version}\",\n            \"{name}\",\n            \
+             include_str!(\"{file}\"),\n            include_str!(\"{sqlite_file}\"),\n        ),\n"
+        ),
+        None => format!(
+            "        Migration::new(\"{version}\", \"{name}\", include_str!(\"{file}\")),\n"
+        ),
+    };
     if let Some(index) = content.find("    ]") {
         content.insert_str(index, &entry);
     } else if let Some(index) = content.rfind("]\n}") {
@@ -1507,6 +1818,37 @@ fn add_module_decl(lib_path: &Path, module: &str) -> anyhow::Result<()> {
         content.insert_str(0, &line);
     }
     fs::write(lib_path, content)?;
+    Ok(())
+}
+
+/// `#[cfg(feature = "<feature>")] pub mod <module>;` at the top of `lib.rs`, once.
+fn add_cfg_module_decl(lib_path: &Path, module: &str, feature: &str) -> anyhow::Result<()> {
+    let mut content = fs::read_to_string(lib_path)?;
+    if !content.contains(&format!("pub mod {module};")) {
+        content.insert_str(
+            0,
+            &format!("#[cfg(feature = \"{feature}\")]\npub mod {module};\n"),
+        );
+        fs::write(lib_path, content)?;
+    }
+    Ok(())
+}
+
+/// `mod <name>; pub use <name>::{<Name>Factory, <Name>FactoryBuilder};` in
+/// `factories/mod.rs`.
+fn upsert_factories_mod(path: &Path, snake: &str, pascal: &str) -> anyhow::Result<()> {
+    let mut content = if path.exists() {
+        fs::read_to_string(path)?
+    } else {
+        "//! The module's factories, for tests: on with the `testing` feature of the module.\n\n"
+            .to_string()
+    };
+    let line =
+        format!("mod {snake};\npub use {snake}::{{{pascal}Factory, {pascal}FactoryBuilder}};\n");
+    if !content.contains(&format!("mod {snake};")) {
+        content.push_str(&line);
+        fs::write(path, content)?;
+    }
     Ok(())
 }
 
@@ -1558,13 +1900,18 @@ fn parse_fields(value: &str) -> anyhow::Result<Vec<Field>> {
             let is_searchable = matches!(kind.as_str(), "string" | "text");
             let input_step = input_step(&kind).to_string();
             let has_input_step = !input_step.is_empty();
+            let title = to_title(&name);
             Ok(Field {
+                sqlite_type: sqlite_type(&kind, optional),
+                factory_attr: factory_attr(&name, &kind, optional),
+                form_value: form_value(&kind, &title, false),
+                changed_value: form_value(&kind, &title, true),
                 rust_type: rust_type(&kind, optional),
                 sql_type: sql_type(&kind, optional),
                 input_type: input_type(&kind).to_string(),
                 input_rust_type: input_rust_type(&kind, optional),
                 owned_rust_type: owned_rust_type(&kind, optional),
-                title: to_title(&name),
+                title,
                 column_variant: to_pascal(&name),
                 optional,
                 is_text: kind == "text",
@@ -1629,6 +1976,66 @@ fn sql_type(kind: &str, optional: bool) -> String {
         format!("{base} NOT NULL DEFAULT FALSE")
     } else {
         format!("{base} NOT NULL")
+    }
+}
+
+fn sqlite_type(kind: &str, optional: bool) -> String {
+    let base = match kind {
+        "int" | "integer" | "bool" | "boolean" => "INTEGER",
+        "decimal" | "float" => "REAL",
+        _ => "TEXT",
+    };
+    if optional {
+        base.to_string()
+    } else if matches!(kind, "bool" | "boolean") {
+        format!("{base} NOT NULL DEFAULT 0")
+    } else {
+        format!("{base} NOT NULL")
+    }
+}
+
+/// The builder's own methods: a field with one of these names gets `setter = with_<name>`.
+const FACTORY_BUILDER_METHODS: &[&str] = &["state", "sequence", "make", "create", "create_many"];
+
+/// The sample value of a field in the generated factory. An optional field starts empty.
+fn factory_attr(name: &str, kind: &str, optional: bool) -> String {
+    let mut parts = Vec::new();
+    if !optional {
+        parts.push(match kind {
+            "string" => "fake = Sentence(1..4)".to_string(),
+            "text" => "fake = Paragraph(1..3)".to_string(),
+            "int" | "integer" => "fake = 1..1000".to_string(),
+            "decimal" | "float" => "fake = 1.0..1000.0".to_string(),
+            "date" => "default = rwfw_core::clock::now().date_naive()".to_string(),
+            "datetime" | "timestamp" => {
+                "default = rwfw_core::clock::now().fixed_offset()".to_string()
+            }
+            _ => "fake".to_string(),
+        });
+    }
+    if FACTORY_BUILDER_METHODS.contains(&name) {
+        parts.push(format!("setter = with_{name}"));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("#[factory({})]", parts.join(", "))
+    }
+}
+
+/// A valid form value of a field for the generated test; `changed` gives another text for
+/// the update.
+fn form_value(kind: &str, title: &str, changed: bool) -> String {
+    let word = if changed { "Changed" } else { "Sample" };
+    match kind {
+        "string" => format!("{word} {}", title.to_lowercase()),
+        "text" => format!("{word} {} for the test.", title.to_lowercase()),
+        "int" | "integer" => if changed { "43" } else { "42" }.to_string(),
+        "decimal" | "float" => if changed { "13.5" } else { "12.5" }.to_string(),
+        "bool" | "boolean" => "on".to_string(),
+        "uuid" => "0b6f1c1e-7e5a-4c5e-9d1a-2f3b4c5d6e7f".to_string(),
+        "date" => "2026-12-09".to_string(),
+        _ => "2026-12-09T10:30".to_string(),
     }
 }
 
@@ -1745,4 +2152,162 @@ fn to_title(value: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIELDS: &str = "name:string summary:text? description:text active:bool price:decimal \
+                          available_on:date published_at:datetime stock:int state:string";
+
+    fn product() -> (ResourceContext, Vec<Field>) {
+        let context = ResourceContext {
+            module: "shop-admin".into(),
+            module_dir: PathBuf::from("crates/modules/shop-admin"),
+            snake: "product".into(),
+            pascal: "Product".into(),
+            table: "products".into(),
+            table_name: "shop_admin_products".into(),
+        };
+        (context, parse_fields(FIELDS).unwrap())
+    }
+
+    fn render(template: &str) -> String {
+        let (context, fields) = product();
+        render_builtin_resource_template("t", &context, Some("1"), &fields, template).unwrap()
+    }
+
+    #[test]
+    fn the_table_has_the_module_prefix_and_no_schema() {
+        let model = render(BUILTIN_MODEL_TEMPLATE);
+        assert!(
+            model.contains(r#"#[sea_orm(table_name = "shop_admin_products")]"#),
+            "{model}"
+        );
+        assert!(!model.contains("schema_name"), "{model}");
+
+        let postgres = render(BUILTIN_MIGRATION_TEMPLATE);
+        assert!(postgres.starts_with("CREATE TABLE IF NOT EXISTS shop_admin_products ("));
+        assert!(!postgres.contains("CREATE SCHEMA"), "{postgres}");
+        assert!(
+            postgres.contains("price DOUBLE PRECISION NOT NULL"),
+            "{postgres}"
+        );
+    }
+
+    #[test]
+    fn the_sqlite_twin_speaks_sqlite() {
+        let sqlite = render(BUILTIN_MIGRATION_SQLITE_TEMPLATE);
+        for token in [
+            "SERIAL",
+            "TIMESTAMPTZ",
+            "CREATE SCHEMA",
+            "NOW()",
+            "BOOLEAN",
+            " UUID",
+        ] {
+            assert!(!sqlite.contains(token), "`{token}` in {sqlite}");
+        }
+        for line in [
+            "id INTEGER PRIMARY KEY AUTOINCREMENT,",
+            "name TEXT NOT NULL,",
+            "summary TEXT,",
+            "active INTEGER NOT NULL DEFAULT 0,",
+            "price REAL NOT NULL,",
+            "available_on TEXT NOT NULL,",
+            "stock INTEGER NOT NULL,",
+            "created_at TEXT NOT NULL DEFAULT (strftime(",
+        ] {
+            assert!(sqlite.contains(line), "`{line}` in {sqlite}");
+        }
+    }
+
+    #[test]
+    fn the_factory_has_a_sample_for_each_type() {
+        let factory = render(BUILTIN_FACTORY_TEMPLATE);
+        for line in [
+            "use rwfw_core::testing::fake::faker::lorem::en::Sentence;",
+            "use rwfw_core::testing::fake::faker::lorem::en::Paragraph;",
+            "use crate::models::product::Product;",
+            "#[factory(model = Product, timestamps)]",
+            "pub struct ProductFactory {",
+            "    #[factory(fake = Sentence(1..4))]\n    pub name: String,",
+            // An optional field starts empty.
+            "\n    pub summary: Option<String>,",
+            "    #[factory(fake = Paragraph(1..3))]\n    pub description: String,",
+            "    #[factory(fake)]\n    pub active: bool,",
+            "    #[factory(fake = 1.0..1000.0)]\n    pub price: f64,",
+            "#[factory(default = rwfw_core::clock::now().date_naive())]\n    pub available_on: chrono::NaiveDate,",
+            "#[factory(default = rwfw_core::clock::now().fixed_offset())]",
+            "    #[factory(fake = 1..1000)]\n    pub stock: i32,",
+            // A field named like a method of the builder gets a setter of another name.
+            "    #[factory(fake = Sentence(1..4), setter = with_state)]\n    pub state: String,",
+        ] {
+            assert!(factory.contains(line), "`{line}` in {factory}");
+        }
+        assert!(!factory.contains("#[factory(fake = Sentence(1..4))]\n    pub summary"));
+    }
+
+    #[test]
+    fn the_test_uses_the_factory_and_the_module_crate() {
+        let test = render(BUILTIN_TEST_TEMPLATE);
+        for line in [
+            "use mod_shop_admin::factories::ProductFactory;",
+            "const INDEX: &str = \"/shop-admin/products\";",
+            "async fn the_list_shows_the_products(app: TestApp)",
+            ".assert_see_text(&item.name)",
+            "(\"name\", \"Sample name\"),",
+            "(\"active\", \"on\"),",
+            "(\"available_on\", \"2026-12-09\"),",
+            "app.assert_database_count(\"shop_admin_products\", 1).await;",
+            // The errors test leaves the first required field empty, and only that one.
+            "(\"name\", \"\"),\n        (\"summary\", \"Sample summary for the test.\"),",
+            ".assert_errors(&[\"name\"]);",
+            "\"id\": item.id, \"name\": \"Changed name\"",
+        ] {
+            assert!(test.contains(line), "`{line}` in {test}");
+        }
+    }
+
+    #[test]
+    fn a_project_migration_template_without_a_twin_skips_sqlite() {
+        let dir = std::env::temp_dir().join(format!("rwfw-templates-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(
+            writes_sqlite_migration(&dir),
+            "no templates: the built-in ones"
+        );
+
+        fs::write(dir.join("migration.sql.tera"), "CREATE SCHEMA x;").unwrap();
+        assert!(
+            !writes_sqlite_migration(&dir),
+            "an old template of the project"
+        );
+
+        fs::write(dir.join("migration.sqlite.sql.tera"), "CREATE TABLE x ();").unwrap();
+        assert!(writes_sqlite_migration(&dir), "the project has both");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_migration_entry_names_the_sqlite_twin() {
+        let path = std::env::temp_dir().join(format!("rwfw-migrations-{}.rs", std::process::id()));
+        let _ = fs::remove_file(&path);
+        upsert_migrations_mod(&path, "1", "create_a", "1_a.sql", Some("1_a.sqlite.sql")).unwrap();
+        upsert_migrations_mod(&path, "2", "create_b", "2_b.sql", None).unwrap();
+        let content = fs::read_to_string(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        assert!(
+            content.contains(
+                "Migration::with_sqlite(\n            \"1\",\n            \"create_a\",\n            \
+                 include_str!(\"1_a.sql\"),\n            include_str!(\"1_a.sqlite.sql\"),\n        ),"
+            ),
+            "{content}"
+        );
+        assert!(
+            content.contains("Migration::new(\"2\", \"create_b\", include_str!(\"2_b.sql\")),")
+        );
+    }
 }

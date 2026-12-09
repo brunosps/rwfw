@@ -6,8 +6,15 @@ The generator reads project templates first and falls back to built-in CLI templ
 
 ## Template Files
 
-- `model.rs.tera`: SeaORM entity model.
-- `migration.sql.tera`: module-owned SQL migration file.
+- `model.rs.tera`: SeaORM entity model, on the table `table_name`.
+- `migration.sql.tera`: module-owned SQL migration file (Postgres).
+- `migration.sqlite.sql.tera`: the same migration for SQLite (`.sqlite.sql`, listed with
+  `Migration::with_sqlite`). A project with its own `migration.sql.tera` and no
+  `migration.sqlite.sql.tera` gets the Postgres file only, with a warning: its template may still name a
+  schema, which SQLite has not.
+- `factory.rs.tera`: the model's factory, `src/factories/<name_snake>.rs` (TESTING.md, "Factories").
+- `test.rs.tera`: the scaffold's test, `crates/app/tests/<module>_<table>.rs`. A test file already there
+  is left alone.
 - `repository.rs.tera`: SeaORM repository.
 - `use_case_create.rs.tera`: create input (`#[rwfw_macros::input]`), validation, parsing, and use-case.
 - `use_case_update.rs.tera`: update input (`#[rwfw_macros::input]`), validation, parsing, and use-case.
@@ -26,7 +33,10 @@ The generator reads project templates first and falls back to built-in CLI templ
 ## Context
 
 - `module`: module name, for example `blog`.
-- `table`: plural table/resource name, for example `products`.
+- `module_crate`: the module's crate as Rust names it, for example `mod_blog`.
+- `table`: plural resource name in URLs and permissions, for example `products`.
+- `table_name`: the table in the database, with the module's prefix and no schema, for example
+  `blog_products` (MODULES.md, "Migrations").
 - `name_snake`: singular snake_case name, for example `product`.
 - `name_pascal`: singular PascalCase name, for example `Product`.
 - `migration_version`: generated migration version.
@@ -36,11 +46,18 @@ The generator reads project templates first and falls back to built-in CLI templ
 - `has_number`, `has_decimal`, `has_uuid`, `has_date`, `has_datetime`: true when any field uses that type family.
 - `has_optional`, `has_optional_number`, `has_optional_decimal`, `has_optional_uuid`, `has_optional_date`, `has_optional_datetime`: true when optional fields need helpers.
 - `has_searchable`: true when any field is `string` or `text`.
+- `display_field`: the first required `string` or `text` field, which the test looks for on the pages;
+  absent when there is none.
+- `required_field`: the first required field that is not a `bool`, which the test leaves empty to see
+  its error; absent when there is none.
+- `factory_sentence`, `factory_paragraph`: true when the factory uses that faker.
 
 Each field exposes:
 
 - `name`, `kind`, `title`, `column_variant`.
-- `rust_type`, `owned_rust_type`, `input_rust_type`, `sql_type`.
+- `rust_type`, `owned_rust_type`, `input_rust_type`, `sql_type`, `sqlite_type`.
+- `factory_attr`: the field's `#[factory(..)]` in the factory, empty for none.
+- `form_value`, `changed_value`: a valid form value for the test's create and update.
 - `input_type`, `input_step`, `has_input_step`.
 - `optional`, `is_searchable`.
 - `is_text`, `is_bool`, `is_number`, `is_decimal`, `is_uuid`, `is_date`, `is_datetime`.

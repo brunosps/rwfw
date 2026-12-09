@@ -1,5 +1,6 @@
 use proc_macro::TokenStream;
 
+mod factory;
 mod input;
 mod reactive;
 mod route;
@@ -100,6 +101,13 @@ pub fn input(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn test(attr: TokenStream, item: TokenStream) -> TokenStream {
     test::test_impl(attr, item)
+}
+
+/// A test factory: the builder of rows with sample data. See `rwfw_core::testing::Factory`,
+/// which re-exports it next to the trait.
+#[proc_macro_derive(Factory, attributes(factory))]
+pub fn derive_factory(item: TokenStream) -> TokenStream {
+    factory::derive_factory(item)
 }
 
 #[proc_macro_derive(ReactiveComponent, attributes(reactive))]

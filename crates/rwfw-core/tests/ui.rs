@@ -1,5 +1,5 @@
 //! What `#[input]` refuses to compile, and the rules and checks it takes; what
-//! `#[rwfw_macros::test]` refuses.
+//! `#[rwfw_macros::test]` refuses; what `#[derive(Factory)]` refuses.
 
 #[test]
 fn input_needs_a_rule_it_knows() {
@@ -14,4 +14,18 @@ fn input_needs_a_rule_it_knows() {
 fn the_test_attribute_refuses_what_it_cannot_run() {
     let cases = trybuild::TestCases::new();
     cases.compile_fail("tests/ui/bad_test_attribute.rs");
+}
+
+#[test]
+fn a_factory_refuses_what_it_cannot_write() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/ui/bad_factory.rs");
+}
+
+/// The derived code names `rwfw_core::testing`, so these need the feature.
+#[cfg(feature = "testing")]
+#[test]
+fn a_factory_field_is_a_column_of_the_model_with_its_type() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/ui/bad_factory_types.rs");
 }

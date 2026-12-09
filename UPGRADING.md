@@ -3,6 +3,56 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.14 → Unreleased
+
+Nothing breaks: factories come with the `testing` feature, and the generators change only what they write
+from now on. What they write changes: the table of a new model is `<module>_<resource>`, without a schema,
+with a SQLite migration next to the Postgres one.
+
+### Use factories in a module (optional)
+
+1. In the module's `Cargo.toml`:
+
+   ```toml
+   [features]
+   testing = ["rwfw-core/testing"]
+   ```
+
+2. In the module's `src/lib.rs`, and the factories in `src/factories/` (`rwfw docs testing`,
+   "Factories"):
+
+   ```rust
+   #[cfg(feature = "testing")]
+   pub mod factories;
+   ```
+
+3. In the `Cargo.toml` of `crates/app`, so `cargo test` turns the feature on and `cargo build` does not:
+
+   ```toml
+   [dev-dependencies]
+   mod-blog = { path = "../modules/blog", features = ["testing"] }
+   ```
+
+An app that writes its SQL by hand uses `#[factory(table = "...")]`; no entity is needed.
+`UserFactory` writes to `auth_users` with the columns of mod-auth: a copy of mod-auth with other columns
+needs a factory of its own.
+
+### Take the new scaffold in an app with `.rwfw/templates`
+
+`rwfw new` copies the generator's templates to `.rwfw/templates`, and the generator prefers them. An app
+made before this release has the old `model.rs.tera` and `migration.sql.tera`, which name a schema per
+module, and none of the new ones. The generator then writes no SQLite migration, says so, and uses its
+built-in factory and test. To take the new scaffold, either:
+
+- delete `model.rs.tera` and `migration.sql.tera` from `.rwfw/templates`, so the generator uses its own;
+  or
+- in `model.rs.tera`, write `#[sea_orm(table_name = "{{ table_name }}")]` without `schema_name`; in
+  `migration.sql.tera`, drop the `CREATE SCHEMA` line and write `{{ table_name }}` where it has
+  `{{ module }}.{{ table }}`; and copy `migration.sqlite.sql.tera`, `factory.rs.tera` and
+  `test.rs.tera` from a new app (`rwfw new app tmp`) to edit them too.
+
+An app on Postgres that wants to keep a schema per module keeps its templates as they are.
+
 ## 0.1.0-alpha.13 → 0.1.0-alpha.14
 
 Nothing to do. 0.1.0-alpha.13 was not published to crates.io; from 0.1.0-alpha.12, follow the

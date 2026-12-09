@@ -267,6 +267,160 @@ async fn the_session_expires_after_a_day(app: TestApp) {
 `rwfw_core::clock::Clock` is the clock itself: `Clock::current()`, `clock.scope(future)` and, in
 tests of your own, `Clock::controlled()`.
 
+## Factories
+
+A factory writes the rows a test needs and fills in what the test does not say.
+
+```rust
+// crates/modules/blog/src/factories/post.rs
+use rwfw_core::testing::fake::faker::lorem::en::{Paragraph, Sentence};
+use rwfw_core::testing::{Factory, UserFactory};
+
+use crate::models::post::Post;
+
+#[derive(Clone, Debug, Factory)]
+#[factory(model = Post, timestamps)]
+pub struct PostFactory {
+    #[factory(fake = Sentence(2..5))]
+    pub title: String,
+    #[factory(fake = Paragraph(1..3))]
+    pub body: String,
+    #[factory(belongs_to = UserFactory)]
+    pub author_id: uuid::Uuid,
+    #[factory(default = true)]
+    pub published: bool,
+}
+
+impl PostFactoryBuilder {
+    /// A post that is not published yet.
+    pub fn draft(self) -> Self {
+        self.published(false)
+    }
+}
+```
+
+```rust
+let post = PostFactory::new().title("Hello").create(&app).await;
+let drafts = PostFactory::new().draft().create_many(&app, 3).await;
+```
+
+`rwfw_core::testing::Factory` is both the derive and its trait, as `serde::Serialize` is.
+
+### The struct
+
+Each field is a column. The struct says where the rows go:
+
+- **`model = Post`:** a SeaORM entity, its `Model` or the alias of it. The table comes from the entity,
+  and `create` returns the model as the database wrote it. The compiler checks that each field is a
+  column of the model, with the same type.
+- **`table = "billing.accounts"`:** a table without an entity, for an app that writes its SQL by hand.
+  `create` returns a `Row`, read with `row.get::<String>("name")`. With `returns = Account`, a type that
+  derives SeaORM's `FromQueryResult`, it returns that type.
+- **`timestamps`:** `created_at` and `updated_at` take the test's clock. Without it they keep the
+  database's default, the server's time, which `app.travel` does not move.
+
+A column the struct leaves out keeps the database's default, such as a serial `id`.
+
+### The fields
+
+| Attribute | The value of the field |
+|---|---|
+| none | `Default::default()`: `""`, `0`, `false`, `None` |
+| `default = expr` | the expression; `n`, the row's number in the factory's sequence, is in scope |
+| `fake` | a value of the field's type from `fake`'s `Faker` |
+| `fake = expr` | a faker: `Sentence(2..5)`, `SafeEmail()`, `1..100`, `Name()` from `faker::name::pt_br` |
+| `belongs_to = UserFactory` | the `id` of a parent row (see "Relations"); `key = field` reads another field of the parent |
+| `setter = name` | the name of the field's setter, for a field named like a method of the builder (`state`, `sequence`, `make`, `create`, `create_many`) |
+
+`n` counts from 1 in each test, per factory, and `make` takes a number too. A unique column uses it:
+`#[factory(default = format!("user{n}@example.test"))]`. A fake value can repeat; `n` does not.
+
+### The builder
+
+`PostFactory::new()` returns a `PostFactoryBuilder`:
+
+- **A setter per field,** such as `.title("Hello")`. It takes anything that converts into the field's
+  type, and the value holds for every row of the call.
+- **`.state(|post| ...)`** changes the row after the defaults. Setters and states apply in the order of
+  the calls. A field that depends on another, such as a slug from the title, is a state.
+- **`.sequence(|post, i| ...)`** is a state that gets the index of the row in the call:
+  `.sequence(|post, i| post.published = i % 2 == 0)`.
+- **A named state** is a method the app writes on the builder, like `draft()` above.
+- **Writing:**
+  - `.create(&app).await` writes one row and returns it;
+  - `.create_many(&app, n).await` writes `n` rows;
+  - `.make(&app)` builds the row without writing anything, to post it in a form or compare it. A
+    `belongs_to` field keeps the default of its type.
+
+A database error fails the test at its line, with the factory, the table and the error.
+
+### The seed
+
+`rwfw_core::testing::fake` is the `fake` crate, so the app does not declare it. Each test draws a seed
+for its sample data and prints it:
+
+```text
+rwfw test seed: 16306753972273941043 (RWFW_TEST_SEED=16306753972273941043 repeats this test's sample data)
+```
+
+`cargo test` shows that line when the test fails. `RWFW_TEST_SEED=<seed> cargo test <name>` gives the
+test the same values again. `TestApp::builder().seed(42)` fixes the seed of one app, and `app.seed()`
+reads it. Two tests running at once never share a generator.
+
+### Relations
+
+- **Belongs to:** a row without a value for a `belongs_to` field gets a parent of its own.
+- **One parent for every row:** the derive writes a `for_<name>` for each `belongs_to`, named after the
+  field without `_id`. `PostFactory::new().for_author(UserFactory::new().admin()).create_many(&app, 3)`
+  writes one user and three posts by that user.
+- **A parent that exists:** the field's setter, `.author_id(user.id)`. No parent is written.
+
+The parent is a factory with `model` or `returns`, because the derive reads its `id`.
+
+### Users
+
+`rwfw_core::testing::UserFactory` writes to `auth_users`, the table of mod-auth:
+
+```rust
+let editor = UserFactory::new().role("editor").create(&app).await;
+app.sign_in(editor.id).await;
+```
+
+- The name comes from `fake`, the e-mail is `user{n}@example.test` and the password is `password`.
+  `.name(..)`, `.email(..)` and `.password(..)` set them.
+- `.role("editor")` gives a role, created when the app has none of that name. `.admin()` is
+  `.role("admin")`.
+- `.permission("blog.posts.create")` gives a permission through a role of the user's own. A permission
+  no module declares fails the test.
+- It returns a `TestUser { id, name, email, password }`, with the password in clear for a sign-in form.
+
+### Where factories live
+
+A module keeps its factories in `src/factories/`, behind a `testing` feature of its own, so they stay
+out of the production build:
+
+```rust
+// the module's src/lib.rs
+#[cfg(feature = "testing")]
+pub mod factories;
+```
+
+```toml
+# the module's Cargo.toml
+[features]
+testing = ["rwfw-core/testing"]
+```
+
+```toml
+# the app's Cargo.toml: `cargo test` turns the feature on, `cargo build` does not
+[dev-dependencies]
+mod-blog = { path = "../modules/blog", features = ["testing"] }
+```
+
+A factory that only the app's tests use can live in its `tests/`, without a feature. `rwfw generate model`
+and `rwfw generate scaffold` write the factory and these lines; the scaffold also writes a test of its
+pages in `crates/app/tests/<module>_<resource>.rs`.
+
 ## A real server
 
 Some things need TCP: a browser, an SSE stream (it never ends, so its body cannot be read whole),
@@ -287,6 +441,4 @@ there with `app.now()`.
 
 ## What is not here yet
 
-- Factories for test data come with R14a. Until then, create rows through the app's routes, its
-  repositories with `app.db()`, or SQL.
 - Fakes for mail, queues, storage and outside HTTP come with each of those services.

@@ -304,7 +304,7 @@ fn append_once(path: &Path, line: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn relative_path(from_dir: &Path, to_path: &Path) -> PathBuf {
+pub(crate) fn relative_path(from_dir: &Path, to_path: &Path) -> PathBuf {
     let from = normal_components(from_dir);
     let to = normal_components(to_path);
 
@@ -342,7 +342,7 @@ fn normal_components(path: &Path) -> Vec<String> {
         .collect()
 }
 
-fn path_for_toml(path: &Path) -> String {
+pub(crate) fn path_for_toml(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 

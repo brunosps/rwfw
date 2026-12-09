@@ -4,6 +4,38 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## Unreleased
+
+### Added
+
+- `#[derive(Factory)]`, from `rwfw_core::testing` with the `testing` feature, writes the rows a test
+  needs. The struct names a SeaORM entity (`model = Post`) or a table (`table = "billing.accounts"`, with
+  `returns = T` to read the row as a type); each field is a column, with `default = expr`, `fake`,
+  `fake = expr` or `belongs_to = Factory`. The builder has a setter per field, `state`, `sequence`,
+  `for_<parent>`, `create`, `create_many` and `make`; `n` numbers the rows of each factory in a test, and
+  `timestamps` takes the test's clock. The guide is the "Factories" section of `rwfw docs testing`.
+  (R14a)
+- `rwfw_core::testing::UserFactory` writes a user to `auth_users` with a known password, and gives it
+  roles (`role`, `admin`) and permissions (`permission`). It returns a `TestUser`. (R14a)
+- Sample data comes from the `fake` crate, reexported as `rwfw_core::testing::fake`, with a seed per test
+  app. The test prints it, `RWFW_TEST_SEED` repeats it, and `TestApp::builder().seed(n)` fixes it.
+  (R14a)
+- `rwfw generate model` and `rwfw generate scaffold` write the model's factory in the module's
+  `src/factories/`, behind a `testing` feature of the module, and turn the feature on in the
+  dev-dependencies of `crates/app`. The scaffold also writes a test of its pages and forms in
+  `crates/app/tests/<module>_<resource>.rs`. `rwfw new` copies the new templates (`factory.rs.tera`,
+  `test.rs.tera`, `migration.sqlite.sql.tera`) to `.rwfw/templates`. (R14a)
+
+### Changed
+
+- The generated table is `<module>_<resource>` (`blog_products`), without a schema, as `docs/MODULES.md`
+  asks, and the migration comes with its SQLite twin, so a scaffold works on SQLite. The `table` of the
+  templates is still the name in URLs and permissions; `table_name` is the table. A project whose own
+  `migration.sql.tera` has no `migration.sqlite.sql.tera` gets the Postgres file only, with a warning.
+  (R14a)
+- The `blog` module has a `PostFactory`, and the tests of `rwfw-app` create their posts and users with
+  factories. (R14a)
+
 ## 0.1.0-alpha.14 (2026-12-09)
 
 0.1.0-alpha.13 has a git tag but was not published to crates.io: its changes, below, ship in this

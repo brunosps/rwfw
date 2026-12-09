@@ -700,7 +700,7 @@ async fn load_roles(db: &DatabaseConnection, user_id: uuid::Uuid) -> anyhow::Res
         .collect()
 }
 
-async fn role_exists(db: &DatabaseConnection, role: &str) -> anyhow::Result<bool> {
+pub(crate) async fn role_exists(db: &DatabaseConnection, role: &str) -> anyhow::Result<bool> {
     let backend = db.get_database_backend();
     let sql = format!(
         "SELECT 1 FROM auth_roles WHERE name = {} LIMIT 1",
@@ -790,7 +790,7 @@ async fn user_email_exists(db: &DatabaseConnection, email: &str) -> anyhow::Resu
 /// the raw-SQL call sites that interpolate dynamic values: callers build the SQL
 /// with `crate::sql::placeholder` and pass the values here (never string-format
 /// user input into the query).
-async fn exec_params(
+pub(crate) async fn exec_params(
     db: &DatabaseConnection,
     sql: String,
     values: Vec<Value>,
