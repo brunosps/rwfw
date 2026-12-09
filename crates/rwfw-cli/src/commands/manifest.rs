@@ -13,16 +13,57 @@ pub(crate) fn add_dependency(path: &Path, line: &str) -> anyhow::Result<()> {
     if content.contains(line) {
         return Ok(());
     }
-    fs::write(path, with_dependency(&content, line))
+    fs::write(path, with_entry(&content, "dependencies", line))
         .with_context(|| format!("writing {}", path.display()))
 }
 
-fn with_dependency(manifest: &str, line: &str) -> String {
+/// Adds `line` to `[dev-dependencies]` unless that table already names `name`.
+pub(crate) fn add_dev_dependency(path: &Path, name: &str, line: &str) -> anyhow::Result<()> {
+    add_keyed(path, "dev-dependencies", name, line)
+}
+
+/// Adds `line` to `[features]` unless that table already has the feature `name`.
+pub(crate) fn add_feature(path: &Path, name: &str, line: &str) -> anyhow::Result<()> {
+    add_keyed(path, "features", name, line)
+}
+
+fn add_keyed(path: &Path, table: &str, key: &str, line: &str) -> anyhow::Result<()> {
+    let content =
+        fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    if has_key(&content, table, key) {
+        return Ok(());
+    }
+    fs::write(path, with_entry(&content, table, line))
+        .with_context(|| format!("writing {}", path.display()))
+}
+
+/// Whether `[table]` has an entry `key = ...`.
+fn has_key(manifest: &str, table: &str, key: &str) -> bool {
+    let header = format!("[{table}]");
+    let mut inside = false;
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            inside = line == header;
+            continue;
+        }
+        if inside
+            && line
+                .split_once('=')
+                .is_some_and(|(name, _)| name.trim().trim_matches('"') == key)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// `line` at the end of `[table]`, before the blank lines that end it; a manifest without the
+/// table gets it at the end.
+fn with_entry(manifest: &str, table: &str, line: &str) -> String {
+    let header = format!("[{table}]");
     let lines: Vec<&str> = manifest.split_inclusive('\n').collect();
-    let Some(header) = lines
-        .iter()
-        .position(|text| text.trim() == "[dependencies]")
-    else {
+    let Some(header) = lines.iter().position(|text| text.trim() == header) else {
         let mut out = manifest.to_string();
         if !out.is_empty() {
             if !out.ends_with('\n') {
@@ -30,7 +71,7 @@ fn with_dependency(manifest: &str, line: &str) -> String {
             }
             out.push('\n');
         }
-        out.push_str("[dependencies]\n");
+        out.push_str(&format!("[{table}]\n"));
         out.push_str(line);
         return out;
     };
@@ -54,7 +95,11 @@ fn with_dependency(manifest: &str, line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::with_dependency;
+    use super::{has_key, with_entry};
+
+    fn with_dependency(manifest: &str, line: &str) -> String {
+        with_entry(manifest, "dependencies", line)
+    }
 
     const LINE: &str = "mod-billing = { path = \"../modules/billing\" }\n";
 
@@ -89,5 +134,26 @@ mod tests {
             "[package]\nname = \"app\"\n\n[dependencies]\n\
              mod-billing = { path = \"../modules/billing\" }\n"
         );
+    }
+
+    #[test]
+    fn a_feature_and_a_dev_dependency_go_in_their_tables() {
+        let manifest = "[package]\nname = \"mod-blog\"\n\n[dependencies]\nrwfw-core = \"1\"\n";
+        let with_feature = with_entry(manifest, "features", "testing = [\"rwfw-core/testing\"]\n");
+        assert_eq!(
+            with_feature,
+            "[package]\nname = \"mod-blog\"\n\n[dependencies]\nrwfw-core = \"1\"\n\n\
+             [features]\ntesting = [\"rwfw-core/testing\"]\n"
+        );
+        assert!(has_key(&with_feature, "features", "testing"));
+        assert!(!has_key(&with_feature, "dependencies", "testing"));
+
+        let app = "[dependencies]\nmod-blog = { path = \"../modules/blog\" }\n\n\
+                   [dev-dependencies]\nrwfw-core = { version = \"1\", features = [\"testing\"] }\n";
+        assert!(!has_key(app, "dev-dependencies", "mod-blog"));
+        let line = "mod-blog = { path = \"../modules/blog\", features = [\"testing\"] }\n";
+        let with_dev = with_entry(app, "dev-dependencies", line);
+        assert!(with_dev.ends_with(line), "{with_dev}");
+        assert!(has_key(&with_dev, "dev-dependencies", "mod-blog"));
     }
 }

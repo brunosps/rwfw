@@ -76,6 +76,10 @@ test -f compose.yaml
 test -f compose.dev.yaml
 test -f docker/entrypoint.sh
 test -f .rwfw/templates/page_show.html.j2.tera
+# The scaffold's factory, test and SQLite migration come with the app (R14a).
+for template in factory.rs.tera test.rs.tera migration.sqlite.sql.tera; do
+  test -f ".rwfw/templates/$template"
+done
 grep -q "rwfw seed admin" README.md
 
 # Agent instructions and the guides of the pinned RWFW (R02).
@@ -105,20 +109,39 @@ cargo check
 run_rwfw new module billing
 cargo check
 
-run_rwfw generate scaffold Product --module blog \
-  name:string \
-  summary:text? \
-  description:text \
-  active:bool \
-  price:decimal \
-  available_on:date \
+PRODUCT_FIELDS=(
+  name:string
+  summary:text?
+  description:text
+  active:bool
+  price:decimal
+  available_on:date
   published_at:datetime
+)
+run_rwfw generate scaffold Product --module blog "${PRODUCT_FIELDS[@]}"
 
-test -f crates/modules/blog/web/templates/products/show.html.j2
-test -f 'crates/modules/blog/src/routes/products/[id].rs'
-grep -q "DOUBLE PRECISION" crates/modules/blog/src/migrations/*_create_products.sql
-grep -q "summary TEXT" crates/modules/blog/src/migrations/*_create_products.sql
-grep -q "DATE NOT NULL" crates/modules/blog/src/migrations/*_create_products.sql
+# The scaffold's files; tests of scaffolds come in their own file.
+check_scaffold() {
+  test -f crates/modules/blog/web/templates/products/show.html.j2
+  test -f 'crates/modules/blog/src/routes/products/[id].rs'
+  grep -q "DOUBLE PRECISION" crates/modules/blog/src/migrations/*_create_products.sql
+  grep -q "summary TEXT" crates/modules/blog/src/migrations/*_create_products.sql
+  grep -q "DATE NOT NULL" crates/modules/blog/src/migrations/*_create_products.sql
+  # The table has the module's prefix and no schema, with a SQLite twin (R14a).
+  grep -q "CREATE TABLE IF NOT EXISTS blog_products" crates/modules/blog/src/migrations/*_create_products.sql
+  if grep -q "CREATE SCHEMA" crates/modules/blog/src/migrations/*_create_products.sql; then
+    echo "the scaffold's migration creates a schema" >&2
+    exit 1
+  fi
+  grep -q "id INTEGER PRIMARY KEY AUTOINCREMENT" crates/modules/blog/src/migrations/*_create_products.sqlite.sql
+  grep -q 'table_name = "blog_products"' crates/modules/blog/src/models/product.rs
+  # The factory, behind the module's `testing` feature, and the test that uses it (R14a).
+  grep -q "pub struct ProductFactory" crates/modules/blog/src/factories/product.rs
+  grep -q 'testing = \["rwfw-core/testing"\]' crates/modules/blog/Cargo.toml
+  grep -q 'mod-blog = { path = "../modules/blog", features = \["testing"\] }' crates/app/Cargo.toml
+  grep -q "ProductFactory::new()" crates/app/tests/blog_products.rs
+}
+check_scaffold
 # Update and delete use the real methods; the forms carry `_method` (R06).
 grep -q "routing::get(get).put(put).delete(delete)" 'crates/modules/blog/src/routes/products/[id].rs'
 grep -q 'set method = "put"' crates/modules/blog/web/templates/products/edit.html.j2
@@ -170,6 +193,9 @@ if [[ "${RWFW_SMOKE_SKIP_TESTS:-0}" != "1" ]]; then
       echo "config/test.yaml of a SQLite app names a database" >&2
       exit 1
     fi
+    # The same scaffold, whose migration has a SQLite twin (R14a).
+    run_rwfw generate scaffold Product --module blog "${PRODUCT_FIELDS[@]}"
+    check_scaffold
     # The CI points RWFW_TEST_DATABASE_URL at its Postgres, which an app built for SQLite
     # refuses.
     env -u RWFW_TEST_DATABASE_URL cargo test --workspace
