@@ -170,7 +170,9 @@ if [[ "${RWFW_SMOKE_SKIP_TESTS:-0}" != "1" ]]; then
       echo "config/test.yaml of a SQLite app names a database" >&2
       exit 1
     fi
-    cargo test --workspace
+    # The CI points RWFW_TEST_DATABASE_URL at its Postgres, which an app built for SQLite
+    # refuses.
+    env -u RWFW_TEST_DATABASE_URL cargo test --workspace
   )
 fi
 

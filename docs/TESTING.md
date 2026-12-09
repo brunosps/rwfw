@@ -131,6 +131,9 @@ the test panics.
   day, and the templates no test process used for a week, such as those of a removed worktree. The
   last use is in the comment of the template (`COMMENT ON DATABASE`).
 
+An app built only with the `sqlite` feature refuses a Postgres URL: unset `RWFW_TEST_DATABASE_URL` for
+it when the variable is set for other apps, as in a CI job.
+
 **SQLite.** The template is a file in the temp dir, migrated once per process; each test gets a
 copy, deleted at the end. The path in the URL is not used.
 
