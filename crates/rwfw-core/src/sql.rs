@@ -91,7 +91,14 @@ mod tests {
     fn escape_sql_is_only_used_for_timestamp_literals() {
         let sources = [
             ("auth.rs", include_str!("auth.rs")),
-            ("migration.rs", include_str!("migration.rs")),
+            ("migration/mod.rs", include_str!("migration/mod.rs")),
+            ("migration/ledger.rs", include_str!("migration/ledger.rs")),
+            (
+                "migration/rollback.rs",
+                include_str!("migration/rollback.rs"),
+            ),
+            ("migration/status.rs", include_str!("migration/status.rs")),
+            ("migration/lock.rs", include_str!("migration/lock.rs")),
         ];
         for (name, src) in sources {
             for line in src.lines() {
