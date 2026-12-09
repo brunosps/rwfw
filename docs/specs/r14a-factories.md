@@ -1,5 +1,4 @@
-Status: aprovada em 09/12/2026 e implementada na branch `feat/r14a-factories`, à espera do merge. Antes de
-escrevê-la, quatro escolhas foram feitas:
+Status: pronta em 09/12/2026, saiu na 0.1.0-alpha.15. Antes de escrevê-la, quatro escolhas foram feitas:
 
 - o derive vai numa struct própria da factory, que aponta uma entidade sea-orm ou uma tabela. O model de
   produção não muda;
