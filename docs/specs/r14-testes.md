@@ -1,5 +1,5 @@
-Status: ✅ pronto em 08/12/2026, na branch `feat/r14-test`; saiu na 0.1.0-alpha.13 (08/12/2026). A spec foi
-aprovada no mesmo dia. Antes de escrevê-la, três escolhas foram feitas:
+Status: ✅ pronto em 08/12/2026, na branch `feat/r14-test`; saiu na 0.1.0-alpha.14 (08/12/2026). A tag
+0.1.0-alpha.13 não foi ao crates.io por causa do achado 18. A spec foi aprovada no mesmo dia. Antes de escrevê-la, três escolhas foram feitas:
 
 - cada teste tem o próprio banco: um clone de um template migrado no Postgres, uma cópia de arquivo no SQLite;
 - o relógio é um por app de teste, e não um do processo;
@@ -578,3 +578,21 @@ O UPGRADING traz os trechos.
       rota, a validação roda duas vezes; ela não consulta o banco.
     - O teste `the_register_use_case_checks_the_rules_on_its_own` chama o caso de uso direto e falha sem a
       correção.
+18. **Worktrees do mesmo app dividiam o template no Postgres (corrigido na alpha.14).**
+    - O nome do template vinha do banco da URL e do tipo do `run_migrations`, iguais em todo checkout do app.
+    - Um worktree sem uma migration nova refazia o template sem ela. Outro worktree que testava ao mesmo tempo
+      seguia clonando o template já preparado pelo seu processo e via "tabela não existe".
+    - Agora a pasta do pacote de teste entra no nome, e cada checkout tem o seu template. No mesmo checkout, as
+      rodadas seguidas continuam aproveitando o template.
+    - O último uso fica no `COMMENT ON DATABASE` do template. A varredura apaga os templates parados há 7 dias,
+      como os de um worktree removido; um template sem o comentário, feito pela alpha.13, ganha um e começa a
+      contar.
+    - O teste `each_checkout_of_an_app_has_its_own_template` simula dois checkouts com migrations diferentes e
+      falha sem a correção.
+    - Achado depois da tag 0.1.0-alpha.13 e antes da publicação no crates.io. A alpha.13 ficou só como tag, e o
+      R14 saiu na alpha.14.
+19. **Um teste do `input.rs` falhava por acaso em 1,5% das rodadas.**
+    - Ele conferia que o cookie do flash não continha o e-mail enviado, `bad`.
+    - O cookie é um token de 64 caracteres hexadecimais, que às vezes contém `bad`. O defeito já existia antes do
+      R14 e caiu no gate do Postgres da alpha.14.
+    - O e-mail do teste passou a ser `not-an-email`, que não cabe num token hexadecimal.

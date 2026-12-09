@@ -162,7 +162,8 @@ ganhou o `check`, uma regra assíncrona que consulta o banco. O corpo do pedido 
 | R16 | `sql!` com bind seguro (variáveis capturadas viram parâmetros) | — | ⬜ | — |
 | R17 | Escopo de tenant: tenant por request, `SET LOCAL app.tenant_id` + RLS no Postgres | R14, R16 | ⬜ | — |
 
-O R14 ficou pronto em 08/12/2026 e saiu na 0.1.0-alpha.13 (08/12/2026). O atributo é `rwfw_macros::test`, porque
+O R14 ficou pronto em 08/12/2026 e saiu na 0.1.0-alpha.14 (08/12/2026). A tag 0.1.0-alpha.13 não foi ao crates.io:
+o template de teste passou a ser um por checkout antes da publicação. O atributo é `rwfw_macros::test`, porque
 não há crate `rwfw`. Cada teste tem o próprio banco: um clone de um template migrado no Postgres
 (`CREATE DATABASE … TEMPLATE`) e uma cópia de arquivo no SQLite. O relógio é um por app de teste, lido pelo
 `rwfw_core::clock::now()`. As factories ficaram para o R14a.

@@ -113,9 +113,11 @@ the test panics.
 
 **Postgres.**
 
-- The first time a test process needs a database, it creates `<db>_tpl_<hash>` on the server
-  (`<db>` is the database of the URL, `<hash>` names the migrations) and runs `run_migrations` on it.
-  An advisory lock keeps two processes (`cargo nextest`) from doing it at once.
+- The first time a test process needs a database, it creates `<db>_tpl_<hash>` on the server and runs
+  `run_migrations` on it. `<db>` is the database of the URL; `<hash>` names the app's
+  `run_migrations` and the folder of the package under test, so each checkout of the app (a git
+  worktree) has a template of its own and never gets the migrations of another. An advisory lock
+  keeps two processes (`cargo nextest`) from doing it at once.
 - The template follows the code. It is built again from scratch when a migration fails on it (an
   edited migration has another checksum), or when it has a migration the code no longer has.
 - Each test then runs `CREATE DATABASE <db>_t_<time>_<pid>_<n> TEMPLATE <db>_tpl_<hash>`, and drops
@@ -126,7 +128,8 @@ the test panics.
   compose is a superuser). On Postgres 16, a clone of a template of 30 tables took 50 to 90 ms;
   copying the files, as Postgres 13 and 14 do, took 300 to 500 ms. Prefer 15 or later.
 - A test killed with Ctrl-C leaves its clone. The next test process drops the clones older than a
-  day.
+  day, and the templates no test process used for a week, such as those of a removed worktree. The
+  last use is in the comment of the template (`COMMENT ON DATABASE`).
 
 **SQLite.** The template is a file in the temp dir, migrated once per process; each test gets a
 copy, deleted at the end. The path in the URL is not used.

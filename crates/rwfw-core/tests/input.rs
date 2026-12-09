@@ -222,15 +222,16 @@ async fn a_form_with_errors_goes_back_to_its_page_with_errors_and_old(app: TestA
         &app,
         Method::POST,
         "/t/contact",
-        "_csrf=tok&name=&email=bad&password=hunter2",
+        "_csrf=tok&name=&email=not-an-email&password=hunter2",
         None,
     )
     .await
     .assert_status(303)
     .assert_redirect("/t/page")
     .assert_errors(&["name", "email"]);
+    // The cookie holds a random token (hex), never what was sent.
     let token = app.cookie("rwfw_flash").expect("the flash cookie");
-    assert!(!token.contains("bad"));
+    assert!(!token.contains("not-an-email"));
 
     let stored = stored(&app).await;
     assert_eq!(stored.len(), 1);
@@ -239,7 +240,7 @@ async fn a_form_with_errors_goes_back_to_its_page_with_errors_and_old(app: TestA
     let page = page_props(&app).await;
     assert_eq!(page["errors"]["name"], "Name is required");
     assert_eq!(page["errors"]["email"], "Email is invalid");
-    assert_eq!(page["old"], json!({ "name": "", "email": "bad" }));
+    assert_eq!(page["old"], json!({ "name": "", "email": "not-an-email" }));
     // The page took the flash and cleared the cookie.
     assert_eq!(app.cookie("rwfw_flash"), None);
 
