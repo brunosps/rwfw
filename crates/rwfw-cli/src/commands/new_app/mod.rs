@@ -2029,6 +2029,9 @@ mod tests {
             "blog migrations mod must register a SQLite body"
         );
         assert!(mod_rs.contains("create_posts_table.sqlite.sql"));
+        assert!(
+            mod_rs.contains(".down(include_str!(\"20260101000000_create_posts_table.down.sql\"))")
+        );
         let sql = blog_create_posts_table_sqlite_sql();
         assert_sqlite_dialect(&sql);
         assert!(sql.contains("blog_posts"));

@@ -196,8 +196,13 @@ if [[ "${RWFW_SMOKE_SKIP_TESTS:-0}" != "1" ]]; then
       echo "config/test.yaml of a SQLite app names a database" >&2
       exit 1
     fi
+    # The CLI that `run_rwfw` just built, called as it is: through `cargo run`, each command
+    # would rebuild the CLI and then the app, which share the target folder.
+    rwfw_bin() {
+      "$CARGO_TARGET_DIR/debug/rwfw" "$@"
+    }
     # The app's own tables first, so the scaffold below is a batch of its own (R15).
-    run_rwfw migrate
+    rwfw_bin migrate
     # The same scaffold, whose migration has a SQLite twin (R14a).
     run_rwfw generate scaffold Product --module blog "${PRODUCT_FIELDS[@]}"
     check_scaffold
@@ -207,28 +212,28 @@ if [[ "${RWFW_SMOKE_SKIP_TESTS:-0}" != "1" ]]; then
 
     # Migrations go both ways (R15): status, the rollback of the last batch, migrate again.
     product_status() {
-      run_rwfw migrate status | awk '$3 == "create_products_table" { print $4, $5, $6 }'
+      rwfw_bin migrate status | awk '$3 == "create_products_table" { print $4, $5, $6 }'
     }
-    run_rwfw migrate
+    rwfw_bin migrate
     test "$(product_status)" = "applied 2 yes"
-    run_rwfw migrate rollback
+    rwfw_bin migrate rollback
     test "$(product_status)" = "pending - yes"
-    run_rwfw migrate
+    rwfw_bin migrate
     test "$(product_status)" = "applied 2 yes"
     # The first batch has the auth tables, which have no down: the rollback refuses it whole.
-    run_rwfw migrate rollback
-    if run_rwfw migrate rollback >"$TMP_DIR/rollback.log" 2>&1; then
+    rwfw_bin migrate rollback
+    if rwfw_bin migrate rollback >"$TMP_DIR/rollback.log" 2>&1; then
       echo "rollback undid the first batch, which has migrations without a down" >&2
       exit 1
     fi
     grep -q "has no down migration" "$TMP_DIR/rollback.log"
     grep -q "Nothing was rolled back." "$TMP_DIR/rollback.log"
     # A migration from `rwfw generate migration` compiles, runs and rolls back.
-    run_rwfw generate migration add_product_sku --module blog
-    run_rwfw migrate
-    run_rwfw migrate status | grep -Eq '^blog +[0-9]{14} +add_product_sku +applied +[0-9]+ +yes$'
-    run_rwfw migrate rollback --step 1
-    run_rwfw migrate status | grep -Eq '^blog +[0-9]{14} +add_product_sku +pending +- +yes$'
+    rwfw_bin generate migration add_product_sku --module blog
+    rwfw_bin migrate
+    rwfw_bin migrate status | grep -Eq '^blog +[0-9]{14} +add_product_sku +applied +[0-9]+ +yes$'
+    rwfw_bin migrate rollback --step 1
+    rwfw_bin migrate status | grep -Eq '^blog +[0-9]{14} +add_product_sku +pending +- +yes$'
   )
 fi
 

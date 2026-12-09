@@ -415,3 +415,12 @@ Do que apareceu durante a implementação, em 09/12/2026:
   sozinha, e o problema era real. Com o R15, o corpo e o ledger andam juntos nos dois bancos.
 - **`CREATE INDEX CONCURRENTLY` precisa estar sozinho na migration.** Mesmo com `.without_transaction()`, um
   corpo de várias instruções roda numa transação implícita no Postgres, que recusa essa instrução lá dentro.
+- **A ordem dos módulos no rwfw-app vem do `inventory`.** O teste de migrate, rollback e migrate de novo não
+  pode contar com o blog no fim da lista. Ele põe as linhas do blog no lote 2, como se o blog tivesse vindo
+  num deploy depois, e usa o rollback padrão.
+- **O blog que o `rwfw new app` gera também ganhou o down.** É o exemplo que o desenvolvedor copia, e o
+  model e o scaffold já escrevem o down.
+- **Um `main.rs` antigo foi conferido à mão.** Num app com o `main.rs` do 0.1.0-alpha.15 e o framework do
+  R15, `rwfw migrate` aplicou as 14 migrations, e `status` e `rollback` pararam com a mensagem do UPGRADING.
+- **O smoke chama o binário do CLI direto nos comandos de migration.** Por `cargo run`, cada comando
+  recompilava o CLI e depois o app, que dividem a pasta `target`, e somava de 30 a 60 s.

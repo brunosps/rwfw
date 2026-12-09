@@ -64,3 +64,48 @@ async fn migrate_again_has_nothing_to_do(app: TestApp) {
     result.unwrap();
     assert!(out.ends_with("No pending migrations.\n"), "{out}");
 }
+
+#[rwfw_macros::test]
+async fn the_blog_rolls_back_and_migrates_again(app: TestApp) {
+    // The test's database ran every migration in one batch, and the order of the modules comes
+    // from `inventory`. Put the blog in a batch of its own, as if it came in a later deploy.
+    let backend = app.db().get_database_backend();
+    app.db()
+        .execute_unprepared("UPDATE rwfw_migrations SET batch = 2 WHERE module_name = 'blog'")
+        .await
+        .unwrap();
+
+    let (result, out) = command(&app, &["migrate:rollback"]).await;
+    result.unwrap();
+    assert!(
+        out.contains("Rolled back blog:202605060002 create_posts_table"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Rolled back blog:202605060001 create_blog_schema"),
+        "{out}"
+    );
+    assert!(out.ends_with("Rolled back 2 migration(s).\n"), "{out}");
+    let gone = app
+        .db()
+        .query_one(sea_orm::Statement::from_string(
+            backend,
+            "SELECT COUNT(*) AS n FROM blog_posts".to_string(),
+        ))
+        .await;
+    assert!(gone.is_err(), "blog_posts is still there");
+
+    let (result, out) = command(&app, &["migrate:status"]).await;
+    result.unwrap();
+    assert_eq!(out.matches(" pending ").count(), 2, "{out}");
+
+    let (result, out) = command(&app, &["migrate"]).await;
+    result.unwrap();
+    assert!(out.ends_with("Applied 2 migration(s).\n"), "{out}");
+    let (result, out) = command(&app, &["migrate:status"]).await;
+    result.unwrap();
+    for line in out.lines().filter(|line| line.starts_with("blog ")) {
+        let cells: Vec<&str> = line.split_whitespace().collect();
+        assert_eq!(&cells[3..], ["applied", "2", "yes"], "{line}");
+    }
+}

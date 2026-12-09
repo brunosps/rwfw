@@ -28,6 +28,11 @@ pub(super) fn write_blog_example(
         blog_create_posts_table_sqlite_sql(),
     )?;
     write_file(
+        &app_dir
+            .join("crates/modules/blog/src/migrations/20260101000000_create_posts_table.down.sql"),
+        "DROP TABLE IF EXISTS blog_posts;\n".to_string(),
+    )?;
+    write_file(
         &app_dir.join("crates/modules/blog/src/models/mod.rs"),
         blog_models_mod_rs(),
     )?;
@@ -449,7 +454,8 @@ pub fn migrations() -> Vec<Migration> {
             "create_posts_table",
             include_str!("20260101000000_create_posts_table.sql"),
             include_str!("20260101000000_create_posts_table.sqlite.sql"),
-        ),
+        )
+        .down(include_str!("20260101000000_create_posts_table.down.sql")),
     ]
 }
 "#
