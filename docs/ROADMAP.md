@@ -95,6 +95,11 @@ Avisos enviados:
 | 09/12/2026 | alpha.15 | `brunosps-lettrebox` | alpha.15 no ar; app na alpha.3, passos da alpha.11 e harness da alpha.14 antes; os 17 `INSERT INTO` e os helpers `seed_billing_account`/`insert_verified_domain`/`insert_mailbox` viram factories de tabela; `accounts.state` pede `setter = with_state`; `.rwfw/templates` próprio |
 | 09/12/2026 | alpha.15 | `brunosps-neodrive` | alpha.15 no ar; `server/` na alpha.7, harness da alpha.14 antes; sem INSERT nos testes hoje, factory de tabela quando precisar; sem `.rwfw/templates`, o scaffold já sai no formato novo |
 | 09/12/2026 | alpha.15 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal usa path dep e já recebeu o R14a pela main; tem `.rwfw/templates/migration.sql.tera` próprio, então o scaffold segue sem migration SQLite até seguir o UPGRADING |
+| 09/12/2026 | alpha.16 | `brunosps-coffrebox` | alpha.16 no ar (R15), nada quebra; app na alpha.7, passos do meio antes; `--voltar` segue seguro (colunas novas aceitam nulo); `migracoes.py` e `inventario_de_migracoes.rs` devem aceitar ou ignorar `.down.sql`; `command::run` com o `run_migrations` que fixa a ordem; down só com `migration.down.sql.tera` próprio |
+| 09/12/2026 | alpha.16 | `brunosps-vizzita` | alpha.16 no ar; api-broker: `/ready` pode usar `migration::status` no lugar do `readiness.rs`; instalador pode rodar `__rwfw migrate:status`; migrations com trigger, função ou dado ficam sem down; transação cobre as sem `IF NOT EXISTS`; `.rwfw/templates` próprio |
+| 09/12/2026 | alpha.16 | `brunosps-lettrebox` | alpha.16 no ar; app na alpha.3, passos do meio antes; `command::run` com o `run_migrations` que fixa a ordem; rollback no lugar do `dev-reset.sh` para refazer migration nova; lock no boot; `.rwfw/templates` próprio |
+| 09/12/2026 | alpha.16 | `brunosps-neodrive` | alpha.16 no ar; `server/` na alpha.7, passos do meio antes; com o lock, a nota do `docker-entrypoint.sh` (migrate como job à parte) pode sair; sem `.rwfw/templates`, o scaffold já escreve o down |
+| 09/12/2026 | alpha.16 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal recebe o R15 pela main; o rollback dá ao dev o caminho que hoje é registrar o arquivo com outra versão; a migration de "Development reset" (19 `DELETE`) fica sem down |
 
 ## Ordem
 
