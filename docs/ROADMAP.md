@@ -90,6 +90,11 @@ Avisos enviados:
 | 09/12/2026 | alpha.14 | `brunosps-lettrebox` | alpha.14 no ar; passos da alpha.11 primeiro (app na alpha.3); clone por teste no lugar do testcontainers e do `LETTREBOX_IT`; fakes de e-mail só com o R22; procurar `RegisterUserUseCase` chamado direto |
 | 09/12/2026 | alpha.14 | `brunosps-neodrive` | alpha.14 no ar; `server/` pode testar em Postgres (clone por teste) no lugar do SQLite `:memory:`, `.config()` no lugar do `ENV_LOCK`, um harness no lugar dos dois; procurar `RegisterUserUseCase` chamado direto |
 | 09/12/2026 | alpha.14 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal usa o mod-auth por path e pode começar os testes pelo `#[rwfw_macros::test]` (quase não tem testes) |
+| 09/12/2026 | alpha.15 | `brunosps-coffrebox` | alpha.15 no ar (R14a), nada quebra; app na alpha.7, harness da alpha.14 antes; factory de tabela (sem entidade) no lugar de INSERT e de criar pelo HTTP; `UserFactory` com `.role`/`.permission`; `.rwfw/templates` próprio segue com o schema por módulo, sem migration SQLite, até seguir o UPGRADING |
+| 09/12/2026 | alpha.15 | `brunosps-vizzita` | alpha.15 no ar; api-broker: `model =` nas 3 entidades, `table =` no resto; `auth_users` da cópia do mod-auth tem as colunas do rwfw (conferido), então a `UserFactory` serve; `.rwfw/templates` próprio como no Coffrebox; Connect não afetado |
+| 09/12/2026 | alpha.15 | `brunosps-lettrebox` | alpha.15 no ar; app na alpha.3, passos da alpha.11 e harness da alpha.14 antes; os 17 `INSERT INTO` e os helpers `seed_billing_account`/`insert_verified_domain`/`insert_mailbox` viram factories de tabela; `accounts.state` pede `setter = with_state`; `.rwfw/templates` próprio |
+| 09/12/2026 | alpha.15 | `brunosps-neodrive` | alpha.15 no ar; `server/` na alpha.7, harness da alpha.14 antes; sem INSERT nos testes hoje, factory de tabela quando precisar; sem `.rwfw/templates`, o scaffold já sai no formato novo |
+| 09/12/2026 | alpha.15 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal usa path dep e já recebeu o R14a pela main; tem `.rwfw/templates/migration.sql.tera` próprio, então o scaffold segue sem migration SQLite até seguir o UPGRADING |
 
 ## Ordem
 
