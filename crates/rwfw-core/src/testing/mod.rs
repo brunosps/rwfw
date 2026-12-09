@@ -13,9 +13,11 @@
 //! The guide is `docs/TESTING.md` (`rwfw docs testing`).
 
 mod database;
+mod factory;
 mod jar;
 mod request;
 mod response;
+mod user;
 
 use std::future::Future;
 use std::panic::Location;
@@ -33,8 +35,16 @@ use crate::config::AppConfig;
 use crate::migration::MigrationReport;
 
 pub use database::{KEEP_DATABASE, TEST_DATABASE_URL};
+pub use factory::{Factory, FactoryBuilder, Row, TEST_SEED};
 pub use request::TestRequest;
 pub use response::{Node, TestResponse};
+/// `#[derive(Factory)]`: see [`Factory`].
+pub use rwfw_macros::Factory;
+pub use user::{TestUser, UserFactory, UserFactoryBuilder};
+
+/// The `fake` crate, for the sample data of factories: `fake::faker::name::en::Name()`,
+/// `fake::Faker` and the others.
+pub use fake;
 
 /// The e-mail of the admin [`TestApp::sign_in_admin`] creates.
 pub const ADMIN_EMAIL: &str = "admin@example.com";
@@ -54,6 +64,8 @@ struct Inner {
     db: DatabaseConnection,
     config: AppConfig,
     clock: Clock,
+    /// The seeded generator and the sequences of the factories.
+    factories: factory::State,
     jar: Mutex<jar::CookieJar>,
     servers: Mutex<Vec<tokio::task::AbortHandle>>,
     /// Last field: dropped after the pools above.
@@ -88,6 +100,7 @@ impl std::fmt::Debug for TestApp {
 pub struct TestAppBuilder {
     overrides: Vec<(String, config::Value)>,
     manifest_dir: Option<PathBuf>,
+    seed: Option<u64>,
 }
 
 impl TestAppBuilder {
@@ -102,6 +115,13 @@ impl TestAppBuilder {
     /// `CARGO_MANIFEST_DIR`; without it, the variable at run time, then the current dir.
     pub fn manifest_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.manifest_dir = Some(dir.into());
+        self
+    }
+
+    /// The seed of the factories' sample data, over `RWFW_TEST_SEED` and the drawn one: the
+    /// same seed, the same values.
+    pub fn seed(mut self, seed: u64) -> Self {
+        self.seed = Some(seed);
         self
     }
 
@@ -153,6 +173,10 @@ impl TestAppBuilder {
         let clock = Clock::controlled();
         let router = clock.clone().scope(build_router(config.clone())).await?;
         let db = crate::db::connect_url_with(&database.url, Some(2)).await?;
+        let factories = match self.seed {
+            Some(seed) => factory::State::with_seed(seed),
+            None => factory::State::new()?,
+        };
 
         Ok(TestApp {
             inner: Arc::new(Inner {
@@ -160,6 +184,7 @@ impl TestAppBuilder {
                 db,
                 config,
                 clock,
+                factories,
                 jar: Mutex::default(),
                 servers: Mutex::default(),
                 database,
@@ -228,6 +253,11 @@ impl TestApp {
     /// the body of a `#[rwfw_macros::test]`.
     pub fn clock(&self) -> Clock {
         self.inner.clock.clone()
+    }
+
+    /// The seed of this app's sample data. `RWFW_TEST_SEED=<seed>` repeats it.
+    pub fn seed(&self) -> u64 {
+        self.inner.factories.seed()
     }
 
     /// The time on the app's clock.
@@ -578,6 +608,7 @@ fn package_dir() -> std::io::Result<PathBuf> {
 pub mod __private {
     use super::*;
 
+    pub use super::factory::__private as factory;
     pub use tokio;
 
     /// Run a test that takes the app: build it with `factory`, then run `body` inside its
