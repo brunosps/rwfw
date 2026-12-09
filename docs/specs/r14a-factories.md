@@ -1,4 +1,5 @@
-Status: rascunho de 09/12/2026, esperando aprovação. Antes de escrevê-la, quatro escolhas foram feitas:
+Status: aprovada em 09/12/2026 e implementada na branch `feat/r14a-factories`, à espera do merge. Antes de
+escrevê-la, quatro escolhas foram feitas:
 
 - o derive vai numa struct própria da factory, que aponta uma entidade sea-orm ou uma tabela. O model de
   produção não muda;
@@ -421,3 +422,24 @@ manter um schema por módulo mantém os próprios `.rwfw/templates`.
 - O gate passa.
 
 ## Achados
+
+Do que apareceu durante a implementação, em 09/12/2026:
+
+- **Campo com nome de método do builder.** O `accounts.state` do lettrebox colide com o `.state(..)` do
+  builder. O derive recusa o campo e sugere `#[factory(setter = with_state)]`, um atributo novo que dá outro
+  nome ao setter. O scaffold põe o `setter` sozinho nos campos `state`, `sequence`, `make`, `create` e
+  `create_many`.
+- **Semente por app.** O `TestApp::builder().seed(n)` fixa a semente de um app, e o `app.seed()` a lê. Sem
+  ele, o teste da semente teria de mudar o `RWFW_TEST_SEED` do processo, que vale para os testes em paralelo.
+- **O `make` é síncrono.** Ele não grava, então não precisa de `.await`. Roda dentro do relógio do app, para
+  um `default` que lê `clock::now()` ver a hora do teste.
+- **O derive sai de `rwfw_core::testing`.** O `rwfw_core::testing::Factory` é o derive e o trait, como o
+  `serde::Serialize`. Por isso o `rwfw-macros` virou dependência opcional do core, ligada pela feature
+  `testing`. O app não precisa importar o derive do `rwfw_macros`.
+- **O `role_exists` e o `exec_params` do `auth.rs` viraram `pub(crate)`,** para a `UserFactory` reaproveitar
+  as consultas do RBAC em vez de repetir o SQL.
+- **O model e a migration embutidos do gerador viraram templates Tera.** Antes, o gerador montava os dois em
+  Rust e o `rwfw new` copiava outra versão, em Tera, para o `.rwfw/templates`. Os dois saíam iguais por
+  acaso. Agora o `rwfw new` copia os mesmos templates que o gerador usa.
+- **O `table` dos templates continua sendo o nome da URL** (`products`), porque as rotas, as permissões e as
+  páginas o usam. A tabela do banco é o `table_name` novo (`blog_products`).

@@ -21,6 +21,7 @@ crates/modules/blog/
 │   │   ├── 20260101000000_create_posts_table.sql
 │   │   └── 20260101000000_create_posts_table.sqlite.sql
 │   ├── models/                 # SeaORM entities
+│   ├── factories/              # test data, behind the `testing` feature (TESTING.md)
 │   ├── repositories/           # queries
 │   └── use_cases/              # validation and writes
 └── web/templates/              # MiniJinja pages, namespaced by the module name
@@ -28,7 +29,7 @@ crates/modules/blog/
     └── posts/show.html.j2      # rendered as "blog/posts/show"
 ```
 
-`models/`, `repositories/` and `use_cases/` are a convention that `rwfw generate` follows, not something
+`models/`, `repositories/`, `use_cases/` and `factories/` are a convention that `rwfw generate` follows, not something
 the framework requires. Routes, migrations and templates are the parts with rules.
 
 ## Registration
@@ -216,7 +217,8 @@ pub fn migrations() -> Vec<Migration> {
 - Prefix table names with the module name (`blog_posts`) and keep them in the default schema, so the same
   SQL works on SQLite, which has no schemas.
 
-`rwfw generate model` and `rwfw generate scaffold` write the migration file and the `mod.rs` entry for you.
+`rwfw generate model` and `rwfw generate scaffold` write both files and the `mod.rs` entry for you, on a
+table named this way.
 
 ## Permissions
 
@@ -288,4 +290,7 @@ rwfw generate model Invoice --module billing --fields "number:string total:decim
 rwfw generate scaffold Invoice --module billing number:string total:decimal paid:bool
 ```
 
-Before you finish: `cargo check --workspace`, `rwfw migrate`, and open the module's pages under `rwfw dev`.
+Both write the model's factory (`rwfw docs testing`, "Factories"); the scaffold also writes a test of its
+pages in `crates/app/tests/`.
+
+Before you finish: `cargo test --workspace`, `rwfw migrate`, and open the module's pages under `rwfw dev`.

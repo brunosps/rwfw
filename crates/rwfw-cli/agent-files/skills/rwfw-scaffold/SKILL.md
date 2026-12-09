@@ -8,7 +8,10 @@ description: "Generate RWFW code with rwfw generate model or rwfw generate scaff
    editing `.rwfw/templates`. Both are the version of RWFW this app uses.
 2. Generate into an existing module (`--module <name>`); create the module first with
    `rwfw new module <name>` when there is none.
-3. The generator writes a new migration. Review it before `rwfw migrate`: once it runs, it can no longer be
-   edited.
-4. Verify: `cargo check --workspace`, `rwfw migrate`, then create, edit and delete a record under
+3. The generator writes a new migration, for Postgres and for SQLite. Review both before `rwfw migrate`:
+   once they run, they can no longer be edited.
+4. It also writes the model's factory (`src/factories/` of the module) and, for a scaffold, a test of the
+   pages in `crates/app/tests/<module>_<resource>.rs`. Keep the test passing when you change the pages;
+   `rwfw docs testing` covers factories and asserts.
+5. Verify: `cargo test --workspace`, `rwfw migrate`, then create, edit and delete a record under
    `rwfw dev`.

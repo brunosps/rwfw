@@ -13,6 +13,10 @@ description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, 
    - requests go through `app.get(..)`, `app.post(..).form(..)` and the like, then `.await`. CSRF and
      cookies are handled: never fetch a page only to read its token. Sign in with `app.sign_in(user_id)`
      or `app.sign_in_admin()`;
+   - create the rows a test needs with factories (`PostFactory::new().create(&app)`,
+     `UserFactory::new().role("editor")`), not with SQL or with requests that are not under test. A
+     module's factories live in its `src/factories/`, behind its `testing` feature; a unique column
+     uses `n`, never a counter of the test's own;
    - check pages with the asserts (`assert_redirect`, `assert_errors`, `assert_flash`,
      `assert_select`, `assert_see_text`, `assert_turbo_stream`, `app.assert_database_has`), not with
      `contains` on the body: a CSS selector does not break when a class changes;
@@ -24,4 +28,4 @@ description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, 
    - an app on Postgres tests on Postgres: `config/test.yaml` names the server, and the test user needs
      `CREATEDB`. Each test gets a clone of a migrated template, dropped at the end.
 3. Verify: `cargo test --workspace`. To look at the database of a failed test, run it again with
-   `RWFW_TEST_KEEP_DB=1`.
+   `RWFW_TEST_KEEP_DB=1`; to get the same sample data, with the `RWFW_TEST_SEED` its output printed.

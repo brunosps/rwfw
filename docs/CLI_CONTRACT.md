@@ -104,13 +104,18 @@ rwfw auth sso add keycloak \
 
 `rwfw generate scaffold` creates:
 
-- SeaORM model.
-- One module-owned SQL migration file.
+- SeaORM model, on the table `<module>_<resource>` (`blog_products`), without a schema.
+- One module-owned SQL migration, with its SQLite twin (`.sqlite.sql`).
+- The model's factory in `src/factories/`, behind the module's `testing` feature, and the line that turns
+  the feature on in the dev-dependencies of `crates/app` (`rwfw docs testing`, "Factories").
+  `rwfw generate model` writes the model, the migrations and the factory too.
 - Repository with `find_by_id`, searchable/paginated `find_all`, `create`, `update`, and `delete`.
 - Create/update/delete use-cases with validation and type parsing.
 - Protected Axum routes.
 - MiniJinja `.html.j2` index, create, edit, and show templates plus a reusable form partial (server-rendered Hotwire, no npm).
 - Flash confirmations after create, update, and delete.
+- A test of the pages and forms in `crates/app/tests/<module>_<resource>.rs`, on the factory: list, show,
+  create, errors, update, delete and the permission. An existing file is left alone.
 
 ## Non-Goals For This Alpha
 
