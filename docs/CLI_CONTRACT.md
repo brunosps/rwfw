@@ -1,6 +1,6 @@
 # CLI Contract
 
-Version target: `0.1.0-alpha.13`.
+Version target: `0.1.0-alpha.14`.
 
 ## App Lifecycle
 
@@ -34,12 +34,12 @@ dependencies use `default-features = false` with that feature, plus `oidc` for `
 Dependency source flags are mutually exclusive:
 
 - `--rwfw-path /path/to/rwfw`: local framework checkout, preferred for framework development.
-- `--rwfw-git https://github.com/brunosps/rwfw --rwfw-tag v0.1.0-alpha.13`: a Git tag.
-- `--rwfw-version =0.1.0-alpha.13`: a crates.io version requirement, written as given.
+- `--rwfw-git https://github.com/brunosps/rwfw --rwfw-tag v0.1.0-alpha.14`: a Git tag.
+- `--rwfw-version =0.1.0-alpha.14`: a crates.io version requirement, written as given.
 
 With none of them, `rwfw new app` uses `RWFW_FRAMEWORK_PATH`, then the RWFW checkout it runs inside, then
 `RWFW_FRAMEWORK_GIT` + `RWFW_FRAMEWORK_TAG`, and otherwise the crates.io release of the CLI itself, pinned
-exactly (`=0.1.0-alpha.13`).
+exactly (`=0.1.0-alpha.14`).
 
 ## Module and Scaffold
 
@@ -63,7 +63,7 @@ rwfw agents sync --dir path/to/app
 it resolved (`<rwfw-core>/docs/`), so they match the version in `Cargo.lock` whatever the source and
 whatever `rwfw-cli` binary runs. A topic is the guide's file name in lowercase with `_` turned into `-`
 (`CLI_CONTRACT.md` is `cli-contract`); an unknown topic lists the valid ones. The listing starts with the
-version and its source, for example `RWFW 0.1.0-alpha.13 (crates.io)`; a guide prints with nothing around
+version and its source, for example `RWFW 0.1.0-alpha.14 (crates.io)`; a guide prints with nothing around
 it. It fails when the project resolves more than one `rwfw-core` (listing each, with its source) and when
 it resolves none. A release from before the guides moved into the crate (alpha.8 and older) is read from the
 Git or path checkout; from crates.io, the error links the release tag on GitHub.
