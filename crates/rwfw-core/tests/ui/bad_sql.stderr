@@ -1,0 +1,57 @@
+error: sql!: `{}` needs a name, such as `{id}`
+  --> tests/ui/bad_sql.rs:19:18
+   |
+19 |     let _ = sql!("SELECT * FROM users WHERE id = {}");
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: sql!: `{user.name()}` is not a name or a field path; compute it in a `let` first
+  --> tests/ui/bad_sql.rs:20:18
+   |
+20 |     let _ = sql!("SELECT * FROM users WHERE name = {user.name()}");
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: sql!: `{id:foo}`: the options are `{id:raw}` and `{id:list}`
+  --> tests/ui/bad_sql.rs:21:18
+   |
+21 |     let _ = sql!("SELECT * FROM users WHERE id = {id:foo}");
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: sql!: unclosed `{`; write `{{` for a literal brace
+  --> tests/ui/bad_sql.rs:22:18
+   |
+22 |     let _ = sql!("SELECT * FROM users WHERE id = {id");
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: sql!: unmatched `}`; write `}}` for a literal brace
+  --> tests/ui/bad_sql.rs:23:18
+   |
+23 |     let _ = sql!("SELECT * FROM users WHERE id = id}");
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: sql!: `$1` in the text; capture the value with `{name}` instead
+  --> tests/ui/bad_sql.rs:24:18
+   |
+24 |     let _ = sql!("SELECT * FROM users WHERE id = $1");
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0277]: `:raw` takes a `&'static str`, text known when the code compiles, not `std::string::String`
+  --> tests/ui/bad_sql.rs:25:18
+   |
+25 |     let _ = sql!("SELECT * FROM {table:raw} WHERE id = {id}");
+   |             -----^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^-
+   |             |    |
+   |             |    not a `&'static str`
+   |             required by a bound introduced by this call
+   |
+   = help: the trait `rwfw_core::sql::__macro::StaticText` is not implemented for `std::string::String`
+   = note: to send this value as a bind parameter, drop the `:raw`
+help: the trait `rwfw_core::sql::__macro::StaticText` is implemented for `&str`
+  --> src/sql/builder.rs
+   |
+   |     impl StaticText for &'static str {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `Sql::__raw`
+  --> src/sql/builder.rs
+   |
+   |     pub fn __raw(&mut self, text: impl __macro::StaticText) {
+   |                                        ^^^^^^^^^^^^^^^^^^^ required by this bound in `Sql::__raw`
