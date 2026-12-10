@@ -6,7 +6,9 @@
 //! advisory locks to the database, so tests, each on a database of its own, never wait on each
 //! other. SQLite has one writer at a time and no such lock.
 
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, Value};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection};
+
+use crate::sql::sql;
 
 /// The key of RWFW's migration lock: the bytes of "rwfwmigr".
 pub(super) const KEY: i64 = 0x7277_6677_6d69_6772;
@@ -14,12 +16,9 @@ pub(super) const KEY: i64 = 0x7277_6677_6d69_6772;
 /// Hold the lock until the transaction `db` is in ends. No-op outside Postgres.
 pub(super) async fn hold(db: &impl ConnectionTrait) -> anyhow::Result<()> {
     if db.get_database_backend() == DatabaseBackend::Postgres {
-        db.execute(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "SELECT pg_advisory_xact_lock($1)",
-            vec![Value::from(KEY)],
-        ))
-        .await?;
+        sql!("SELECT pg_advisory_xact_lock({KEY})")
+            .execute(db)
+            .await?;
     }
     Ok(())
 }
@@ -43,12 +42,8 @@ impl Session {
                 .connect_with(options)
                 .await?;
             let single = sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool(pool);
-            single
-                .execute(Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
-                    "SELECT pg_advisory_lock($1)",
-                    vec![Value::from(KEY)],
-                ))
+            sql!("SELECT pg_advisory_lock({KEY})")
+                .execute(&single)
                 .await?;
             return Ok(Self {
                 db: single,
@@ -68,13 +63,8 @@ impl Session {
     /// Release the lock and close the connection. Closing alone would release it too.
     pub(super) async fn release(self) {
         if self.locked {
-            let _ = self
-                .db
-                .execute(Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
-                    "SELECT pg_advisory_unlock($1)",
-                    vec![Value::from(KEY)],
-                ))
+            let _ = sql!("SELECT pg_advisory_unlock({KEY})")
+                .execute(&self.db)
                 .await;
             let _ = self.db.close().await;
         }

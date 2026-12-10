@@ -4,10 +4,10 @@
 //! RWFW still reads and writes it. `batch` and `seq` came with rollback and accept null: a row
 //! without them counts as batch 1, the oldest.
 
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, Value};
+use sea_orm::{ConnectionTrait, DatabaseBackend};
 
 use super::{MIGRATION_LEDGER_TABLE, Migration};
-use crate::sql::placeholder;
+use crate::sql::{Sql, sql};
 
 /// A row of the ledger.
 #[derive(Debug, Clone)]
@@ -43,8 +43,8 @@ pub(super) async fn ensure(db: &impl ConnectionTrait) -> anyhow::Result<()> {
     // Portable DDL: no schema of its own, `applied_at` is TEXT filled from Rust, and the same
     // statement runs on Postgres and SQLite.
     let table = table(db.get_database_backend());
-    db.execute_unprepared(&format!(
-        "CREATE TABLE IF NOT EXISTS {table} (
+    sql!(
+        "CREATE TABLE IF NOT EXISTS {table:raw} (
             module_name TEXT NOT NULL,
             version TEXT NOT NULL,
             name TEXT NOT NULL,
@@ -54,13 +54,15 @@ pub(super) async fn ensure(db: &impl ConnectionTrait) -> anyhow::Result<()> {
             seq BIGINT,
             PRIMARY KEY (module_name, version)
         )"
-    ))
+    )
+    .execute(db)
     .await?;
 
     let columns = columns(db).await?;
     for column in ["batch", "seq"] {
         if !columns.iter().any(|name| name == column) {
-            db.execute_unprepared(&format!("ALTER TABLE {table} ADD COLUMN {column} BIGINT"))
+            sql!("ALTER TABLE {table:raw} ADD COLUMN {column:raw} BIGINT")
+                .execute(db)
                 .await?;
         }
     }
@@ -69,15 +71,14 @@ pub(super) async fn ensure(db: &impl ConnectionTrait) -> anyhow::Result<()> {
 
 /// The columns of the ledger; empty when there is no ledger.
 async fn columns(db: &impl ConnectionTrait) -> anyhow::Result<Vec<String>> {
-    let backend = db.get_database_backend();
-    let sql = match backend {
-        DatabaseBackend::Postgres => format!(
+    let query = match db.get_database_backend() {
+        DatabaseBackend::Postgres => sql!(
             "SELECT column_name AS name FROM information_schema.columns \
-             WHERE table_schema = 'public' AND table_name = '{MIGRATION_LEDGER_TABLE}'"
+             WHERE table_schema = 'public' AND table_name = {MIGRATION_LEDGER_TABLE}"
         ),
-        _ => format!("SELECT name FROM pragma_table_info('{MIGRATION_LEDGER_TABLE}')"),
+        _ => sql!("SELECT name FROM pragma_table_info({MIGRATION_LEDGER_TABLE})"),
     };
-    let rows = db.query_all(Statement::from_string(backend, sql)).await?;
+    let rows = query.all(db).await?;
     rows.iter()
         .map(|row| Ok(row.try_get::<String>("", "name")?))
         .collect()
@@ -90,22 +91,21 @@ pub(super) async fn read_all(db: &impl ConnectionTrait) -> anyhow::Result<Vec<Le
     if columns.is_empty() {
         return Ok(Vec::new());
     }
-    let backend = db.get_database_backend();
     let has = |column: &str| columns.iter().any(|name| name == column);
-    let optional = |column: &str| {
+    let optional = |column: &'static str| -> Sql {
         if has(column) {
-            column.to_string()
+            sql!("{column:raw}")
         } else {
-            format!("NULL AS {column}")
+            sql!("NULL AS {column:raw}")
         }
     };
-    let sql = format!(
-        "SELECT module_name, version, name, checksum, applied_at, {}, {} FROM {}",
-        optional("batch"),
-        optional("seq"),
-        table(backend)
-    );
-    let rows = db.query_all(Statement::from_string(backend, sql)).await?;
+    let (batch, seq) = (optional("batch"), optional("seq"));
+    let table = table(db.get_database_backend());
+    let rows = sql!(
+        "SELECT module_name, version, name, checksum, applied_at, {batch}, {seq} FROM {table:raw}"
+    )
+    .all(db)
+    .await?;
     let mut rows = rows
         .iter()
         .map(|row| {
@@ -145,31 +145,21 @@ pub(super) async fn applied_checksum(
     module: &str,
     version: &str,
 ) -> anyhow::Result<Option<String>> {
-    let backend = db.get_database_backend();
-    let sql = format!(
-        "SELECT checksum FROM {} WHERE module_name = {} AND version = {}",
-        table(backend),
-        placeholder(backend, 1),
-        placeholder(backend, 2),
-    );
-    let row = db
-        .query_one(Statement::from_sql_and_values(
-            backend,
-            sql,
-            vec![Value::from(module), Value::from(version)],
-        ))
-        .await?;
+    let table = table(db.get_database_backend());
+    let row = sql!(
+        "SELECT checksum FROM {table:raw} WHERE module_name = {module} AND version = {version}"
+    )
+    .optional(db)
+    .await?;
     Ok(row.map(|row| row.try_get("", "checksum")).transpose()?)
 }
 
 /// The batch the next `migrate` writes: one more than the newest.
 pub(super) async fn next_batch(db: &impl ConnectionTrait) -> anyhow::Result<i64> {
-    let backend = db.get_database_backend();
-    let sql = format!(
-        "SELECT MAX(COALESCE(batch, 1)) AS batch FROM {}",
-        table(backend)
-    );
-    let row = db.query_one(Statement::from_string(backend, sql)).await?;
+    let table = table(db.get_database_backend());
+    let row = sql!("SELECT MAX(COALESCE(batch, 1)) AS batch FROM {table:raw}")
+        .optional(db)
+        .await?;
     let newest: Option<i64> = match row {
         Some(row) => row.try_get("", "batch")?,
         None => None,
@@ -185,42 +175,22 @@ pub(super) async fn record(
     checksum: &str,
     batch: i64,
 ) -> anyhow::Result<()> {
-    let backend = db.get_database_backend();
-    let table = table(backend);
-    let row = db
-        .query_one(Statement::from_string(
-            backend,
-            format!("SELECT MAX(seq) AS seq FROM {table}"),
-        ))
+    let table = table(db.get_database_backend());
+    let row = sql!("SELECT MAX(seq) AS seq FROM {table:raw}")
+        .optional(db)
         .await?;
     let last: Option<i64> = match row {
         Some(row) => row.try_get("", "seq")?,
         None => None,
     };
-    let sql = format!(
-        "INSERT INTO {table} (module_name, version, name, checksum, applied_at, batch, seq) \
-         VALUES ({}, {}, {}, {}, {}, {}, {})",
-        placeholder(backend, 1),
-        placeholder(backend, 2),
-        placeholder(backend, 3),
-        placeholder(backend, 4),
-        placeholder(backend, 5),
-        placeholder(backend, 6),
-        placeholder(backend, 7),
-    );
-    db.execute(Statement::from_sql_and_values(
-        backend,
-        sql,
-        vec![
-            Value::from(module),
-            Value::from(migration.version),
-            Value::from(migration.name),
-            Value::from(checksum),
-            Value::from(crate::sql::now_iso()),
-            Value::from(batch),
-            Value::from(last.unwrap_or(0) + 1),
-        ],
-    ))
+    let seq = last.unwrap_or(0) + 1;
+    let applied_at = crate::sql::now_iso();
+    sql!(
+        "INSERT INTO {table:raw} (module_name, version, name, checksum, applied_at, batch, seq) \
+         VALUES ({module}, {migration.version}, {migration.name}, {checksum}, {applied_at}, \
+         {batch}, {seq})"
+    )
+    .execute(db)
     .await?;
     Ok(())
 }
@@ -231,18 +201,9 @@ pub(super) async fn delete(
     module: &str,
     version: &str,
 ) -> anyhow::Result<()> {
-    let backend = db.get_database_backend();
-    let sql = format!(
-        "DELETE FROM {} WHERE module_name = {} AND version = {}",
-        table(backend),
-        placeholder(backend, 1),
-        placeholder(backend, 2),
-    );
-    db.execute(Statement::from_sql_and_values(
-        backend,
-        sql,
-        vec![Value::from(module), Value::from(version)],
-    ))
-    .await?;
+    let table = table(db.get_database_backend());
+    sql!("DELETE FROM {table:raw} WHERE module_name = {module} AND version = {version}")
+        .execute(db)
+        .await?;
     Ok(())
 }

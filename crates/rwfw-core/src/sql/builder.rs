@@ -44,6 +44,9 @@ enum Part {
     /// A time for a timestamp column: `timestamptz` on Postgres, the text of `now_iso()` on
     /// SQLite.
     Time(DateTime<Utc>),
+    /// A table or column name in double quotes, each dotted part on its own: the test harness
+    /// names tables it learns when it runs.
+    Identifier(String),
 }
 
 impl Sql {
@@ -77,6 +80,20 @@ impl Sql {
     /// [`Sql::time`] of now, by [`crate::clock::now`], which a test can move.
     pub fn now() -> Sql {
         Sql::time(crate::clock::now())
+    }
+
+    /// `name` as a quoted identifier, `"schema"."table"`: a name the framework learns when it
+    /// runs, such as the table a test asserts on. A quote inside is doubled, so the name cannot
+    /// end the identifier.
+    pub(crate) fn identifier(name: &str) -> Sql {
+        let quoted = name
+            .split('.')
+            .map(|part| format!("\"{}\"", part.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(".");
+        Sql {
+            parts: vec![Part::Identifier(quoted)],
+        }
     }
 
     /// Add `other`, text and parameters, at the end.
@@ -183,6 +200,7 @@ impl Sql {
         for part in &self.parts {
             match part {
                 Part::Text(text) => sql.push_str(text),
+                Part::Identifier(name) => sql.push_str(name),
                 Part::Param(value) => {
                     values.push(value.clone());
                     sql.push_str(&super::placeholder(backend, values.len()));

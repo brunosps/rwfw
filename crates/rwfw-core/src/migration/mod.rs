@@ -306,6 +306,7 @@ async fn apply_on(
         "Applying migration"
     );
     let backend = db.get_database_backend();
+    // rwfw: raw sql: the migration's own file, which may hold several statements.
     if let Err(error) = db.execute_unprepared(migration.body(backend)).await {
         anyhow::bail!(
             "Migration {module}:{} ({}) {}: {error}",

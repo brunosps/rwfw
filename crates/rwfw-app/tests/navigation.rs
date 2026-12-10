@@ -6,7 +6,6 @@ mod common;
 
 use common::{MockIdp, TestApp};
 use rwfw_core::view::{TemplateRoot, ViewRenderer};
-use sea_orm::{ConnectionTrait, Statement};
 
 fn report_runs(html: &str) -> u64 {
     let marker = r#"id="report-runs">"#;
@@ -44,19 +43,9 @@ async fn a_prefetch_of_the_report_does_not_run_its_handler() {
 }
 
 async fn login_states(app: &TestApp, provider: &str) -> i64 {
-    let backend = app.db.get_database_backend();
-    let sql = format!(
-        "SELECT COUNT(*) AS n FROM auth_oauth_login_states WHERE provider = {}",
-        rwfw_core::sql::placeholder(backend, 1)
-    );
-    app.db
-        .query_one(Statement::from_sql_and_values(
-            backend,
-            sql,
-            [provider.into()],
-        ))
+    rwfw_core::sql!("SELECT COUNT(*) AS n FROM auth_oauth_login_states WHERE provider = {provider}")
+        .one(&app.db)
         .await
-        .unwrap()
         .unwrap()
         .try_get("", "n")
         .unwrap()

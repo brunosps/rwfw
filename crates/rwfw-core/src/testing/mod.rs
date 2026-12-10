@@ -27,12 +27,13 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::http::Method;
 use chrono::{DateTime, Duration, Utc};
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection};
 use serde_json::Value;
 
 use crate::clock::Clock;
 use crate::config::AppConfig;
 use crate::migration::MigrationReport;
+use crate::sql::{Sql, sql};
 
 pub use database::{KEEP_DATABASE, TEST_DATABASE_URL};
 pub use factory::{Factory, FactoryBuilder, Row, TEST_SEED};
@@ -434,11 +435,10 @@ impl TestApp {
             panic!("{caller}: the values for {table} must be a JSON object, got {values}");
         };
         let backend = self.db().get_database_backend();
-        let (sql, binds) =
+        let query =
             count_sql(backend, table, columns).unwrap_or_else(|error| panic!("{caller}: {error}"));
-        let row = self
-            .db()
-            .query_one(Statement::from_sql_and_values(backend, sql, binds))
+        let row = query
+            .optional(self.db())
             .await
             .unwrap_or_else(|error| panic!("{caller}: counting rows of {table}: {error}"));
         row.and_then(|row| row.try_get::<i64>("", "n").ok())
@@ -448,13 +448,8 @@ impl TestApp {
 
     /// A few rows of `table`, for the message of a failed assert.
     async fn rows_hint(&self, table: &str) -> String {
-        let backend = self.db().get_database_backend();
-        let sql = format!("SELECT * FROM {} LIMIT 5", quote_table(table));
-        let Ok(rows) = self
-            .db()
-            .query_all(Statement::from_string(backend, sql))
-            .await
-        else {
+        let table = Sql::identifier(table);
+        let Ok(rows) = sql!("SELECT * FROM {table} LIMIT 5").all(self.db()).await else {
             return String::new();
         };
         if rows.is_empty() {
@@ -526,73 +521,49 @@ fn count_sql(
     backend: DatabaseBackend,
     table: &str,
     columns: &serde_json::Map<String, Value>,
-) -> Result<(String, Vec<sea_orm::Value>), String> {
+) -> Result<Sql, String> {
     let mut conditions = Vec::new();
-    let mut binds: Vec<sea_orm::Value> = Vec::new();
-    let next = |value: sea_orm::Value, binds: &mut Vec<sea_orm::Value>| {
-        binds.push(value);
-        crate::sql::placeholder(backend, binds.len())
-    };
-    for (column, value) in columns {
-        let column = quote_identifier(column);
+    for (name, value) in columns {
+        let column = Sql::identifier(name);
         let condition = match value {
-            Value::Null => format!("{column} IS NULL"),
-            Value::Bool(flag) => format!("{column} = {}", next((*flag).into(), &mut binds)),
+            Value::Null => sql!("{column} IS NULL"),
+            Value::Bool(flag) => sql!("{column} = {flag}"),
             Value::Number(number) => {
                 let bound: sea_orm::Value = match number.as_i64() {
                     Some(integer) => integer.into(),
                     None => number.as_f64().unwrap_or_default().into(),
                 };
-                format!("{column} = {}", next(bound, &mut binds))
+                sql!("{column} = {bound}")
             }
             Value::String(text) => match (backend, uuid::Uuid::parse_str(text)) {
                 // SeaORM keeps a uuid as 16 bytes in SQLite; raw SQL may have kept the text.
                 (DatabaseBackend::Sqlite, Ok(id)) => {
-                    let bytes = next(id.as_bytes().to_vec().into(), &mut binds);
-                    let text = next(id.to_string().into(), &mut binds);
-                    format!("({column} = {bytes} OR {column} = {text})")
+                    let bytes = id.as_bytes().to_vec();
+                    let text = id.to_string();
+                    sql!("({column} = {bytes} OR {column} = {text})")
                 }
                 (DatabaseBackend::Postgres, Ok(id)) => {
-                    format!(
-                        "CAST({column} AS TEXT) = {}",
-                        next(id.to_string().into(), &mut binds)
-                    )
+                    let text = id.to_string();
+                    sql!("CAST({column} AS TEXT) = {text}")
                 }
-                (DatabaseBackend::Postgres, Err(_)) => {
-                    format!(
-                        "CAST({column} AS TEXT) = {}",
-                        next(text.clone().into(), &mut binds)
-                    )
-                }
-                _ => format!("{column} = {}", next(text.clone().into(), &mut binds)),
+                (DatabaseBackend::Postgres, Err(_)) => sql!("CAST({column} AS TEXT) = {text}"),
+                _ => sql!("{column} = {text}"),
             },
             Value::Array(_) | Value::Object(_) => {
                 return Err(format!(
-                    "{column}: compare strings, numbers, booleans or null, not {value}"
+                    "\"{name}\": compare strings, numbers, booleans or null, not {value}"
                 ));
             }
         };
         conditions.push(condition);
     }
-    let mut sql = format!("SELECT COUNT(*) AS n FROM {}", quote_table(table));
+    let table = Sql::identifier(table);
+    let mut query = sql!("SELECT COUNT(*) AS n FROM {table}");
     if !conditions.is_empty() {
-        sql.push_str(" WHERE ");
-        sql.push_str(&conditions.join(" AND "));
+        let conditions = Sql::join(conditions, " AND ");
+        query.push(sql!(" WHERE {conditions}"));
     }
-    Ok((sql, binds))
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
-}
-
-/// `schema.table` quotes each part.
-fn quote_table(table: &str) -> String {
-    table
-        .split('.')
-        .map(quote_identifier)
-        .collect::<Vec<_>>()
-        .join(".")
+    Ok(query)
 }
 
 /// Not public API: what `#[rwfw_macros::test]` expands to.
@@ -679,17 +650,23 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn sql(backend: DatabaseBackend, values: Value) -> (String, usize) {
+    fn counted(backend: DatabaseBackend, values: Value) -> (String, usize) {
         let Value::Object(columns) = values else {
             unreachable!()
         };
-        let (sql, binds) = count_sql(backend, "blog_posts", &columns).unwrap();
-        (sql, binds.len())
+        let statement = count_sql(backend, "blog_posts", &columns)
+            .unwrap()
+            .statement(backend)
+            .unwrap();
+        (
+            statement.sql,
+            statement.values.map_or(0, |values| values.0.len()),
+        )
     }
 
     #[test]
     fn count_sql_binds_every_value() {
-        let (query, binds) = sql(
+        let (query, binds) = counted(
             DatabaseBackend::Postgres,
             json!({"title": "Hi", "views": 3, "published": true, "deleted_at": null}),
         );
@@ -711,13 +688,13 @@ mod tests {
     #[test]
     fn a_uuid_matches_bytes_or_text_in_sqlite() {
         let id = uuid::Uuid::new_v4();
-        let (query, binds) = sql(DatabaseBackend::Sqlite, json!({"id": id.to_string()}));
+        let (query, binds) = counted(DatabaseBackend::Sqlite, json!({"id": id.to_string()}));
         assert_eq!(
             query,
             "SELECT COUNT(*) AS n FROM \"blog_posts\" WHERE (\"id\" = ? OR \"id\" = ?)"
         );
         assert_eq!(binds, 2);
-        let (query, _) = sql(DatabaseBackend::Postgres, json!({"id": id.to_string()}));
+        let (query, _) = counted(DatabaseBackend::Postgres, json!({"id": id.to_string()}));
         assert!(query.ends_with("CAST(\"id\" AS TEXT) = $1"), "{query}");
     }
 
@@ -728,7 +705,13 @@ mod tests {
             unreachable!()
         };
         assert!(count_sql(DatabaseBackend::Sqlite, "t", &columns).is_err());
-        assert_eq!(quote_table("billing.invoices"), "\"billing\".\"invoices\"");
-        assert_eq!(quote_identifier("a\"b"), "\"a\"\"b\"");
+        let rendered = |name| {
+            Sql::identifier(name)
+                .statement(DatabaseBackend::Sqlite)
+                .unwrap()
+                .sql
+        };
+        assert_eq!(rendered("billing.invoices"), "\"billing\".\"invoices\"");
+        assert_eq!(rendered("a\"b"), "\"a\"\"b\"");
     }
 }
