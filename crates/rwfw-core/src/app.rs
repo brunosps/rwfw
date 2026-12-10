@@ -4,7 +4,7 @@ use crate::view::shared::SharedData;
 use crate::view::{TemplateRoot, ViewRenderer};
 use axum::Router;
 use axum::middleware;
-use sea_orm::DatabaseConnection;
+use sea_orm::{ConnectionTrait, DatabaseConnection};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -33,6 +33,8 @@ pub struct AppState {
     /// runs inside it. A task the app spawns carries it with `state.clock.clone().scope(..)`.
     pub clock: crate::clock::Clock,
     modules_nav: Arc<Vec<ModuleNav>>,
+    /// The scope resolver and the pool of the requests' transactions (see [`crate::scope`]).
+    scoping: Arc<crate::scope::Scoping>,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -44,6 +46,10 @@ pub struct ModuleNav {
 impl AppState {
     pub fn modules_nav(&self) -> &[ModuleNav] {
         &self.modules_nav
+    }
+
+    pub(crate) fn scoping(&self) -> &crate::scope::Scoping {
+        &self.scoping
     }
 }
 
@@ -62,6 +68,7 @@ pub struct RwfwApp {
     asset_embed: Option<crate::view::AssetEmbed>,
     fallback: Option<FallbackFn>,
     declared_routes: Vec<String>,
+    resolver: Option<Arc<dyn crate::scope::resolver::ErasedResolver>>,
 }
 
 impl RwfwApp {
@@ -74,7 +81,17 @@ impl RwfwApp {
             asset_embed: None,
             fallback: None,
             declared_routes: Vec::new(),
+            resolver: None,
         }
+    }
+
+    /// Where the tenant of a request comes from: `scope::from_path::<Uuid>("vault_id")
+    /// .check(is_member)`, `scope::from_header(..)`, `scope::from_user(..)` or a
+    /// [`ScopeResolver`](crate::scope::ScopeResolver) of the app's own. Without one, a request's
+    /// scope has the signed-in user alone. See [`crate::scope`] and `docs/TENANCY.md`.
+    pub fn scope(mut self, resolver: impl crate::scope::ScopeResolver) -> Self {
+        self.resolver = Some(crate::scope::Scoping::resolver_of(resolver));
+        self
     }
 
     /// Put a route the app mounts itself, after [`build`](Self::build), in the route table, so
@@ -130,7 +147,23 @@ impl RwfwApp {
     }
 
     pub async fn build(self) -> anyhow::Result<Router> {
-        let db = crate::db::connect(&self.config).await?;
+        // As the login: the runtime role and its grants. Then the app's pools act as the role,
+        // and the boot refuses what would switch the policies off for them.
+        crate::scope::role::prepare(&self.config).await?;
+        let db = crate::db::connect_runtime(&self.config).await?;
+        crate::scope::check::check(&db).await?;
+        let scope_pool = match db.get_database_backend() {
+            sea_orm::DatabaseBackend::Postgres => {
+                let database = self.config.database()?;
+                let size = database.scope_connections.or(database.max_connections);
+                Some(crate::db::connect_runtime_with(&self.config, size).await?)
+            }
+            _ => None,
+        };
+        let scoping = Arc::new(crate::scope::Scoping::new(
+            self.resolver.clone(),
+            scope_pool,
+        ));
         if !crate::flash::table_ready(&db).await {
             tracing::error!(
                 "The rwfw_flash table is missing: run the app's `migrate` command. Until then \
@@ -268,6 +301,7 @@ impl RwfwApp {
             reactive_secret_key,
             clock: crate::clock::Clock::current(),
             modules_nav: Arc::new(modules_nav),
+            scoping,
         };
 
         // Dev-only: watch the app + module `web/` dirs and push reload signals to
@@ -280,6 +314,9 @@ impl RwfwApp {
             router = fallback(router);
         }
 
+        // Innermost: the request's transaction ends when the handler is done, before shared
+        // props store the flash and the errors of the next page.
+        router = router.layer(middleware::from_fn(crate::scope::scope_middleware));
         router = router.layer(middleware::from_fn_with_state(
             state.clone(),
             crate::view::shared::shared_props_middleware,

@@ -1,0 +1,281 @@
+//! Where the scope of a request comes from: the app's [`ScopeResolver`], or the user alone.
+//!
+//! The ready ones take the tenant from the path, a header or the signed-in user. A tenant from
+//! the path or a header is only a claim, so [`from_path`] and [`from_header`] become a resolver
+//! only with `.check(..)`, the app's test that the user belongs to it.
+
+use std::fmt::Display;
+use std::future::Future;
+use std::marker::PhantomData;
+use std::pin::Pin;
+use std::str::FromStr;
+
+use axum::extract::{FromRequestParts, RawPathParams};
+
+use super::Scope;
+use crate::app::AppState;
+use crate::auth::CurrentUser;
+use crate::error::AppError;
+use crate::input::Authorize;
+
+/// Gives the scope of a request: `RwfwApp::new(config).scope(resolver)`. It runs once per
+/// request, the first time something asks for the scope (a [`ScopedDb`](super::ScopedDb), the
+/// [`Scope`] extractor, `auth.db()`), with the same [`Authorize`] that `#[input(authorize)]`
+/// sees.
+///
+/// ```ignore
+/// struct Broker;
+///
+/// impl ScopeResolver for Broker {
+///     async fn resolve(&self, auth: &mut Authorize<'_>) -> Result<Scope, AppError> {
+///         let Some(client) = auth.parts().extensions.get::<Autenticado>() else {
+///             return Ok(Scope::new());
+///         };
+///         Ok(Scope::new().set("app.cliente", client.cliente_id))
+///     }
+/// }
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not resolve a scope",
+    label = "a tenant from the path or a header needs `.check(..)`",
+    note = "check the tenant against the user before it reaches the database: \
+            `scope::from_path::<Uuid>(\"vault_id\").check(is_member)` (docs/TENANCY.md)"
+)]
+pub trait ScopeResolver: Send + Sync + 'static {
+    fn resolve(
+        &self,
+        auth: &mut Authorize<'_>,
+    ) -> impl Future<Output = Result<Scope, AppError>> + Send;
+}
+
+type ResolveFuture<'a> = Pin<Box<dyn Future<Output = Result<Scope, AppError>> + Send + 'a>>;
+
+/// A [`ScopeResolver`] behind a pointer, as the app keeps it.
+pub(crate) trait ErasedResolver: Send + Sync {
+    fn resolve_boxed<'a, 'p>(&'a self, auth: &'a mut Authorize<'p>) -> ResolveFuture<'a>;
+}
+
+impl<R: ScopeResolver> ErasedResolver for R {
+    fn resolve_boxed<'a, 'p>(&'a self, auth: &'a mut Authorize<'p>) -> ResolveFuture<'a> {
+        Box::pin(self.resolve(auth))
+    }
+}
+
+/// The scope without a resolver: the signed-in user, or nothing.
+pub(crate) fn user_scope(user: Option<&CurrentUser>) -> Scope {
+    match user {
+        Some(user) => Scope::new().user(user.id),
+        None => Scope::new(),
+    }
+}
+
+/// What a `.check(..)` gets: the tenant the request claims, the signed-in user, if any, and the
+/// app.
+#[derive(Clone)]
+pub struct TenantCheck<T> {
+    pub tenant: T,
+    pub user: Option<CurrentUser>,
+    pub state: AppState,
+}
+
+/// What the function of [`from_user`] gets.
+#[derive(Clone)]
+pub struct UserLookup {
+    pub user: CurrentUser,
+    pub state: AppState,
+}
+
+/// Where a claimed tenant comes from. Sealed: [`FromPath`] and [`FromHeader`].
+pub trait TenantSource: Send + Sync + 'static + sealed::Sealed {
+    type Tenant: Display + Clone + Send + Sync + 'static;
+
+    /// The tenant the request names, `None` when it names none.
+    fn claim(
+        &self,
+        auth: &mut Authorize<'_>,
+    ) -> impl Future<Output = Result<Option<Self::Tenant>, AppError>> + Send;
+}
+
+mod sealed {
+    pub trait Sealed {}
+    impl<T> Sealed for super::FromPath<T> {}
+    impl<T> Sealed for super::FromHeader<T> {}
+}
+
+/// The tenant in a route parameter: `scope::from_path::<Uuid>("vault_id").check(is_member)`.
+///
+/// - a route without the parameter gives a scope without a tenant, with the user;
+/// - a parameter that does not parse as `T` gives 404;
+/// - a check that answers `false` gives 404: to whom is not a member, the tenant does not exist,
+///   as the policies would show; an `Err` from the check goes out as it is.
+pub fn from_path<T>(name: &'static str) -> FromPath<T> {
+    FromPath {
+        name,
+        tenant: PhantomData,
+    }
+}
+
+/// The tenant in a header: `scope::from_header::<Uuid>("x-tenant-id").check(is_member)`. A
+/// request without the header gets a scope without a tenant; one that does not parse, 400. The
+/// check works as in [`from_path`].
+pub fn from_header<T>(name: &'static str) -> FromHeader<T> {
+    FromHeader {
+        name,
+        tenant: PhantomData,
+    }
+}
+
+/// See [`from_path`]. A resolver only with [`check`](Self::check).
+pub struct FromPath<T> {
+    name: &'static str,
+    tenant: PhantomData<fn() -> T>,
+}
+
+/// See [`from_header`]. A resolver only with [`check`](Self::check).
+pub struct FromHeader<T> {
+    name: &'static str,
+    tenant: PhantomData<fn() -> T>,
+}
+
+macro_rules! checkable {
+    ($source:ident) => {
+        impl<T> $source<T> {
+            /// The app's test that the user belongs to the tenant the request names.
+            pub fn check<F, Fut>(self, check: F) -> Checked<Self, F>
+            where
+                F: Fn(TenantCheck<T>) -> Fut + Send + Sync + 'static,
+                Fut: Future<Output = Result<bool, AppError>> + Send,
+            {
+                Checked {
+                    source: self,
+                    check,
+                }
+            }
+        }
+    };
+}
+checkable!(FromPath);
+checkable!(FromHeader);
+
+impl<T> TenantSource for FromPath<T>
+where
+    T: FromStr + Display + Clone + Send + Sync + 'static,
+{
+    type Tenant = T;
+
+    async fn claim(&self, auth: &mut Authorize<'_>) -> Result<Option<T>, AppError> {
+        let state = auth.state().clone();
+        let Ok(params) = RawPathParams::from_request_parts(auth.parts_mut(), &state).await else {
+            return Ok(None);
+        };
+        let Some(raw) = params
+            .iter()
+            .find(|(key, _)| *key == self.name)
+            .map(|(_, value)| value.to_string())
+        else {
+            return Ok(None);
+        };
+        raw.parse::<T>()
+            .map(Some)
+            .map_err(|_| AppError::NotFound("Not found".into()))
+    }
+}
+
+impl<T> TenantSource for FromHeader<T>
+where
+    T: FromStr + Display + Clone + Send + Sync + 'static,
+{
+    type Tenant = T;
+
+    async fn claim(&self, auth: &mut Authorize<'_>) -> Result<Option<T>, AppError> {
+        let Some(value) = auth.parts().headers.get(self.name) else {
+            return Ok(None);
+        };
+        value
+            .to_str()
+            .ok()
+            .and_then(|text| text.trim().parse::<T>().ok())
+            .map(Some)
+            .ok_or_else(|| AppError::BadRequest(format!("the `{}` header is invalid", self.name)))
+    }
+}
+
+/// A tenant source with its check: a [`ScopeResolver`].
+pub struct Checked<S, F> {
+    source: S,
+    check: F,
+}
+
+impl<S, F, Fut> ScopeResolver for Checked<S, F>
+where
+    S: TenantSource,
+    F: Fn(TenantCheck<S::Tenant>) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<bool, AppError>> + Send,
+{
+    async fn resolve(&self, auth: &mut Authorize<'_>) -> Result<Scope, AppError> {
+        let user = auth.user().cloned();
+        let scope = user_scope(user.as_ref());
+        let Some(tenant) = self.source.claim(auth).await? else {
+            return Ok(scope);
+        };
+        let check = TenantCheck {
+            tenant: tenant.clone(),
+            user,
+            state: auth.state().clone(),
+        };
+        if (self.check)(check).await? {
+            Ok(scope.tenant(tenant))
+        } else {
+            Err(AppError::NotFound("Not found".into()))
+        }
+    }
+}
+
+/// The tenant of the signed-in user, for apps with one tenant per user: the function finds it
+/// (`account_members`, for instance), so the lookup is the check. Without a user, or when the
+/// function answers `None`, the scope has no tenant.
+///
+/// ```ignore
+/// RwfwApp::new(config).scope(scope::from_user(account_of))
+///
+/// async fn account_of(lookup: UserLookup) -> Result<Option<Uuid>, AppError> { .. }
+/// ```
+pub fn from_user<T, F, Fut>(lookup: F) -> FromUser<F, T>
+where
+    F: Fn(UserLookup) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Option<T>, AppError>> + Send,
+    T: Display + Send + 'static,
+{
+    FromUser {
+        lookup,
+        tenant: PhantomData,
+    }
+}
+
+/// See [`from_user`].
+pub struct FromUser<F, T> {
+    lookup: F,
+    tenant: PhantomData<fn() -> T>,
+}
+
+impl<F, Fut, T> ScopeResolver for FromUser<F, T>
+where
+    F: Fn(UserLookup) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Option<T>, AppError>> + Send,
+    T: Display + Send + 'static,
+{
+    async fn resolve(&self, auth: &mut Authorize<'_>) -> Result<Scope, AppError> {
+        let Some(user) = auth.user().cloned() else {
+            return Ok(Scope::new());
+        };
+        let scope = Scope::new().user(user.id);
+        let lookup = UserLookup {
+            user,
+            state: auth.state().clone(),
+        };
+        Ok(match (self.lookup)(lookup).await? {
+            Some(tenant) => scope.tenant(tenant),
+            None => scope,
+        })
+    }
+}

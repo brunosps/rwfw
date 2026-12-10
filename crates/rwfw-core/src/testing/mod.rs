@@ -18,6 +18,7 @@ mod jar;
 mod request;
 mod response;
 mod sql_guard;
+mod tenant_guard;
 mod user;
 
 use std::future::Future;
@@ -43,6 +44,7 @@ pub use response::{Node, TestResponse};
 /// `#[derive(Factory)]`: see [`Factory`].
 pub use rwfw_macros::Factory;
 pub use sql_guard::assert_sql_is_bound;
+pub use tenant_guard::assert_tenant_tables_protected;
 pub use user::{TestUser, UserFactory, UserFactoryBuilder};
 
 /// The `fake` crate, for the sample data of factories: `fake::faker::name::en::Name()`,
@@ -156,13 +158,13 @@ impl TestAppBuilder {
             Some(dir) => dir,
             None => package_dir()?,
         };
-        let mut config = AppConfig::load_for_test(&dir)?;
+        // A small pool by default; the builder's overrides win, and the env stays `test`.
+        let mut config =
+            AppConfig::load_for_test(&dir)?.with_override("database.max_connections", 4)?;
         for (key, value) in self.overrides {
             config = config.with_override(&key, value)?;
         }
-        let config = config
-            .with_override("env", "test")?
-            .with_override("database.max_connections", 4)?;
+        let config = config.with_override("env", "test")?;
 
         let server = database::server(&config)?;
         let key = database::template_key(std::any::type_name::<M>(), &dir);

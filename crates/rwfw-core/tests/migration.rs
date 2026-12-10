@@ -151,8 +151,9 @@ async fn a_migration_without_a_down_stops_the_whole_rollback(app: TestApp) {
     let db = app.db();
     three_batches(db).await;
 
-    // Four steps reach the framework's flash table, which has no down.
-    let error = migration::rollback(db, &all(), Rollback::Steps(4))
+    // Five steps reach the framework's flash table, which has no down, past the functions of
+    // the tenant scope, which have one.
+    let error = migration::rollback(db, &all(), Rollback::Steps(5))
         .await
         .unwrap_err()
         .to_string();
@@ -313,7 +314,11 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
     let report = run_pending_migrations(db, &modules(&[Fixed("a", vec![A1])]))
         .await
         .unwrap();
-    assert_eq!(names(report.applied.iter().collect()), ["a:1 create_mg_a1"]);
+    // The newer framework's own migration goes in the same batch.
+    assert_eq!(
+        names(report.applied.iter().collect()),
+        ["rwfw:202612100001 create_rwfw_scope", "a:1 create_mg_a1"]
+    );
 
     // An older RWFW keeps writing rows without the new columns.
     db.execute_unprepared(
@@ -333,7 +338,12 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
     // Rows without a batch count as batch 1, the oldest.
     assert_eq!(
         batches,
-        [("rwfw", Some(1)), ("old", Some(1)), ("a", Some(2))],
+        [
+            ("rwfw", Some(1)),
+            ("old", Some(1)),
+            ("rwfw", Some(2)),
+            ("a", Some(2))
+        ],
         "{backend:?}"
     );
 
@@ -341,7 +351,10 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
     let plan = migration::plan_rollback(db, &modules(&[Fixed("a", vec![A1])]), Rollback::LastBatch)
         .await
         .unwrap();
-    assert_eq!(names(plan.migrations()), ["a:1 create_mg_a1"]);
+    assert_eq!(
+        names(plan.migrations()),
+        ["a:1 create_mg_a1", "rwfw:202612100001 create_rwfw_scope"]
+    );
 }
 
 #[rwfw_macros::test(app = app)]
@@ -357,7 +370,7 @@ async fn status_only_reads(app: TestApp) {
             .iter()
             .all(|status| status.state == MigrationState::Pending)
     );
-    assert_eq!(statuses.len(), 4);
+    assert_eq!(statuses.len(), 5);
     assert!(
         statuses
             .iter()

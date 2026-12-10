@@ -15,6 +15,15 @@ pub struct DatabaseConfig {
     /// Most connections in the Postgres pool; 16 when absent. SQLite always uses one.
     #[serde(default)]
     pub max_connections: Option<u32>,
+    /// The Postgres role the app acts as, without superuser, so row-level security applies to
+    /// it: the login (the URL's user) makes it and gives it its grants at startup and on
+    /// `migrate`. Absent, the app acts as the login. See `docs/TENANCY.md`.
+    #[serde(default)]
+    pub runtime_role: Option<String>,
+    /// Connections in the pool of the requests' transactions (`ScopedDb`); `max_connections`
+    /// when absent. Postgres only.
+    #[serde(default)]
+    pub scope_connections: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

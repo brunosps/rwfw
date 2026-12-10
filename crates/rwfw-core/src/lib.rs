@@ -25,6 +25,7 @@ pub mod rate_limit;
 pub mod reactive;
 pub mod repository;
 pub mod routes;
+pub mod scope;
 pub mod security;
 pub mod sql;
 #[cfg(feature = "testing")]
@@ -50,6 +51,7 @@ pub mod prelude {
     pub use crate::error::AppError;
     pub use crate::migration::Migration;
     pub use crate::module::{Module, ModuleRegistration, NavItem};
+    pub use crate::scope::ScopedDb;
     pub use crate::sql;
     pub use crate::use_case::UseCase;
     pub use crate::view::shared::FlashData;
