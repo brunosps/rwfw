@@ -19,7 +19,7 @@ clap = { version = "4", features = ["derive"] }
 tokio = { workspace = true }
 chrono = { workspace = true }
 anyhow = { workspace = true }
-rwfw-core = { path = "../rwfw-core", version = "=0.1.0-alpha.17" }
+rwfw-core = { path = "../rwfw-core", version = "=0.1.0-alpha.18" }
 sea-orm = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

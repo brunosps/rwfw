@@ -1,7 +1,7 @@
 # R17 — Escopo de tenant: RLS no Postgres por request
 
-Status: aprovada em 10/12/2026, implementada e à espera do merge. A implementação mudou o que os testes no
-Postgres pediram: as funções, o `FORCE` e o `unscoped` (veja [Achados](#achados)). Antes de escrevê-la,
+Status: pronta em 10/12/2026, saiu na 0.1.0-alpha.18. A implementação mudou o que os testes no Postgres
+pediram: as funções, o `FORCE` e o `unscoped` (veja [Achados](#achados)). Antes de escrevê-la,
 quatro escolhas foram feitas:
 
 - **sem escopo, a tabela protegida não mostra nada.** Ler sem dizer o tenant não acha linha, e gravar é

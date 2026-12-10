@@ -180,7 +180,7 @@ ganhou o `check`, uma regra assíncrona que consulta o banco. O corpo do pedido 
 | R14a | `#[derive(Factory)]`: estados, sequências e relações; o scaffold gera a factory e o teste do recurso | R14 | ✅ | [r14a](specs/r14a-factories.md) |
 | R15 | Migrations: `down` opcional, `rwfw migrate rollback` e `status`, mantendo ledger e checksum | — | ✅ | [r15](specs/r15-migrations.md) |
 | R16 | `sql!` com bind seguro (variáveis capturadas viram parâmetros) | — | ✅ | [r16](specs/r16-sql.md) |
-| R17 | Escopo de tenant: tenant por request, `SET LOCAL app.tenant_id` + RLS no Postgres | R14, R16 | 🟨 | [r17](specs/r17-tenant.md) |
+| R17 | Escopo de tenant: tenant por request, `SET LOCAL app.tenant_id` + RLS no Postgres | R14, R16 | ✅ | [r17](specs/r17-tenant.md) |
 
 O R14 ficou pronto em 08/12/2026 e saiu na 0.1.0-alpha.14 (09/12/2026). A tag 0.1.0-alpha.13 não foi ao crates.io:
 o template de teste passou a ser um por checkout antes da publicação. O atributo é `rwfw_macros::test`, porque
@@ -209,6 +209,17 @@ item. O SQL do próprio rwfw passou para o `sql!`, e saíram o `escape_sql` e o 
 valores no texto e que nada rodava. O `assert_sql_is_bound` acusa, com arquivo e linha, o `format!` de SQL
 com valor e o `escape_sql` nos `src/`, e o `rwfw new` gera esse teste no app. O guia `rwfw docs sql` mostra
 o antes e depois de cada padrão achado nos apps.
+
+O R17 ficou pronto e saiu na 0.1.0-alpha.18 em 10/12/2026. No Postgres, o app age como
+`database.runtime_role`, um papel sem superusuário que não é dono de nada, e o login das migrations o cria e
+lhe dá os grants. Uma migration protege a tabela com `rwfw_protect('tabela', 'coluna')`: o RLS e uma política
+que compara a coluna com o tenant do escopo, sem tirar o índice. O `RwfwApp::scope(..)` diz de onde vem o
+tenant (`from_path` e `from_header` com um `.check` obrigatório, `from_user` ou um resolvedor do app), e o
+extractor `ScopedDb` roda o handler numa transação com esse escopo, que faz commit no `Ok` e rollback no erro.
+Fora do request, `Scope::begin` abre a transação, e `Scope::unscoped("motivo")` atravessa tenants como um papel
+que só uma política enxerga. O boot recusa a configuração em que as políticas não valeriam, e o
+`assert_tenant_tables_protected` acha a tabela de tenant sem política. O isolamento pelo banco é só do
+Postgres; o guia é `rwfw docs tenancy`.
 
 ### Onda 3 — Postgres como infraestrutura
 
