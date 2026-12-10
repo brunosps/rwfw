@@ -1,6 +1,6 @@
 # R18 — Barramento: driver em memória e Postgres LISTEN/NOTIFY
 
-Status: proposta de 10/12/2026, esperando aprovação. Antes de escrevê-la, quatro escolhas foram feitas:
+Status: aprovada em 10/12/2026, em implementação. Antes de escrevê-la, quatro escolhas foram feitas:
 
 - **no Postgres, o aviso vai na transação de quem publica.** O `publish_in(&tx, ..)` faz `pg_notify` na própria
   transação. O aviso sai no commit e some no rollback, do mesmo jeito no `ScopedDb`, no `Scope::begin` e numa

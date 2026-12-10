@@ -230,7 +230,7 @@ Postgres; o guia é `rwfw docs tenancy`.
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R18 | Barramento: driver memória + Postgres LISTEN/NOTIFY | R14 | ⬜ | — |
+| R18 | Barramento: driver memória + Postgres LISTEN/NOTIFY | R14 | 🟨 | [r18-barramento](specs/r18-barramento.md) |
 | R19 | Fila própria (`#[job]`, papéis `web`/`worker`/`all`, unicidade/throttle, enqueue na transação) | R14, R18 | ⬜ | — |
 | R20 | Agendador: cron no código + lease no Postgres | R19 | ⬜ | — |
 | R21 | Cache memória + Postgres; rate limit sobre Postgres | R14 | ⬜ | — |
