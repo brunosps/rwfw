@@ -184,7 +184,9 @@ async fn sse_stream_broadcasts_new_post(app: TestApp) {
 
     stream.wait_for("Live Post").await;
     assert!(
-        stream.received.contains(r#"<turbo-stream action="prepend" target="posts">"#),
+        stream
+            .received
+            .contains(r#"<turbo-stream action="prepend" target="posts">"#),
         "received: {:?}",
         stream.received
     );
@@ -214,7 +216,10 @@ async fn sse_stream_refreshes_a_reconnection(app: TestApp) {
 /// The page says how many posts it shows; another count now means it missed one.
 #[rwfw_macros::test]
 async fn sse_stream_refreshes_when_the_total_changed(app: TestApp) {
-    PostFactory::new().title("Before the page").create(&app).await;
+    PostFactory::new()
+        .title("Before the page")
+        .create(&app)
+        .await;
     let url = app.serve().await;
 
     let mut stale = SseClient::open(&url, "/blog/posts/stream?total=0", None).await;

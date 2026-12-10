@@ -289,7 +289,9 @@ impl Bus {
                  are visible. Use `auto` or `postgres`"
             ),
             BusDriver::Postgres if !postgres => {
-                anyhow::bail!("bus.driver is `postgres`, but the database is SQLite; use `auto` or `memory`")
+                anyhow::bail!(
+                    "bus.driver is `postgres`, but the database is SQLite; use `auto` or `memory`"
+                )
             }
             _ => {}
         }
@@ -299,7 +301,12 @@ impl Bus {
         let refresh_jitter = Duration::from_millis(bus.refresh_jitter_ms);
         if !postgres {
             let registry = Registry::new(bus.buffer, registry::Phase::Listening);
-            return Ok(Self::with(registry, Driver::Memory, db.clone(), refresh_jitter));
+            return Ok(Self::with(
+                registry,
+                Driver::Memory,
+                db.clone(),
+                refresh_jitter,
+            ));
         }
         #[cfg(feature = "postgres")]
         {

@@ -133,8 +133,8 @@ mod tests {
 
     #[test]
     fn the_attributes_are_escaped() {
-        let stream = TurboStream::new(TurboAction::Update, r#"a"><script>"#, "<b>ok</b>")
-            .method("m'&");
+        let stream =
+            TurboStream::new(TurboAction::Update, r#"a"><script>"#, "<b>ok</b>").method("m'&");
         assert_eq!(
             stream.render(),
             r#"<turbo-stream action="update" target="a&quot;&gt;&lt;script&gt;" method="m&#39;&amp;"><template><b>ok</b></template></turbo-stream>"#
@@ -148,7 +148,10 @@ mod tests {
 
     #[test]
     fn refresh_is_a_bare_stream() {
-        assert_eq!(refresh(), r#"<turbo-stream action="refresh"></turbo-stream>"#);
+        assert_eq!(
+            refresh(),
+            r#"<turbo-stream action="refresh"></turbo-stream>"#
+        );
     }
 
     #[test]

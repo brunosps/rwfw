@@ -15,10 +15,7 @@ pub struct AppState {
     pub shared_data: Arc<SharedData>,
     pub view: ViewRenderer,
     /// Broadcast channel for Turbo Stream fragments delivered over SSE, in this process only.
-    #[deprecated(
-        since = "0.1.0-alpha.19",
-        note = "use `state.bus` (docs/BUS.md)"
-    )]
+    #[deprecated(since = "0.1.0-alpha.19", note = "use `state.bus` (docs/BUS.md)")]
     pub broadcaster: tokio::sync::broadcast::Sender<String>,
     /// The app's bus: its instances tell each other that something changed (see
     /// [`crate::bus`] and `docs/BUS.md`).

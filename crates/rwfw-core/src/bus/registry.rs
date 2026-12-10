@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use tokio::sync::watch;
 #[cfg(feature = "testing")]
 use tokio::sync::oneshot;
+use tokio::sync::watch;
 
 #[cfg(feature = "testing")]
 use super::SETTLE_CHANNEL;
@@ -181,7 +181,10 @@ impl Registry {
     }
 
     /// A subscription to `channels` (checked, without repeats).
-    pub(crate) fn register(self: &Arc<Self>, channels: Vec<String>) -> Result<Subscription, BusError> {
+    pub(crate) fn register(
+        self: &Arc<Self>,
+        channels: Vec<String>,
+    ) -> Result<Subscription, BusError> {
         let queue = Arc::new(Queue {
             inner: Mutex::default(),
         });
@@ -192,7 +195,11 @@ impl Registry {
         let id = state.next_id;
         state.next_id += 1;
         for channel in &channels {
-            state.by_channel.entry(channel.clone()).or_default().push(id);
+            state
+                .by_channel
+                .entry(channel.clone())
+                .or_default()
+                .push(id);
         }
         state.subscriptions.insert(
             id,

@@ -261,9 +261,7 @@ impl TestApp {
         let caller = Location::caller();
         async move {
             let Some(bus) = self.inner.bus.clone() else {
-                panic!(
-                    "{caller}: the app has no bus: its router did not come from RwfwApp::build"
-                );
+                panic!("{caller}: the app has no bus: its router did not come from RwfwApp::build");
             };
             TestBus::new(bus)
                 .await
@@ -288,8 +286,9 @@ impl TestApp {
                 self.inner.clock.clone().scope(build_router(config.clone())),
             )
             .await;
-            let router = router
-                .unwrap_or_else(|error| panic!("{caller}: the other instance did not start: {error:#}"));
+            let router = router.unwrap_or_else(|error| {
+                panic!("{caller}: the other instance did not start: {error:#}")
+            });
             let db = crate::db::connect_url_with(&self.inner.database.url, Some(2))
                 .await
                 .unwrap_or_else(|error| panic!("{caller}: the other instance's pool: {error:#}"));

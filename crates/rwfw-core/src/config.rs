@@ -268,6 +268,10 @@ impl AppConfig {
     /// empty one.
     pub fn bus(&self) -> anyhow::Result<BusConfig> {
         let value = match self.inner.get::<config::Value>("bus") {
+            // `bus:` with every key commented out reads as null: the defaults, as when absent.
+            Ok(value) if matches!(value.kind, config::ValueKind::Nil) => {
+                return Ok(BusConfig::default());
+            }
             Ok(value) => value,
             Err(config::ConfigError::NotFound(_)) => return Ok(BusConfig::default()),
             Err(error) => anyhow::bail!("config `bus` is invalid: {error}"),
@@ -427,6 +431,18 @@ mod tests {
         assert_eq!(bus.heartbeat_secs, 30);
         assert_eq!(bus.buffer, 256);
         assert_eq!(bus.refresh_jitter_ms, 5000);
+        // An empty section, or one with every key commented out, reads as null.
+        for empty in [
+            "bus:\n",
+            "bus: ~\n",
+            "bus:\n  # listen_url: postgres://h/db\n",
+        ] {
+            assert_eq!(
+                bus_from_yaml(empty).unwrap().channel,
+                "rwfw_bus",
+                "{empty:?}"
+            );
+        }
     }
 
     #[test]
@@ -439,24 +455,34 @@ mod tests {
         assert_eq!(bus.driver, BusDriver::Postgres);
         assert_eq!(bus.channel, "app_two");
         assert_eq!(bus.listen_url.as_deref(), Some("postgres://h/db"));
-        assert_eq!((bus.heartbeat_secs, bus.buffer, bus.refresh_jitter_ms), (5, 8, 0));
+        assert_eq!(
+            (bus.heartbeat_secs, bus.buffer, bus.refresh_jitter_ms),
+            (5, 8, 0)
+        );
         assert_eq!(
             bus_from_yaml("bus:\n  driver: memory\n").unwrap().driver,
             BusDriver::Memory
         );
-        assert_eq!(bus_from_yaml("bus:\n  listen_url: ~\n").unwrap().listen_url, None);
+        assert_eq!(
+            bus_from_yaml("bus:\n  listen_url: ~\n").unwrap().listen_url,
+            None
+        );
     }
 
     #[test]
     fn a_bus_section_that_does_not_read_is_an_error() {
-        let error = bus_from_yaml("bus:\n  buffer: abc\n").unwrap_err().to_string();
+        let error = bus_from_yaml("bus:\n  buffer: abc\n")
+            .unwrap_err()
+            .to_string();
         assert!(
             error.starts_with("config `bus` is invalid: `buffer`: invalid type: string"),
             "{error}"
         );
         let error = bus_from_yaml("bus:\n  bufer: 8\n").unwrap_err().to_string();
         assert!(error.contains("bufer"), "{error}");
-        let error = bus_from_yaml("bus:\n  driver: redis\n").unwrap_err().to_string();
+        let error = bus_from_yaml("bus:\n  driver: redis\n")
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("redis"), "{error}");
     }
 

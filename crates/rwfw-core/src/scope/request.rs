@@ -81,16 +81,21 @@ pub(crate) async fn scope_middleware(mut request: Request, next: Next) -> Respon
         response.extensions().get::<Rollback>().is_some() || response.status().is_server_error();
     match shared.finish(rollback).await {
         Ok(()) => response,
-        Err(error) => {
-            if crate::bus::is_queue_full(&error.to_string()) {
-                tracing::error!(target: "rwfw::bus", "{}", crate::bus::QUEUE_FULL);
-            }
-            AppError::Internal(anyhow::anyhow!(
-            "the request's transaction did not commit: {error}"
-        ))
-        .into_response()
-        }
+        Err(error) => commit_failed(&error),
     }
+}
+
+/// The answer of a commit that failed: a 500. A full notification queue of Postgres gets its
+/// explanation in the log, at the bus's target.
+fn commit_failed(error: &dyn std::fmt::Display) -> Response {
+    let text = error.to_string();
+    if crate::bus::is_queue_full(&text) {
+        tracing::error!(target: "rwfw::bus", "{}", crate::bus::QUEUE_FULL);
+    }
+    AppError::Internal(anyhow::anyhow!(
+        "the request's transaction did not commit: {text}"
+    ))
+    .into_response()
 }
 
 /// The request's scope: from the cache, else from the app's resolver, else the user alone.
@@ -450,5 +455,81 @@ impl TransactionTrait for ScopedDb {
                 Err(TransactionError::Transaction(error))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use tracing::field::{Field, Visit};
+    use tracing_subscriber::layer::{Context, SubscriberExt};
+
+    use super::*;
+
+    /// The events logged: target and message.
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<(String, String)>>>);
+
+    struct Text(String);
+
+    impl Visit for Text {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                self.0 = format!("{value:?}");
+            }
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Capture {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+            let mut text = Text(String::new());
+            event.record(&mut text);
+            self.0
+                .lock()
+                .unwrap()
+                .push((event.metadata().target().to_string(), text.0));
+        }
+    }
+
+    fn logged(error: &str) -> (Response, Vec<(String, String)>) {
+        let capture = Capture::default();
+        let subscriber = tracing_subscriber::registry().with(capture.clone());
+        let response = tracing::subscriber::with_default(subscriber, || commit_failed(&error));
+        let events = capture.0.lock().unwrap().clone();
+        (response, events)
+    }
+
+    /// The commit of the request failed on Postgres's full notification queue (SQLSTATE
+    /// 54000): a 500, and the explanation in the log at the bus's target.
+    #[test]
+    fn a_commit_on_a_full_queue_logs_the_explanation() {
+        let (response, events) = logged(
+            "Execution Error: error returned from database: too many notifications in the \
+             NOTIFY queue",
+        );
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert!(
+            events
+                .iter()
+                .any(|(target, message)| target == "rwfw::bus" && message == crate::bus::QUEUE_FULL),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn another_commit_failure_says_nothing_of_the_bus() {
+        let (response, events) = logged("deadlock detected");
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert!(
+            events.iter().all(|(target, _)| target != "rwfw::bus"),
+            "{events:?}"
+        );
     }
 }

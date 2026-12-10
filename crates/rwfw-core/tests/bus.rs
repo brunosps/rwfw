@@ -52,6 +52,7 @@ impl Module for Busy {
             .route("/scoped/{channel}/many", post(many))
             .route("/scoped/{channel}/gated/{key}", post(gated))
             .route("/invalid", post(invalid))
+            .route("/subscribe", post(subscribe_once))
             .route("/begin/{channel}/{outcome}", post(begin))
     }
 }
@@ -77,7 +78,10 @@ async fn scoped(
     Path(channel): Path<String>,
 ) -> Result<StatusCode, AppError> {
     insert(&db, &channel).await?;
-    state.bus.publish_in(&db, Message::new(channel, "1")).await?;
+    state
+        .bus
+        .publish_in(&db, Message::new(channel, "1"))
+        .await?;
     Ok(StatusCode::CREATED)
 }
 
@@ -86,7 +90,10 @@ async fn scoped_fail(
     db: ScopedDb,
     Path(channel): Path<String>,
 ) -> Result<StatusCode, AppError> {
-    state.bus.publish_in(&db, Message::new(channel, "1")).await?;
+    state
+        .bus
+        .publish_in(&db, Message::new(channel, "1"))
+        .await?;
     Err(AppError::BadRequest("no".into()))
 }
 
@@ -95,7 +102,10 @@ async fn scoped_500(
     db: ScopedDb,
     Path(channel): Path<String>,
 ) -> Result<(StatusCode, &'static str), AppError> {
-    state.bus.publish_in(&db, Message::new(channel, "1")).await?;
+    state
+        .bus
+        .publish_in(&db, Message::new(channel, "1"))
+        .await?;
     Ok((StatusCode::INTERNAL_SERVER_ERROR, "a plain 500"))
 }
 
@@ -140,12 +150,22 @@ async fn many(
 
 /// An invalid channel is refused before the SQL, and the transaction goes on to commit.
 async fn invalid(State(state): State<AppState>, db: ScopedDb) -> Result<StatusCode, AppError> {
-    match state.bus.publish_in(&db, Message::new("not valid", "1")).await {
+    match state
+        .bus
+        .publish_in(&db, Message::new("not valid", "1"))
+        .await
+    {
         Err(BusError::InvalidChannel(_)) => {}
         other => return Err(AppError::BadRequest(format!("{other:?}"))),
     }
     insert(&db, "after-invalid").await?;
     Ok(StatusCode::CREATED)
+}
+
+/// A subscription that ends with the request: the listener stays open after it.
+async fn subscribe_once(State(state): State<AppState>) -> Result<StatusCode, AppError> {
+    let _subscription = state.bus.subscribe(["items.once"]).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// What a test holds a request at: it says when it published, and waits to be released.
@@ -157,12 +177,11 @@ async fn gated(
     db: ScopedDb,
     Path((channel, key)): Path<(String, String)>,
 ) -> Result<StatusCode, AppError> {
-    state.bus.publish_in(&db, Message::new(channel, "1")).await?;
-    let (published, release) = GATES
-        .lock()
-        .unwrap()
-        .remove(&key)
-        .expect("the test's gate");
+    state
+        .bus
+        .publish_in(&db, Message::new(channel, "1"))
+        .await?;
+    let (published, release) = GATES.lock().unwrap().remove(&key).expect("the test's gate");
     let _ = published.send(());
     let _ = release.await;
     Ok(StatusCode::CREATED)
@@ -173,7 +192,10 @@ async fn begin(
     Path((channel, outcome)): Path<(String, String)>,
 ) -> Result<StatusCode, AppError> {
     let tx = Scope::new().begin(&state.db).await?;
-    state.bus.publish_in(&tx, Message::new(channel, "1")).await?;
+    state
+        .bus
+        .publish_in(&tx, Message::new(channel, "1"))
+        .await?;
     if outcome == "commit" {
         tx.commit().await?;
     } else {
@@ -301,7 +323,10 @@ fn nothing(sub: &mut Subscription, wait: Duration) -> impl Future<Output = ()> +
 fn id(delivery: Delivery) -> String {
     match delivery {
         Delivery::Message(message) => message.id().to_string(),
-        other => panic!("{}: expected a message, got {other:?}", std::panic::Location::caller()),
+        other => panic!(
+            "{}: expected a message, got {other:?}",
+            std::panic::Location::caller()
+        ),
     }
 }
 
@@ -309,7 +334,10 @@ fn id(delivery: Delivery) -> String {
 fn gap(delivery: Delivery) -> GapReason {
     match delivery {
         Delivery::Gap(gap) => gap.reason(),
-        other => panic!("{}: expected a gap, got {other:?}", std::panic::Location::caller()),
+        other => panic!(
+            "{}: expected a gap, got {other:?}",
+            std::panic::Location::caller()
+        ),
     }
 }
 
@@ -378,9 +406,15 @@ async fn close_ends_the_subscriptions_and_refuses_new_ones(app: TestApp) {
 #[rwfw_macros::test(app = app)]
 async fn the_boot_refuses_a_driver_that_does_not_fit_the_database(app: TestApp) {
     let (wrong, message) = if postgres(&app) {
-        ("memory", "bus.driver is `memory`, but the database is Postgres")
+        (
+            "memory",
+            "bus.driver is `memory`, but the database is Postgres",
+        )
     } else {
-        ("postgres", "bus.driver is `postgres`, but the database is SQLite")
+        (
+            "postgres",
+            "bus.driver is `postgres`, but the database is SQLite",
+        )
     };
     let config = app
         .config()
@@ -571,7 +605,10 @@ async fn on_postgres_apps_with_other_channels_do_not_hear_each_other(app: TestAp
         .await;
     let (one, two) = (app.bus().await, other.bus().await);
     app.post("/busy/publish/items.p/1").await.assert_status(204);
-    other.post("/busy/publish/items.q/2").await.assert_status(204);
+    other
+        .post("/busy/publish/items.q/2")
+        .await
+        .assert_status(204);
     one.wait_for("items.p").await;
     two.wait_for("items.q").await;
     one.settle().await;
@@ -690,8 +727,10 @@ async fn on_postgres_the_listener_opens_on_the_first_subscription(app: TestApp) 
         return;
     }
     assert_eq!(listeners(&app).await, Vec::<i32>::new());
-    let bus = app.bus().await;
+    // A handler's subscription opens it (not the recorder of `app.bus()`).
+    app.post("/busy/subscribe").await.assert_status(204);
     assert_eq!(listeners(&app).await.len(), 1);
+    let bus = app.bus().await;
     let _one = bus.app_bus().subscribe(["a"]).await.unwrap();
     let _two = bus.app_bus().subscribe(["b"]).await.unwrap();
     assert_eq!(listeners(&app).await.len(), 1, "one LISTEN per app");
@@ -721,7 +760,10 @@ async fn on_postgres_a_reconnection_of_sqlx_is_a_gap(app: TestApp) {
     let mut sub = bus.app_bus().subscribe(["items.t"]).await.unwrap();
     let before = listeners(&app).await;
     terminate_listeners(&app).await;
-    assert_eq!(gap(next(&mut sub, Duration::from_secs(10)).await), GapReason::Resumed);
+    assert_eq!(
+        gap(next(&mut sub, Duration::from_secs(10)).await),
+        GapReason::Resumed
+    );
     assert!(bus.app_bus().is_listening());
     let after = listeners(&app).await;
     assert_eq!(after.len(), 1);
@@ -840,11 +882,16 @@ async fn on_postgres_a_lost_ping_rebuilds_the_listener() {
     .await;
     bus.app_bus().__drop_own_pings(false);
     nothing(&mut sub, Duration::ZERO).await;
-    assert_eq!(gap(next(&mut sub, Duration::from_secs(10)).await), GapReason::Resumed);
+    assert_eq!(
+        gap(next(&mut sub, Duration::from_secs(10)).await),
+        GapReason::Resumed
+    );
     let after = listeners(&app).await;
     assert_eq!(after.len(), 1);
     assert_ne!(after, before);
-    nothing(&mut sub, Duration::from_millis(1500)).await;
+    // Once: past two heartbeats and a backoff, no second gap and the same listener.
+    nothing(&mut sub, Duration::from_secs(4)).await;
+    assert_eq!(listeners(&app).await, after);
 }
 
 /// A new listener that never hears its own ping (as behind a transaction-mode pooler) stops:
@@ -856,18 +903,29 @@ async fn on_postgres_a_listener_that_never_hears_itself_stops() {
         return;
     }
     let bus = app.bus().await;
+    let first = listeners(&app).await;
     bus.app_bus().__drop_own_pings(true);
-    // The listener that heard goes after its deadline; the new one never hears.
-    eventually(Duration::from_secs(10), "the bus stops listening", async || {
-        !bus.app_bus().is_listening()
-    })
+    // The listener that heard goes after its deadline, and a new one opens.
+    eventually(
+        Duration::from_secs(10),
+        "a new listener opens",
+        async || {
+            let now = listeners(&app).await;
+            !now.is_empty() && now != first
+        },
+    )
     .await;
+    // The new one never hears its ping: it goes, and the bus stops trying.
     eventually(Duration::from_secs(10), "no listener is left", async || {
         listeners(&app).await.is_empty()
     })
     .await;
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert!(listeners(&app).await.is_empty(), "it tried again");
+    // Longer than the backoff could grow by now: a retry would open a listener in this window.
+    let until = tokio::time::Instant::now() + Duration::from_secs(6);
+    while tokio::time::Instant::now() < until {
+        assert!(listeners(&app).await.is_empty(), "it tried again");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert!(!bus.app_bus().is_listening());
 }
 

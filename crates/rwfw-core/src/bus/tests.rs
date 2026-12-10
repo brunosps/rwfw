@@ -43,15 +43,27 @@ fn gap(delivery: Delivery) -> GapReason {
 
 #[test]
 fn a_channel_is_ascii_letters_digits_and_four_signs() {
-    for good in ["orders.42", "a", "t:9.orders-1_x", "rwfw.jobs", &"a".repeat(200)] {
+    for good in [
+        "orders.42",
+        "a",
+        "t:9.orders-1_x",
+        "rwfw.jobs",
+        &"a".repeat(200),
+    ] {
         assert!(Message::new(good, "1").check().is_ok(), "{good}");
     }
     for bad in ["", "orders 42", "pedidos.ação", "a/b", &"a".repeat(201)] {
         let error = Message::new(bad, "1").check().unwrap_err();
-        assert!(matches!(error, BusError::InvalidChannel(_)), "{bad}: {error}");
+        assert!(
+            matches!(error, BusError::InvalidChannel(_)),
+            "{bad}: {error}"
+        );
     }
     assert_eq!(
-        Message::new("orders 42", "").check().unwrap_err().to_string(),
+        Message::new("orders 42", "")
+            .check()
+            .unwrap_err()
+            .to_string(),
         "bus channel `orders 42` is not valid: use ASCII letters, digits, `.`, `_`, `:` and \
          `-`, 1 to 200 bytes"
     );
@@ -287,6 +299,28 @@ async fn subscribe_gives_up_after_5s_and_gets_the_gap_later() {
     nothing(&mut sub).await;
     registry.set_phase(Phase::Listening);
     assert_eq!(gap(next(&mut sub).await), GapReason::Resumed);
+}
+
+/// A `settle` waits for its own marker: another instance's, on the same channel, does not wake it.
+#[cfg(feature = "testing")]
+#[tokio::test]
+async fn a_settle_waits_for_its_own_marker() {
+    let registry = registry::Registry::new(8, Phase::Listening);
+    let mut mine = registry.settle_wait("mine");
+    registry.dispatch(Message::new(SETTLE_CHANNEL, "theirs"));
+    assert!(
+        mine.try_recv().is_err(),
+        "another instance's marker woke it"
+    );
+    registry.dispatch(Message::new(SETTLE_CHANNEL, "mine"));
+    assert!(mine.try_recv().is_ok());
+    // A marker reaches neither a subscription nor the recorder.
+    let tap = registry.add_tap();
+    let mut sub = registry.register(vec!["a".into()]).unwrap();
+    sub.mark_returned();
+    registry.dispatch(Message::new(SETTLE_CHANNEL, "x"));
+    assert!(tap.messages().is_empty());
+    nothing(&mut sub).await;
 }
 
 #[tokio::test]

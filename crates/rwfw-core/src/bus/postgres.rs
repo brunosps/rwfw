@@ -187,7 +187,8 @@ impl Shared {
         // `payload()` panics on bytes that are not UTF-8, which a `SQL_ASCII` database lets a
         // trigger send: the notification is dropped, the reader goes on.
         let decoded = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            (notification.channel() == self.pg_channel).then(|| wire::decode(notification.payload()))
+            (notification.channel() == self.pg_channel)
+                .then(|| wire::decode(notification.payload()))
         }));
         match decoded {
             Err(panic) => {

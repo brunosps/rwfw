@@ -102,7 +102,8 @@ impl TestBus {
     /// Wait until everything committed so far has reached the recorder and the subscriptions:
     /// publish a marker through the app's pool and wait for it (the order is the commit's).
     /// It does not cover what a consumer, such as a handler of SSE, does after it receives.
-    /// Fails the test in 5 s, with the state of the bus.
+    /// Fails the test, with the state of the bus, when the bus does not listen within 5 s or
+    /// the marker does not come back within 5 s more.
     #[track_caller]
     pub fn settle(&self) -> impl Future<Output = ()> + '_ {
         let caller = Location::caller();

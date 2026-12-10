@@ -32,9 +32,15 @@ async fn the_database_goes_with_the_last_instance(app: TestApp) {
     let postgres = app.db().get_database_backend() == DatabaseBackend::Postgres;
     drop(app);
     other.get("/blog/posts").await.assert_ok();
-    assert!(exists(&url, postgres).await, "it went with the first instance");
+    assert!(
+        exists(&url, postgres).await,
+        "it went with the first instance"
+    );
     drop(other);
-    assert!(!exists(&url, postgres).await, "it stayed after the last instance");
+    assert!(
+        !exists(&url, postgres).await,
+        "it stayed after the last instance"
+    );
 }
 
 async fn exists(url: &str, postgres: bool) -> bool {
@@ -73,10 +79,7 @@ async fn wait_for_shows_what_arrived(app: TestApp) {
     })
     .await;
     let panic = waited.expect_err("wait_for fails").into_panic();
-    let text = panic
-        .downcast_ref::<String>()
-        .cloned()
-        .unwrap_or_default();
+    let text = panic.downcast_ref::<String>().cloned().unwrap_or_default();
     assert!(
         text.contains("no bus message on `orders.42` in 5s; delivered: `blog.posts` (\"1\")"),
         "{text}"
