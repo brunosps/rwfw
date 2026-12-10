@@ -1124,11 +1124,26 @@ fn dev_database_url(context: &AppTemplateContext) -> String {
     }
 }
 
+/// The `runtime_role` lines of a Postgres app (R17): the app acts as this role, which owns no
+/// table, so row-level security applies to it. Empty on SQLite.
+fn runtime_role_yaml(context: &AppTemplateContext) -> String {
+    match context.database {
+        DatabaseKind::Postgres => format!(
+            r#"  # The app acts as this role, made at boot by the login above: a superuser ignores
+  # row-level security (`rwfw docs tenancy`).
+  runtime_role: "{}_runtime"
+"#,
+            context.database_name.replace('-', "_")
+        ),
+        DatabaseKind::Sqlite => String::new(),
+    }
+}
+
 fn development_yaml(context: &AppTemplateContext) -> String {
     format!(
         r#"database:
   url: "{db_url}"
-
+{runtime_role}
 server:
   host: "0.0.0.0"
   port: 3000
@@ -1166,6 +1181,7 @@ app:
   url: "http://localhost:3000"
 "#,
         db_url = dev_database_url(context),
+        runtime_role = runtime_role_yaml(context),
         app_title = context.app_title,
         csp = STRICT_CONTENT_SECURITY_POLICY,
     )
@@ -1181,8 +1197,9 @@ fn test_yaml(context: &AppTemplateContext) -> String {
 # RWFW_TEST_DATABASE_URL points the tests at another server.
 database:
   url: "postgres://rwfw:rwfw@localhost:54329/{name}"
-"#,
+{runtime_role}"#,
             name = test_database_name(context),
+            runtime_role = runtime_role_yaml(context),
         ),
         DatabaseKind::Sqlite => {
             r#"# Each test gets a SQLite file of its own in the temp dir, a copy of a migrated
@@ -1449,7 +1466,7 @@ fn production_yaml(context: &AppTemplateContext) -> String {
     format!(
         r#"database:
   url: "${{RWFW__DATABASE__URL}}"
-
+{runtime_role}
 server:
   host: "0.0.0.0"
   port: 8080
@@ -1487,6 +1504,7 @@ app:
   # previews need it: without it those URLs stay relative.
   # url: "https://app.example.com"
 "#,
+        runtime_role = runtime_role_yaml(context),
         app_title = context.app_title,
         csp = STRICT_CONTENT_SECURITY_POLICY,
     )
@@ -1839,6 +1857,32 @@ mod tests {
         let prod: serde_yaml::Value = serde_yaml::from_str(&production_yaml(&context)).unwrap();
         assert!(prod["app"]["url"].is_null());
         assert!(production_yaml(&context).contains("# url: "));
+    }
+
+    #[test]
+    fn a_postgres_app_acts_as_its_runtime_role_in_every_environment() {
+        let postgres = context_for(DatabaseKind::Postgres);
+        let expected = format!("{}_runtime", postgres.database_name.replace('-', "_"));
+        for yaml in [
+            development_yaml(&postgres),
+            test_yaml(&postgres),
+            production_yaml(&postgres),
+        ] {
+            let value: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+            assert_eq!(
+                value["database"]["runtime_role"].as_str(),
+                Some(expected.as_str()),
+                "{yaml}"
+            );
+        }
+        let sqlite = context_for(DatabaseKind::Sqlite);
+        for yaml in [
+            development_yaml(&sqlite),
+            test_yaml(&sqlite),
+            production_yaml(&sqlite),
+        ] {
+            assert!(!yaml.contains("runtime_role"), "{yaml}");
+        }
     }
 
     #[test]

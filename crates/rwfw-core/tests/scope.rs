@@ -107,6 +107,7 @@ impl Module for Scoped {
             .route("/t/{tenant}/items/{label}/as/{other}", post(insert_as))
             .route("/t/{tenant}/fail/{label}", post(fail))
             .route("/t/{tenant}/fail500/{label}", post(fail_500))
+            .route("/t/{tenant}/panic/{label}", post(panics))
             .route("/t/{tenant}/conflict/{label}", post(conflict))
             .route("/t/{tenant}/commit-then-fail", post(commit_then_fail))
             .route("/t/{tenant}/savepoint", post(savepoint))
@@ -194,6 +195,11 @@ async fn fail_500(
 ) -> Result<(StatusCode, &'static str), AppError> {
     insert(&db, &tenant, &label).await?;
     Ok((StatusCode::INTERNAL_SERVER_ERROR, "a plain 500"))
+}
+
+async fn panics(db: ScopedDb, Path((tenant, label)): Path<(String, String)>) -> StatusCode {
+    insert(&db, &tenant, &label).await.unwrap();
+    panic!("the handler panicked after its insert");
 }
 
 async fn conflict(
@@ -443,6 +449,17 @@ async fn the_app_acts_as_the_runtime_role(app: TestApp) {
         ROLE,
         "the migrations ran as the login"
     );
+
+    // A table the login makes after the boot is the app's too.
+    app.db()
+        .execute_unprepared("CREATE TABLE sc_later (id BIGSERIAL PRIMARY KEY, note TEXT)")
+        .await
+        .unwrap();
+    let db = runtime_db(&app).await;
+    sql!("INSERT INTO sc_later (note) VALUES ('after the boot')")
+        .execute(&db)
+        .await
+        .unwrap();
 }
 
 /// Build the app again on the test's database, with `runtime_role`.
@@ -556,6 +573,91 @@ async fn the_boot_refuses_what_would_switch_the_policies_off(app: TestApp) {
     let _ = rebuild(&app, bypass)
         .await
         .expect("the switch without the rights");
+}
+
+/// `url` with another user and password.
+fn as_login(url: &str, user: &str, password: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap();
+    let host = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+    format!("{scheme}://{user}:{password}@{host}")
+}
+
+#[rwfw_macros::test(app = path_app)]
+async fn the_role_messages_say_what_an_admin_runs(app: TestApp) {
+    if !postgres(&app) {
+        return;
+    }
+    let (login, missing) = ("rwfw_scope_test_login", "rwfw_scope_test_missing");
+    let db = app.db();
+    db.execute_unprepared(&format!(
+        "DO $$ BEGIN
+           IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{login}') THEN
+             CREATE ROLE {login} LOGIN PASSWORD 'scope' NOCREATEROLE;
+           END IF;
+           BEGIN DROP ROLE IF EXISTS {missing}; EXCEPTION WHEN others THEN NULL; END;
+         END $$"
+    ))
+    .await
+    .unwrap();
+    let url = as_login(&app.config().database().unwrap().url, login, "scope");
+    let config = app
+        .config()
+        .clone()
+        .with_override("database.url", url)
+        .unwrap()
+        .with_override("database.runtime_role", missing)
+        .unwrap();
+
+    let message = build(Kind::Path, config.clone())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains(&format!(
+            "role `{missing}` does not exist and `{login}` cannot create it; run as a database \
+             admin: `CREATE ROLE {missing} NOLOGIN NOINHERIT; GRANT {missing} TO {login};`"
+        )),
+        "{message}"
+    );
+
+    db.execute_unprepared(&format!("CREATE ROLE {missing} NOLOGIN"))
+        .await
+        .unwrap();
+    let message = build(Kind::Path, config).await.unwrap_err().to_string();
+    db.execute_unprepared(&format!("DROP ROLE {missing}"))
+        .await
+        .unwrap();
+    assert!(
+        message.contains(&format!(
+            "`{login}` cannot act as `{missing}`; run as a database admin: `GRANT {missing} TO \
+             {login};`"
+        )),
+        "{message}"
+    );
+
+    // rwfw_enable, as a login that cannot make the role of Scope::unscoped.
+    let tx = db.begin().await.unwrap();
+    tx.execute_unprepared(&format!(
+        "CREATE OR REPLACE FUNCTION public.rwfw_unscoped_role() RETURNS name
+             LANGUAGE sql IMMUTABLE AS $f$ SELECT 'rwfw_scope_test_nobody'::name $f$;
+         SET LOCAL ROLE {login}"
+    ))
+    .await
+    .unwrap();
+    let message = tx
+        .execute_unprepared("SELECT rwfw_enable('sc_items')")
+        .await
+        .unwrap_err()
+        .to_string();
+    tx.rollback().await.unwrap();
+    assert!(
+        message.contains(&format!(
+            "role rwfw_scope_test_nobody does not exist and {login} cannot create it; run as a \
+             database admin: CREATE ROLE rwfw_scope_test_nobody NOLOGIN NOINHERIT; GRANT \
+             rwfw_scope_test_nobody TO {login} WITH ADMIN OPTION;"
+        )),
+        "{message}"
+    );
 }
 
 /// The role of `Scope::unscoped` on the test's server.
@@ -861,6 +963,18 @@ async fn the_request_commits_unless_the_handler_fails(app: TestApp) {
                 "outer"
             ]
         );
+    }
+}
+
+#[rwfw_macros::test(app = path_app)]
+async fn a_handler_that_panics_rolls_back(app: TestApp) {
+    let request = app
+        .post(&format!("/scoped/t/{A}/panic/lost-panic"))
+        .header("x-test-user", &as_user(ANA));
+    let panicked = tokio::spawn(async move { request.send().await }).await;
+    assert!(panicked.unwrap_err().is_panic());
+    if postgres(&app) {
+        assert!(labels_of(&app, A).await.is_empty());
     }
 }
 

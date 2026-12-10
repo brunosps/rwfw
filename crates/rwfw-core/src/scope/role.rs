@@ -215,8 +215,9 @@ pub(crate) async fn schemas(db: &impl ConnectionTrait) -> anyhow::Result<Vec<Str
         .collect()
 }
 
-/// Rows of every table and view, and the sequences, of every schema. A schema or table the login
-/// may not grant on gives a warning from Postgres, not an error.
+/// Rows of every table and view, and the sequences, of every schema, also of the ones the login
+/// creates later (default privileges): a table a migration or a test makes after the boot. A
+/// schema or table the login may not grant on gives a warning from Postgres, not an error.
 async fn grant(db: &DatabaseConnection, role: &str) -> anyhow::Result<()> {
     let role = quote(role);
     for schema in schemas(db).await? {
@@ -225,7 +226,11 @@ async fn grant(db: &DatabaseConnection, role: &str) -> anyhow::Result<()> {
         db.execute_unprepared(&format!(
             "GRANT USAGE ON SCHEMA {schema} TO {role};
              GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO {role};
-             GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA {schema} TO {role};"
+             GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA {schema} TO {role};
+             ALTER DEFAULT PRIVILEGES IN SCHEMA {schema}
+                 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {role};
+             ALTER DEFAULT PRIVILEGES IN SCHEMA {schema}
+                 GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO {role};"
         ))
         .await?;
     }
