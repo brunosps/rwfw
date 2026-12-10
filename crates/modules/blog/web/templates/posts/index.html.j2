@@ -23,7 +23,9 @@
     <p class="text-gray-500">No posts yet. Sign in to create the first post.</p>
   {% endif %}
 
-  {# Live updates: new posts are prepended via Turbo Stream over SSE. #}
-  <turbo-stream-source src="{{ route('/blog/posts/stream') }}"></turbo-stream-source>
+  {# Live updates over SSE: a new post's card is prepended, and the page refreshes when the
+     stream may have missed something. `total` is what this page shows, for the stream to check
+     after it subscribes. #}
+  <turbo-stream-source src="{{ route('/blog/posts/stream') }}?total={{ pagination.total }}"></turbo-stream-source>
 </div>
 {% endblock %}

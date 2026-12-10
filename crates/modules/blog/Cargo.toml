@@ -24,4 +24,5 @@ anyhow = { workspace = true }
 uuid = { workspace = true }
 validator = { version = "0.20", features = ["derive"] }
 chrono = { workspace = true }
-tokio-stream = { version = "0.1", features = ["sync"] }
+tokio = { workspace = true }
+tokio-stream = "0.1"

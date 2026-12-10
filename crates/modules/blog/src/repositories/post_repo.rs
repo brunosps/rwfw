@@ -43,6 +43,11 @@ impl PostRepository {
         Ok((posts, total))
     }
 
+    /// How many posts there are.
+    pub async fn count(&self) -> anyhow::Result<u64> {
+        Ok(PostEntity::find().count(&self.db).await?)
+    }
+
     pub async fn create(&self, data: CreatePost) -> anyhow::Result<post::Model> {
         let now = rwfw_core::clock::now().fixed_offset();
         let model = ActiveModel {

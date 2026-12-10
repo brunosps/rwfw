@@ -5,6 +5,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::auth::CurrentUser;
+use rwfw_core::bus::Message;
 use rwfw_core::error::AppError;
 use rwfw_core::view::View;
 use rwfw_macros::route;
@@ -40,25 +41,23 @@ async fn get(State(state): State<AppState>, v: View) -> Response {
 async fn post(
     State(state): State<AppState>,
     user: CurrentUser,
-    v: View,
     input: CreatePostInput,
 ) -> Result<Response, AppError> {
     let repo = PostRepository::new(state.db.clone());
     let output = CreatePostUseCase.execute(&repo, user.id, input).await?;
-
-    // Broadcast the new post to anyone watching the list (Turbo Stream / SSE).
     let post_id = output.post.id;
-    let card = v.render_fragment(
-        "blog/posts/_card",
-        serde_json::json!({ "post": output.post }),
-    );
-    let stream = rwfw_core::view::turbo::TurboStream::new(
-        rwfw_core::view::turbo::TurboAction::Prepend,
-        "posts",
-        card,
-    )
-    .render();
-    let _ = state.broadcaster.send(stream);
+
+    // Tell every instance that there is a new post: the bus carries its id, and each stream
+    // renders the card for whoever watches (`posts/stream.rs`). The post was written through
+    // `state.db`, outside a transaction, so `publish` goes out now, after it. It is saved
+    // already: a failure to publish goes to the log and does not fail the request.
+    if let Err(error) = state
+        .bus
+        .publish(Message::new(crate::POSTS_CHANNEL, post_id))
+        .await
+    {
+        tracing::error!(%error, post_id, "could not publish the new post on the bus");
+    }
 
     Ok(Redirect::to(&route!("/blog/posts/{id}", id = post_id)).into_response())
 }

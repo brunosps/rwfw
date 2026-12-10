@@ -10,6 +10,9 @@ use rwfw_core::app::AppState;
 use rwfw_core::auth::Permission;
 use rwfw_core::module::{Module, ModuleRegistration, NavItem};
 
+/// The bus channel of the posts: a message with the id of a new post (`docs/BUS.md`).
+pub const POSTS_CHANNEL: &str = "blog.posts";
+
 #[rwfw_macros::rwfw_routes("src/routes")]
 pub struct BlogRoutes;
 
