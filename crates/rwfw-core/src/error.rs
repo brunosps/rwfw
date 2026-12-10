@@ -23,6 +23,13 @@ pub enum AppError {
     Internal(#[from] anyhow::Error),
 }
 
+/// A database error is an internal one, so a handler can use `?` on `sql!` and sea-orm results.
+impl From<sea_orm::DbErr> for AppError {
+    fn from(error: sea_orm::DbErr) -> Self {
+        AppError::Internal(error.into())
+    }
+}
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, body) = match &self {

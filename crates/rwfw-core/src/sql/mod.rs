@@ -7,6 +7,15 @@
 //! compile time — work unchanged on both. The helpers here cover the few places
 //! that still genuinely differ: placeholders, boolean literals, case-insensitive
 //! matching, and `NOW()`.
+//!
+//! Raw SQL with values goes through [`sql!`](crate::sql!), which builds a [`Sql`]: the values
+//! go as bind parameters, numbered for the backend when it runs (`docs/SQL.md`).
+
+mod builder;
+
+pub use builder::Sql;
+#[doc(hidden)]
+pub use builder::__macro;
 
 use sea_orm::DatabaseBackend;
 
@@ -90,15 +99,15 @@ mod tests {
     #[test]
     fn escape_sql_is_only_used_for_timestamp_literals() {
         let sources = [
-            ("auth.rs", include_str!("auth.rs")),
-            ("migration/mod.rs", include_str!("migration/mod.rs")),
-            ("migration/ledger.rs", include_str!("migration/ledger.rs")),
+            ("auth.rs", include_str!("../auth.rs")),
+            ("migration/mod.rs", include_str!("../migration/mod.rs")),
+            ("migration/ledger.rs", include_str!("../migration/ledger.rs")),
             (
                 "migration/rollback.rs",
-                include_str!("migration/rollback.rs"),
+                include_str!("../migration/rollback.rs"),
             ),
-            ("migration/status.rs", include_str!("migration/status.rs")),
-            ("migration/lock.rs", include_str!("migration/lock.rs")),
+            ("migration/status.rs", include_str!("../migration/status.rs")),
+            ("migration/lock.rs", include_str!("../migration/lock.rs")),
         ];
         for (name, src) in sources {
             for line in src.lines() {

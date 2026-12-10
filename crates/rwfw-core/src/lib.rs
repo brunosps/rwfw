@@ -1,3 +1,6 @@
+// `sql!` and the other `rwfw-macros` expansions name `::rwfw_core`, also inside this crate.
+extern crate self as rwfw_core;
+
 pub mod app;
 pub mod assets;
 pub mod auth;
@@ -31,6 +34,10 @@ pub mod use_case;
 pub mod validation;
 pub mod view;
 
+/// Raw SQL whose captured variables go as bind parameters: `sql!("SELECT .. WHERE id = {id}")`.
+/// It returns a [`sql::Sql`]; the guide is `docs/SQL.md`.
+pub use rwfw_macros::sql;
+
 /// Not public API: what the `rwfw-macros` expansions name.
 #[doc(hidden)]
 pub mod __private {
@@ -44,6 +51,7 @@ pub mod prelude {
     pub use crate::error::AppError;
     pub use crate::migration::Migration;
     pub use crate::module::{Module, ModuleRegistration, NavItem};
+    pub use crate::sql;
     pub use crate::use_case::UseCase;
     pub use crate::view::shared::FlashData;
     pub use crate::view::{RedirectExt, View};
