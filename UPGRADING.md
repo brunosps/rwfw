@@ -3,7 +3,7 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
-## 0.1.0-alpha.18 → Unreleased
+## 0.1.0-alpha.18 → 0.1.0-alpha.19
 
 Nothing breaks for an app whose config has no `bus:` section of its own. That section is now RWFW's,
 and optional; the boot refuses one with a key it does not know, so an app that kept settings of its own
