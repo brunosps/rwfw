@@ -107,7 +107,10 @@ async fn each_kind_of_value_goes_and_comes_back(app: TestApp) {
     assert_eq!(first.amount, 2);
     assert!(first.active);
     assert_eq!(first.ref_id, Uuid::from_u128(2));
-    assert_eq!(first.at, Utc.with_ymd_and_hms(2026, 12, 9, 12, 0, 0).unwrap());
+    assert_eq!(
+        first.at,
+        Utc.with_ymd_and_hms(2026, 12, 9, 12, 0, 0).unwrap()
+    );
     assert_eq!(first.data["tags"][1], "b");
     assert_eq!(first.note.as_deref(), Some("a note"));
 
@@ -133,7 +136,10 @@ async fn a_value_never_becomes_sql(app: TestApp) {
         .await
         .unwrap();
     assert_eq!(row.try_get::<String>("", "label").unwrap(), attack);
-    let count = sql!("SELECT COUNT(*) AS n FROM sq_values").one(db).await.unwrap();
+    let count = sql!("SELECT COUNT(*) AS n FROM sq_values")
+        .one(db)
+        .await
+        .unwrap();
     assert_eq!(count.try_get::<i64>("", "n").unwrap(), 1);
 }
 
@@ -149,7 +155,11 @@ async fn raw_text_and_optional_conditions(app: TestApp) {
     let order = |descending: bool| -> &'static str { if descending { "DESC" } else { "ASC" } };
     let direction = order(true);
     assert_eq!(
-        labels(db, sql!("SELECT label FROM {TABLE:raw} ORDER BY amount {direction:raw}")).await,
+        labels(
+            db,
+            sql!("SELECT label FROM {TABLE:raw} ORDER BY amount {direction:raw}")
+        )
+        .await,
         ["d", "c", "b", "a"]
     );
 
@@ -187,28 +197,51 @@ async fn lists_of_any_length(app: TestApp) {
     let three = [1_i64, 2, 3];
     let by = |query: Sql| labels(db, query);
 
-    assert!(by(sql!("SELECT label FROM sq_values WHERE amount IN ({none:list})")).await.is_empty());
-    assert_eq!(by(sql!("SELECT label FROM sq_values WHERE amount IN ({one:list})")).await, ["b"]);
+    assert!(
+        by(sql!(
+            "SELECT label FROM sq_values WHERE amount IN ({none:list})"
+        ))
+        .await
+        .is_empty()
+    );
     assert_eq!(
-        by(sql!("SELECT label FROM sq_values WHERE amount IN ({three:list}) ORDER BY label")).await,
+        by(sql!(
+            "SELECT label FROM sq_values WHERE amount IN ({one:list})"
+        ))
+        .await,
+        ["b"]
+    );
+    assert_eq!(
+        by(sql!(
+            "SELECT label FROM sq_values WHERE amount IN ({three:list}) ORDER BY label"
+        ))
+        .await,
         ["a", "b", "c"]
     );
     assert_eq!(
-        by(sql!("SELECT label FROM sq_values WHERE amount NOT IN ({one:list}) ORDER BY label"))
-            .await,
+        by(sql!(
+            "SELECT label FROM sq_values WHERE amount NOT IN ({one:list}) ORDER BY label"
+        ))
+        .await,
         ["a", "c"]
     );
     let error = sql!("SELECT label FROM sq_values WHERE amount NOT IN ({none:list})")
         .all(db)
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("the list after NOT IN is empty"), "{error}");
+    assert!(
+        error.to_string().contains("the list after NOT IN is empty"),
+        "{error}"
+    );
 
     if db.get_database_backend() == DatabaseBackend::Postgres {
         // On Postgres a `Vec` is an array, for `= ANY(..)`.
         let names = vec!["a".to_string(), "c".to_string()];
         assert_eq!(
-            by(sql!("SELECT label FROM sq_values WHERE label = ANY({names}) ORDER BY label")).await,
+            by(sql!(
+                "SELECT label FROM sq_values WHERE label = ANY({names}) ORDER BY label"
+            ))
+            .await,
             ["a", "c"]
         );
     }
@@ -228,10 +261,18 @@ async fn one_optional_and_all(app: TestApp) {
     let error = query.one(db).await.unwrap_err();
     assert!(matches!(error, DbErr::RecordNotFound(_)), "{error:?}");
     let message = error.to_string();
-    assert!(message.contains("sql! found no row for: SELECT label FROM sq_values WHERE label = $1 (1 parameter)"), "{message}");
+    assert!(
+        message.contains(
+            "sql! found no row for: SELECT label FROM sq_values WHERE label = $1 (1 parameter)"
+        ),
+        "{message}"
+    );
     assert!(!message.contains("nobody"), "{message}");
 
-    let changed = sql!("UPDATE sq_values SET note = {missing}").execute(db).await.unwrap();
+    let changed = sql!("UPDATE sq_values SET note = {missing}")
+        .execute(db)
+        .await
+        .unwrap();
     assert_eq!(changed, 1);
     let rows: Vec<Row> = sql!("SELECT * FROM sq_values").all_as(db).await.unwrap();
     assert_eq!(rows[0].note.as_deref(), Some("nobody"));
@@ -252,5 +293,8 @@ async fn in_a_transaction(app: TestApp) {
     assert_eq!(seen, ["kept", "undone"]);
     txn.rollback().await.unwrap();
 
-    assert_eq!(labels(db, sql!("SELECT label FROM sq_values")).await, ["kept"]);
+    assert_eq!(
+        labels(db, sql!("SELECT label FROM sq_values")).await,
+        ["kept"]
+    );
 }

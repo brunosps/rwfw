@@ -111,9 +111,7 @@ pub(crate) fn parse(source: &str) -> Result<Vec<Piece>, String> {
                         Some('}') => break,
                         Some(c) => inner.push(c),
                         None => {
-                            return Err(
-                                "sql!: unclosed `{`; write `{{` for a literal brace".into()
-                            );
+                            return Err("sql!: unclosed `{`; write `{{` for a literal brace".into());
                         }
                     }
                 }
@@ -148,8 +146,8 @@ pub(crate) fn parse(source: &str) -> Result<Vec<Piece>, String> {
                 pieces.push(piece);
             }
             '$' if chars.peek().is_some_and(|next| next.is_ascii_digit()) => {
-                let digits: String = std::iter::from_fn(|| chars.next_if(char::is_ascii_digit))
-                    .collect();
+                let digits: String =
+                    std::iter::from_fn(|| chars.next_if(char::is_ascii_digit)).collect();
                 return Err(format!(
                     "sql!: `${digits}` in the text; capture the value with `{{name}}` instead"
                 ));

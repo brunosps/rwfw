@@ -4,6 +4,8 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
+use chrono::{DateTime, Utc};
+
 use sea_orm::{
     ConnectionTrait, DatabaseBackend, DbErr, FromQueryResult, QueryResult, Statement, Value,
 };
@@ -35,7 +37,13 @@ pub struct Sql {
 enum Part {
     Text(&'static str),
     Param(Value),
-    List { values: Vec<Value>, negated: bool },
+    List {
+        values: Vec<Value>,
+        negated: bool,
+    },
+    /// A time for a timestamp column: `timestamptz` on Postgres, the text of `now_iso()` on
+    /// SQLite.
+    Time(DateTime<Utc>),
 }
 
 impl Sql {
@@ -49,6 +57,26 @@ impl Sql {
         self.parts
             .iter()
             .all(|part| matches!(part, Part::Text(text) if text.is_empty()))
+    }
+
+    /// A time for a timestamp column, as a parameter: `{at}` in `sql!`. Postgres gets a
+    /// `timestamptz`, which a text parameter is not; SQLite gets the text the framework stores
+    /// there (RFC 3339, milliseconds, `+00:00`, as `now_iso()`), so it compares as text with the
+    /// rows already there. A column that is `TEXT` on Postgres too takes `now_iso()` instead.
+    ///
+    /// ```ignore
+    /// let expires_at = Sql::time(clock::now() + Duration::hours(1));
+    /// sql!("UPDATE auth_sessions SET expires_at = {expires_at} WHERE id = {id}")
+    /// ```
+    pub fn time(at: DateTime<Utc>) -> Sql {
+        Sql {
+            parts: vec![Part::Time(at)],
+        }
+    }
+
+    /// [`Sql::time`] of now, by [`crate::clock::now`], which a test can move.
+    pub fn now() -> Sql {
+        Sql::time(crate::clock::now())
     }
 
     /// Add `other`, text and parameters, at the end.
@@ -137,7 +165,11 @@ impl Sql {
             .render(DatabaseBackend::Postgres, false)
             .expect("rendering without the NOT IN check cannot fail");
         let count = values.len();
-        let noun = if count == 1 { "parameter" } else { "parameters" };
+        let noun = if count == 1 {
+            "parameter"
+        } else {
+            "parameters"
+        };
         format!("{} ({count} {noun})", sql.trim())
     }
 
@@ -153,6 +185,13 @@ impl Sql {
                 Part::Text(text) => sql.push_str(text),
                 Part::Param(value) => {
                     values.push(value.clone());
+                    sql.push_str(&super::placeholder(backend, values.len()));
+                }
+                Part::Time(at) => {
+                    values.push(match backend {
+                        DatabaseBackend::Sqlite => super::iso(*at).into(),
+                        _ => (*at).into(),
+                    });
                     sql.push_str(&super::placeholder(backend, values.len()));
                 }
                 Part::List {
@@ -312,7 +351,8 @@ mod tests {
             " OR ",
         );
         const TABLE: &str = "audit_events";
-        let query = sql!("SELECT * FROM {TABLE:raw} WHERE {filter} AND ({conditions}) LIMIT {account}");
+        let query =
+            sql!("SELECT * FROM {TABLE:raw} WHERE {filter} AND ({conditions}) LIMIT {account}");
         assert_eq!(
             rendered(&query, DatabaseBackend::Postgres),
             (
@@ -331,13 +371,19 @@ mod tests {
         let none: Vec<i64> = Vec::new();
         let one = [5_i64];
         assert_eq!(
-            rendered(&sql!("x IN ({none:list}) AND y IN ({one:list})"), DatabaseBackend::Sqlite),
+            rendered(
+                &sql!("x IN ({none:list}) AND y IN ({one:list})"),
+                DatabaseBackend::Sqlite
+            ),
             ("x IN (NULL) AND y IN (?)".into(), 1)
         );
         let error = sql!("x NOT IN ({none:list})")
             .statement(DatabaseBackend::Postgres)
             .unwrap_err();
-        assert!(error.to_string().contains("the list after NOT IN is empty"), "{error}");
+        assert!(
+            error.to_string().contains("the list after NOT IN is empty"),
+            "{error}"
+        );
         assert_eq!(
             rendered(&sql!("SELECT '{{}}'::jsonb"), DatabaseBackend::Postgres).0,
             "SELECT '{}'::jsonb"
