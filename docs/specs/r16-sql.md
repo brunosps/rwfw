@@ -1,6 +1,6 @@
 # R16 — `sql!`: SQL cru com parâmetros
 
-Status: aprovada e implementada em 09/12/2026, à espera do merge. Antes de escrevê-la, três escolhas foram feitas:
+Status: pronta em 09/12/2026, saiu na 0.1.0-alpha.17. Antes de escrevê-la, três escolhas foram feitas:
 
 - a variável entra no SQL como no `format!`: `{id}` ou `{conta.id}` vira parâmetro, e `{{` dá uma chave
   literal. A sintaxe não briga com os casts do Postgres (`::jsonb`), que os apps usam muito;
