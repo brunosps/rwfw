@@ -17,6 +17,7 @@ mod factory;
 mod jar;
 mod request;
 mod response;
+mod sql_guard;
 mod user;
 
 use std::future::Future;
@@ -41,6 +42,7 @@ pub use request::TestRequest;
 pub use response::{Node, TestResponse};
 /// `#[derive(Factory)]`: see [`Factory`].
 pub use rwfw_macros::Factory;
+pub use sql_guard::assert_sql_is_bound;
 pub use user::{TestUser, UserFactory, UserFactoryBuilder};
 
 /// The `fake` crate, for the sample data of factories: `fake::faker::name::en::Name()`,

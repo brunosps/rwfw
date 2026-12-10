@@ -96,6 +96,10 @@ required-features = ["testing"]
 name = "sql"
 required-features = ["testing"]
 
+[[test]]
+name = "sql_guard"
+required-features = ["testing"]
+
 [dev-dependencies]
 # `#[input]` from the outside: the macro with its runtime, and the code it refuses.
 rwfw-macros = { path = "../rwfw-macros" }

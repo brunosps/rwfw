@@ -183,6 +183,8 @@ cargo check
 # RWFW_TEST_DATABASE_URL. RWFW_SMOKE_SKIP_TESTS=1 skips them.
 test -f config/test.yaml
 test -f crates/app/tests/home.rs
+# SQL takes values as parameters (R16): the guard test comes with the app, and runs with the rest.
+grep -q "assert_sql_is_bound" crates/app/tests/sql_guard.rs
 grep -q '#\[rwfw_macros::test\]' crates/app/tests/blog.rs
 if [[ "${RWFW_SMOKE_SKIP_TESTS:-0}" != "1" ]]; then
   cargo test --workspace
