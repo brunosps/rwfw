@@ -4,6 +4,67 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## Unreleased
+
+### Added
+
+- `state.bus` and `rwfw_core::bus`: an app's instances tell each other that something changed.
+  `Message::new(channel, id)`, with `.with_origin(..)`; `bus.publish_in(&conn, message)` in a
+  transaction (the `ScopedDb`, a `Scope::begin` transaction, any transaction of the app's database),
+  `bus.publish(message)` on its own; `bus.subscribe(channels)`, a `Subscription` of `Delivery::Message`
+  or `Delivery::Gap` that leaves the bus when dropped; `bus.close()`. A channel is ASCII letters,
+  digits, `.`, `_`, `:` and `-`, 1 to 200 bytes, and `rwfw.bus.*` is the bus's own; the id is up to 200
+  bytes with no control character; the origin is `[A-Za-z0-9_-]`, 1 to 64 bytes. A bad value is a
+  `BusError` before any SQL, and `?` turns a `BusError` into an `AppError`. A subscription holds
+  `bus.buffer` messages and then gets a gap. On SQLite the bus is in memory and delivers at the publish,
+  in the process. (R18)
+- The Postgres driver: one LISTEN per app on `bus.channel`, the channel and the id in a JSON payload
+  (`c`, `i`, `o`) that a trigger can send too. `publish_in` runs `SELECT pg_notify($1, $2)` in the
+  caller's transaction, so the message goes out at the commit and not at all on a rollback, and the
+  app's own instance hears it back after the commit. The listener opens on the first subscription, in a
+  pool of its own of one connection with the options of the app's pool, the runtime role included
+  (`application_name=rwfw_bus`). A ping through the app's pool every `bus.heartbeat_secs` proves the way
+  from publish to listener; a ping that does not come back rebuilds the listener, waiting 1 s to 30 s
+  between tries, and each return to listening is a gap for every subscription. A new listener that
+  never hears its own ping logs an `error` about transaction-mode poolers and tries again every 10
+  minutes. A `warn` when the server's notification queue is over half full. (R18)
+- The `bus:` config section, all optional: `driver` (`auto`, `postgres` or `memory`), `channel`
+  (`rwfw_bus`), `listen_url`, `heartbeat_secs` (30), `buffer` (256) and `refresh_jitter_ms` (5000).
+  `AppConfig::bus()` returns an error for a section that does not read. The boot refuses `memory` on
+  Postgres, `postgres` on SQLite, a channel that is not `[a-z0-9_]` up to 63 bytes, a zero
+  `heartbeat_secs` or `buffer`, a `listen_url` without Postgres, and a `listen_url` that fails its probe:
+  a LISTEN there that hears, within 5 s, a value published through `database.url`. (R18)
+- `app.bus()` in tests gives a `TestBus`, which records what the app's bus delivers from then on:
+  `wait_for(channel)`, `assert_delivered`, `assert_not_delivered`, `settle()` (everything committed so
+  far has arrived), `gap()`, `delivered()` and `app_bus()`. `app.another_instance(build_router)` boots a
+  second instance of the app on the same database, sharing the clock and the factories' sequences; the
+  database goes with the last instance. The test app sets `bus.refresh_jitter_ms` to 0 and closes the bus
+  before it drops the database. (R18)
+- `rwfw_core::view::turbo::refresh()`, `<turbo-stream action="refresh"></turbo-stream>`, and
+  `state.bus.refresh_delay()`, the random wait before the refresh of a gap or a reconnection. (R18)
+- The guide `docs/BUS.md` (`rwfw docs bus`); FRONTEND ("Real-time"), TESTING ("The bus"), ARCHITECTURE,
+  MODULES and the `rwfw-frontend` and `rwfw-testing` skills point to it. (R18)
+
+### Changed
+
+- `TurboStream::render` escapes `target` and `method` (`&`, `"`, `'`, `<` and `>`). The HTML inside the
+  `<template>` goes in as it is. (R18)
+- The blog's live list runs on the bus. `POST /blog/posts` publishes the new post's id on `blog.posts`
+  and logs a failure to publish. `GET /blog/posts/stream` subscribes before it answers, opens with an
+  `rwfw-open` event that has an id, renders each post's card on the connection of whoever watches, skips
+  an id that is not a post's, and sends a refresh on a reconnection (`Last-Event-ID`), on a `?total=`
+  other than the current count and on a gap. A post created on one instance reaches the pages open on
+  the others. (R18)
+- When the commit of a request's transaction fails because Postgres's notification queue is full, the
+  log gets an `error` (target `rwfw::bus`) that says which session to look for. The answer is still a
+  500. (R18)
+
+### Deprecated
+
+- `AppState.broadcaster`, the broadcast of HTML within one process. It works as before, with a
+  deprecation warning pointing to `state.bus`, and goes away in 0.1.0-alpha.20. The steps are in
+  [UPGRADING.md](UPGRADING.md). (R18)
+
 ## 0.1.0-alpha.18 (2026-12-10)
 
 ### Added

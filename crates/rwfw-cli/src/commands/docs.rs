@@ -461,6 +461,7 @@ mod tests {
             [
                 "architecture",
                 "auth",
+                "bus",
                 "changelog",
                 "cli-contract",
                 "distribution",

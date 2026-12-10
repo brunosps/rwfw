@@ -414,6 +414,8 @@ primeiro teste do Postgres a ser escrito é esse, antes do ouvinte.
    bus.settle().await;                 // tudo o que fez commit até aqui já chegou
    bus.assert_not_delivered("orders.43");
    bus.gap().await;                    // manda uma lacuna a todas as assinaturas do app
+   bus.delivered();                    // tudo o que foi gravado, na ordem da entrega
+   bus.app_bus();                      // o próprio `Bus` do app, para assinar ou publicar no teste
    ```
 
    - O teste usa o driver do banco do teste: Postgres no banco do teste, memória no SQLite.
@@ -488,7 +490,7 @@ Na execução (`BusError`):
   EXECUTE ON FUNCTION pg_notify(text, text) TO <role>`";
 - a fila cheia, no `publish` (que faz o próprio commit): "the Postgres notification queue is full; a session
   that ran LISTEN is stuck in a transaction or not reading (pg_stat_activity: state 'idle in transaction', or
-  wait_event ClientWrite)".
+  wait_event ClientWrite; the bus's own listener is application_name rwfw_bus)".
 
 No commit do request: quando o commit falha com "too many notifications in the NOTIFY queue", o
 `scope_middleware` loga, com alvo `rwfw::bus`, a mesma explicação da fila cheia. A resposta continua o 500 de
@@ -508,16 +510,24 @@ No log (alvo `rwfw::bus`):
 - `warn`: "the Postgres notification queue is 62% full; a session that ran LISTEN may be stuck in a long
   transaction or not reading";
 - `warn`, no máximo um por minuto: "ignored a message on `rwfw_bus` with an invalid channel `x`";
-- `warn`: "a bus message could not be decoded and was dropped: <pânico>".
+- `warn`: "a bus message could not be decoded and was dropped: <pânico>";
+- `warn`, uma vez por queda, quando o ouvinte não conecta: "the bus listener could not connect: <erro>";
+- `warn`, uma vez por queda, quando a tarefa de leitura termina sem dizer por quê (um pânico): "the bus
+  listener stopped; rebuilding it";
+- `warn`, no máximo um por minuto: "ignored a message on `rwfw_bus` that is not a bus payload (a JSON object
+  with `c`)".
+
+O texto da fila cheia no commit do request sai com nível `error`.
 
 ## Onde o código mora
 
 - `crates/rwfw-core/src/bus/`:
-  - `mod.rs`: `Bus`, `Message`, `Subscription`, `Delivery`, `Gap`, `GapReason`, `BusError`, o mapa de
-    assinaturas, o `close`, e os ganchos `pub(crate)` dos testes: o gravador de tudo, a lacuna injetada e o
-    marcador do `settle`;
-  - `wire.rs`: o payload JSON, nos dois sentidos;
-  - `memory.rs`: o driver em memória;
+  - `mod.rs`: `Bus`, `Message`, `Delivery`, `Gap`, `GapReason`, `BusError`, o `close`, o driver em memória
+    (que é só entregar no mapa, sem arquivo próprio) e os ganchos `pub(crate)` dos testes: o gravador de tudo,
+    a lacuna injetada, o marcador do `settle` e o lugar do task-local onde o `build` deixa o `Bus`;
+  - `registry.rs`: o mapa de assinaturas, as fases (começando, ouvindo, fora, fechado), a lacuna e a
+    `Subscription`;
+  - `wire.rs`: o payload JSON, nos dois sentidos, com `#[cfg(feature = "postgres")]`;
   - `postgres.rs`: o ouvinte, os estados, o heartbeat, a reconexão e a prova do `listen_url`, com
     `#[cfg(feature = "postgres")]`. Usa o `sea_orm::sqlx`, sem dependência própria do sqlx.
 - `crates/rwfw-core/src/config.rs`: `BusConfig` e o `AppConfig::bus()` com `Result`.
@@ -674,7 +684,8 @@ No log (alvo `rwfw::bus`):
   - com o `idle_session_timeout` curto no banco, o ouvinte fica de pé sem lacuna;
   - com um gancho de teste que descarta o próprio ping, o ouvinte é refeito uma vez, e a lacuna chega depois
     do LISTEN novo, não antes;
-  - um ouvinte novo cujo primeiro ping não volta para de tentar e loga o `error`;
+  - um ouvinte novo cujo primeiro ping não volta para de tentar: fica fora e não abre conexão nos segundos
+    seguintes (o `error` do log não é conferido no teste);
 - **fila cheia de uma assinatura:** com `buffer: 2`, a lacuna;
 - **SQL de fora:** o trigger da seção 4 chega à assinatura;
 - **boot:** a memória com Postgres é recusada; o `listen_url` igual ao banco do teste passa na prova, e o de

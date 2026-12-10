@@ -94,8 +94,10 @@ The test app reads, in order:
 1. `config/default.*` and `config/test.*` of the nearest folder, from the package of the test
    up, that has a `config/` (the root of a generated app);
 2. the `RWFW__SECTION__KEY` variables;
-3. the `.config(..)` of the builder;
-4. `env: test`, the test database URL and a Postgres pool of 4 connections.
+3. the harness's own values: a Postgres pool of 4 connections, and `bus.refresh_jitter_ms: 0`, so an SSE
+   stream sends its refresh without the random wait ([The bus](#the-bus));
+4. the `.config(..)` of the builder;
+5. `env: test` and the test database URL.
 
 It does not read `.env`, which is for development. With `env: test`, `AppConfig::is_development()`
 is false: no livereload watcher starts for each test.
@@ -437,6 +439,107 @@ a client of your own.
   calls, such as an API or an identity provider. It returns a `TestServer`; the server stops when
   that value goes. `serve_with(|url| router)` is for a stub that names its own URL in its answers,
   such as an OIDC discovery document.
+
+## The bus
+
+`app.bus().await` gives a `TestBus`, which records every message the app's bus delivers from that moment
+on, with no limit. The bus itself is in [BUS.md](BUS.md) (`rwfw docs bus`).
+
+```rust
+#[rwfw_macros::test]
+async fn paying_an_order_tells_its_page(app: TestApp) {
+    let bus = app.bus().await;
+    app.sign_in_admin().await;
+
+    app.post("/orders/42/pay").await.assert_redirect("/orders/42");
+
+    let message = bus.wait_for("orders.42").await;
+    assert_eq!(message.id(), "42");
+    bus.settle().await;
+    bus.assert_not_delivered("orders.43");
+}
+```
+
+| Method | What it does |
+|---|---|
+| `bus.wait_for(channel).await` | waits up to 5 s for a message on the channel and returns the first one; fails with what did arrive |
+| `bus.assert_delivered(channel)` | fails unless a message on the channel was recorded |
+| `bus.assert_not_delivered(channel)` | fails if one was |
+| `bus.settle().await` | waits until everything committed so far has reached the recorder and the app's subscriptions |
+| `bus.gap().await` | sends a gap to every subscription of the app, as when the bus loses its connection |
+| `bus.delivered()` | the messages recorded so far, in the order the bus delivered them |
+| `bus.app_bus()` | the app's `Bus`, to subscribe or publish from the test |
+
+The two asserts give the `TestBus` back, to chain:
+`bus.assert_delivered("orders.42").assert_not_delivered("orders.43")`.
+
+The test uses the driver of its database. On Postgres the recorder sees what the listener heard: what
+committed, after the commit, and nothing of a rollback. On SQLite the memory bus records each message
+when it is published.
+
+On Postgres a message comes back through the database a moment after the request answers. So
+`wait_for` a message before you assert on it, and `settle` before `assert_not_delivered`, which would
+pass too early otherwise. `settle` publishes a marker of its own through the app's pool and waits for
+it. The bus delivers in the order of the commits, so what committed before the marker has arrived. It
+does not wait for what a subscriber does after it receives, such as the card an SSE stream renders. The
+marker reaches no subscription and is not in `delivered()`. `settle` fails the test, with the state of
+the bus, when the bus does not listen or the marker does not come back within 5 s.
+
+Assert on which channels got a message, never on how many. Postgres folds identical messages of one
+transaction into one, and the memory bus does not.
+
+On Postgres, `app.bus()` opens the bus's listener, so the tests that call it hold one more connection to
+their database. It fails the test when the bus does not listen within 5 s, and when the router did not
+come from `RwfwApp::build`. When the test ends, the app closes its bus before its database goes.
+
+To test an SSE stream, serve the app with `app.serve()`, open the stream with an HTTP client and read
+its chunks as text. `bus.gap()` makes the blog's stream send `<turbo-stream action="refresh">`, and
+`bus.app_bus().publish(..)` sends it a message from outside, such as an id that is not a post's. The
+tests in `crates/rwfw-app/tests/blog.rs` of the RWFW repository do this.
+
+### Another instance
+
+`app.another_instance(build_router).await` boots a second instance of the same app on the same database,
+for what two instances do together:
+
+```rust
+#[rwfw_macros::test]
+async fn an_order_paid_on_one_instance_reaches_the_other(app: TestApp) {
+    if app.db().get_database_backend() != sea_orm::DatabaseBackend::Postgres {
+        return; // on SQLite each instance has a bus of its own
+    }
+    let other = app.another_instance(myapp::build_router).await;
+    let bus = app.bus().await;
+
+    other.sign_in_admin().await;
+    other.post("/orders/42/pay").await.assert_redirect("/orders/42");
+
+    bus.wait_for("orders.42").await;
+}
+```
+
+- It takes the first instance's config, with its `.config(..)`, and runs no migration: the database is
+  migrated already.
+- It shares the clock and the factories' sequences with the first, so a factory does not write
+  `user1@example.test` twice.
+- It has its own bus, so its own `bus()` recorder, and its own cookies and pools, `db()` included.
+- The database goes with the last instance, not the first.
+
+### Only on Postgres
+
+The memory bus of SQLite does not see commits, and it lives in one process. Three kinds of test hold
+only on Postgres:
+
+- a test that a rollback publishes nothing. On SQLite a message goes out when it is published, before
+  the commit, also in a transaction that then rolls back; and `ScopedDb` there has no transaction for
+  the request;
+- a test that reads with `app.db()` right after `wait_for` a message published in a raw transaction
+  (`Scope::begin`, `db.begin()`). On SQLite the message can arrive before that commit, and `app.db()`,
+  another pool, reads the last commit at once;
+- a test of two instances. A message crosses from one instance to the other only through Postgres.
+
+An app that tests on both databases returns early from those on SQLite, as in the example above. An app
+whose `config/test.yaml` names a Postgres server runs all of them.
 
 ## Without the attribute
 

@@ -308,25 +308,32 @@ Os shared props (`auth`/`flash`/`modules`) que já vêm do middleware viram o co
 
 ### 5.6 Tempo-real (Turbo Streams + SSE)
 
+> Desde o R18, o tempo real passa pelo barramento do app, o `state.bus`. O `AppState.broadcaster` que este
+> registro previa (um broadcast de HTML pronto, só no processo) está depreciado e sai na 0.1.0-alpha.20. O
+> padrão de hoje está no [FRONTEND.md](FRONTEND.md), seção "Real-time", e o barramento no
+> [BUS.md](BUS.md) (`rwfw docs bus`).
+
+O barramento leva o canal e o id, nunca o HTML, e chega a todas as instâncias. Cada stream renderiza o
+fragmento na conexão de quem vê:
+
 ```rust
-// Quando um post é criado, faz broadcast de um fragmento para quem está na lista:
-let card = v.render_fragment("blog/_post_card", serde_json::json!({ "post": post }));
-broadcaster.send(turbo_stream(StreamAction::Prepend, "posts", &card));
-// => <turbo-stream action="prepend" target="posts"><template>…card…</template></turbo-stream>
+// Quando um post é criado, publica só o id:
+state.bus.publish(Message::new("blog.posts", post.id)).await?;
 ```
 
 ```jinja
-{# no template da lista #}
-<turbo-stream-source src="/blog/stream"></turbo-stream-source>
+{# no template da lista: o total que a página mostra, para o stream conferir #}
 <div id="posts" class="space-y-4"> … </div>
+<turbo-stream-source src="{{ route('/blog/posts/stream') }}?total={{ pagination.total }}"></turbo-stream-source>
 ```
 
 ```rust
-// endpoint SSE em Axum
-async fn stream(State(state): State<AppState>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let rx = state.broadcaster.subscribe();
-    Sse::new(BroadcastStream::new(rx).map(|html| Ok(Event::default().data(html))))
-}
+// endpoint SSE em Axum (crates/modules/blog/src/routes/posts/stream.rs)
+let subscription = state.bus.subscribe(["blog.posts"]).await?; // antes de responder
+// 1. o primeiro evento é `event: rwfw-open`, `id: 0`, `data: 0`, para o navegador mandar
+//    `Last-Event-ID` quando reconectar;
+// 2. numa reconexão, num `total` diferente do atual e numa lacuna, manda `turbo::refresh()`;
+// 3. a cada mensagem, carrega o post e renderiza o card com a `View` de quem vê.
 ```
 
 Tudo Rust + HTML, zero npm.

@@ -149,7 +149,11 @@ GET and POST; a form reaches `.put(..)`, `.patch(..)` or `.delete(..)` with a hi
 Extractors you will see in route files:
 
 - `State(state): State<AppState>`: `state.db` is the SeaORM connection. SQL the entities do not say
-  well goes through `sql!`, which sends each value as a parameter (`rwfw docs sql`).
+  well goes through `sql!`, which sends each value as a parameter (`rwfw docs sql`). `state.bus` is the
+  app's bus: a handler that changes something publishes a channel and an id in its transaction
+  (`state.bus.publish_in(&db, Message::new("orders", order.id)).await?`), and an SSE route subscribes to
+  the channel and renders the change for each page that watches. See `rwfw docs bus`, and "Real-time"
+  in `rwfw docs frontend`.
 - `db: ScopedDb`: the request's transaction, with its tenant: on Postgres the tables a migration
   protected show only the tenant's rows. See `rwfw docs tenancy`.
 - `v: View`: renders a template (`v.render(name, data)`, `v.render_status(status, name, data)`). The
