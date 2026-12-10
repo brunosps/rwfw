@@ -2,7 +2,6 @@
 pub mod factories;
 pub mod migrations;
 pub mod models;
-pub mod queries;
 pub mod repositories;
 pub mod use_cases;
 
