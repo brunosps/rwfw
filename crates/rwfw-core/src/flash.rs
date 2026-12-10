@@ -16,10 +16,11 @@ use std::collections::HashMap;
 
 use axum::http::header::{ACCEPT, CONTENT_TYPE, HOST, REFERER};
 use axum::http::{HeaderMap, Method, Uri};
-use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
+use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::sql;
 use crate::view::shared::FlashData;
 
 /// Cookie holding the token of the row the next page reads.
@@ -56,80 +57,46 @@ pub(crate) struct PendingFlash(pub FlashData);
 /// Store `carried` for the next page and return the token for the cookie. Rows past their time
 /// are deleted on the way.
 pub async fn store(db: &DatabaseConnection, carried: &Carried) -> anyhow::Result<String> {
-    let backend = db.get_database_backend();
-    let placeholder = |n| crate::sql::placeholder(backend, n);
-    db.execute(Statement::from_sql_and_values(
-        backend,
-        format!(
-            "DELETE FROM {FLASH_TABLE} WHERE expires_at < {}",
-            placeholder(1)
-        ),
-        [crate::sql::now_iso().into()],
-    ))
-    .await?;
+    let now = crate::sql::now_iso();
+    sql!("DELETE FROM {FLASH_TABLE:raw} WHERE expires_at < {now}")
+        .execute(db)
+        .await?;
 
     let token = crate::csrf::generate_token();
-    let sql = format!(
-        "INSERT INTO {FLASH_TABLE} (id, data, expires_at) VALUES ({}, {}, {})",
-        placeholder(1),
-        placeholder(2),
-        placeholder(3),
-    );
-    db.execute(Statement::from_sql_and_values(
-        backend,
-        sql,
-        [
-            crate::auth::session_token_hash(&token).into(),
-            serde_json::to_string(carried)?.into(),
-            crate::sql::now_plus_seconds_iso(FLASH_TTL_SECONDS).into(),
-        ],
-    ))
+    let id = crate::auth::session_token_hash(&token);
+    let data = serde_json::to_string(carried)?;
+    let expires_at = crate::sql::now_plus_seconds_iso(FLASH_TTL_SECONDS);
+    sql!(
+        "INSERT INTO {FLASH_TABLE:raw} (id, data, expires_at) VALUES ({id}, {data}, {expires_at})"
+    )
+    .execute(db)
     .await?;
     Ok(token)
 }
 
 /// Read and delete the row of `token`. `None` when there is none, or it is past its time.
 pub async fn take(db: &DatabaseConnection, token: &str) -> anyhow::Result<Option<Carried>> {
-    let backend = db.get_database_backend();
-    let sql = format!(
-        "DELETE FROM {FLASH_TABLE} WHERE id = {} RETURNING data, expires_at",
-        crate::sql::placeholder(backend, 1),
-    );
-    let Some(row) = db
-        .query_one(Statement::from_sql_and_values(
-            backend,
-            sql,
-            [crate::auth::session_token_hash(token).into()],
-        ))
-        .await?
-    else {
-        return Ok(None);
-    };
-    let data: String = row.try_get("", "data")?;
-    let expires_at: String = row.try_get("", "expires_at")?;
-    if expires_at <= crate::sql::now_iso() {
-        return Ok(None);
-    }
-    Ok(Some(serde_json::from_str(&data)?))
+    let id = crate::auth::session_token_hash(token);
+    let row = sql!("DELETE FROM {FLASH_TABLE:raw} WHERE id = {id} RETURNING data, expires_at")
+        .optional(db)
+        .await?;
+    read(row)
 }
 
 /// The row of `token` without deleting it: what a test checks after a redirect. `None` when
 /// there is none, or it is past its time.
 #[cfg(feature = "testing")]
 pub(crate) async fn peek(db: &DatabaseConnection, token: &str) -> anyhow::Result<Option<Carried>> {
-    let backend = db.get_database_backend();
-    let sql = format!(
-        "SELECT data, expires_at FROM {FLASH_TABLE} WHERE id = {}",
-        crate::sql::placeholder(backend, 1),
-    );
-    let Some(row) = db
-        .query_one(Statement::from_sql_and_values(
-            backend,
-            sql,
-            [crate::auth::session_token_hash(token).into()],
-        ))
-        .await?
-    else {
+    let id = crate::auth::session_token_hash(token);
+    let row = sql!("SELECT data, expires_at FROM {FLASH_TABLE:raw} WHERE id = {id}")
+        .optional(db)
+        .await?;
+    read(row)
+}
+
+/// The data of a row still in its time.
+fn read(row: Option<sea_orm::QueryResult>) -> anyhow::Result<Option<Carried>> {
+    let Some(row) = row else {
         return Ok(None);
     };
     let data: String = row.try_get("", "data")?;
@@ -142,13 +109,10 @@ pub(crate) async fn peek(db: &DatabaseConnection, token: &str) -> anyhow::Result
 
 /// Whether the `rwfw_flash` table can be read: the core migration has run.
 pub async fn table_ready(db: &DatabaseConnection) -> bool {
-    let backend = db.get_database_backend();
-    db.query_one(Statement::from_string(
-        backend,
-        format!("SELECT 1 FROM {FLASH_TABLE} LIMIT 1"),
-    ))
-    .await
-    .is_ok()
+    sql!("SELECT 1 FROM {FLASH_TABLE:raw} LIMIT 1")
+        .optional(db)
+        .await
+        .is_ok()
 }
 
 pub(crate) fn cookie(token: &str, secure: bool) -> String {
@@ -553,13 +517,9 @@ mod tests {
     async fn the_table_keeps_only_the_hash_of_the_token() {
         let db = sqlite().await;
         let token = store(&db, &sample()).await.unwrap();
-        let row = db
-            .query_one(Statement::from_string(
-                db.get_database_backend(),
-                format!("SELECT id FROM {FLASH_TABLE}"),
-            ))
+        let row = sql!("SELECT id FROM {FLASH_TABLE:raw}")
+            .one(&db)
             .await
-            .unwrap()
             .unwrap();
         let id: String = row.try_get("", "id").unwrap();
         assert_ne!(id, token);
@@ -573,31 +533,23 @@ mod tests {
     #[tokio::test]
     async fn a_row_past_its_time_is_not_served_and_goes_away() {
         let db = sqlite().await;
-        let backend = db.get_database_backend();
         let expire = |token: &str| {
-            Statement::from_sql_and_values(
-                backend,
-                format!(
-                    "UPDATE {FLASH_TABLE} SET expires_at = '2000-01-01T00:00:00.000+00:00' WHERE id = {}",
-                    crate::sql::placeholder(backend, 1)
-                ),
-                [crate::auth::session_token_hash(token).into()],
+            let id = crate::auth::session_token_hash(token);
+            sql!(
+                "UPDATE {FLASH_TABLE:raw} SET expires_at = '2000-01-01T00:00:00.000+00:00' \
+                 WHERE id = {id}"
             )
         };
         let old = store(&db, &sample()).await.unwrap();
-        db.execute(expire(&old)).await.unwrap();
+        expire(&old).execute(&db).await.unwrap();
         assert!(take(&db, &old).await.unwrap().is_none());
 
         let stale = store(&db, &sample()).await.unwrap();
-        db.execute(expire(&stale)).await.unwrap();
+        expire(&stale).execute(&db).await.unwrap();
         store(&db, &sample()).await.unwrap();
-        let count = db
-            .query_one(Statement::from_string(
-                backend,
-                format!("SELECT COUNT(*) AS n FROM {FLASH_TABLE}"),
-            ))
+        let count = sql!("SELECT COUNT(*) AS n FROM {FLASH_TABLE:raw}")
+            .one(&db)
             .await
-            .unwrap()
             .unwrap();
         assert_eq!(count.try_get::<i64>("", "n").unwrap(), 1);
     }

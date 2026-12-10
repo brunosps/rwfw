@@ -1,4 +1,4 @@
-use crate::sql::escape_sql;
+use crate::sql::{Sql, sql};
 use argon2::{
     Argon2,
     password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng},
@@ -7,7 +7,7 @@ use axum::extract::{Request, State};
 use axum::http::request::Parts;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
-use sea_orm::{ConnectionTrait, DatabaseConnection, Statement, Value};
+use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
@@ -140,34 +140,16 @@ pub async fn create_session(
 ) -> anyhow::Result<String> {
     let token = generate_session_token();
     let ttl_seconds = ttl_seconds.max(60);
-    let expires_at = crate::sql::now_plus_seconds_iso(ttl_seconds);
-    let backend = db.get_database_backend();
-    // The row keeps only the hash of the token; the token itself goes back to
-    // the caller for the cookie. user_id/token hash/oidc_provider/id_token are
-    // bound; expires_at is a framework-generated ISO literal (binding a string
-    // into a Postgres `timestamptz` column would be rejected). The OIDC columns
-    // are NULL for password logins and carry the provider name + raw id_token
-    // for SSO logins.
-    let sql = format!(
+    let expires_at = Sql::time(crate::clock::now() + chrono::Duration::seconds(ttl_seconds));
+    // The row keeps only the hash of the token; the token itself goes back to the caller for
+    // the cookie. The OIDC columns are NULL for password logins and carry the provider name and
+    // the raw id_token for SSO logins.
+    let token_hash = session_token_hash(&token);
+    sql!(
         "INSERT INTO auth_sessions (user_id, token, expires_at, oidc_provider, id_token) \
-         VALUES ({}, {}, '{}', {}, {})",
-        crate::sql::placeholder(backend, 1),
-        crate::sql::placeholder(backend, 2),
-        escape_sql(&expires_at),
-        crate::sql::placeholder(backend, 3),
-        crate::sql::placeholder(backend, 4),
-    );
-
-    db.execute(Statement::from_sql_and_values(
-        backend,
-        sql,
-        [
-            user_id.into(),
-            session_token_hash(&token).into(),
-            Value::String(oidc_provider.map(|s| Box::new(s.to_string()))),
-            Value::String(id_token.map(|s| Box::new(s.to_string()))),
-        ],
-    ))
+         VALUES ({user_id}, {token_hash}, {expires_at}, {oidc_provider}, {id_token})"
+    )
+    .execute(db)
     .await?;
     Ok(token)
 }
@@ -179,18 +161,12 @@ pub async fn session_oidc(
     db: &DatabaseConnection,
     token: &str,
 ) -> anyhow::Result<Option<(String, String)>> {
-    let backend = db.get_database_backend();
-    let sql = format!(
-        "SELECT oidc_provider, id_token FROM auth_sessions WHERE token = {} LIMIT 1",
-        crate::sql::placeholder(backend, 1),
-    );
-    let Some(row) = db
-        .query_one(Statement::from_sql_and_values(
-            backend,
-            sql,
-            [session_token_hash(token).into()],
-        ))
-        .await?
+    let token_hash = session_token_hash(token);
+    let Some(row) = sql!(
+        "SELECT oidc_provider, id_token FROM auth_sessions WHERE token = {token_hash} LIMIT 1"
+    )
+    .optional(db)
+    .await?
     else {
         return Ok(None);
     };
@@ -203,17 +179,10 @@ pub async fn session_oidc(
 }
 
 pub async fn delete_session(db: &DatabaseConnection, token: &str) -> anyhow::Result<()> {
-    let backend = db.get_database_backend();
-    let sql = format!(
-        "DELETE FROM auth_sessions WHERE token = {}",
-        crate::sql::placeholder(backend, 1)
-    );
-    db.execute(Statement::from_sql_and_values(
-        backend,
-        sql,
-        [session_token_hash(token).into()],
-    ))
-    .await?;
+    let token_hash = session_token_hash(token);
+    sql!("DELETE FROM auth_sessions WHERE token = {token_hash}")
+        .execute(db)
+        .await?;
     Ok(())
 }
 
@@ -221,44 +190,20 @@ pub async fn find_current_user(
     db: &DatabaseConnection,
     token: &str,
 ) -> anyhow::Result<Option<CurrentUser>> {
-    let now = crate::sql::now_iso();
-    let backend = db.get_database_backend();
-    // The session token comes from the request cookie (attacker-controlled).
-    // Only its hash is compared, so a value copied from the table does not work
-    // as a cookie. The hash is bound as a parameter; `now` is a framework ISO
-    // literal.
-    let sql = format!(
+    // The session token comes from the request cookie (attacker-controlled). Only its hash is
+    // compared, so a value copied from the table does not work as a cookie.
+    let token_hash = session_token_hash(token);
+    let now = Sql::now();
+    let row = sql!(
         "SELECT u.id, u.name, u.email \
          FROM auth_sessions s \
          JOIN auth_users u ON u.id = s.user_id \
-         WHERE s.token = {} AND s.expires_at > '{}' \
-         LIMIT 1",
-        crate::sql::placeholder(backend, 1),
-        escape_sql(&now)
-    );
-
-    let Some(row) = db
-        .query_one(Statement::from_sql_and_values(
-            backend,
-            sql,
-            [session_token_hash(token).into()],
-        ))
-        .await?
-    else {
-        return Ok(None);
-    };
-
-    let id: uuid::Uuid = row.try_get("", "id")?;
-    let roles = load_roles(db, id).await?;
-    let permissions = load_permissions(db, id).await?;
-
-    Ok(Some(CurrentUser {
-        id,
-        name: row.try_get("", "name")?,
-        email: row.try_get("", "email")?,
-        roles,
-        permissions,
-    }))
+         WHERE s.token = {token_hash} AND s.expires_at > {now} \
+         LIMIT 1"
+    )
+    .optional(db)
+    .await?;
+    current_user(db, row).await
 }
 
 /// Carrega o `CurrentUser` a partir do id, sem passar por sessao.
@@ -280,30 +225,23 @@ pub async fn find_user_by_id(
     db: &DatabaseConnection,
     user_id: uuid::Uuid,
 ) -> anyhow::Result<Option<CurrentUser>> {
-    let backend = db.get_database_backend();
-    let sql = format!(
-        "SELECT u.id, u.name, u.email \
-         FROM auth_users u \
-         WHERE u.id = {} \
-         LIMIT 1",
-        crate::sql::placeholder(backend, 1),
-    );
+    let row = sql!("SELECT u.id, u.name, u.email FROM auth_users u WHERE u.id = {user_id} LIMIT 1")
+        .optional(db)
+        .await?;
+    current_user(db, row).await
+}
 
-    let Some(row) = db
-        .query_one(Statement::from_sql_and_values(
-            backend,
-            sql,
-            vec![user_id.into()],
-        ))
-        .await?
-    else {
+/// The `CurrentUser` of a row with `id`, `name` and `email`, with roles and permissions.
+async fn current_user(
+    db: &DatabaseConnection,
+    row: Option<sea_orm::QueryResult>,
+) -> anyhow::Result<Option<CurrentUser>> {
+    let Some(row) = row else {
         return Ok(None);
     };
-
     let id: uuid::Uuid = row.try_get("", "id")?;
     let roles = load_roles(db, id).await?;
     let permissions = load_permissions(db, id).await?;
-
     Ok(Some(CurrentUser {
         id,
         name: row.try_get("", "name")?,
@@ -318,19 +256,17 @@ pub async fn user_has_permission(
     user_id: uuid::Uuid,
     permission: &str,
 ) -> anyhow::Result<bool> {
-    let backend = db.get_database_backend();
-    let sql = format!(
+    let row = sql!(
         "SELECT 1 \
          FROM auth_user_roles ur \
          JOIN auth_role_permissions rp ON rp.role_id = ur.role_id \
          JOIN auth_permissions p ON p.id = rp.permission_id \
-         WHERE ur.user_id = {} AND p.name = {} \
-         LIMIT 1",
-        crate::sql::placeholder(backend, 1),
-        crate::sql::placeholder(backend, 2),
-    );
-
-    exists(db, sql, vec![user_id.into(), permission.into()]).await
+         WHERE ur.user_id = {user_id} AND p.name = {permission} \
+         LIMIT 1"
+    )
+    .optional(db)
+    .await?;
+    Ok(row.is_some())
 }
 
 pub async fn ensure_permissions(
@@ -344,19 +280,17 @@ pub async fn ensure_permissions(
         } else {
             permission.description.to_string()
         };
-        let now = crate::sql::now_iso();
-        let backend = db.get_database_backend();
-        let sql = format!(
+        let name = permission.name;
+        let now = Sql::now();
+        sql!(
             "INSERT INTO auth_permissions (name, description) \
-             VALUES ({}, {}) \
+             VALUES ({name}, {description}) \
              ON CONFLICT (name) DO UPDATE SET \
                  description = EXCLUDED.description, \
-                 updated_at = '{}'",
-            crate::sql::placeholder(backend, 1),
-            crate::sql::placeholder(backend, 2),
-            escape_sql(&now)
-        );
-        exec_params(db, sql, vec![permission.name.into(), description.into()]).await?;
+                 updated_at = {now}"
+        )
+        .execute(db)
+        .await?;
     }
 
     Ok(())
@@ -367,19 +301,16 @@ pub async fn ensure_role(
     role: &str,
     description: &str,
 ) -> anyhow::Result<()> {
-    let now = crate::sql::now_iso();
-    let backend = db.get_database_backend();
-    let sql = format!(
+    let now = Sql::now();
+    sql!(
         "INSERT INTO auth_roles (name, description) \
-         VALUES ({}, {}) \
+         VALUES ({role}, {description}) \
          ON CONFLICT (name) DO UPDATE SET \
              description = EXCLUDED.description, \
-             updated_at = '{}'",
-        crate::sql::placeholder(backend, 1),
-        crate::sql::placeholder(backend, 2),
-        escape_sql(&now)
-    );
-    exec_params(db, sql, vec![role.into(), description.into()]).await?;
+             updated_at = {now}"
+    )
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -412,57 +343,29 @@ pub async fn ensure_admin_user(
     let password_hash = hash_password(input.password)?;
     let existing = find_user_id_by_email(db, email).await?;
 
-    let now = crate::sql::now_iso();
-    let backend = db.get_database_backend();
+    let now = Sql::now();
     let (user_id, created, password_updated) = if let Some(user_id) = existing {
-        let (sql, values): (String, Vec<Value>) = if input.update_password {
-            (
-                format!(
-                    "UPDATE auth_users \
-                     SET name = {}, password_hash = {}, updated_at = '{}' \
-                     WHERE id = {}",
-                    crate::sql::placeholder(backend, 1),
-                    crate::sql::placeholder(backend, 2),
-                    escape_sql(&now),
-                    crate::sql::placeholder(backend, 3),
-                ),
-                vec![name.into(), password_hash.clone().into(), user_id.into()],
+        if input.update_password {
+            sql!(
+                "UPDATE auth_users \
+                 SET name = {name}, password_hash = {password_hash}, updated_at = {now} \
+                 WHERE id = {user_id}"
             )
+            .execute(db)
+            .await?;
         } else {
-            (
-                format!(
-                    "UPDATE auth_users SET name = {}, updated_at = '{}' WHERE id = {}",
-                    crate::sql::placeholder(backend, 1),
-                    escape_sql(&now),
-                    crate::sql::placeholder(backend, 2),
-                ),
-                vec![name.into(), user_id.into()],
-            )
-        };
-        exec_params(db, sql, values).await?;
+            sql!("UPDATE auth_users SET name = {name}, updated_at = {now} WHERE id = {user_id}")
+                .execute(db)
+                .await?;
+        }
         (user_id, false, input.update_password)
     } else {
         let user_id = uuid::Uuid::new_v4();
-        let sql = format!(
+        sql!(
             "INSERT INTO auth_users (id, name, email, password_hash, created_at, updated_at) \
-             VALUES ({}, {}, {}, {}, '{}', '{}')",
-            crate::sql::placeholder(backend, 1),
-            crate::sql::placeholder(backend, 2),
-            crate::sql::placeholder(backend, 3),
-            crate::sql::placeholder(backend, 4),
-            escape_sql(&now),
-            escape_sql(&now),
-        );
-        exec_params(
-            db,
-            sql,
-            vec![
-                user_id.into(),
-                name.into(),
-                email.into(),
-                password_hash.clone().into(),
-            ],
+             VALUES ({user_id}, {name}, {email}, {password_hash}, {now}, {now})"
         )
+        .execute(db)
         .await?;
         (user_id, true, true)
     };
@@ -480,11 +383,8 @@ pub async fn ensure_admin_user(
 }
 
 pub async fn list_permissions(db: &DatabaseConnection) -> anyhow::Result<Vec<StoredPermission>> {
-    let rows = db
-        .query_all(Statement::from_string(
-            db.get_database_backend(),
-            "SELECT name, description FROM auth_permissions ORDER BY name".to_string(),
-        ))
+    let rows = sql!("SELECT name, description FROM auth_permissions ORDER BY name")
+        .all(db)
         .await?;
 
     rows.into_iter()
@@ -498,11 +398,8 @@ pub async fn list_permissions(db: &DatabaseConnection) -> anyhow::Result<Vec<Sto
 }
 
 pub async fn list_roles(db: &DatabaseConnection) -> anyhow::Result<Vec<StoredRole>> {
-    let rows = db
-        .query_all(Statement::from_string(
-            db.get_database_backend(),
-            "SELECT name, description FROM auth_roles ORDER BY name".to_string(),
-        ))
+    let rows = sql!("SELECT name, description FROM auth_roles ORDER BY name")
+        .all(db)
         .await?;
 
     rows.into_iter()
@@ -527,18 +424,16 @@ pub async fn grant_permission_to_role(
         anyhow::bail!("Permission not found: {permission}");
     }
 
-    let backend = db.get_database_backend();
-    let sql = format!(
+    sql!(
         "INSERT INTO auth_role_permissions (role_id, permission_id) \
          SELECT r.id, p.id \
          FROM auth_roles r \
-         JOIN auth_permissions p ON p.name = {} \
-         WHERE r.name = {} \
-         ON CONFLICT DO NOTHING",
-        crate::sql::placeholder(backend, 1),
-        crate::sql::placeholder(backend, 2),
-    );
-    exec_params(db, sql, vec![permission.into(), role.into()]).await?;
+         JOIN auth_permissions p ON p.name = {permission} \
+         WHERE r.name = {role} \
+         ON CONFLICT DO NOTHING"
+    )
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -547,15 +442,13 @@ pub async fn assign_role(
     user_id: uuid::Uuid,
     role: &str,
 ) -> anyhow::Result<()> {
-    let backend = db.get_database_backend();
-    let sql = format!(
+    sql!(
         "INSERT INTO auth_user_roles (user_id, role_id) \
-         SELECT {}, id FROM auth_roles WHERE name = {} \
-         ON CONFLICT DO NOTHING",
-        crate::sql::placeholder(backend, 1),
-        crate::sql::placeholder(backend, 2),
-    );
-    exec_params(db, sql, vec![user_id.into(), role.into()]).await?;
+         SELECT {user_id}, id FROM auth_roles WHERE name = {role} \
+         ON CONFLICT DO NOTHING"
+    )
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -571,32 +464,24 @@ pub async fn assign_role_by_email(
         anyhow::bail!("User not found: {email}");
     }
 
-    let backend = db.get_database_backend();
-    let sql = format!(
+    sql!(
         "INSERT INTO auth_user_roles (user_id, role_id) \
          SELECT u.id, r.id \
          FROM auth_users u \
-         JOIN auth_roles r ON r.name = {} \
-         WHERE u.email = {} \
-         ON CONFLICT DO NOTHING",
-        crate::sql::placeholder(backend, 1),
-        crate::sql::placeholder(backend, 2),
-    );
-    exec_params(db, sql, vec![role.into(), email.into()]).await?;
+         JOIN auth_roles r ON r.name = {role} \
+         WHERE u.email = {email} \
+         ON CONFLICT DO NOTHING"
+    )
+    .execute(db)
+    .await?;
     Ok(())
 }
 
 pub async fn user_count(db: &DatabaseConnection) -> anyhow::Result<u64> {
-    let row = db
-        .query_one(Statement::from_string(
-            db.get_database_backend(),
-            "SELECT CAST(COUNT(*) AS BIGINT) AS count FROM auth_users".to_string(),
-        ))
+    let row = sql!("SELECT CAST(COUNT(*) AS BIGINT) AS count FROM auth_users")
+        .one(db)
         .await?;
-
-    let count: i64 = row
-        .ok_or_else(|| anyhow::anyhow!("Failed to count auth users"))?
-        .try_get("", "count")?;
+    let count: i64 = row.try_get("", "count")?;
     Ok(count as u64)
 }
 
@@ -677,23 +562,15 @@ pub fn append_set_cookie(response: &mut axum::response::Response, cookie: String
 }
 
 async fn load_roles(db: &DatabaseConnection, user_id: uuid::Uuid) -> anyhow::Result<Vec<String>> {
-    let backend = db.get_database_backend();
-    let sql = format!(
+    let rows = sql!(
         "SELECT r.name \
          FROM auth_roles r \
          JOIN auth_user_roles ur ON ur.role_id = r.id \
-         WHERE ur.user_id = {} \
-         ORDER BY r.name",
-        crate::sql::placeholder(backend, 1),
-    );
-
-    let rows = db
-        .query_all(Statement::from_sql_and_values(
-            backend,
-            sql,
-            vec![user_id.into()],
-        ))
-        .await?;
+         WHERE ur.user_id = {user_id} \
+         ORDER BY r.name"
+    )
+    .all(db)
+    .await?;
 
     rows.into_iter()
         .map(|row| row.try_get("", "name").map_err(Into::into))
@@ -701,12 +578,10 @@ async fn load_roles(db: &DatabaseConnection, user_id: uuid::Uuid) -> anyhow::Res
 }
 
 pub(crate) async fn role_exists(db: &DatabaseConnection, role: &str) -> anyhow::Result<bool> {
-    let backend = db.get_database_backend();
-    let sql = format!(
-        "SELECT 1 FROM auth_roles WHERE name = {} LIMIT 1",
-        crate::sql::placeholder(backend, 1),
-    );
-    exists(db, sql, vec![role.into()]).await
+    let row = sql!("SELECT 1 FROM auth_roles WHERE name = {role} LIMIT 1")
+        .optional(db)
+        .await?;
+    Ok(row.is_some())
 }
 
 async fn user_has_role(
@@ -714,106 +589,52 @@ async fn user_has_role(
     user_id: uuid::Uuid,
     role: &str,
 ) -> anyhow::Result<bool> {
-    let backend = db.get_database_backend();
-    let sql = format!(
+    let row = sql!(
         "SELECT 1 \
          FROM auth_user_roles ur \
          JOIN auth_roles r ON r.id = ur.role_id \
-         WHERE ur.user_id = {} AND r.name = {} \
-         LIMIT 1",
-        crate::sql::placeholder(backend, 1),
-        crate::sql::placeholder(backend, 2),
-    );
-    exists(db, sql, vec![user_id.into(), role.into()]).await
+         WHERE ur.user_id = {user_id} AND r.name = {role} \
+         LIMIT 1"
+    )
+    .optional(db)
+    .await?;
+    Ok(row.is_some())
 }
 
 async fn table_exists(db: &DatabaseConnection, schema: &str, table: &str) -> anyhow::Result<bool> {
     // Tables are uniformly named `<schema>_<table>` on both backends.
     let physical = format!("{schema}_{table}");
-    let backend = db.get_database_backend();
-    let sql = match backend {
-        sea_orm::DatabaseBackend::Sqlite => format!(
-            "SELECT 1 FROM sqlite_master \
-             WHERE type = 'table' AND name = {} \
-             LIMIT 1",
-            crate::sql::placeholder(backend, 1),
-        ),
-        _ => format!(
-            "SELECT 1 FROM information_schema.tables \
-             WHERE table_name = {} \
-             LIMIT 1",
-            crate::sql::placeholder(backend, 1),
-        ),
+    let query = match db.get_database_backend() {
+        sea_orm::DatabaseBackend::Sqlite => {
+            sql!("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = {physical} LIMIT 1")
+        }
+        _ => sql!("SELECT 1 FROM information_schema.tables WHERE table_name = {physical} LIMIT 1"),
     };
-    exists(db, sql, vec![physical.into()]).await
+    Ok(query.optional(db).await?.is_some())
 }
 
 async fn permission_exists(db: &DatabaseConnection, permission: &str) -> anyhow::Result<bool> {
-    let backend = db.get_database_backend();
-    let sql = format!(
-        "SELECT 1 FROM auth_permissions WHERE name = {} LIMIT 1",
-        crate::sql::placeholder(backend, 1),
-    );
-    exists(db, sql, vec![permission.into()]).await
+    let row = sql!("SELECT 1 FROM auth_permissions WHERE name = {permission} LIMIT 1")
+        .optional(db)
+        .await?;
+    Ok(row.is_some())
 }
 
 async fn find_user_id_by_email(
     db: &DatabaseConnection,
     email: &str,
 ) -> anyhow::Result<Option<uuid::Uuid>> {
-    let backend = db.get_database_backend();
-    let sql = format!(
-        "SELECT id FROM auth_users WHERE email = {} LIMIT 1",
-        crate::sql::placeholder(backend, 1),
-    );
-    let row = db
-        .query_one(Statement::from_sql_and_values(
-            backend,
-            sql,
-            vec![email.into()],
-        ))
+    let row = sql!("SELECT id FROM auth_users WHERE email = {email} LIMIT 1")
+        .optional(db)
         .await?;
-
     Ok(row.map(|row| row.try_get("", "id")).transpose()?)
 }
 
 async fn user_email_exists(db: &DatabaseConnection, email: &str) -> anyhow::Result<bool> {
-    let backend = db.get_database_backend();
-    let sql = format!(
-        "SELECT 1 FROM auth_users WHERE email = {} LIMIT 1",
-        crate::sql::placeholder(backend, 1),
-    );
-    exists(db, sql, vec![email.into()]).await
-}
-
-/// Run a parameterized non-query statement. The single audited binding path for
-/// the raw-SQL call sites that interpolate dynamic values: callers build the SQL
-/// with `crate::sql::placeholder` and pass the values here (never string-format
-/// user input into the query).
-pub(crate) async fn exec_params(
-    db: &DatabaseConnection,
-    sql: String,
-    values: Vec<Value>,
-) -> anyhow::Result<()> {
-    db.execute(Statement::from_sql_and_values(
-        db.get_database_backend(),
-        sql,
-        values,
-    ))
-    .await?;
-    Ok(())
-}
-
-/// Parameterized existence check (`SELECT 1 ... LIMIT 1`).
-async fn exists(db: &DatabaseConnection, sql: String, values: Vec<Value>) -> anyhow::Result<bool> {
-    Ok(db
-        .query_one(Statement::from_sql_and_values(
-            db.get_database_backend(),
-            sql,
-            values,
-        ))
-        .await?
-        .is_some())
+    let row = sql!("SELECT 1 FROM auth_users WHERE email = {email} LIMIT 1")
+        .optional(db)
+        .await?;
+    Ok(row.is_some())
 }
 
 async fn resolve_current_user(
@@ -841,24 +662,16 @@ async fn load_permissions(
     db: &DatabaseConnection,
     user_id: uuid::Uuid,
 ) -> anyhow::Result<Vec<String>> {
-    let backend = db.get_database_backend();
-    let sql = format!(
+    let rows = sql!(
         "SELECT DISTINCT p.name \
          FROM auth_permissions p \
          JOIN auth_role_permissions rp ON rp.permission_id = p.id \
          JOIN auth_user_roles ur ON ur.role_id = rp.role_id \
-         WHERE ur.user_id = {} \
-         ORDER BY p.name",
-        crate::sql::placeholder(backend, 1),
-    );
-
-    let rows = db
-        .query_all(Statement::from_sql_and_values(
-            backend,
-            sql,
-            vec![user_id.into()],
-        ))
-        .await?;
+         WHERE ur.user_id = {user_id} \
+         ORDER BY p.name"
+    )
+    .all(db)
+    .await?;
 
     rows.into_iter()
         .map(|row| row.try_get("", "name").map_err(Into::into))
@@ -899,16 +712,6 @@ mod find_user_by_id_tests {
          PRIMARY KEY (role_id, permission_id))",
     ];
 
-    /// Escreve o id como a produção escreve.
-    ///
-    /// No SQLite o `sqlx` codifica `Uuid` como BLOB, então um id inserido como
-    /// texto NÃO casa com o mesmo id ligado como parâmetro — a consulta devolve
-    /// vazio, sem erro. `crate::sql::uuid_literal` é o helper que resolve isso, e
-    /// semear sem ele faz o teste reprovar código correto.
-    fn id_sql(db: &DatabaseConnection, id: uuid::Uuid) -> String {
-        crate::sql::uuid_literal(db.get_database_backend(), id)
-    }
-
     async fn banco_com_usuario() -> (DatabaseConnection, uuid::Uuid) {
         let db = Database::connect("sqlite::memory:").await.expect("sqlite");
         for ddl in SCHEMA {
@@ -921,56 +724,35 @@ mod find_user_by_id_tests {
         let perm_a = uuid::Uuid::new_v4();
         let perm_b = uuid::Uuid::new_v4();
 
-        for sql in [
-            format!(
-                "INSERT INTO auth_users (id, name, email) VALUES ({}, 'Bruno', 'bruno@example.com')",
-                id_sql(&db, user_id)
+        // Os ids vão como parâmetro, como a produção grava: no SQLite o `sqlx` codifica `Uuid`
+        // como BLOB, e um id escrito como texto não casaria com o mesmo id ligado.
+        for query in [
+            sql!(
+                "INSERT INTO auth_users (id, name, email) \
+                 VALUES ({user_id}, 'Bruno', 'bruno@example.com')"
             ),
-            format!(
-                "INSERT INTO auth_roles (id, name) VALUES ({}, 'editor')",
-                id_sql(&db, role_id)
+            sql!("INSERT INTO auth_roles (id, name) VALUES ({role_id}, 'editor')"),
+            sql!("INSERT INTO auth_roles (id, name) VALUES ({outro_role}, 'admin')"),
+            sql!("INSERT INTO auth_permissions (id, name) VALUES ({perm_a}, 'sync:read')"),
+            sql!("INSERT INTO auth_permissions (id, name) VALUES ({perm_b}, 'sync:write')"),
+            sql!("INSERT INTO auth_user_roles (user_id, role_id) VALUES ({user_id}, {role_id})"),
+            sql!("INSERT INTO auth_user_roles (user_id, role_id) VALUES ({user_id}, {outro_role})"),
+            sql!(
+                "INSERT INTO auth_role_permissions (role_id, permission_id) \
+                 VALUES ({role_id}, {perm_a})"
             ),
-            format!(
-                "INSERT INTO auth_roles (id, name) VALUES ({}, 'admin')",
-                id_sql(&db, outro_role)
-            ),
-            format!(
-                "INSERT INTO auth_permissions (id, name) VALUES ({}, 'sync:read')",
-                id_sql(&db, perm_a)
-            ),
-            format!(
-                "INSERT INTO auth_permissions (id, name) VALUES ({}, 'sync:write')",
-                id_sql(&db, perm_b)
-            ),
-            format!(
-                "INSERT INTO auth_user_roles (user_id, role_id) VALUES ({}, {})",
-                id_sql(&db, user_id),
-                id_sql(&db, role_id)
-            ),
-            format!(
-                "INSERT INTO auth_user_roles (user_id, role_id) VALUES ({}, {})",
-                id_sql(&db, user_id),
-                id_sql(&db, outro_role)
-            ),
-            format!(
-                "INSERT INTO auth_role_permissions (role_id, permission_id) VALUES ({}, {})",
-                id_sql(&db, role_id),
-                id_sql(&db, perm_a)
-            ),
-            format!(
-                "INSERT INTO auth_role_permissions (role_id, permission_id) VALUES ({}, {})",
-                id_sql(&db, outro_role),
-                id_sql(&db, perm_b)
+            sql!(
+                "INSERT INTO auth_role_permissions (role_id, permission_id) \
+                 VALUES ({outro_role}, {perm_b})"
             ),
             // Mesma permissao por DOIS papeis: o DISTINCT do load_permissions
             // precisa colapsar, senao o consumidor recebe duplicata.
-            format!(
-                "INSERT INTO auth_role_permissions (role_id, permission_id) VALUES ({}, {})",
-                id_sql(&db, outro_role),
-                id_sql(&db, perm_a)
+            sql!(
+                "INSERT INTO auth_role_permissions (role_id, permission_id) \
+                 VALUES ({outro_role}, {perm_a})"
             ),
         ] {
-            db.execute_unprepared(&sql).await.expect("seed");
+            query.execute(&db).await.expect("seed");
         }
 
         (db, user_id)
@@ -1014,10 +796,11 @@ mod find_user_by_id_tests {
     async fn usuario_sem_papel_vem_com_listas_vazias_e_sem_poder() {
         let (db, _) = banco_com_usuario().await;
         let orfao = uuid::Uuid::new_v4();
-        db.execute_unprepared(&format!(
-            "INSERT INTO auth_users (id, name, email) VALUES ({}, 'Sem Papel', 'orfao@example.com')",
-            id_sql(&db, orfao)
-        ))
+        sql!(
+            "INSERT INTO auth_users (id, name, email) \
+             VALUES ({orfao}, 'Sem Papel', 'orfao@example.com')"
+        )
+        .execute(&db)
         .await
         .expect("seed");
 
@@ -1047,12 +830,12 @@ mod find_user_by_id_tests {
         )
         .await
         .expect("ddl");
-        db.execute_unprepared(&format!(
+        let token_hash = session_token_hash("tok");
+        sql!(
             "INSERT INTO auth_sessions (token, user_id, expires_at) \
-             VALUES ('{}', {}, '2999-01-01T00:00:00.000Z')",
-            session_token_hash("tok"),
-            id_sql(&db, user_id)
-        ))
+             VALUES ({token_hash}, {user_id}, '2999-01-01T00:00:00.000Z')"
+        )
+        .execute(&db)
         .await
         .expect("seed");
 
@@ -1088,14 +871,10 @@ mod find_user_by_id_tests {
         let token = create_session(&db, user_id, 3600, Some("kc"), Some("id.tok"))
             .await
             .expect("cria sessao");
-        let guardado: String = db
-            .query_one(Statement::from_string(
-                db.get_database_backend(),
-                "SELECT token FROM auth_sessions",
-            ))
+        let guardado: String = sql!("SELECT token FROM auth_sessions")
+            .one(&db)
             .await
             .expect("select")
-            .expect("linha")
             .try_get("", "token")
             .expect("token");
 

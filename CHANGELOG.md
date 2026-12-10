@@ -4,6 +4,44 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## Unreleased
+
+### Added
+
+- `sql!("SELECT .. WHERE id = {id}")` writes raw SQL with the variables it names sent as bind
+  parameters, numbered for the backend when it runs (`$N` on Postgres, `?` on SQLite). `{a.b}` takes a
+  field, `{x:raw}` puts a `&'static str` in the text (a `String` does not compile), a `Sql` in the braces
+  goes in with its parameters, `{ids:list}` sends one parameter per item (an empty `IN` matches nothing,
+  an empty `NOT IN` fails), and `{{`/`}}` are braces. A bad string fails when the code compiles, and so does
+  a `$1` in it. In `rwfw_core::prelude` too. (R16)
+- `rwfw_core::sql::Sql`, what `sql!` builds: `push`, `Sql::join(parts, separator)`, `Sql::time(at)` and
+  `Sql::now()` for a timestamp column (a `timestamptz` on Postgres, the framework's text on SQLite);
+  `.execute`, `.all`, `.optional`, `.one` and `.all_as`/`.optional_as`/`.one_as` for a
+  `FromQueryResult`, on a connection or a transaction; `.statement(backend)`. Its `Debug` and the error of
+  `.one` show the SQL and the number of parameters, never the values. (R16)
+- `rwfw_core::testing::assert_sql_is_bound(root)` fails, with file and line, where the code of a `src/`
+  folder builds SQL with `format!` and a value or calls an `escape_sql`; a `// rwfw: raw sql: <reason>`
+  comment lets one statement through. `rwfw new` writes `crates/app/tests/sql_guard.rs`, which runs it on
+  the app, and RWFW runs it on its own workspace. (R16)
+- `AppError: From<DbErr>`, so `?` on a database error in a handler is a 500. (R16)
+- The guide `docs/SQL.md` (`rwfw docs sql`), with the before and after of each raw SQL pattern found in
+  the apps; the agent block and the `rwfw-module` and `rwfw-scaffold` skills point to it. (R16)
+
+### Changed
+
+- RWFW's own raw SQL goes through `sql!`: sessions, roles and permissions, flash, the migration ledger and
+  lock, the SQLite pragmas, the test harness, factories and test databases. Times that were literals in the
+  text are parameters now. Only the migration files and the Postgres DDL of test databases stay as text,
+  marked. (R16)
+- `rwfw-core` always depends on `rwfw-macros`, which it took only with `testing` before. (R16)
+
+### Removed
+
+- `rwfw_core::query` (`SqlQuery`, `render_template`, `SqlValue`, `SearchColumn`, the search operators,
+  the filter, the paginator, `QueryParams`, `ListOfRecords`, `PaginationMeta`), which put values in the
+  SQL text and which nothing ran, and the `queries` modules of `mod-auth` and `mod-blog`. The crate-private
+  `escape_sql` went too. `rwfw_core::pagination` stays. (R16)
+
 ## 0.1.0-alpha.16 (2026-12-09)
 
 ### Added

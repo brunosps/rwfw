@@ -224,6 +224,11 @@ pub fn run(
     write_file(&app_dir.join("crates/app/src/lib.rs"), app_lib_rs(&context))?;
     // Tests run the app in memory, each on a database of its own (R14).
     write_file(&app_dir.join("crates/app/tests/home.rs"), home_test_rs())?;
+    // SQL takes values as bind parameters, never as text (R16).
+    write_file(
+        &app_dir.join("crates/app/tests/sql_guard.rs"),
+        sql_guard_test_rs(),
+    )?;
     write_file(
         &app_dir.join(format!(
             "crates/app/tests/{}.rs",
@@ -1222,6 +1227,20 @@ async fn a_signed_in_admin_sees_the_sign_out_button(app: TestApp) {
     app.get("/home")
         .await
         .assert_select(r#"button[title="Sign out"]"#);
+}
+"##
+    .to_string()
+}
+
+fn sql_guard_test_rs() -> String {
+    r##"//! SQL takes values as bind parameters, through `sql!`, never as text: this test fails, with
+//! file and line, where code under a `src/` folder of the app builds SQL with `format!` and a
+//! value, or calls an `escape_sql`. A `// rwfw: raw sql: <reason>` comment right before a
+//! statement lets it through (`rwfw docs sql`).
+
+#[test]
+fn sql_takes_values_as_parameters() {
+    rwfw_core::testing::assert_sql_is_bound(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
 }
 "##
     .to_string()

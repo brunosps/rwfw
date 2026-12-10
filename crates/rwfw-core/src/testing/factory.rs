@@ -28,11 +28,12 @@ use std::sync::{Mutex, MutexGuard};
 use fake::rand::SeedableRng;
 use fake::rand::rngs::StdRng;
 use sea_orm::{
-    ActiveModelBehavior, ActiveModelTrait, ConnectionTrait, DbErr, EntityName, EntityTrait,
-    FromQueryResult, IntoActiveModel, QueryResult, Statement, TryGetable, Value,
+    ActiveModelBehavior, ActiveModelTrait, DbErr, EntityName, EntityTrait, FromQueryResult,
+    IntoActiveModel, QueryResult, TryGetable, Value,
 };
 
 use super::TestApp;
+use crate::sql::{Sql, sql};
 
 /// The variable that sets the seed of the sample data, to repeat a test's values.
 pub const TEST_SEED: &str = "RWFW_TEST_SEED";
@@ -197,11 +198,8 @@ pub mod __private {
         caller: &'static Location<'static>,
         factory: &str,
     ) -> Row {
-        let backend = app.db().get_database_backend();
-        let sql = insert_sql(backend, table, columns.iter().map(|(name, _)| *name));
-        let values = columns.into_iter().map(|(_, value)| value);
-        let statement = Statement::from_sql_and_values(backend, sql, values);
-        match app.clock().scope(app.db().query_one(statement)).await {
+        let query = insert_sql(table, columns);
+        match app.clock().scope(query.optional(app.db())).await {
             Ok(Some(row)) => Row(row),
             Ok(None) => panic!("{caller}: {factory} wrote to {table}, which returned no row"),
             Err(error) => panic!("{caller}: {factory} could not write to {table}: {error}"),
@@ -222,24 +220,14 @@ pub mod __private {
         })
     }
 
-    pub(super) fn insert_sql<'a>(
-        backend: sea_orm::DatabaseBackend,
-        table: &str,
-        columns: impl Iterator<Item = &'a str>,
-    ) -> String {
-        let columns: Vec<_> = columns.map(super::super::quote_identifier).collect();
-        let table = super::super::quote_table(table);
+    pub(super) fn insert_sql(table: &str, columns: Vec<(&'static str, Value)>) -> Sql {
+        let table = Sql::identifier(table);
         if columns.is_empty() {
-            return format!("INSERT INTO {table} DEFAULT VALUES RETURNING *");
+            return sql!("INSERT INTO {table} DEFAULT VALUES RETURNING *");
         }
-        let placeholders: Vec<_> = (1..=columns.len())
-            .map(|index| crate::sql::placeholder(backend, index))
-            .collect();
-        format!(
-            "INSERT INTO {table} ({}) VALUES ({}) RETURNING *",
-            columns.join(", "),
-            placeholders.join(", ")
-        )
+        let names = Sql::join(columns.iter().map(|(name, _)| Sql::identifier(name)), ", ");
+        let values = Sql::join(columns.into_iter().map(|(_, value)| sql!("{value}")), ", ");
+        sql!("INSERT INTO {table} ({names}) VALUES ({values}) RETURNING *")
     }
 }
 
@@ -252,20 +240,24 @@ mod tests {
 
     #[test]
     fn the_insert_names_each_column_once() {
+        let insert = |backend, table, columns: &[&'static str]| {
+            let columns = columns.iter().map(|name| (*name, Value::from(1))).collect();
+            insert_sql(table, columns).statement(backend).unwrap().sql
+        };
         assert_eq!(
-            insert_sql(
+            insert(
                 DatabaseBackend::Postgres,
                 "billing.accounts",
-                ["id", "name"].into_iter()
+                &["id", "name"]
             ),
             "INSERT INTO \"billing\".\"accounts\" (\"id\", \"name\") VALUES ($1, $2) RETURNING *"
         );
         assert_eq!(
-            insert_sql(DatabaseBackend::Sqlite, "notes", ["body"].into_iter()),
+            insert(DatabaseBackend::Sqlite, "notes", &["body"]),
             "INSERT INTO \"notes\" (\"body\") VALUES (?) RETURNING *"
         );
         assert_eq!(
-            insert_sql(DatabaseBackend::Sqlite, "notes", std::iter::empty()),
+            insert(DatabaseBackend::Sqlite, "notes", &[]),
             "INSERT INTO \"notes\" DEFAULT VALUES RETURNING *"
         );
     }

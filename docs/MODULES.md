@@ -22,7 +22,7 @@ crates/modules/blog/
 │   │   └── 20260101000000_create_posts_table.sqlite.sql
 │   ├── models/                 # SeaORM entities
 │   ├── factories/              # test data, behind the `testing` feature (TESTING.md)
-│   ├── repositories/           # queries
+│   ├── repositories/           # queries: SeaORM, or sql! (SQL.md)
 │   └── use_cases/              # validation and writes
 └── web/templates/              # MiniJinja pages, namespaced by the module name
     ├── index.html.j2           # rendered as "blog/index"
@@ -148,7 +148,8 @@ GET and POST; a form reaches `.put(..)`, `.patch(..)` or `.delete(..)` with a hi
 
 Extractors you will see in route files:
 
-- `State(state): State<AppState>`: `state.db` is the SeaORM connection.
+- `State(state): State<AppState>`: `state.db` is the SeaORM connection. SQL the entities do not say
+  well goes through `sql!`, which sends each value as a parameter (`rwfw docs sql`).
 - `v: View`: renders a template (`v.render(name, data)`, `v.render_status(status, name, data)`). The
   page guide is `rwfw docs frontend`.
 - `user: CurrentUser`: the signed-in user; requests without a session are sent to the login page. See

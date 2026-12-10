@@ -187,6 +187,7 @@ async fn undo_on(db: &impl ConnectionTrait, step: &Step) -> anyhow::Result<bool>
         name = %record.name,
         "Rolling back migration"
     );
+    // rwfw: raw sql: the down file of the migration, which may hold several statements.
     if let Err(error) = db.execute_unprepared(down).await {
         anyhow::bail!(
             "Rolling back {}:{} ({}) {}: {error}",

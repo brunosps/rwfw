@@ -316,21 +316,12 @@ async fn a_flash_expires_after_five_minutes(app: TestApp) {
 }
 
 async fn session_rows(db: &DatabaseConnection, stored: &str) -> i64 {
-    let backend = db.get_database_backend();
-    let sql = format!(
-        "SELECT COUNT(*) AS n FROM auth_sessions WHERE token = {}",
-        rwfw_core::sql::placeholder(backend, 1)
-    );
-    db.query_one(Statement::from_sql_and_values(
-        backend,
-        sql,
-        [stored.into()],
-    ))
-    .await
-    .expect("count sessions")
-    .expect("count row")
-    .try_get::<i64>("", "n")
-    .expect("n")
+    rwfw_core::sql!("SELECT COUNT(*) AS n FROM auth_sessions WHERE token = {stored}")
+        .one(db)
+        .await
+        .expect("count sessions")
+        .try_get::<i64>("", "n")
+        .expect("n")
 }
 
 /// S01: the database keeps only the SHA-256 of the session cookie. A value

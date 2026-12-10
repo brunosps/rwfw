@@ -14,12 +14,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, Statement};
+use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
 use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
 
 use crate::config::AppConfig;
 use crate::migration::MigrationReport;
+use crate::sql::sql;
 
 /// Variable naming the server tests use, over the config files.
 pub const TEST_DATABASE_URL: &str = "RWFW_TEST_DATABASE_URL";
@@ -250,16 +251,10 @@ fn report_keys(report: &MigrationReport) -> std::collections::HashSet<(String, S
 async fn ledger_keys(
     db: &DatabaseConnection,
 ) -> anyhow::Result<std::collections::HashSet<(String, String)>> {
-    let backend = db.get_database_backend();
+    let ledger: &'static str = crate::migration::MIGRATION_LEDGER_TABLE;
     // A `migrate` that runs no migration leaves no ledger: nothing in it to compare.
-    let present = db
-        .query_one(Statement::from_string(
-            backend,
-            format!(
-                "SELECT to_regclass('{}') IS NOT NULL AS present",
-                crate::migration::MIGRATION_LEDGER_TABLE
-            ),
-        ))
+    let present = sql!("SELECT to_regclass({ledger}) IS NOT NULL AS present")
+        .optional(db)
         .await?
         .map(|row| row.try_get::<bool>("", "present"))
         .transpose()?
@@ -267,14 +262,8 @@ async fn ledger_keys(
     if !present {
         return Ok(Default::default());
     }
-    let rows = db
-        .query_all(Statement::from_string(
-            backend,
-            format!(
-                "SELECT module_name, version FROM {}",
-                crate::migration::MIGRATION_LEDGER_TABLE
-            ),
-        ))
+    let rows = sql!("SELECT module_name, version FROM {ledger:raw}")
+        .all(db)
         .await?;
     rows.into_iter()
         .map(|row| {
@@ -375,6 +364,7 @@ mod postgres {
         );
         let db = admin.connect().await?;
         let created = with_lock(&db, lock, async {
+            // rwfw: raw sql: DDL, which takes no parameter; the names are generated and quoted.
             db.execute_unprepared(&format!(
                 "CREATE DATABASE {} TEMPLATE {}",
                 quote(&name),
@@ -444,17 +434,14 @@ mod postgres {
     }
 
     async fn database_exists(db: &DatabaseConnection, name: &str) -> anyhow::Result<bool> {
-        let row = db
-            .query_one(Statement::from_sql_and_values(
-                db.get_database_backend(),
-                "SELECT 1 AS one FROM pg_database WHERE datname = $1",
-                [name.into()],
-            ))
+        let row = sql!("SELECT 1 AS one FROM pg_database WHERE datname = {name}")
+            .optional(db)
             .await?;
         Ok(row.is_some())
     }
 
     async fn create_empty(db: &DatabaseConnection, name: &str) -> anyhow::Result<()> {
+        // rwfw: raw sql: DDL, which takes no parameter; the name is generated and quoted.
         db.execute_unprepared(&format!("CREATE DATABASE {}", quote(name)))
             .await
             .map_err(|error| {
@@ -467,17 +454,17 @@ mod postgres {
     }
 
     async fn terminate(db: &DatabaseConnection, name: &str) -> anyhow::Result<()> {
-        db.execute(Statement::from_sql_and_values(
-            db.get_database_backend(),
+        sql!(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
-             WHERE datname = $1 AND pid <> pg_backend_pid()",
-            [name.into()],
-        ))
+             WHERE datname = {name} AND pid <> pg_backend_pid()"
+        )
+        .execute(db)
         .await?;
         Ok(())
     }
 
     async fn drop_database_on(db: &DatabaseConnection, name: &str) -> anyhow::Result<()> {
+        // rwfw: raw sql: DDL, which takes no parameter; the name is generated and quoted.
         db.execute_unprepared(&format!(
             "DROP DATABASE IF EXISTS {} WITH (FORCE)",
             quote(name)
@@ -496,12 +483,8 @@ mod postgres {
     /// Drop the clones a killed test left, older than a day by the time in their name.
     async fn sweep(db: &DatabaseConnection, base: &str) -> anyhow::Result<()> {
         let prefix = format!("{base}_t_");
-        let rows = db
-            .query_all(Statement::from_sql_and_values(
-                db.get_database_backend(),
-                "SELECT datname FROM pg_database WHERE starts_with(datname, $1)",
-                [prefix.clone().into()],
-            ))
+        let rows = sql!("SELECT datname FROM pg_database WHERE starts_with(datname, {prefix})")
+            .all(db)
             .await?;
         let oldest = unix_seconds().saturating_sub(LEFTOVER_AGE.as_secs());
         for row in rows {
@@ -552,14 +535,13 @@ mod postgres {
         db: &DatabaseConnection,
         base: &str,
     ) -> anyhow::Result<Vec<(String, Option<String>)>> {
-        let rows = db
-            .query_all(Statement::from_sql_and_values(
-                db.get_database_backend(),
-                "SELECT datname, shobj_description(oid, 'pg_database') AS note \
-                 FROM pg_database WHERE starts_with(datname, $1)",
-                [format!("{base}_tpl_").into()],
-            ))
-            .await?;
+        let prefix = format!("{base}_tpl_");
+        let rows = sql!(
+            "SELECT datname, shobj_description(oid, 'pg_database') AS note \
+             FROM pg_database WHERE starts_with(datname, {prefix})"
+        )
+        .all(db)
+        .await?;
         rows.into_iter()
             .map(|row| Ok((row.try_get("", "datname")?, row.try_get("", "note")?)))
             .collect()
@@ -567,6 +549,8 @@ mod postgres {
 
     /// Notes on the template when a test process last prepared it.
     pub(super) async fn mark_used(db: &DatabaseConnection, template: &str) -> anyhow::Result<()> {
+        // rwfw: raw sql: DDL, which takes no parameter; the name is generated and quoted, the
+        // note is a constant and a number.
         db.execute_unprepared(&format!(
             "COMMENT ON DATABASE {} IS '{USED_NOTE}{}'",
             quote(template),
@@ -587,21 +571,9 @@ mod postgres {
         key: i64,
         work: impl std::future::Future<Output = anyhow::Result<T>>,
     ) -> anyhow::Result<T> {
-        let backend = db.get_database_backend();
-        db.execute(Statement::from_sql_and_values(
-            backend,
-            "SELECT pg_advisory_lock($1)",
-            [key.into()],
-        ))
-        .await?;
+        sql!("SELECT pg_advisory_lock({key})").execute(db).await?;
         let result = work.await;
-        let unlocked = db
-            .execute(Statement::from_sql_and_values(
-                backend,
-                "SELECT pg_advisory_unlock($1)",
-                [key.into()],
-            ))
-            .await;
+        let unlocked = sql!("SELECT pg_advisory_unlock({key})").execute(db).await;
         let value = result?;
         unlocked?;
         Ok(value)
@@ -685,12 +657,8 @@ mod sqlite {
                 let fresh = dir.join(format!("tpl_{}.fresh.db", short_hash(key)));
                 remove(&fresh);
                 let db = connect_one(&crate::db::sqlite_url_from_path(&build)).await?;
-                let vacuumed = db
-                    .execute_unprepared(&format!(
-                        "VACUUM INTO '{}'",
-                        crate::sql::escape_sql(&fresh.to_string_lossy())
-                    ))
-                    .await;
+                let path = fresh.to_string_lossy().into_owned();
+                let vacuumed = sql!("VACUUM INTO {path}").execute(&db).await;
                 let _ = db.close().await;
                 remove(&build);
                 vacuumed?;
@@ -843,10 +811,12 @@ mod tests {
             format!("{base}_tpl_unnoted"),
         );
         for name in [&old, &recent, &unnoted] {
+            // rwfw: raw sql: DDL, which takes no parameter; the names are the test's own.
             db.execute_unprepared(&format!("CREATE DATABASE \"{name}\""))
                 .await
                 .unwrap();
         }
+        // rwfw: raw sql: DDL, which takes no parameter; the name is the test's own.
         db.execute_unprepared(&format!(
             "COMMENT ON DATABASE \"{old}\" IS '{USED_NOTE}1000'"
         ))
@@ -856,23 +826,23 @@ mod tests {
 
         postgres::sweep_templates(&db, &base).await.unwrap();
 
-        let left = db
-            .query_all(Statement::from_sql_and_values(
-                db.get_database_backend(),
-                "SELECT datname, shobj_description(oid, 'pg_database') AS note \
-                 FROM pg_database WHERE starts_with(datname, $1) ORDER BY datname",
-                [format!("{base}_tpl_").into()],
-            ))
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|row| {
-                let name: String = row.try_get("", "datname").unwrap();
-                let note: Option<String> = row.try_get("", "note").unwrap();
-                (name, postgres::used_at(note.as_deref()).is_some())
-            })
-            .collect::<Vec<_>>();
+        let prefix = format!("{base}_tpl_");
+        let left = sql!(
+            "SELECT datname, shobj_description(oid, 'pg_database') AS note \
+             FROM pg_database WHERE starts_with(datname, {prefix}) ORDER BY datname"
+        )
+        .all(&db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| {
+            let name: String = row.try_get("", "datname").unwrap();
+            let note: Option<String> = row.try_get("", "note").unwrap();
+            (name, postgres::used_at(note.as_deref()).is_some())
+        })
+        .collect::<Vec<_>>();
         for name in [&old, &recent, &unnoted] {
+            // rwfw: raw sql: DDL, which takes no parameter; the names are the test's own.
             db.execute_unprepared(&format!("DROP DATABASE IF EXISTS \"{name}\""))
                 .await
                 .unwrap();

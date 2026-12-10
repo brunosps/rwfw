@@ -5,6 +5,7 @@ mod input;
 mod reactive;
 mod route;
 mod routes;
+mod sql;
 mod test;
 
 /// Proc macro that generates an Axum Router from the file structure in `src/routes/`.
@@ -40,6 +41,23 @@ pub fn rwfw_routes(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn route(input: TokenStream) -> TokenStream {
     route::route_impl(input)
+}
+
+/// Raw SQL whose captured variables go as bind parameters: `sql!("SELECT .. WHERE id = {id}")`.
+///
+/// Use it as `rwfw_core::sql!`, which returns a `rwfw_core::sql::Sql`. In the string:
+///
+/// - `{name}` or `{name.field}` is a bind parameter, `$1` on Postgres and `?` on SQLite. A nested
+///   `Sql` in `{}` goes in with its own parameters.
+/// - `{name:raw}` goes into the text as it is, and takes only a `&'static str`: a table chosen by
+///   a `match`, SQL that differs by backend.
+/// - `{name:list}` is one parameter per item: `id IN ({ids:list})`.
+/// - `{{` and `}}` are literal braces; `$1` written by hand is refused.
+///
+/// The guide is `docs/SQL.md` (`rwfw docs sql`).
+#[proc_macro]
+pub fn sql(input: TokenStream) -> TokenStream {
+    sql::sql_impl(input)
 }
 
 /// A form or JSON body the handler gets only authorized and valid.

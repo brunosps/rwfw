@@ -7,7 +7,6 @@ use std::sync::OnceLock;
 
 use fake::Fake;
 use fake::faker::name::en::Name;
-use sea_orm::ConnectionTrait;
 
 use super::TestApp;
 use super::factory::__private::{Definition, StdRng, Step, definition};
@@ -203,31 +202,16 @@ async fn insert(
     use crate::auth;
 
     let db = app.db();
-    let backend = db.get_database_backend();
     let id = uuid::Uuid::new_v4();
     let now = crate::clock::now().fixed_offset();
-    let sql = format!(
+    let name = &user.name;
+    let email = &user.email;
+    let password_hash = password_hash(&user.password)?;
+    crate::sql!(
         "INSERT INTO auth_users (id, name, email, password_hash, created_at, updated_at) \
-         VALUES ({}, {}, {}, {}, {}, {})",
-        crate::sql::placeholder(backend, 1),
-        crate::sql::placeholder(backend, 2),
-        crate::sql::placeholder(backend, 3),
-        crate::sql::placeholder(backend, 4),
-        crate::sql::placeholder(backend, 5),
-        crate::sql::placeholder(backend, 6),
-    );
-    auth::exec_params(
-        db,
-        sql,
-        vec![
-            id.into(),
-            user.name.clone().into(),
-            user.email.clone().into(),
-            password_hash(&user.password)?.into(),
-            now.into(),
-            now.into(),
-        ],
+         VALUES ({id}, {name}, {email}, {password_hash}, {now}, {now})"
     )
+    .execute(db)
     .await?;
 
     for role in roles {

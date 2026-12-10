@@ -94,21 +94,11 @@ async fn page(State(state): State<AppState>) -> Result<Response, AppError> {
 }
 
 async fn create_note(State(state): State<AppState>, input: NewNote) -> Result<Response, AppError> {
-    let backend = state.db.get_database_backend();
     let id = uuid::Uuid::new_v4();
-    state
-        .db
-        .execute(Statement::from_sql_and_values(
-            backend,
-            format!(
-                "INSERT INTO t_notes (id, title) VALUES ({}, {})",
-                rwfw_core::sql::placeholder(backend, 1),
-                rwfw_core::sql::placeholder(backend, 2)
-            ),
-            [id.into(), input.title.into()],
-        ))
-        .await
-        .map_err(|error| AppError::Internal(error.into()))?;
+    let title = input.title;
+    rwfw_core::sql!("INSERT INTO t_notes (id, title) VALUES ({id}, {title})")
+        .execute(&state.db)
+        .await?;
     Ok(Redirect::to(&format!("/t/page?id={id}")).with_success("Saved"))
 }
 

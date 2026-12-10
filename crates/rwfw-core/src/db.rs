@@ -1,7 +1,5 @@
 use crate::config::AppConfig;
-use sea_orm::{
-    ConnectOptions, ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement,
-};
+use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseBackend, DatabaseConnection};
 use std::path::Path;
 use std::time::Duration;
 
@@ -49,11 +47,7 @@ pub async fn connect_url_with(
             "PRAGMA foreign_keys = ON",
             "PRAGMA busy_timeout = 5000",
         ] {
-            db.execute(Statement::from_string(
-                DatabaseBackend::Sqlite,
-                pragma.to_string(),
-            ))
-            .await?;
+            crate::sql!("{pragma:raw}").execute(&db).await?;
         }
     }
 

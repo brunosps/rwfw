@@ -27,6 +27,9 @@ Rules:
 - Never edit a migration that already ran: its checksum is checked and a changed one is refused. Add a
   new migration.
 - Sign-in, sessions and users go through `rwfw_core::auth`; never write `auth_sessions` yourself.
+- SQL that SeaORM does not say well goes through `sql!` (`rwfw docs sql`), which sends each value as a
+  bind parameter. Never put a value in SQL text with `format!`: `crates/app/tests/sql_guard.rs` fails
+  where code does.
 - Every RWFW crate, in every `Cargo.toml`, uses the same version from the same source.
 - Tests of routes are `#[rwfw_macros::test]` with `TestApp` (`rwfw docs testing`): the app in memory, a
   database per test. Code reads the time with `rwfw_core::clock::now()`, which a test can move.

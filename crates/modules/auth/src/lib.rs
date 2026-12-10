@@ -2,7 +2,6 @@ pub mod config;
 pub mod middleware;
 pub mod migrations;
 pub mod models;
-pub mod queries;
 pub mod repositories;
 pub mod strategies;
 pub mod use_cases;

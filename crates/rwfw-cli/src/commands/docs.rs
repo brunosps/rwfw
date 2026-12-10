@@ -467,6 +467,7 @@ mod tests {
                 "frontend",
                 "modules",
                 "reactive",
+                "sql",
                 "sso",
                 "template-contract",
                 "testing",

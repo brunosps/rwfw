@@ -174,7 +174,7 @@ ganhou o `check`, uma regra assíncrona que consulta o banco. O corpo do pedido 
 | R14 | `#[rwfw::test]`: app em memória, banco isolado por teste, `Clock` controlável, asserts de HTML e turbo-stream, paralelo | — | ✅ | [r14](specs/r14-testes.md) |
 | R14a | `#[derive(Factory)]`: estados, sequências e relações; o scaffold gera a factory e o teste do recurso | R14 | ✅ | [r14a](specs/r14a-factories.md) |
 | R15 | Migrations: `down` opcional, `rwfw migrate rollback` e `status`, mantendo ledger e checksum | — | ✅ | [r15](specs/r15-migrations.md) |
-| R16 | `sql!` com bind seguro (variáveis capturadas viram parâmetros) | — | ⬜ | — |
+| R16 | `sql!` com bind seguro (variáveis capturadas viram parâmetros) | — | 🟨 | [r16](specs/r16-sql.md) |
 | R17 | Escopo de tenant: tenant por request, `SET LOCAL app.tenant_id` + RLS no Postgres | R14, R16 | ⬜ | — |
 
 O R14 ficou pronto em 08/12/2026 e saiu na 0.1.0-alpha.14 (09/12/2026). A tag 0.1.0-alpha.13 não foi ao crates.io:

@@ -1,5 +1,5 @@
 //! What `#[input]` refuses to compile, and the rules and checks it takes; what
-//! `#[rwfw_macros::test]` refuses; what `#[derive(Factory)]` refuses.
+//! `#[rwfw_macros::test]` refuses; what `#[derive(Factory)]` refuses; what `sql!` refuses.
 
 #[test]
 fn input_needs_a_rule_it_knows() {
@@ -28,4 +28,10 @@ fn a_factory_refuses_what_it_cannot_write() {
 fn a_factory_field_is_a_column_of_the_model_with_its_type() {
     let cases = trybuild::TestCases::new();
     cases.compile_fail("tests/ui/bad_factory_types.rs");
+}
+
+#[test]
+fn sql_refuses_what_is_not_a_value_or_static_text() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/ui/bad_sql.rs");
 }
