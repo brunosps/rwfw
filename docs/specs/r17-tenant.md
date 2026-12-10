@@ -1,6 +1,8 @@
 # R17 — Escopo de tenant: RLS no Postgres por request
 
-Status: rascunho de 10/12/2026, esperando aprovação. Antes de escrevê-la, quatro escolhas foram feitas:
+Status: aprovada em 10/12/2026, implementada e à espera do merge. A implementação mudou o que os testes no
+Postgres pediram: as funções, o `FORCE` e o `unscoped` (veja [Achados](#achados)). Antes de escrevê-la,
+quatro escolhas foram feitas:
 
 - **sem escopo, a tabela protegida não mostra nada.** Ler sem dizer o tenant não acha linha, e gravar é
   recusado. O código que cruza tenants (admin, worker, webhook) pede isso por escrito. O app conecta com um
@@ -197,8 +199,8 @@ Lido no código do rwfw e dos apps em 10/12/2026.
 
    ```rust
    async fn membro_do_cofre(check: TenantCheck<Uuid>) -> Result<bool, AppError> {
-       let Some(usuario) = check.user() else { return Ok(false) };
-       let db = Scope::new().user(usuario.id).begin(&check.state().db).await?;
+       let Some(usuario) = check.user else { return Ok(false) };
+       let db = Scope::new().user(usuario.id).begin(&check.state.db).await?;
        let membro = sql!("SELECT 1 FROM vault_members
                           WHERE vault_id = {check.tenant} AND user_id = {usuario.id}
                             AND status = 'active'")
@@ -600,4 +602,56 @@ o papel, mais o e2e e o smoke. O app que o `rwfw new` gera sobe com o `runtime_r
 
 ## Achados
 
-Nenhum ainda. Esta seção recebe o que aparecer durante a implementação.
+Do que apareceu durante a implementação, em 10/12/2026. Os três primeiros mudam o desenho aprovado. O
+guia `docs/TENANCY.md` descreve o que ficou.
+
+- **As funções ficam em `public`, com o prefixo `rwfw_`, e não num schema `rwfw`:** `rwfw_protect`,
+  `rwfw_enable`, `rwfw_unprotect`, `rwfw_tenant_id()`, `rwfw_user_id()` e `rwfw_setting(..)`. O login de
+  dev de todo app se chama `rwfw`, e o `search_path` padrão começa por `"$user"`. Com o schema `rwfw`
+  criado, as tabelas das migrations seguintes iam para ele, e o papel de execução, que procura em
+  `public`, não as achava.
+- **`Scope::unscoped` troca de papel, em vez de ligar um setting.** A política `rwfw_unscoped` com
+  `rwfw.unscoped() = on` somava com a do tenant por OR, e o plano virava seq scan: o índice da coluna do
+  tenant deixava de servir, o que um teste da própria spec pegou. Agora a política `rwfw_unscoped` vale
+  só para um papel (`TO <papel>`), e as consultas dos outros papéis nem a veem. O `Scope::unscoped` faz
+  `set_config('role', <papel>, true)` na mesma instrução dos outros settings, e o `current_user` mostra o
+  papel. O setting `rwfw.unscoped`, a função `rwfw.unscoped()` e a constante `UNSCOPED_SETTING` saíram.
+  - O papel é `<login das migrations>_unscoped` (`rwfw_unscoped` em dev), gravado por uma função
+    `rwfw_unscoped_role()` que a migration do core cria. Com um nome só no servidor, o login de um app
+    poderia conectar no banco de outro app e virar esse papel, que tem os grants lá.
+  - O `rwfw_enable` cria o papel (`NOLOGIN NOINHERIT`), a política e o grant da tabela. Um login sem
+    `CREATEROLE` para ali, com o SQL para o admin.
+  - O `prepare` dá ao papel os mesmos grants do papel de execução e deixa o login e o papel de execução
+    trocarem para ele sem herdar as linhas (`WITH INHERIT FALSE, SET TRUE` no Postgres 16; antes do 16,
+    um grant comum só a um papel `NOINHERIT`). O que não consegue conceder vira um `warn`, porque só o
+    `unscoped` precisa.
+  - O boot recusa um papel de execução que herda o papel do `unscoped`.
+  - O papel de execução que o rwfw cria passa a ser `NOINHERIT`.
+- **Sem `FORCE`** (decidido na entrevista de 10/12/2026). Com `FORCE`, o dono das tabelas também fica
+  sob as políticas. Um backfill rodado por um login dono que não é superusuário, como o do api-broker,
+  não veria linha nenhuma, e o `UPDATE` afetaria 0 linhas sem erro. Sem `FORCE`, o dono (o login das
+  migrations) passa pelas políticas, como é o padrão do Postgres, e o papel de execução, que não é dono,
+  fica sob elas. Por isso:
+  - as migrations rodam sem nenhum setting, e o item 9 (o `set_config('rwfw.unscoped', ..)` no corpo
+    de cada migration) saiu;
+  - a recusa do boot é "o papel do app é dono da tabela ou herda do dono", com ou sem `FORCE`;
+  - o assert deixou de acusar "sem `FORCE`".
+- **Os grants valem também para as tabelas que vêm depois:** o `prepare` roda `ALTER DEFAULT PRIVILEGES`
+  em cada schema. Sem isso, uma tabela que um teste ou uma migration cria depois do boot ficava sem grant
+  até o próximo boot.
+- **A migration do core ganhou um `down`,** que apaga as funções. Uma política que ainda lê uma delas
+  barra o `down`, como deve. Os testes de migration contam uma migration a mais do core.
+- **O `config/test.yaml` da raiz** põe `runtime_role: rwfw_test_runtime`, então toda a suíte do framework
+  no Postgres roda como o papel. Ela passou assim sem mudar nenhum teste.
+- **O `TestApp::builder().config("database.max_connections", n)` passa a valer** sobre o padrão de 4 do
+  harness, que antes o sobrescrevia. Os testes de "sem travar" precisam de 1.
+- **A mensagem de compilação sem `.check`** é "`FromPath<Uuid>` does not resolve a scope", com o rótulo
+  "a tenant from the path or a header needs `.check(..)`", em vez do texto da spec.
+- **`TenantCheck` e `UserLookup` têm campos públicos** (`tenant`, `user`, `state`), e não métodos: o
+  exemplo do item 4 foi corrigido para `check.user` e `check.state.db`.
+- **`rwfw_core::scope::Rollback`** é público: é o marcador que o `AppError` põe na resposta para o
+  `ScopedDb` dar rollback. Um handler que monta a resposta de erro à mão pode pô-lo também.
+- **Um pânico no handler** não passa pela resposta: o unwind larga a transação, e o sea-orm faz o
+  rollback no drop. O teste confere que a linha não fica.
+- **Postgres 15 ou mais novo** para o `security_invoker` que a recusa da view sugere. O resto funciona
+  desde o 13.

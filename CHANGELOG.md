@@ -4,6 +4,50 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## Unreleased
+
+### Added
+
+- `database.runtime_role`: on Postgres the app's connections act as this role, which owns nothing, so
+  row-level security applies to them (a superuser ignores it). The migrations and `rwfw migrate`
+  stay the login. At boot, on `rwfw migrate` and in the test harness, the login makes the role when it
+  may (`NOLOGIN NOINHERIT`), checks it may act as it, and grants it the rows of every table and the
+  sequences, also of later tables (`ALTER DEFAULT PRIVILEGES`); when it may not, it stops with the SQL a
+  database admin runs. `rwfw new` writes `runtime_role: <database>_runtime` for a Postgres app. (R17)
+- A core migration with `rwfw_protect(table, column)` (row-level security on, the policy
+  `rwfw_tenant` with the cast on the function's side so the index serves, and `rwfw_unscoped`),
+  `rwfw_enable(table)` for a policy of the app's own, `rwfw_unprotect(table)` for a down, and
+  `rwfw_tenant_id()`, `rwfw_user_id()` and `rwfw_setting('app.x')` for policies. In `public`, with
+  the `rwfw_` prefix. SQLite gets none of them. (R17)
+- `rwfw_core::scope::Scope`: a tenant, a user and keys of the app (`set("app.x", ..)`), as settings
+  local to a transaction; `scope.begin(&db)` opens one with it. `Scope::unscoped("reason")` crosses
+  tenants, as the role `<login>_unscoped` that the policy `rwfw_unscoped` lets see every row, and logs
+  the reason. (R17)
+- `RwfwApp::scope(resolver)`: `scope::from_path::<T>(name).check(f)` and `from_header` (a claimed
+  tenant without `.check` does not compile; a failed check is a 404), `scope::from_user(f)`, or the app's
+  own `ScopeResolver`. Without one, the scope is the signed-in user. (R17)
+- The `ScopedDb` extractor: the request's transaction with its scope, on a pool of its own
+  (`database.scope_connections`). It commits when the handler returns `Ok`, also with a 4xx, and rolls
+  back on `Err(AppError)`, a 5xx or a panic; a failed commit is a 500. `db.commit()`/`db.rollback()` in
+  the middle, `db.begin()` as a savepoint, `db.scope()`. The `Scope` extractor, and `Authorize::db()` and
+  `Authorize::header()` for rules and resolvers. On SQLite there is no transaction per request. (R17)
+- At boot, on Postgres, once a table has row-level security or a policy, `build` refuses an app whose
+  role is a superuser, has `BYPASSRLS`, inherits the unscoped role or owns a protected table, a table
+  with policies and row-level security off, and a view that reads a protected table as its owner. (R17)
+- `rwfw_core::testing::assert_tenant_tables_protected(db, columns, exceptions)` fails for a table with a
+  tenant's column and no row-level security or no policy, and for a materialized view over a protected
+  table; each exception needs a reason. (R17)
+- The guide `docs/TENANCY.md` (`rwfw docs tenancy`); MODULES, TESTING and the `rwfw-module` and
+  `rwfw-scaffold` skills point to it. (R17)
+
+### Changed
+
+- A write that row-level security refuses is a 404 (`AppError::NotFound`), with a `warn` naming the
+  table and which parts of the scope were set; "permission denied for table" is a 500 that says the
+  runtime role lacks a grant. (R17)
+- `TestApp::builder().config("database.max_connections", n)` now wins over the harness's default of 4.
+  (R17)
+
 ## 0.1.0-alpha.17 (2026-12-10)
 
 ### Added
