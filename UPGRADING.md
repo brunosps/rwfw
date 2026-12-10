@@ -3,7 +3,7 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
-## 0.1.0-alpha.17 → Unreleased
+## 0.1.0-alpha.17 → 0.1.0-alpha.18
 
 Nothing breaks for an app that sets no `runtime_role` and protects no table. Two things change for every
 app: the next `rwfw migrate` runs a core migration that adds the `rwfw_*` functions to `public`, and a
