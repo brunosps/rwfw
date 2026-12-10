@@ -100,6 +100,11 @@ Avisos enviados:
 | 09/12/2026 | alpha.16 | `brunosps-lettrebox` | alpha.16 no ar; app na alpha.3, passos do meio antes; `command::run` com o `run_migrations` que fixa a ordem; rollback no lugar do `dev-reset.sh` para refazer migration nova; lock no boot; `.rwfw/templates` próprio |
 | 09/12/2026 | alpha.16 | `brunosps-neodrive` | alpha.16 no ar; `server/` na alpha.7, passos do meio antes; com o lock, a nota do `docker-entrypoint.sh` (migrate como job à parte) pode sair; sem `.rwfw/templates`, o scaffold já escreve o down |
 | 09/12/2026 | alpha.16 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal recebe o R15 pela main; o rollback dá ao dev o caminho que hoje é registrar o arquivo com outra versão; a migration de "Development reset" (19 `DELETE`) fica sem down |
+| 10/12/2026 | alpha.17 | `brunosps-coffrebox` | alpha.17 no ar (R16), nada quebra; app na alpha.7, passos do meio antes; os ~148 `$N` à mão viram `sql!`; WHERE opcional do `audit` vira `Vec<Sql>` com `Sql::join`; `sql_situacao(t)` vira fn que devolve `Sql`; guarda quando um módulo estiver todo no `sql!` |
+| 10/12/2026 | alpha.17 | `brunosps-vizzita` | alpha.17 no ar; api-broker: as 6 cópias do `stmt()`/`sql()` (~206 lugares) saem; IN do `cache.rs` vira `{chaves:list}`; as 17 listas por JSON viram `{ids:list}` ou `= ANY({ids})`; tabela do `audit.rs` vira `match` com `{tabela:raw}`; Connect não afetado |
+| 10/12/2026 | alpha.17 | `brunosps-lettrebox` | alpha.17 no ar; app na alpha.3, passos do meio antes; ~161 lugares e as duas cópias do `placeholder` saem; os guardas próprios do `accounts/src/repository.rs` dão lugar ao do rwfw; horário no SQLite com `Sql::time`/`Sql::now` |
+| 10/12/2026 | alpha.17 | `brunosps-neodrive` | alpha.17 no ar; `server/` na alpha.7, passos do meio antes; 21 lugares, dá para mudar de uma vez e pôr o guarda; fragmentos de tempo do `pairing.rs` viram `Sql::now()` ou `match` com `{x:raw}` |
+| 10/12/2026 | alpha.17 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal recebe o R16 pela main; o guarda lista os 128 `Statement::from_string(format!)` com `escape_sql` (119) e `uuid_literal` (139); o primeiro a trocar é o `channel` da URL em `repository.rs:6080` (`release_where_clause`), protegido só pelo `escape_sql` |
 
 ## Ordem
 
