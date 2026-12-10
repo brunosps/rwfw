@@ -174,7 +174,7 @@ ganhou o `check`, uma regra assíncrona que consulta o banco. O corpo do pedido 
 | R14 | `#[rwfw::test]`: app em memória, banco isolado por teste, `Clock` controlável, asserts de HTML e turbo-stream, paralelo | — | ✅ | [r14](specs/r14-testes.md) |
 | R14a | `#[derive(Factory)]`: estados, sequências e relações; o scaffold gera a factory e o teste do recurso | R14 | ✅ | [r14a](specs/r14a-factories.md) |
 | R15 | Migrations: `down` opcional, `rwfw migrate rollback` e `status`, mantendo ledger e checksum | — | ✅ | [r15](specs/r15-migrations.md) |
-| R16 | `sql!` com bind seguro (variáveis capturadas viram parâmetros) | — | 🟨 | [r16](specs/r16-sql.md) |
+| R16 | `sql!` com bind seguro (variáveis capturadas viram parâmetros) | — | ✅ | [r16](specs/r16-sql.md) |
 | R17 | Escopo de tenant: tenant por request, `SET LOCAL app.tenant_id` + RLS no Postgres | R14, R16 | ⬜ | — |
 
 O R14 ficou pronto em 08/12/2026 e saiu na 0.1.0-alpha.14 (09/12/2026). A tag 0.1.0-alpha.13 não foi ao crates.io:
@@ -196,6 +196,14 @@ O R15 ficou pronto em 09/12/2026 e saiu na 0.1.0-alpha.16 (09/12/2026). Uma migr
 migration roda numa transação com a linha do ledger, sob um lock no Postgres, e o checksum saiu do
 `DefaultHasher` sem mudar os valores. O `rwfw generate migration` escreve a migration vazia, e o model e o
 scaffold escrevem o down.
+
+O R16 ficou pronto em 09/12/2026 e saiu na 0.1.0-alpha.17 (10/12/2026). O `sql!` escreve SQL cru com cada
+variável que ele nomeia mandada como parâmetro, numerado para o banco na hora de rodar. Texto só entra como
+`&'static str` (`{x:raw}`) ou como outro `Sql`, com os parâmetros dele, e `{ids:list}` manda um parâmetro por
+item. O SQL do próprio rwfw passou para o `sql!`, e saíram o `escape_sql` e o `rwfw_core::query`, que punha
+valores no texto e que nada rodava. O `assert_sql_is_bound` acusa, com arquivo e linha, o `format!` de SQL
+com valor e o `escape_sql` nos `src/`, e o `rwfw new` gera esse teste no app. O guia `rwfw docs sql` mostra
+o antes e depois de cada padrão achado nos apps.
 
 ### Onda 3 — Postgres como infraestrutura
 

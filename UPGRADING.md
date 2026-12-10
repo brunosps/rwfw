@@ -3,7 +3,7 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
-## 0.1.0-alpha.16 → Unreleased
+## 0.1.0-alpha.16 → 0.1.0-alpha.17
 
 One break, for code that used `rwfw_core::query` (`SqlQuery`, `render_template`, `SearchColumn`,
 `QueryParams`, `ListOfRecords`, `PaginationMeta` and the rest of the module), or the `queries` module of
