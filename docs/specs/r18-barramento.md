@@ -176,8 +176,9 @@ primeiro teste do Postgres a ser escrito é esse, antes do ouvinte.
      - dentro de uma transação, o Postgres já a abortou, como com qualquer erro de SQL. Propague com `?`.
        Logar e seguir só serve para o `publish`, fora de transação: com a transação abortada, o commit do fim
        do request vira rollback calado;
-     - a fila cheia não aparece no `publish_in`. Aparece no commit da transação (veja
-       [Mensagens](#mensagens)).
+     - a fila cheia não aparece no `publish_in` dentro de uma transação: aparece no commit dela (veja
+       [Mensagens](#mensagens)). Em autocommit (o `publish`, ou o `publish_in(&state.db, ..)`), volta como
+       `BusError`.
    - **`BusError` é `#[non_exhaustive]`.**
 
 2. **`subscribe`: assinatura por nome exato, local ao processo.**
@@ -256,7 +257,9 @@ primeiro teste do Postgres a ser escrito é esse, antes do ouvinte.
      - As chaves são `c` (canal), `i` (id) e `o` (origem, opcional), e uma chave desconhecida é ignorada.
      - O payload não tem nada que mude a cada envio, para os avisos iguais se juntarem. Só se juntam avisos
        iguais byte a byte: um trigger e o rwfw publicando o mesmo par chegam duas vezes, o que um aviso pode ter.
-     - **Ao receber,** só o `c` é conferido com as regras do publish. O `i` vale até o limite do Postgres (sem
+     - **Ao receber,** os canais `rwfw.bus.*` vêm antes de tudo: o barramento consome o próprio ping e o
+       próprio marcador do `settle`, e descarta calado os das outras instâncias. Nos outros canais, só o `c` é
+       conferido com as regras do publish. O `i` vale até o limite do Postgres (sem
        `i`, fica vazio), para um limite maior no futuro não derrubar avisos num deploy com versões misturadas.
        Um `o` fora do formato é tirado, e a mensagem chega sem origem.
      - Um payload que não é JSON ou não tem `c` válido é descartado com um `warn`, no máximo um por minuto,
@@ -268,9 +271,13 @@ primeiro teste do Postgres a ser escrito é esse, antes do ouvinte.
      - fica num pool próprio de uma conexão, montado com as opções de conexão do pool do app. Age como o papel
        de execução e não toma lugar do pool dos requests;
      - usa `application_name=rwfw_bus`, para aparecer no `pg_stat_activity`;
-     - ao conectar, antes do LISTEN, desliga o `idle_session_timeout` (Postgres 14+). Ele não manda comando
-       nenhum depois do LISTEN, e o servidor o derrubaria por ocioso. Liga também o keepalive de TCP do
-       servidor, para o backend de um ouvinte meio aberto sair logo e não segurar a fila do servidor;
+     - ao conectar, antes do LISTEN, faz os ajustes da sessão no `after_connect` do pool dele, que vale também
+       nas reconexões do próprio sqlx:
+       - desliga o `idle_session_timeout`, só no Postgres 14 ou mais novo, onde ele existe. O ouvinte não manda
+         comando nenhum depois do LISTEN, e o servidor o derrubaria por ocioso;
+       - põe o `tcp_user_timeout` em 60 s e liga o keepalive de TCP do servidor. O backend de um ouvinte meio
+         aberto sai em cerca de um minuto, em vez de uns 15, e não segura a fila do servidor. O keepalive cobre
+         a conexão parada; o `tcp_user_timeout` cobre a que tem aviso sem resposta;
      - nasce na primeira assinatura. Um app que não assina nunca abre essa conexão.
    - **Os estados: começando, ouvindo e fora.** "Ouvindo" quer dizer que o LISTEN vale e que um ping publicado
      pelo pool do app voltou. Isso prova o caminho todo: o que o app publica chega ao ouvinte.
@@ -283,30 +290,45 @@ primeiro teste do Postgres a ser escrito é esse, antes do ouvinte.
        por padrão.
      - **`Err`, ou o ping que não voltou no prazo:** vai para "fora". Larga o `PgListener` e o pool dele, e
        monta os dois de novo, esperando de 1 s a 30 s entre as tentativas (dobrando).
-     - **A conexão do ouvinte nunca roda SQL depois do LISTEN.** A tarefa só espera o `try_recv` ou o prazo do
-       ping. Quando o prazo vence, o ouvinte interrompido é jogado fora inteiro, nunca reaproveitado.
-     - **O fim:** o `close()`, o barramento largado, um `Err` de pool fechado e o banco que não existe mais
-       (SQLSTATE 3D000, como no fim de um teste) encerram a tarefa. A tarefa e as assinaturas guardam só uma
+     - **Um ouvinte novo cujo primeiro ping não volta** nunca ouviu o app. É o caso do PgBouncer em modo
+       transação sem `listen_url` (abaixo), em que cada LISTEN novo piora as coisas. O barramento para de
+       tentar: fica "fora", loga o `error` na hora e tenta de novo só a cada 10 min.
+     - **Duas tarefas.** Uma só lê o `try_recv`, em laço, e nunca roda SQL na conexão do ouvinte depois do
+       LISTEN. A outra faz o heartbeat e vigia o prazo. Quando o prazo vence, ela aborta a primeira, e o
+       `PgListener` interrompido vai fora inteiro, nunca é reaproveitado. A chegada de cada ping fica
+       registrada pelo id e pelo número, então conta também o ping que chega antes de o commit dele voltar a
+       quem publicou.
+     - **O fim:** o `close()`, o barramento largado e um `Err` de pool fechado encerram as tarefas. O banco que
+       não existe mais (SQLSTATE 3D000, como no fim de um teste) encerra o barramento como o `close()`: as
+       assinaturas terminam, e assinar dá `BusError::Closed`. As tarefas e as assinaturas guardam só uma
        referência fraca ao barramento, para não o manterem vivo.
      - **Pânico:** a decodificação de cada aviso roda protegida (`catch_unwind`), e o aviso que entra em pânico
-       é descartado com um `warn`. Se a tarefa termina sem ninguém pedir, o barramento vai para "fora" e a
-       monta de novo, com a mesma espera.
+       é descartado com um `warn`. Se a tarefa de leitura termina de outro jeito, o barramento vai para "fora"
+       e a monta de novo, com a mesma espera.
    - **O heartbeat:**
      - a cada `bus.heartbeat_secs` (30 por padrão), o barramento publica pelo pool do app um ping no canal
        reservado `rwfw.bus.ping`, com um id da instância e um número de sequência. No mesmo comando lê o
-       `pg_notification_queue_usage()`;
+       `pg_notification_queue_usage()`. Em "começando", o ping se repete a cada segundo até voltar;
      - se o ping não volta em `heartbeat_secs`, contados do commit dele, o ouvinte é refeito. Isso pega a
        conexão meio aberta, que o sqlx não percebe;
-     - se o pool do app está ocupado ou o ping dá erro, a rodada é pulada, sem refazer nada: o problema é do
-       pool, não do ouvinte;
+     - o ping espera uma conexão do pool do app por até metade do `heartbeat_secs`. Se não consegue, ou se dá
+       erro, a rodada é pulada sem refazer nada: o problema é do pool, não do ouvinte. Três rodadas puladas
+       seguidas dão um `warn`;
      - as outras instâncias recebem o ping e o descartam, e ele não chega a nenhuma assinatura;
-     - depois de três pings seguidos que não voltam, sai um `error` que fala do PgBouncer e do
-       `bus.listen_url`. É o caso do app atrás de um PgBouncer em modo transação sem `listen_url`: o LISTEN
-       cai numa conexão do pool do PgBouncer e não ouve nada;
      - com a fila acima de 50%, sai um `warn`.
    - **PgBouncer e réplica:** o publish passa por qualquer modo, mas o LISTEN precisa de conexão direta com o
-     primário. `bus.listen_url` dá uma URL só para o ouvinte, com o mesmo `runtime_role` do app. Quando ela
-     existe, o boot faz uma prova de ponta a ponta:
+     primário.
+     - **Atrás de um PgBouncer em modo transação, o `bus.listen_url` é obrigatório.** O rwfw não tem como
+       perceber o PgBouncer antes do primeiro LISTEN.
+     - **Sem ele, o LISTEN fica preso numa conexão do servidor que o PgBouncer empresta a outros clientes.**
+       Ela passa a mandar avisos a quem a pega, e o sqlx desses clientes falha com "unexpected message" no
+       meio de um request (`stream.rs:133-139` e `executor.rs:366-370` do sqlx-postgres).
+     - **O barramento para no primeiro ping que não volta** (acima), mas o LISTEN que ficou só sai quando o
+       PgBouncer recicla aquela conexão. O guia explica como limpar: `RECONNECT` no console do PgBouncer, ou
+       `server_reset_query_always = 1`.
+
+     O `bus.listen_url` dá uma URL só para o ouvinte, com o mesmo `runtime_role` do app. Quando ela existe, o
+     boot faz uma prova de ponta a ponta:
      1. abre uma conexão pela `listen_url` e faz LISTEN num canal de prova;
      2. publica um valor aleatório pelo pool do app;
      3. espera esse valor voltar por até 5 s.
@@ -332,6 +354,7 @@ primeiro teste do Postgres a ser escrito é esse, antes do ouvinte.
      listen_url: ~         # opcional: o primário direto, para o LISTEN atrás de um PgBouncer
      heartbeat_secs: 30
      buffer: 256           # mensagens por assinatura antes da lacuna
+     refresh_jitter_ms: 5000  # a espera aleatória do refresh de uma lacuna no SSE (seção 8)
    ```
 
    A seção toda é opcional. O `AppConfig::bus()` devolve `Result`: a seção ausente vira o padrão, e a seção que
@@ -355,15 +378,19 @@ primeiro teste do Postgres a ser escrito é esse, antes do ouvinte.
    navegador reconecta sozinho, sem recarregar a página, e a página lê o estado antes de o stream assinar. O
    stream cobre essas duas janelas assim:
    1. assina antes de devolver o `Sse`, para os headers só saírem com a assinatura no mapa;
-   2. manda um primeiro evento só com `id:`. Pela regra do SSE, ele marca o `lastEventId` sem disparar
-      evento, e toda reconexão do navegador chega com o header `Last-Event-ID`;
+   2. manda primeiro um evento com nome, id e dados (`event: rwfw-open`, `id: 0`, `data: 0`), e repete o
+      mesmo id nos seguintes. O Turbo ignora evento com nome, e todo navegador grava o `lastEventId` dele. Um
+      evento só com `id:` não serve: o Firefox e o Safari não gravam o id de um evento sem dados. Assim toda
+      reconexão chega com o header `Last-Event-ID`;
    3. com `Last-Event-ID`, o request é uma reconexão, e o stream manda `<turbo-stream action="refresh">`
-      logo depois de assinar;
+      depois de assinar;
    4. na primeira conexão, a página põe no `src` o que já mostrou, e o stream confere depois de assinar. No
-      blog, `/blog/posts/stream?after={{ maior id }}`: se há post mais novo, manda o refresh;
-   5. na lacuna, manda o refresh depois de uma espera aleatória de 0 a 5 s. Uma queda manda a lacuna a todas
-      as conexões ao mesmo tempo, bem quando o banco volta, e o debounce do Turbo é por aba. O refresh da
-      reconexão espera do mesmo jeito.
+      blog, `/blog/posts/stream?total={{ total }}`: se o total de posts mudou, manda o refresh. O total pega
+      o post que fez commit fora da ordem dos ids, que um "maior id" perderia, e pega também uma exclusão;
+   5. o refresh da lacuna e o da reconexão saem depois de uma espera aleatória de até
+      `bus.refresh_jitter_ms`, que o `state.bus.refresh_delay()` sorteia (5000 por padrão; o `TestApp` põe 0). Uma queda manda a lacuna a todas as
+      conexões ao mesmo tempo, bem quando o banco volta, e o debounce do Turbo é por aba. O refresh do passo 4
+      sai na hora.
 
    No blog:
    - o `POST /blog/posts` grava pelo `state.db`, sem transação, e depois publica
@@ -398,13 +425,18 @@ primeiro teste do Postgres a ser escrito é esse, antes do ouvinte.
    - **`app.bus()`** assina tudo e grava dali em diante, sem limite, no próprio caminho da entrega. No
      Postgres, abre o ouvinte só nos testes que o chamam: uma conexão a mais nesses, além das 4 + 4 + 2 do
      `TestApp`. Falha o teste se o barramento não estiver ouvindo em 5 s.
-   - **`settle()`** publica pelo pool do app um marcador no canal reservado `rwfw.bus.settle`, com um valor
-     aleatório por chamada, e espera por ele. Como a ordem é a do commit, tudo o que fez commit antes já chegou
+   - **`settle()`** espera o barramento estar ouvindo, publica pelo pool do app um marcador no canal reservado
+     `rwfw.bus.settle`, com um valor aleatório por chamada, e espera por ele. Falha o teste em 5 s, com o
+     estado do barramento. Como a ordem é a do commit, tudo o que fez commit antes já chegou
      ao gravador e às assinaturas. Ele não cobre o que um consumidor (um handler de SSE) faz depois de
      receber. O marcador não chega a nenhuma assinatura nem ao `delivered()`.
-   - **`app.another_instance(build_router).await`** sobe outra instância do mesmo app no mesmo banco, com o
-     mesmo relógio, e o próprio `app.bus()` e cookies. O banco só é apagado quando a última instância acaba. É
-     o que testa duas instâncias aqui, e os vários workers e o lease no R19 e no R20.
+   - **`app.another_instance(build_router).await`** sobe outra instância do mesmo app no mesmo banco.
+     - Divide com a primeira o relógio e o estado das factories (as sequências), para não criar
+       `user1@example.test` de novo, e tem o próprio `app.bus()` e cookies.
+     - O banco só é apagado quando a última instância acaba.
+     - É o que testa duas instâncias aqui, e os vários workers e o lease no R19 e no R20.
+     - A entrega de uma instância para a outra só existe no Postgres. No SQLite cada uma tem o próprio
+       barramento em memória, e esses testes ficam só no Postgres.
    - **Como o `TestBus` chega ao app:** o harness abre um lugar num task-local em volta do `build_router`, como
      faz com o relógio. O `RwfwApp::build` registra ali o `Bus` que montou com o pool do app, então o ouvinte
      dos testes também age como o papel de execução. Ao terminar, o `TestApp` chama o `close()` antes de apagar
@@ -467,8 +499,11 @@ No log (alvo `rwfw::bus`):
 - `warn`, uma vez por queda: "the bus listener lost its connection; subscribers get a gap when it listens
   again";
 - `warn`: "the bus heartbeat did not come back in 30s; rebuilding the listener";
-- `error`, depois de três pings perdidos: "the bus has not heard its own ping 3 times in a row: the listener
-  may sit behind a transaction-mode pooler or on another server; set bus.listen_url to the primary";
+- `error`, quando o primeiro ping de um ouvinte novo não volta: "the bus listener did not hear its own ping:
+  it may sit behind a transaction-mode pooler, where LISTEN breaks other clients' connections; set
+  bus.listen_url to the primary (docs/BUS.md). Retrying in 10 minutes";
+- `warn`, depois de três rodadas puladas: "the bus heartbeat could not get a connection from the app's pool 3
+  times in a row";
 - `warn`, uma vez por queda: "the bus is not listening after 5s; subscriptions get a gap when it is";
 - `warn`: "the Postgres notification queue is 62% full; a session that ran LISTEN may be stuck in a long
   transaction or not reading";
@@ -497,8 +532,8 @@ No log (alvo `rwfw::bus`):
   resto vira `Internal`.
 - `crates/rwfw-core/src/scope/request.rs`: a explicação da fila cheia quando o commit falha.
 - `crates/rwfw-core/src/view/turbo.rs`: o `refresh()` e o escape dos atributos.
-- `crates/rwfw-core/src/testing/`: o `TestBus`, o `app.bus()`, o `another_instance`, o banco compartilhado e
-  o `close()` no fim.
+- `crates/rwfw-core/src/testing/`: o `TestBus`, o `app.bus()`, o `another_instance`, o banco e as factories
+  compartilhados, o `refresh_jitter_ms` em 0 e o `close()` no fim.
 - `crates/modules/blog` e `crates/rwfw-app/tests/blog.rs`: o POST, o stream e o template.
 - `crates/rwfw-cli/src/commands/docs.rs`: o guia `bus`.
 - `docs/BUS.md` (com o link em `crates/rwfw-core/docs/`), `FRONTEND.md`, `FRONTEND_NPM_FREE.md`,
@@ -561,7 +596,8 @@ No log (alvo `rwfw::bus`):
 
 1. trocar o `broadcaster` pelo barramento, com o padrão do SSE da seção 8: publicar canal e id, e renderizar na
    conexão de quem vê;
-2. atrás de um PgBouncer em modo transação, pôr `bus.listen_url` com o primário direto;
+2. atrás de um PgBouncer em modo transação, pôr `bus.listen_url` com o primário direto antes de assinar
+   qualquer canal. Sem ele, o LISTEN atrapalha as conexões de outros clientes;
 3. dois apps ou ambientes no mesmo banco: um `bus.channel` para cada.
 
 **Avisos aos apps, pela inbox do ai-memory:**
@@ -625,8 +661,8 @@ No log (alvo `rwfw::bus`):
 - **limites:** um canal inválido no `publish_in` é recusado antes do SQL, e a transação ainda faz commit;
 - **papel:** o app de teste já roda como o papel de execução e publica e assina sem grant;
 - **queda e volta:**
-  1. derruba o ouvinte (`pg_terminate_backend`) e impede a reconexão
-     (`ALTER DATABASE .. WITH ALLOW_CONNECTIONS false`);
+  1. impede novas conexões (`ALTER DATABASE .. WITH ALLOW_CONNECTIONS false`) e só então derruba o ouvinte
+     (`pg_terminate_backend`), para a reconexão do sqlx falhar na hora e o barramento ir para "fora";
   2. publica pelo pool do app, que já está aberto, e assina de novo nesse meio-tempo;
   3. libera a conexão.
 
@@ -636,9 +672,13 @@ No log (alvo `rwfw::bus`):
 - **heartbeat:**
   - com um prazo curto, o ping vai e volta e não chega a nenhuma assinatura;
   - com o `idle_session_timeout` curto no banco, o ouvinte fica de pé sem lacuna;
+  - com um gancho de teste que descarta o próprio ping, o ouvinte é refeito uma vez, e a lacuna chega depois
+    do LISTEN novo, não antes;
+  - um ouvinte novo cujo primeiro ping não volta para de tentar e loga o `error`;
 - **fila cheia de uma assinatura:** com `buffer: 2`, a lacuna;
 - **SQL de fora:** o trigger da seção 4 chega à assinatura;
-- **boot:** a memória com Postgres é recusada; o `listen_url` para outro banco não passa na prova;
+- **boot:** a memória com Postgres é recusada; o `listen_url` igual ao banco do teste passa na prova, e o de
+  outro banco não passa;
 - **ciclo de vida:** depois do `close()`, a conexão `rwfw_bus` some do `pg_stat_activity`, e o banco apagado
   no fim do teste não deixa a tarefa em laço;
 - **`pg_notify` sem permissão:** a mensagem com o `GRANT`;
@@ -650,13 +690,14 @@ No log (alvo `rwfw::bus`):
 - o `wait_for`, o `assert_delivered`, o `settle` com o `assert_not_delivered` e o `gap`, nos dois bancos;
 - a falha do `wait_for` mostra o que chegou;
 - o `settle` de duas instâncias não se confunde;
-- o `another_instance` só apaga o banco no fim da última.
+- o `another_instance` só apaga o banco no fim da última e divide as sequências das factories.
 
 **Blog**, pelo `app.serve()`:
 
-- o stream recebe o card de um post novo publicado por outra instância;
-- com `Last-Event-ID`, recebe o refresh logo depois de assinar;
-- com um `after` mais velho que o último post, recebe o refresh;
+- o primeiro evento é o `rwfw-open`, com id e dados;
+- o stream recebe o card de um post novo publicado por outra instância (só no Postgres);
+- com `Last-Event-ID`, recebe o refresh depois de assinar;
+- com um `total` diferente do atual, recebe o refresh;
 - a lacuna manda o refresh;
 - um id que não é post é pulado.
 
@@ -666,8 +707,9 @@ No log (alvo `rwfw::bus`):
 
 - O `state.bus` existe com o `publish`, o `publish_in`, o `subscribe` e o `close`, nos dois drivers, com a
   lacuna e as recusas do boot.
-- O ouvinte do Postgres tem os estados, faz o heartbeat pelo pool do app, reconecta sem perder aviso sem
-  lacuna, avisa da fila, termina com o `close` e prova o `listen_url` no boot.
+- O ouvinte do Postgres tem os estados e as duas tarefas, faz o heartbeat pelo pool do app, reconecta sem
+  perder aviso sem lacuna, para quando o primeiro ping não volta, avisa da fila, termina com o `close` e prova
+  o `listen_url` no boot.
 - O `app.bus()` e o `another_instance` existem nos testes.
 - O `broadcaster` está depreciado, e o blog usa o barramento com o padrão do SSE.
 - O guia `rwfw docs bus`, o `FRONTEND.md`, o `TESTING.md`, as skills, o CHANGELOG, o UPGRADING e o ROADMAP
