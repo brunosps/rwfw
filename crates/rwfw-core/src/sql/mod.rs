@@ -14,6 +14,9 @@
 mod builder;
 
 pub use builder::Sql;
+/// The macro again, so `use rwfw_core::sql::{Sql, sql};` brings both. (`use rwfw_core::sql;` does
+/// too; `use rwfw_core::sql::{self, ..}` brings the module only.)
+pub use rwfw_macros::sql;
 #[doc(hidden)]
 pub use builder::__macro;
 
