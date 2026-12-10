@@ -364,7 +364,7 @@ mod tests {
     fn nested_pushed_and_joined_parts_keep_their_order() {
         let account = 1_i64;
         let since = "2026-12-09";
-        let kinds = vec!["a", "b"];
+        let kinds = ["a", "b"];
         let mut filter = sql!("account_id = {account}");
         filter.push(sql!(" AND created_at >= {since}"));
         let conditions = Sql::join(

@@ -193,7 +193,7 @@ async fn lists_of_any_length(app: TestApp) {
         insert(db, label, amount, None).await.unwrap();
     }
     let none: Vec<i64> = Vec::new();
-    let one = vec![2_i64];
+    let one = [2_i64];
     let three = [1_i64, 2, 3];
     let by = |query: Sql| labels(db, query);
 
