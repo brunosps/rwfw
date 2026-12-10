@@ -3,6 +3,48 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.16 → Unreleased
+
+One break, for code that used `rwfw_core::query` (`SqlQuery`, `render_template`, `SearchColumn`,
+`QueryParams`, `ListOfRecords`, `PaginationMeta` and the rest of the module), or the `queries` module of
+`mod-auth` or `mod-blog`: they are gone, and no app known to us used them. An app that did keeps a copy in
+its own code. `rwfw_core::pagination` does not change.
+
+### Write raw SQL with `sql!`
+
+`sql!` sends each value as a bind parameter, on both databases, and takes text only as `&'static str`:
+
+```rust
+use rwfw_core::sql;
+
+let rows = sql!("SELECT id, name FROM shop_products WHERE account_id = {account_id} AND name = {name}")
+    .all(&state.db)
+    .await?;
+```
+
+`rwfw docs sql` has the rest, and the before and after of what apps write today: a `stmt()` of their
+own, a copied `placeholder`, `$N` counted by hand in an optional `WHERE`, an `IN` built in a loop, a list
+sent as JSON, `escape_sql` with `uuid_literal`, and a fragment per database. Move the SQL over a file at a
+time; the old `Statement::from_sql_and_values` keeps working next to it. `?` on a `DbErr` in a handler now
+gives `AppError`, so a `.map_err(|e| AppError::Internal(e.into()))` can go.
+
+### Add the guard test
+
+`rwfw new` writes `crates/app/tests/sql_guard.rs`; an older app writes it when its raw SQL is in `sql!`:
+
+```rust
+#[test]
+fn sql_takes_values_as_parameters() {
+    rwfw_core::testing::assert_sql_is_bound(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+}
+```
+
+It needs `rwfw-core` with the `testing` feature in the dev-dependencies of `crates/app`, as the other
+tests do. Run it before the move to get the list of places: each line has the file and line of a
+`format!` that builds SQL with a value, or of an `escape_sql`. What must stay as text, such as Postgres
+DDL, gets a `// rwfw: raw sql: <reason>` comment right before the statement. An app with its own guard
+tests over the SQL can let them go.
+
 ## 0.1.0-alpha.15 → 0.1.0-alpha.16
 
 Nothing breaks. `rwfw migrate` works as before, the ledger gains two columns that accept null, and the

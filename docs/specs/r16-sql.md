@@ -1,6 +1,6 @@
 # R16 — `sql!`: SQL cru com parâmetros
 
-Status: rascunho de 09/12/2026, esperando aprovação. Antes de escrevê-la, três escolhas foram feitas:
+Status: aprovada em 09/12/2026, em implementação. Antes de escrevê-la, três escolhas foram feitas:
 
 - a variável entra no SQL como no `format!`: `{id}` ou `{conta.id}` vira parâmetro, e `{{` dá uma chave
   literal. A sintaxe não briga com os casts do Postgres (`::jsonb`), que os apps usam muito;
@@ -301,3 +301,35 @@ e o smoke. O app que o `rwfw new` gera passa no próprio teste-guarda, também d
 - O gate passa.
 
 ## Achados
+
+Do que apareceu durante a implementação, em 09/12/2026:
+
+- **O `.statement(backend)` devolve `Result`.** Uma lista vazia depois de `NOT IN` falha também ali, e não
+  só ao executar.
+- **Horário virou parte do `Sql`: `Sql::time(at)` e `Sql::now()`.** O auth gravava `expires_at` e
+  `updated_at` como literal no texto, porque o Postgres recusa um parâmetro de texto numa coluna
+  `timestamptz`. Passar `DateTime<Utc>` direto resolve o Postgres, mas no SQLite o `sqlx` escreve
+  `12:00:00+00:00`, e as linhas do framework têm `12:00:00.000+00:00`: comparadas como texto, as duas
+  ordenam errado no mesmo segundo. O `Sql::time` manda `timestamptz` no Postgres e o texto do `now_iso()`
+  no SQLite. Fica no guia, na seção de horários.
+- **O harness de teste precisa de nome de tabela em tempo de execução.** O `assert_database_has` e as
+  factories recebem a tabela e as colunas do teste. Para eles há um `Sql::identifier`, interno ao crate e
+  só com o feature `testing`, que põe cada parte entre aspas e dobra as aspas de dentro. Não é API pública:
+  o app continua com texto só por `&'static str`.
+- **`use rwfw_core::sql::{self, ..}` traz só o módulo.** O `self` não pega a macro, então o módulo
+  reexporta a macro e `use rwfw_core::sql::{Sql, sql};` traz os dois. `use rwfw_core::sql;` também traz.
+- **O `VACUUM INTO` do SQLite aceita parâmetro.** O caminho do template de teste foi para o `sql!`, e só o
+  DDL do Postgres (`CREATE DATABASE`, `DROP DATABASE`, `COMMENT ON DATABASE`) ficou com `format!` e o
+  comentário de exceção. O corpo das migrations também tem o comentário, embora o guarda não o acuse.
+- **Os testes do auth deixaram de precisar do `uuid_literal`.** Eles semeavam o banco com o id escrito no
+  texto, que no SQLite tem de ser o BLOB que o ORM grava. Com o `Uuid` como parâmetro, o id sai igual ao da
+  produção.
+- **O guarda lê o código com um lexer pequeno.** Ele separa string, string crua, char e lifetime, e
+  comentário, para não acusar o SQL que está dentro de uma string (os exemplos do próprio guarda, os
+  templates do CLI) nem um `format!` comentado. O comentário de exceção vale até a primeira linha que
+  termina em `;`.
+- **O guarda roda no workspace inteiro**, e não só no core e no mod-auth: ele passa limpo, e o teste fica
+  mais simples. Rodado sobre o `auth.rs`, o `flash.rs` e o `testing/database.rs` da `main`, ele acusa 54
+  lugares.
+- **Os `$1` que já eram parâmetro também foram para o `sql!`** (locks de migration e do banco de teste,
+  `pg_database`), para o core ter um jeito só de escrever SQL.

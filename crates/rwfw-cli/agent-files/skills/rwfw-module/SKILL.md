@@ -21,6 +21,8 @@ description: "Create or change an RWFW module: its routes (src/routes), migratio
      `rwfw migrate rollback`, edit, `rwfw migrate`. No `BEGIN` or `COMMIT` in a migration: each one
      already runs in a transaction;
    - prefix table names with the module name;
+   - read and write through the SeaORM entities in `models/`; SQL they do not say well goes through
+     `sql!`, with each value as a parameter and only `&'static str` as text (`rwfw docs sql`);
    - declare permissions in `permissions()`; a form checks one with `#[rwfw_macros::input(authorize =
      can(..))]` on its input, another route with `user.can(..)`.
 4. Verify: `cargo check --workspace`, `cargo test --workspace`, `rwfw migrate`, `rwfw migrate status`,

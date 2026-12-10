@@ -14,5 +14,7 @@ description: "Generate RWFW code with rwfw generate model or rwfw generate scaff
 4. It also writes the model's factory (`src/factories/` of the module) and, for a scaffold, a test of the
    pages in `crates/app/tests/<module>_<resource>.rs`. Keep the test passing when you change the pages;
    `rwfw docs testing` covers factories and asserts.
+   The generated code reads and writes through SeaORM; a query it cannot say goes through `sql!`
+   (`rwfw docs sql`).
 5. Verify: `cargo test --workspace`, `rwfw migrate`, then create, edit and delete a record under
    `rwfw dev`.
