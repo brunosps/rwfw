@@ -11,9 +11,9 @@ categories.workspace = true
 description = "Auth module of RWFW: email and password sign-in, registration and OIDC single sign-on."
 
 [dependencies]
-rwfw-core = { path = "../../rwfw-core", version = "=0.1.0-alpha.18", default-features = false }
-rwfw-shared = { path = "../../rwfw-shared", version = "=0.1.0-alpha.18" }
-rwfw-macros = { path = "../../rwfw-macros", version = "=0.1.0-alpha.18" }
+rwfw-core = { path = "../../rwfw-core", version = "=0.1.0-alpha.19", default-features = false }
+rwfw-shared = { path = "../../rwfw-shared", version = "=0.1.0-alpha.19" }
+rwfw-macros = { path = "../../rwfw-macros", version = "=0.1.0-alpha.19" }
 axum = { workspace = true }
 axum-extra = { workspace = true }
 async-trait = { workspace = true }

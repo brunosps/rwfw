@@ -230,11 +230,22 @@ Postgres; o guia é `rwfw docs tenancy`.
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R18 | Barramento: driver memória + Postgres LISTEN/NOTIFY | R14 | 🟨 | [r18-barramento](specs/r18-barramento.md) |
+| R18 | Barramento: driver memória + Postgres LISTEN/NOTIFY | R14 | ✅ | [r18-barramento](specs/r18-barramento.md) |
 | R19 | Fila própria (`#[job]`, papéis `web`/`worker`/`all`, unicidade/throttle, enqueue na transação) | R14, R18 | ⬜ | — |
 | R20 | Agendador: cron no código + lease no Postgres | R19 | ⬜ | — |
 | R21 | Cache memória + Postgres; rate limit sobre Postgres | R14 | ⬜ | — |
 | R22 | E-mail: `#[derive(Mailable)]`, SMTP/SES/log com failover, sempre pela fila, Mailpit + `/dev/mail` | R19 | ⬜ | — |
+
+O R18 ficou pronto e saiu na 0.1.0-alpha.19 em 10/12/2026. O `state.bus` leva um canal e um id entre as
+instâncias do app: no Postgres por LISTEN/NOTIFY, num canal fixo por app (`bus.channel`), e no SQLite em
+memória. O `publish_in(&db, ..)` publica na transação de quem grava, então o aviso sai no commit e some no
+rollback; o `publish` sai na hora. A assinatura é por nome exato e entrega no máximo uma vez, com a lacuna
+quando algo pode ter se perdido: na volta do ouvinte depois de uma queda e quando a assinatura enche. O ouvinte
+tem um pool próprio de uma conexão, que age como o papel de execução, e um ping pelo pool do app prova o
+caminho todo; o que não se ouve para de tentar, que é o caso do PgBouncer em modo transação sem
+`bus.listen_url`. O `broadcaster` ficou depreciado e sai na alpha.20, e o blog passou ao padrão do SSE: o
+evento `rwfw-open`, o refresh na reconexão, no total mudado e na lacuna. Nos testes, o `app.bus()` grava o que
+foi entregue e o `app.another_instance(..)` sobe a segunda instância no mesmo banco. O guia é `rwfw docs bus`.
 
 ### Onda 4 — tempo real
 
