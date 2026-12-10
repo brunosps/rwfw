@@ -130,6 +130,76 @@ impl Default for RateLimitConfig {
     }
 }
 
+/// Which driver the bus uses (`bus.driver`): `auto` takes the one of the database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BusDriver {
+    /// Postgres LISTEN/NOTIFY on Postgres, memory on SQLite.
+    #[default]
+    Auto,
+    Postgres,
+    Memory,
+}
+
+/// The `bus:` section (`docs/BUS.md`). Every key has a default, and the whole section is
+/// optional; a section that does not read is an error, not the defaults.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct BusConfig {
+    pub driver: BusDriver,
+    /// The Postgres channel all of the app's messages go on: `[a-z0-9_]`, up to 63 bytes.
+    pub channel: String,
+    /// A URL for the listener alone, straight to the primary: for an app whose
+    /// `database.url` goes through a transaction-mode PgBouncer, where LISTEN does not work.
+    pub listen_url: Option<String>,
+    /// How often the bus checks that it still hears itself.
+    pub heartbeat_secs: u64,
+    /// Messages a subscription holds before the next one becomes a gap.
+    pub buffer: usize,
+    /// The most a page waits, at random, before the refresh of a gap (`Bus::refresh_delay`).
+    pub refresh_jitter_ms: u64,
+}
+
+impl Default for BusConfig {
+    fn default() -> Self {
+        Self {
+            driver: BusDriver::Auto,
+            channel: "rwfw_bus".into(),
+            listen_url: None,
+            heartbeat_secs: 30,
+            buffer: 256,
+            refresh_jitter_ms: 5000,
+        }
+    }
+}
+
+impl BusConfig {
+    /// The checks every driver shares: the channel and the two numbers that must not be 0.
+    pub(crate) fn check(&self) -> anyhow::Result<()> {
+        let channel_ok = !self.channel.is_empty()
+            && self.channel.len() <= 63
+            && self
+                .channel
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        if !channel_ok {
+            anyhow::bail!(
+                "bus.channel `{}` is not a valid Postgres channel: use lower-case letters, \
+                 digits and `_`, up to 63 bytes",
+                self.channel
+            );
+        }
+        if self.heartbeat_secs < 1 {
+            anyhow::bail!("bus.heartbeat_secs must be at least 1");
+        }
+        if self.buffer < 1 {
+            anyhow::bail!("bus.buffer must be at least 1");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     inner: Config,
@@ -191,6 +261,32 @@ impl AppConfig {
 
     pub fn module_config<T: DeserializeOwned>(&self, module: &str) -> anyhow::Result<T> {
         Ok(self.inner.get::<T>(module)?)
+    }
+
+    /// The `bus:` section: the defaults when it is absent, an error when it does not read
+    /// (a key with a typo, a number that is not one), so a broken section is not taken for an
+    /// empty one.
+    pub fn bus(&self) -> anyhow::Result<BusConfig> {
+        let value = match self.inner.get::<config::Value>("bus") {
+            // `bus:` with every key commented out reads as null: the defaults, as when absent.
+            Ok(value) if matches!(value.kind, config::ValueKind::Nil) => {
+                return Ok(BusConfig::default());
+            }
+            Ok(value) => value,
+            Err(config::ConfigError::NotFound(_)) => return Ok(BusConfig::default()),
+            Err(error) => anyhow::bail!("config `bus` is invalid: {error}"),
+        };
+        // The path of the key that does not read, which the config crate's own error lacks.
+        let bus: BusConfig = serde_path_to_error::deserialize(value).map_err(|error| {
+            let path = error.path().to_string();
+            if path == "." {
+                anyhow::anyhow!("config `bus` is invalid: {}", error.inner())
+            } else {
+                anyhow::anyhow!("config `bus` is invalid: `{path}`: {}", error.inner())
+            }
+        })?;
+        bus.check()?;
+        Ok(bus)
     }
 
     /// Security knobs from the `security:` section, falling back to defaults
@@ -317,6 +413,95 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bus_from_yaml(yaml: &str) -> anyhow::Result<BusConfig> {
+        let config = Config::builder()
+            .add_source(File::from_str(yaml, config::FileFormat::Yaml))
+            .build()
+            .unwrap();
+        AppConfig { inner: config }.bus()
+    }
+
+    #[test]
+    fn the_bus_section_is_optional() {
+        let bus = bus_from_yaml("server:\n  port: 1\n").unwrap();
+        assert_eq!(bus.driver, BusDriver::Auto);
+        assert_eq!(bus.channel, "rwfw_bus");
+        assert_eq!(bus.listen_url, None);
+        assert_eq!(bus.heartbeat_secs, 30);
+        assert_eq!(bus.buffer, 256);
+        assert_eq!(bus.refresh_jitter_ms, 5000);
+        // An empty section, or one with every key commented out, reads as null.
+        for empty in [
+            "bus:\n",
+            "bus: ~\n",
+            "bus:\n  # listen_url: postgres://h/db\n",
+        ] {
+            assert_eq!(
+                bus_from_yaml(empty).unwrap().channel,
+                "rwfw_bus",
+                "{empty:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_bus_section_reads_every_key() {
+        let bus = bus_from_yaml(
+            "bus:\n  driver: postgres\n  channel: app_two\n  listen_url: postgres://h/db\n  \
+             heartbeat_secs: 5\n  buffer: 8\n  refresh_jitter_ms: 0\n",
+        )
+        .unwrap();
+        assert_eq!(bus.driver, BusDriver::Postgres);
+        assert_eq!(bus.channel, "app_two");
+        assert_eq!(bus.listen_url.as_deref(), Some("postgres://h/db"));
+        assert_eq!(
+            (bus.heartbeat_secs, bus.buffer, bus.refresh_jitter_ms),
+            (5, 8, 0)
+        );
+        assert_eq!(
+            bus_from_yaml("bus:\n  driver: memory\n").unwrap().driver,
+            BusDriver::Memory
+        );
+        assert_eq!(
+            bus_from_yaml("bus:\n  listen_url: ~\n").unwrap().listen_url,
+            None
+        );
+    }
+
+    #[test]
+    fn a_bus_section_that_does_not_read_is_an_error() {
+        let error = bus_from_yaml("bus:\n  buffer: abc\n")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with("config `bus` is invalid: `buffer`: invalid type: string"),
+            "{error}"
+        );
+        let error = bus_from_yaml("bus:\n  bufer: 8\n").unwrap_err().to_string();
+        assert!(error.contains("bufer"), "{error}");
+        let error = bus_from_yaml("bus:\n  driver: redis\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("redis"), "{error}");
+    }
+
+    #[test]
+    fn the_bus_refuses_zeros_and_a_bad_channel() {
+        let error = bus_from_yaml("bus:\n  heartbeat_secs: 0\n").unwrap_err();
+        assert_eq!(error.to_string(), "bus.heartbeat_secs must be at least 1");
+        let error = bus_from_yaml("bus:\n  buffer: 0\n").unwrap_err();
+        assert_eq!(error.to_string(), "bus.buffer must be at least 1");
+        let error = bus_from_yaml("bus:\n  channel: Orders\n").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "bus.channel `Orders` is not a valid Postgres channel: use lower-case letters, \
+             digits and `_`, up to 63 bytes"
+        );
+        assert!(bus_from_yaml(&format!("bus:\n  channel: {}\n", "a".repeat(64))).is_err());
+        assert!(bus_from_yaml(&format!("bus:\n  channel: {}\n", "a".repeat(63))).is_ok());
+        assert!(bus_from_yaml("bus:\n  channel: orders.42\n").is_err());
+    }
 
     fn security_from_yaml(yaml: &str) -> SecurityConfig {
         let config = Config::builder()

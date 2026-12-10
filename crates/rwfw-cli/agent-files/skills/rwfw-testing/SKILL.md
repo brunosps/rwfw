@@ -1,6 +1,6 @@
 ---
 name: rwfw-testing
-description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, turbo-streams, the database, or anything that depends on the time. Use before adding a test or changing code that reads the current time."
+description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, turbo-streams, the database, the bus and SSE streams, two instances of the app, or anything that depends on the time. Use before adding a test or changing code that reads the current time."
 ---
 <!-- rwfw:generated -->
 
@@ -26,6 +26,13 @@ description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, 
    - a setting a test needs goes through `TestApp::builder().config(key, value)` in a factory named by
      `#[rwfw_macros::test(app = path::to::factory)]`; never `std::env::set_var`;
    - an app on Postgres tests on Postgres: `config/test.yaml` names the server, and the test user needs
-     `CREATEDB`. Each test gets a clone of a migrated template, dropped at the end.
+     `CREATEDB`. Each test gets a clone of a migrated template, dropped at the end;
+   - a test of what the app publishes takes `let bus = app.bus().await;` before the request, then
+     `bus.wait_for("orders.42").await`, and `bus.settle().await` before `bus.assert_not_delivered(..)`.
+     Assert on channels, never on how many messages arrived. `bus.gap().await` tests what a subscriber
+     does on a gap;
+   - a test of two instances uses `app.another_instance(build_router).await`. It, a test that a rollback
+     publishes nothing, and a test that reads right after a message from a raw transaction hold only on
+     Postgres: an app that also tests on SQLite returns early from them there.
 3. Verify: `cargo test --workspace`. To look at the database of a failed test, run it again with
    `RWFW_TEST_KEEP_DB=1`; to get the same sample data, with the `RWFW_TEST_SEED` its output printed.

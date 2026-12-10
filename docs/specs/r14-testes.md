@@ -423,6 +423,10 @@ falha aponta para a linha do teste.
   teste precisa criar registros.
 - **Fakes de e-mail, fila, storage, eventos e HTTP:** entram com cada serviço (R19, R22 e os outros), como diz
   o roadmap.
+  - Nota posterior: os eventos chegaram no R18, com o barramento (`state.bus`), e sem fake. Os testes usam o
+    driver de verdade do banco do teste (LISTEN/NOTIFY no Postgres, memória no SQLite) e um gravador do que
+    ele entrega, o `app.bus()` (`TestBus`), mais o `app.another_instance(..)` para duas instâncias. Veja a
+    [spec do R18](r18-barramento.md), item 9, e o `TESTING.md`.
 - **Tempo do Postgres (`NOW()`) e `Instant`:** o relógio não chega neles.
 - **Lint contra `Utc::now()`:** o guia mostra o `disallowed-methods` do clippy, mas o app gerado não liga.
 - **Teste de navegador:** o e2e com chromiumoxide continua como está. Não entra uma API de navegador.

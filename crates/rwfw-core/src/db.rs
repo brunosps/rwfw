@@ -42,7 +42,7 @@ pub(crate) async fn connect_runtime_with(
 
 /// The URL with Postgres's `role` option: `options=-c role=<role>`. The role name is checked, so
 /// it needs no escaping in the option; the space and the `=` are percent-encoded.
-fn with_role(url: &str, role: &str) -> String {
+pub(crate) fn with_role(url: &str, role: &str) -> String {
     let separator = if url.contains('?') { '&' } else { '?' };
     format!("{url}{separator}options=-c%20role%3D{role}")
 }

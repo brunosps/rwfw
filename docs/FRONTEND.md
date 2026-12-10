@@ -969,37 +969,89 @@ shows the expected format. `<x-poll>` uses it for `every`.
 
 ## Real-time (Turbo Streams over SSE)
 
-`AppState` carries a broadcast channel. An SSE endpoint streams `<turbo-stream>` fragments; the page
-subscribes with `<turbo-stream-source>`.
+A page that shows what other people change keeps a `<turbo-stream-source>` open: an SSE stream of the
+app, whose events are `<turbo-stream>` elements that Turbo applies to the page. The change travels on the
+app's bus, `state.bus`, which reaches every instance of the app: through LISTEN/NOTIFY on Postgres, inside
+the process on SQLite. A message on the bus is a channel and an id, never HTML. Each stream loads the
+record and renders the fragment itself, for the person who watches. The bus has a guide of its own,
+[BUS.md](BUS.md) (`rwfw docs bus`). The blog's list of posts is the example here.
+
+`POST /blog/posts` writes the post, then publishes its id on the channel `blog.posts`:
 
 ```rust
-// GET /blog/posts/stream  (crates/modules/blog/src/routes/posts/stream.rs)
-async fn get(State(state): State<AppState>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let receiver = state.broadcaster.subscribe();
-    let stream = BroadcastStream::new(receiver)
-        .filter_map(|m| m.ok().map(|html| Ok(Event::default().data(html))));
-    Sse::new(stream).keep_alive(KeepAlive::default())
+// crates/modules/blog/src/routes/posts/index.rs
+let output = CreatePostUseCase.execute(&repo, user.id, input).await?;
+let post_id = output.post.id;
+if let Err(error) = state.bus.publish(Message::new(crate::POSTS_CHANNEL, post_id)).await {
+    tracing::error!(%error, post_id, "could not publish the new post on the bus");
 }
 ```
 
-```rust
-// when a post is created, broadcast a prepend
-let card = v.render_fragment("blog/posts/_card", serde_json::json!({ "post": output.post }));
-let stream = rwfw_core::view::turbo::TurboStream::new(
-    rwfw_core::view::turbo::TurboAction::Prepend, "posts", card,
-).render();
-let _ = state.broadcaster.send(stream);
-```
+The blog writes through `state.db`, outside a transaction, so `publish` goes out at once, after the post.
+The post is saved by then, so a failure to publish goes to the log and the request goes on. A handler that
+writes through `ScopedDb` publishes in its transaction instead, `state.bus.publish_in(&db, message).await?`:
+on Postgres the message goes out at the commit, and not at all on a rollback.
+
+The list page tells the stream how many posts it shows:
 
 ```jinja
-{# the list page #}
 <div id="posts" class="space-y-4">
   {% for post in posts %}{% include "blog/posts/_card.html.j2" %}{% endfor %}
 </div>
-<turbo-stream-source src="/blog/posts/stream"></turbo-stream-source>
+<turbo-stream-source src="{{ route('/blog/posts/stream') }}?total={{ pagination.total }}"></turbo-stream-source>
 ```
 
-Anyone viewing the list sees new posts appear live, with no client framework.
+The stream subscribes, then turns what it has to send into events:
+
+```rust
+// GET /blog/posts/stream  (crates/modules/blog/src/routes/posts/stream.rs, shortened)
+let subscription = state.bus.subscribe([crate::POSTS_CHANNEL]).await?;
+// ...
+match step {
+    Step::Open => Some(Event::default().event("rwfw-open").id("0").data("0")),
+    Step::Refresh(delay) => {
+        tokio::time::sleep(delay).await;
+        Some(Event::default().id("0").data(turbo::refresh()))
+    }
+    Step::Delivery(Delivery::Message(message)) => card(&message, state, v).await,
+    Step::Delivery(Delivery::Gap(_)) => {
+        tokio::time::sleep(state.bus.refresh_delay()).await;
+        Some(Event::default().id("0").data(turbo::refresh()))
+    }
+    Step::Delivery(_) => None,
+}
+```
+
+What the stream does, in order:
+
+1. It subscribes before it answers. The headers go out once the subscription is in place, so a post
+   published after that reaches the stream, or a gap does.
+2. Its first event has a name, an id and data: `event: rwfw-open`, `id: 0`, `data: 0`. Turbo ignores an
+   event with a name, and every browser keeps its id. The events after it carry the same id. An event
+   with only an `id:` line is not enough: Firefox and Safari do not keep the id of an event without data.
+3. When the connection drops, the browser reconnects by itself, without reloading the page, and sends
+   `Last-Event-ID: 0`. The page may have missed posts in between, so the stream sends a refresh.
+4. On the first connection, the stream counts the posts once it has subscribed. A count other than the
+   page's `total` means a post came or went between the page and the stream, and the refresh goes out at
+   once. A count also catches a post that committed out of the order of the ids, which the highest id
+   would miss.
+5. For each message, it loads the post and renders the card with the `View` of its own request, so the
+   card is rendered on the instance and the connection of the person who watches. An id that does not
+   parse, or a post that is gone, is skipped: any role of the database can publish on the channel.
+6. A gap (`Delivery::Gap`) means messages may have been lost: the bus lost its connection, or the
+   subscription fell behind. The stream refreshes the page.
+
+The refresh of a reconnection or of a gap first waits a random time, up to `bus.refresh_jitter_ms` (5000
+by default, 0 in tests), which `state.bus.refresh_delay()` draws. A gap reaches every open page at once,
+right when the database comes back, and the wait spreads their reloads. The refresh of step 4 goes out
+at once.
+
+`rwfw_core::view::turbo::refresh()` is `<turbo-stream action="refresh"></turbo-stream>`. Turbo reloads
+the page, and with the base layout's morph tags ("Navigation policy") it changes only what differs and
+keeps the scroll.
+
+Anyone viewing the list sees new posts appear live, whichever instance took the POST, with no client
+framework. `app.bus()` and `app.serve()` test it ([TESTING.md](TESTING.md), "The bus").
 
 ---
 

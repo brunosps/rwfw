@@ -4,7 +4,7 @@ RWFW is a Rust web framework distributed through a CLI-generated starter app.
 
 ## Repository Boundaries
 
-- `crates/rwfw-core`: runtime framework primitives: app state, module registry, auth, CSRF (double-submit), the **View** rendering layer (MiniJinja templates, the `<x-...>` component compiler, and Turbo Streams over SSE), shared props, migrations, query helpers, validation, and repository/use-case traits.
+- `crates/rwfw-core`: runtime framework primitives: app state, the bus between the app's instances (`state.bus`, on Postgres LISTEN/NOTIFY; [BUS.md](BUS.md)), module registry, auth, CSRF (double-submit), the **View** rendering layer (MiniJinja templates, the `<x-...>` component compiler, and Turbo Streams over SSE), shared props, migrations, query helpers, validation, and repository/use-case traits.
 - `crates/rwfw-cli`: developer entrypoint. It creates new apps, modules, scaffolds, migrations, dev server orchestration, builds, seeds, and auth helpers.
 - `crates/rwfw-app`: internal dogfood application used while developing the framework.
 - `crates/modules/*`: internal dogfood modules. `home`, `auth`, `blog`, and generated example modules define the conventions that generated apps receive. `auth` owns local login, RBAC, sessions, and OIDC SSO.
@@ -92,8 +92,10 @@ client bundler, no React, and no V8 SSR. See the [Frontend guide](FRONTEND.md) f
   the user leaves it, in Laravel's Precognition protocol ("Live validation"); CSRF uses a
   double-submit token (`X-CSRF-Token`, echoed by Turbo from the `<meta>` tag, or the `_csrf` field of a form
   posted without Turbo). Morph on refresh, prefetch, sensitive pages and the links that leave Turbo are
-  set by the layouts and two middlewares (FRONTEND.md, "Navigation policy"). Real-time updates use Turbo
-  Streams broadcast over an SSE endpoint.
+  set by the layouts and two middlewares (FRONTEND.md, "Navigation policy"). Real-time updates go through
+  the bus: a handler publishes a channel and an id on `state.bus`, and an SSE endpoint subscribed to the
+  channel, on every instance, renders the change as a `<turbo-stream>` for the person who watches
+  (FRONTEND.md, "Real-time"; [BUS.md](BUS.md)).
 - **Styling**: Tailwind CSS compiled by the standalone binary into `web/assets/app.css` (no PostCSS/npm).
 - **Static assets**: served from the app's `web/` dir — `/vendor/*` (Turbo, Stimulus and what `rwfw vendor add` brings) and `/assets/*` (CSS, controllers), each cached for a year at the URL with its content hash (`asset()`, `importmap()`).
 - **Testing**: HTTP integration tests (`reqwest` against a spawned server) plus a browser e2e using

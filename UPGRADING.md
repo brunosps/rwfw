@@ -3,6 +3,76 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.18 → Unreleased
+
+Nothing breaks for an app whose config has no `bus:` section of its own. That section is now RWFW's,
+and optional; the boot refuses one with a key it does not know, so an app that kept settings of its own
+under that name renames them. The bus opens no connection until something subscribes, except the probe
+of `bus.listen_url` at boot when it is set. On Postgres, the first subscription opens one connection
+more per instance, the listener's, outside the app's pool.
+
+Two other changes:
+
+- `AppState.broadcaster` still works, with a deprecation warning, and goes away in 0.1.0-alpha.20. A
+  build with `-D warnings` turns the warning into an error where the app uses it.
+- `TurboStream::render` now escapes `target` and `method`. The HTML changes only for a value with `&`,
+  `"`, `'`, `<` or `>`. A value the app escaped itself gets escaped twice: pass it as it is.
+
+### Move from `broadcaster` to the bus
+
+The broadcaster carried HTML, rendered by the handler, to the pages open on the same process. The bus
+carries a channel and an id to every instance, and each SSE stream renders the HTML for the person who
+watches:
+
+```rust
+// Before: the HTML, to this process only.
+let card = v.render_fragment("orders/_row", json!({ "order": order }));
+let _ = state.broadcaster.send(TurboStream::new(TurboAction::Replace, "orders", card).render());
+
+// After: the channel and the id, in the request's transaction.
+state.bus.publish_in(&db, Message::new("orders", order.id)).await?;
+```
+
+The SSE route subscribes with `state.bus.subscribe(["orders"]).await?` before it answers, loads the
+order of each message, renders the fragment with its own `View`, and refreshes the page on a
+reconnection, on a gap and when the page's state has changed since it was rendered. The blog's
+`posts/stream.rs` does all of it; `rwfw docs frontend`, "Real-time", walks through it. Write through
+`ScopedDb` and publish with `publish_in(&db, ..)`; `publish` goes out at once, so after a write in a
+transaction it would reach the other instances before the commit.
+
+### Behind a transaction-mode PgBouncer: `bus.listen_url`
+
+LISTEN needs a connection of its own to the primary, and a PgBouncer in transaction mode lends its
+server connections to other clients between transactions. Without `bus.listen_url`, the LISTEN stays
+on a server connection that PgBouncer then lends to other clients, and their requests fail on
+notifications they did not ask for. Set it before anything subscribes:
+
+```yaml
+bus:
+  listen_url: "postgres://app:secret@db-primary:5432/app"
+```
+
+The listener connects there with the app's `runtime_role`, when it has one. At boot, RWFW listens on
+that URL, publishes a random value through `database.url` and waits 5 s for it: a read replica, another
+server or another database fails the boot. Publishing still goes through the pooler.
+
+A bus without `listen_url` behind such a pooler never hears its own ping: it stops, logs an `error` and
+tries again every 10 minutes. A LISTEN it already left on a pooled connection stays until PgBouncer
+recycles that connection: run `RECONNECT` in PgBouncer's admin console, or set
+`server_reset_query_always = 1`. `rwfw docs bus` has the rest.
+
+### Two apps or environments on one database: `bus.channel`
+
+Every app on a database listens on `rwfw_bus` by default, so two apps (or staging and production) that
+share a database hear each other's messages. Give each one its own channel, `[a-z0-9_]` up to 63 bytes:
+
+```yaml
+bus:
+  channel: coffrebox_staging
+```
+
+Apps on different databases do not hear each other, even on one server, and keep the default.
+
 ## 0.1.0-alpha.17 → 0.1.0-alpha.18
 
 Nothing breaks for an app that sets no `runtime_role` and protects no table. Two things change for every

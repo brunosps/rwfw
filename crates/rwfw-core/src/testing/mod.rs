@@ -12,6 +12,7 @@
 //!
 //! The guide is `docs/TESTING.md` (`rwfw docs testing`).
 
+mod bus;
 mod database;
 mod factory;
 mod jar;
@@ -37,6 +38,7 @@ use crate::config::AppConfig;
 use crate::migration::MigrationReport;
 use crate::sql::{Sql, sql};
 
+pub use bus::TestBus;
 pub use database::{KEEP_DATABASE, TEST_DATABASE_URL};
 pub use factory::{Factory, FactoryBuilder, Row, TEST_SEED};
 pub use request::TestRequest;
@@ -57,7 +59,8 @@ pub const ADMIN_EMAIL: &str = "admin@example.com";
 pub const ADMIN_PASSWORD: &str = "admin-password";
 
 /// The app of one test: its router in memory, its own database and clock, and a cookie jar.
-/// Clones share all of it. When the last clone goes, the database goes too.
+/// Clones share all of it. When the last clone goes, the database goes too, unless
+/// [`another_instance`](TestApp::another_instance) still uses it.
 #[derive(Clone)]
 pub struct TestApp {
     inner: Arc<Inner>,
@@ -69,16 +72,23 @@ struct Inner {
     db: DatabaseConnection,
     config: AppConfig,
     clock: Clock,
-    /// The seeded generator and the sequences of the factories.
-    factories: factory::State,
+    /// The seeded generator and the sequences of the factories, shared with the other
+    /// instances.
+    factories: Arc<factory::State>,
     jar: Mutex<jar::CookieJar>,
     servers: Mutex<Vec<tokio::task::AbortHandle>>,
-    /// Last field: dropped after the pools above.
-    database: database::TestDatabase,
+    /// The bus `RwfwApp::build` made, when the router came from it.
+    bus: Option<crate::bus::Bus>,
+    /// Last field: dropped after the pools above, by the last instance.
+    database: Arc<database::TestDatabase>,
 }
 
 impl Drop for Inner {
     fn drop(&mut self) {
+        // The listener ends before its database goes.
+        if let Some(bus) = &self.bus {
+            bus.close();
+        }
         for server in self
             .servers
             .lock()
@@ -158,9 +168,11 @@ impl TestAppBuilder {
             Some(dir) => dir,
             None => package_dir()?,
         };
-        // A small pool by default; the builder's overrides win, and the env stays `test`.
-        let mut config =
-            AppConfig::load_for_test(&dir)?.with_override("database.max_connections", 4)?;
+        // A small pool and a refresh of the bus with no wait by default; the builder's
+        // overrides win, and the env stays `test`.
+        let mut config = AppConfig::load_for_test(&dir)?
+            .with_override("database.max_connections", 4)?
+            .with_override("bus.refresh_jitter_ms", 0)?;
         for (key, value) in self.overrides {
             config = config.with_override(&key, value)?;
         }
@@ -176,7 +188,9 @@ impl TestAppBuilder {
         let config = config.with_override("database.url", database.url.as_str())?;
 
         let clock = Clock::controlled();
-        let router = clock.clone().scope(build_router(config.clone())).await?;
+        let (router, bus) =
+            crate::bus::build_with_slot(clock.clone().scope(build_router(config.clone()))).await;
+        let router = router?;
         let db = crate::db::connect_url_with(&database.url, Some(2)).await?;
         let factories = match self.seed {
             Some(seed) => factory::State::with_seed(seed),
@@ -189,10 +203,11 @@ impl TestAppBuilder {
                 db,
                 config,
                 clock,
-                factories,
+                factories: Arc::new(factories),
                 jar: Mutex::default(),
                 servers: Mutex::default(),
-                database,
+                bus,
+                database: Arc::new(database),
             }),
         })
     }
@@ -237,6 +252,60 @@ impl TestApp {
     /// A request with any method.
     pub fn request(&self, method: Method, path: &str) -> TestRequest {
         TestRequest::new(self.clone(), method, path)
+    }
+
+    /// The app's bus, recording from now on what it delivers. On Postgres it opens the
+    /// listener; fails the test unless the bus listens within 5 s. See [`TestBus`].
+    #[track_caller]
+    pub fn bus(&self) -> impl Future<Output = TestBus> + '_ {
+        let caller = Location::caller();
+        async move {
+            let Some(bus) = self.inner.bus.clone() else {
+                panic!("{caller}: the app has no bus: its router did not come from RwfwApp::build");
+            };
+            TestBus::new(bus)
+                .await
+                .unwrap_or_else(|error| panic!("{caller}: app.bus(): {error}"))
+        }
+    }
+
+    /// Another instance of the same app on the same database, built with `build_router`: for
+    /// what two instances do together. It shares the clock and the factories' sequences with
+    /// this one, and has its own bus, cookies and pools. The database goes when the last
+    /// instance does. On SQLite each instance has a memory bus of its own, so a message does
+    /// not cross from one to the other: those tests run on Postgres.
+    #[track_caller]
+    pub fn another_instance<'a, B>(&'a self, build_router: B) -> impl Future<Output = TestApp> + 'a
+    where
+        B: AsyncFnOnce(AppConfig) -> anyhow::Result<Router> + 'a,
+    {
+        let caller = Location::caller();
+        async move {
+            let config = self.inner.config.clone();
+            let (router, bus) = crate::bus::build_with_slot(
+                self.inner.clock.clone().scope(build_router(config.clone())),
+            )
+            .await;
+            let router = router.unwrap_or_else(|error| {
+                panic!("{caller}: the other instance did not start: {error:#}")
+            });
+            let db = crate::db::connect_url_with(&self.inner.database.url, Some(2))
+                .await
+                .unwrap_or_else(|error| panic!("{caller}: the other instance's pool: {error:#}"));
+            TestApp {
+                inner: Arc::new(Inner {
+                    router,
+                    db,
+                    config,
+                    clock: self.inner.clock.clone(),
+                    factories: self.inner.factories.clone(),
+                    jar: Mutex::default(),
+                    servers: Mutex::default(),
+                    bus,
+                    database: self.inner.database.clone(),
+                }),
+            }
+        }
     }
 
     /// A pool on the test's database, for the test to read and write.

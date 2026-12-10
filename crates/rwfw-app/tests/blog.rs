@@ -8,6 +8,7 @@
 //! from a factory (R14a).
 
 use mod_blog::factories::PostFactory;
+use rwfw_core::bus::Message;
 use rwfw_core::testing::{TestApp, UserFactory};
 use sea_orm::ConnectionTrait as _;
 use serde_json::json;
@@ -161,25 +162,16 @@ async fn a_user_with_the_permission_creates_a_post(app: TestApp) {
 }
 
 /// The SSE stream needs a real connection: `app.serve()` runs the same app on a port, and a
-/// post created in memory reaches the stream opened over TCP.
+/// post created in memory reaches the stream opened over TCP through the bus.
 #[rwfw_macros::test]
 async fn sse_stream_broadcasts_new_post(app: TestApp) {
     app.sign_in_admin().await;
-
     let url = app.serve().await;
-    let mut stream = reqwest::Client::new()
-        .get(format!("{url}/blog/posts/stream"))
-        .send()
-        .await
-        .expect("GET /blog/posts/stream");
-    assert_eq!(stream.status().as_u16(), 200);
-    let content_type = stream.headers()["content-type"]
-        .to_str()
-        .unwrap()
-        .to_string();
+    let mut stream = SseClient::open(&url, "/blog/posts/stream", None).await;
     assert!(
-        content_type.contains("text/event-stream"),
-        "ct: {content_type}"
+        stream.content_type.contains("text/event-stream"),
+        "ct: {}",
+        stream.content_type
     );
 
     app.post("/blog/posts")
@@ -190,25 +182,170 @@ async fn sse_stream_broadcasts_new_post(app: TestApp) {
         .await
         .assert_status(303);
 
-    let mut received = String::new();
-    let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while let Some(chunk) = stream.chunk().await.expect("read chunk") {
-            received.push_str(&String::from_utf8_lossy(&chunk));
-            if received.contains("Live Post") {
-                return;
-            }
-        }
-    })
-    .await;
+    stream.wait_for("Live Post").await;
+    assert!(
+        stream
+            .received
+            .contains(r#"<turbo-stream action="prepend" target="posts">"#),
+        "received: {:?}",
+        stream.received
+    );
+}
 
+/// The first event has a name (Turbo ignores it), an id and data, so every browser keeps the
+/// id and sends it back as `Last-Event-ID` when it reconnects.
+#[rwfw_macros::test]
+async fn sse_stream_opens_with_a_named_event(app: TestApp) {
+    let url = app.serve().await;
+    let mut stream = SseClient::open(&url, "/blog/posts/stream", None).await;
+    stream.wait_for("\n\n").await;
+    let first = stream.received.split("\n\n").next().unwrap_or_default();
+    let mut lines: Vec<&str> = first.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["data: 0", "event: rwfw-open", "id: 0"], "{first:?}");
+}
+
+/// A reconnection may have missed posts: the stream refreshes the page.
+#[rwfw_macros::test]
+async fn sse_stream_refreshes_a_reconnection(app: TestApp) {
+    let url = app.serve().await;
+    let mut stream = SseClient::open(&url, "/blog/posts/stream", Some("0")).await;
+    stream.wait_for(REFRESH).await;
+}
+
+/// The page says how many posts it shows; another count now means it missed one.
+#[rwfw_macros::test]
+async fn sse_stream_refreshes_when_the_total_changed(app: TestApp) {
+    PostFactory::new()
+        .title("Before the page")
+        .create(&app)
+        .await;
+    let url = app.serve().await;
+
+    let mut stale = SseClient::open(&url, "/blog/posts/stream?total=0", None).await;
+    stale.wait_for(REFRESH).await;
+
+    // The same count: no refresh before the next post's card.
+    let mut current = SseClient::open(&url, "/blog/posts/stream?total=1", None).await;
+    app.sign_in_admin().await;
+    app.post("/blog/posts")
+        .form(&[("title", "After the page"), ("body", BODY)])
+        .await
+        .assert_status(303);
+    current.wait_for("After the page").await;
     assert!(
-        outcome.is_ok(),
-        "timed out waiting for SSE; received: {received:?}"
+        !current.received.contains(REFRESH),
+        "received: {:?}",
+        current.received
     );
-    assert!(
-        received.contains(r#"<turbo-stream action="prepend" target="posts">"#),
-        "received: {received:?}"
+}
+
+/// A gap of the bus (messages may have been lost) refreshes the page.
+#[rwfw_macros::test]
+async fn sse_stream_refreshes_on_a_gap(app: TestApp) {
+    let bus = app.bus().await;
+    let url = app.serve().await;
+    let mut stream = SseClient::open(&url, "/blog/posts/stream", None).await;
+    bus.gap().await;
+    stream.wait_for(REFRESH).await;
+}
+
+/// Anyone on the database can publish on `blog.posts`: an id that is not a post's is skipped.
+#[rwfw_macros::test]
+async fn sse_stream_skips_an_id_that_is_not_a_post(app: TestApp) {
+    let bus = app.bus().await;
+    let url = app.serve().await;
+    let mut stream = SseClient::open(&url, "/blog/posts/stream", None).await;
+    for id in ["not-a-number", "999999"] {
+        bus.app_bus()
+            .publish(Message::new(mod_blog::POSTS_CHANNEL, id))
+            .await
+            .expect("publish");
+    }
+    app.sign_in_admin().await;
+    app.post("/blog/posts")
+        .form(&[("title", "The real one"), ("body", BODY)])
+        .await
+        .assert_status(303);
+    stream.wait_for("The real one").await;
+    assert_eq!(
+        stream.received.matches("<turbo-stream").count(),
+        1,
+        "received: {:?}",
+        stream.received
     );
+}
+
+/// Two instances of the app on one database: a post created on one reaches a stream open on
+/// the other. On SQLite each instance has a bus of its own, so this runs on Postgres.
+#[rwfw_macros::test]
+async fn sse_stream_gets_a_post_from_another_instance(app: TestApp) {
+    if app.db().get_database_backend() != sea_orm::DatabaseBackend::Postgres {
+        return;
+    }
+    let other = app.another_instance(rwfw_app::build_router).await;
+    let url = app.serve().await;
+    let mut stream = SseClient::open(&url, "/blog/posts/stream", None).await;
+
+    other.sign_in_admin().await;
+    other
+        .post("/blog/posts")
+        .form(&[("title", "From the other one"), ("body", BODY)])
+        .await
+        .assert_status(303);
+    stream.wait_for("From the other one").await;
+}
+
+const REFRESH: &str = r#"<turbo-stream action="refresh">"#;
+
+/// An SSE stream of the served app, read as text.
+struct SseClient {
+    response: reqwest::Response,
+    content_type: String,
+    received: String,
+}
+
+impl SseClient {
+    /// Open `path`; the headers come once the stream subscribed to the bus.
+    async fn open(url: &str, path: &str, last_event_id: Option<&str>) -> Self {
+        let mut request = reqwest::Client::new().get(format!("{url}{path}"));
+        if let Some(id) = last_event_id {
+            request = request.header("Last-Event-ID", id);
+        }
+        let response = request.send().await.expect("GET the stream");
+        assert_eq!(response.status().as_u16(), 200, "GET {path}");
+        let content_type = response.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .to_string();
+        Self {
+            response,
+            content_type,
+            received: String::new(),
+        }
+    }
+
+    /// Read until `text` arrived, up to 5 s.
+    #[track_caller]
+    fn wait_for<'a>(&'a mut self, text: &'a str) -> impl Future<Output = ()> + 'a {
+        let caller = std::panic::Location::caller();
+        async move {
+            let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !self.received.contains(text) {
+                    match self.response.chunk().await.expect("read a chunk") {
+                        Some(chunk) => self.received.push_str(&String::from_utf8_lossy(&chunk)),
+                        None => return,
+                    }
+                }
+            })
+            .await;
+            assert!(
+                outcome.is_ok() && self.received.contains(text),
+                "{caller}: no {text:?} on the stream in 5s; received: {:?}",
+                self.received
+            );
+        }
+    }
 }
 
 #[rwfw_macros::test]
