@@ -46,6 +46,7 @@ enum Part {
     Time(DateTime<Utc>),
     /// A table or column name in double quotes, each dotted part on its own: the test harness
     /// names tables it learns when it runs.
+    #[cfg(feature = "testing")]
     Identifier(String),
 }
 
@@ -85,6 +86,7 @@ impl Sql {
     /// `name` as a quoted identifier, `"schema"."table"`: a name the framework learns when it
     /// runs, such as the table a test asserts on. A quote inside is doubled, so the name cannot
     /// end the identifier.
+    #[cfg(feature = "testing")]
     pub(crate) fn identifier(name: &str) -> Sql {
         let quoted = name
             .split('.')
@@ -200,6 +202,7 @@ impl Sql {
         for part in &self.parts {
             match part {
                 Part::Text(text) => sql.push_str(text),
+                #[cfg(feature = "testing")]
                 Part::Identifier(name) => sql.push_str(name),
                 Part::Param(value) => {
                     values.push(value.clone());
