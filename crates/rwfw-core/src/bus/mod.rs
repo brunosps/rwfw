@@ -318,9 +318,19 @@ impl Bus {
 
     /// A memory bus with no database behind it, for the bus's own tests.
     #[cfg(test)]
-    pub(crate) fn memory_for_test(buffer: usize, db: DatabaseConnection) -> Self {
+    pub(crate) fn memory_for_test(buffer: usize, refresh_jitter: Duration) -> Self {
         let registry = Registry::new(buffer, registry::Phase::Listening);
-        Self::with(registry, Driver::Memory, db, Duration::ZERO)
+        Self::with(
+            registry,
+            Driver::Memory,
+            DatabaseConnection::Disconnected,
+            refresh_jitter,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn registry_for_test(&self) -> &Arc<Registry> {
+        &self.inner.registry
     }
 
     fn with(

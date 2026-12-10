@@ -267,11 +267,20 @@ impl AppConfig {
     /// (a key with a typo, a number that is not one), so a broken section is not taken for an
     /// empty one.
     pub fn bus(&self) -> anyhow::Result<BusConfig> {
-        let bus = match self.inner.get::<BusConfig>("bus") {
-            Ok(bus) => bus,
-            Err(config::ConfigError::NotFound(_)) => BusConfig::default(),
+        let value = match self.inner.get::<config::Value>("bus") {
+            Ok(value) => value,
+            Err(config::ConfigError::NotFound(_)) => return Ok(BusConfig::default()),
             Err(error) => anyhow::bail!("config `bus` is invalid: {error}"),
         };
+        // The path of the key that does not read, which the config crate's own error lacks.
+        let bus: BusConfig = serde_path_to_error::deserialize(value).map_err(|error| {
+            let path = error.path().to_string();
+            if path == "." {
+                anyhow::anyhow!("config `bus` is invalid: {}", error.inner())
+            } else {
+                anyhow::anyhow!("config `bus` is invalid: `{path}`: {}", error.inner())
+            }
+        })?;
         bus.check()?;
         Ok(bus)
     }
@@ -400,6 +409,73 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bus_from_yaml(yaml: &str) -> anyhow::Result<BusConfig> {
+        let config = Config::builder()
+            .add_source(File::from_str(yaml, config::FileFormat::Yaml))
+            .build()
+            .unwrap();
+        AppConfig { inner: config }.bus()
+    }
+
+    #[test]
+    fn the_bus_section_is_optional() {
+        let bus = bus_from_yaml("server:\n  port: 1\n").unwrap();
+        assert_eq!(bus.driver, BusDriver::Auto);
+        assert_eq!(bus.channel, "rwfw_bus");
+        assert_eq!(bus.listen_url, None);
+        assert_eq!(bus.heartbeat_secs, 30);
+        assert_eq!(bus.buffer, 256);
+        assert_eq!(bus.refresh_jitter_ms, 5000);
+    }
+
+    #[test]
+    fn the_bus_section_reads_every_key() {
+        let bus = bus_from_yaml(
+            "bus:\n  driver: postgres\n  channel: app_two\n  listen_url: postgres://h/db\n  \
+             heartbeat_secs: 5\n  buffer: 8\n  refresh_jitter_ms: 0\n",
+        )
+        .unwrap();
+        assert_eq!(bus.driver, BusDriver::Postgres);
+        assert_eq!(bus.channel, "app_two");
+        assert_eq!(bus.listen_url.as_deref(), Some("postgres://h/db"));
+        assert_eq!((bus.heartbeat_secs, bus.buffer, bus.refresh_jitter_ms), (5, 8, 0));
+        assert_eq!(
+            bus_from_yaml("bus:\n  driver: memory\n").unwrap().driver,
+            BusDriver::Memory
+        );
+        assert_eq!(bus_from_yaml("bus:\n  listen_url: ~\n").unwrap().listen_url, None);
+    }
+
+    #[test]
+    fn a_bus_section_that_does_not_read_is_an_error() {
+        let error = bus_from_yaml("bus:\n  buffer: abc\n").unwrap_err().to_string();
+        assert!(
+            error.starts_with("config `bus` is invalid: `buffer`: invalid type: string"),
+            "{error}"
+        );
+        let error = bus_from_yaml("bus:\n  bufer: 8\n").unwrap_err().to_string();
+        assert!(error.contains("bufer"), "{error}");
+        let error = bus_from_yaml("bus:\n  driver: redis\n").unwrap_err().to_string();
+        assert!(error.contains("redis"), "{error}");
+    }
+
+    #[test]
+    fn the_bus_refuses_zeros_and_a_bad_channel() {
+        let error = bus_from_yaml("bus:\n  heartbeat_secs: 0\n").unwrap_err();
+        assert_eq!(error.to_string(), "bus.heartbeat_secs must be at least 1");
+        let error = bus_from_yaml("bus:\n  buffer: 0\n").unwrap_err();
+        assert_eq!(error.to_string(), "bus.buffer must be at least 1");
+        let error = bus_from_yaml("bus:\n  channel: Orders\n").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "bus.channel `Orders` is not a valid Postgres channel: use lower-case letters, \
+             digits and `_`, up to 63 bytes"
+        );
+        assert!(bus_from_yaml(&format!("bus:\n  channel: {}\n", "a".repeat(64))).is_err());
+        assert!(bus_from_yaml(&format!("bus:\n  channel: {}\n", "a".repeat(63))).is_ok());
+        assert!(bus_from_yaml("bus:\n  channel: orders.42\n").is_err());
+    }
 
     fn security_from_yaml(yaml: &str) -> SecurityConfig {
         let config = Config::builder()

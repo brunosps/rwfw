@@ -299,6 +299,13 @@ impl Registry {
         wake.into_iter().for_each(Waker::wake);
     }
 
+    /// Subscriptions in the map, and channels with one.
+    #[cfg(test)]
+    pub(crate) fn sizes(&self) -> (usize, usize) {
+        let state = self.lock();
+        (state.subscriptions.len(), state.by_channel.len())
+    }
+
     #[cfg(feature = "testing")]
     pub(crate) fn add_tap(&self) -> Arc<Tap> {
         let tap = Arc::new(Tap::default());
