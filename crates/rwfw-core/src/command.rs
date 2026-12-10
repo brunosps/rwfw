@@ -109,6 +109,8 @@ where
 {
     writeln!(out, "Running migrations...")?;
     let report = run_migrations(config).await?;
+    // The runtime role reads and writes the tables the migrations just made.
+    crate::scope::role::prepare(config).await?;
     for migration in &report.applied {
         writeln!(out, "Applied {migration}")?;
     }

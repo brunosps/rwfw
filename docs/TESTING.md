@@ -143,6 +143,11 @@ prints its name or its file, to look at it. A kept database goes after a day, li
 **From the test.** `app.db()` is a pool on the test's database, to prepare data or check it;
 `app.database_url()` is its URL.
 
+**The runtime role.** With `database.runtime_role` in `config/test.yaml`, the app under test acts as
+that role, as in production, and the boot's checks run. `app.db()` stays the login, the owner of the
+tables, which passes the policies: it prepares and checks every tenant's rows. The guide is `rwfw docs
+tenancy`, with `assert_tenant_tables_protected`, the test that a tenant's table has its policy.
+
 ## Requests
 
 `app.get(path)`, `post`, `put`, `patch` and `delete` start a request; `.await` sends it through

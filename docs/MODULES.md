@@ -150,6 +150,8 @@ Extractors you will see in route files:
 
 - `State(state): State<AppState>`: `state.db` is the SeaORM connection. SQL the entities do not say
   well goes through `sql!`, which sends each value as a parameter (`rwfw docs sql`).
+- `db: ScopedDb`: the request's transaction, with its tenant: on Postgres the tables a migration
+  protected show only the tenant's rows. See `rwfw docs tenancy`.
 - `v: View`: renders a template (`v.render(name, data)`, `v.render_status(status, name, data)`). The
   page guide is `rwfw docs frontend`.
 - `user: CurrentUser`: the signed-in user; requests without a session are sent to the login page. See
@@ -216,6 +218,9 @@ pub fn migrations() -> Vec<Migration> {
   (`20261209153000`). The list runs in the order written, so append new migrations at the end.
 - Prefix table names with the module name (`blog_posts`) and keep them in the default schema, so the same
   SQL works on SQLite, which has no schemas.
+- A table with a tenant's rows gets `SELECT rwfw_protect('blog_posts', 'account_id');` in its Postgres
+  migration, not in the SQLite body, and `SELECT rwfw_unprotect('blog_posts');` in its down
+  (`rwfw docs tenancy`).
 
 ### Running them
 

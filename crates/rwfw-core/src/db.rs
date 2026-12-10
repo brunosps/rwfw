@@ -12,6 +12,41 @@ pub async fn connect(config: &AppConfig) -> anyhow::Result<DatabaseConnection> {
     connect_url_with(&database.url, database.max_connections).await
 }
 
+/// The app's pool, as `database.runtime_role` when the config names one: each connection starts
+/// as the role (Postgres's `role` option), so the policies of row-level security apply to it.
+/// The migrations and the commands keep [`connect`], the login that owns the tables.
+pub async fn connect_runtime(config: &AppConfig) -> anyhow::Result<DatabaseConnection> {
+    let database = config.database()?;
+    connect_runtime_with(config, database.max_connections).await
+}
+
+/// [`connect_runtime`] with at most `max_connections` in the Postgres pool.
+pub(crate) async fn connect_runtime_with(
+    config: &AppConfig,
+    max_connections: Option<u32>,
+) -> anyhow::Result<DatabaseConnection> {
+    let database = config.database()?;
+    let Some(role) = crate::scope::role::runtime_role(config)? else {
+        return connect_url_with(&database.url, max_connections).await;
+    };
+    let url = with_role(&database.url, &role);
+    connect_url_with(&url, max_connections)
+        .await
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "could not connect as database.runtime_role `{role}`: {error}. The app makes \
+                 the role and gives it its grants at startup and on `migrate`"
+            )
+        })
+}
+
+/// The URL with Postgres's `role` option: `options=-c role=<role>`. The role name is checked, so
+/// it needs no escaping in the option; the space and the `=` are percent-encoded.
+fn with_role(url: &str, role: &str) -> String {
+    let separator = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{separator}options=-c%20role%3D{role}")
+}
+
 /// Connect to an explicit URL (used by tests, the CLI, and the Tauri host).
 pub async fn connect_url(url: &str) -> anyhow::Result<DatabaseConnection> {
     connect_url_with(url, None).await
@@ -114,6 +149,21 @@ fn ensure_sqlite_create(url: &str) -> String {
         }
     } else {
         format!("{url}?mode=rwc")
+    }
+}
+
+#[cfg(test)]
+mod role_option_tests {
+    #[test]
+    fn the_role_goes_as_a_connection_option() {
+        assert_eq!(
+            super::with_role("postgres://u:p@h:5432/db", "app_runtime"),
+            "postgres://u:p@h:5432/db?options=-c%20role%3Dapp_runtime"
+        );
+        assert_eq!(
+            super::with_role("postgres://u:p@h/db?sslmode=disable", "r"),
+            "postgres://u:p@h/db?sslmode=disable&options=-c%20role%3Dr"
+        );
     }
 }
 

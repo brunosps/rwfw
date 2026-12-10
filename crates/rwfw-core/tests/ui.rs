@@ -1,5 +1,6 @@
 //! What `#[input]` refuses to compile, and the rules and checks it takes; what
-//! `#[rwfw_macros::test]` refuses; what `#[derive(Factory)]` refuses; what `sql!` refuses.
+//! `#[rwfw_macros::test]` refuses; what `#[derive(Factory)]` refuses; what `sql!` refuses; a
+//! tenant from the path or a header without its check.
 
 #[test]
 fn input_needs_a_rule_it_knows() {
@@ -34,4 +35,10 @@ fn a_factory_field_is_a_column_of_the_model_with_its_type() {
 fn sql_refuses_what_is_not_a_value_or_static_text() {
     let cases = trybuild::TestCases::new();
     cases.compile_fail("tests/ui/bad_sql.rs");
+}
+
+#[test]
+fn a_claimed_tenant_needs_its_check() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/ui/scope_without_check.rs");
 }

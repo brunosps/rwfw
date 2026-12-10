@@ -1,0 +1,449 @@
+//! The scope of a request: resolved once, and the transaction of [`ScopedDb`], which the layer
+//! commits or rolls back when the handler is done.
+
+use std::sync::{Arc, OnceLock};
+
+use axum::extract::{FromRef, FromRequestParts, Request};
+use axum::http::request::Parts;
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use sea_orm::{
+    AccessMode, ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr,
+    ExecResult, IsolationLevel, QueryResult, Statement, TransactionError, TransactionTrait,
+};
+use tokio::sync::{Mutex, MutexGuard};
+
+use super::Scope;
+use super::resolver::{ErasedResolver, ScopeResolver, user_scope};
+use crate::app::AppState;
+use crate::auth::CurrentUser;
+use crate::error::AppError;
+use crate::input::Authorize;
+
+const NO_LAYER: &str = "ScopedDb needs the scope layer that RwfwApp::build adds; this route was \
+                        added outside it";
+const ENDED: &str = "the request's scope ended; for work that outlives the request, clone \
+                     `db.scope()` and call `scope.begin(&state.db)` (docs/TENANCY.md)";
+const IN_RESOLVER: &str = "a scope resolver cannot use the request's ScopedDb, which depends on \
+                           it; open `Scope::begin` with the scope the check needs";
+
+/// A response extension: the request's transaction rolls back instead of committing. Every
+/// `AppError` answer has it; an app with an error type of its own adds it to its answers.
+#[derive(Debug, Clone, Copy)]
+pub struct Rollback;
+
+/// What the app keeps of the scope: its resolver and, on Postgres, the pool of the requests'
+/// transactions.
+#[derive(Default)]
+pub(crate) struct Scoping {
+    resolver: Option<Arc<dyn ErasedResolver>>,
+    /// `None` on SQLite, where a [`ScopedDb`] runs each statement on `state.db`.
+    pool: Option<DatabaseConnection>,
+}
+
+impl Scoping {
+    pub(crate) fn new(
+        resolver: Option<Arc<dyn ErasedResolver>>,
+        pool: Option<DatabaseConnection>,
+    ) -> Self {
+        Self { resolver, pool }
+    }
+
+    pub(crate) fn resolver_of(resolver: impl ScopeResolver) -> Arc<dyn ErasedResolver> {
+        Arc::new(resolver)
+    }
+}
+
+/// The resolved scope, kept in the request's extensions.
+#[derive(Clone)]
+struct ResolvedScope(Scope);
+
+/// In the extensions while the resolver runs, so `auth.db()` inside it fails clearly.
+#[derive(Clone)]
+struct Resolving;
+
+/// What the layer puts in each request: the shared state of the request's [`ScopedDb`], made the
+/// first time one is asked for.
+#[derive(Clone, Default)]
+struct RequestSlot(Arc<OnceLock<Arc<Shared>>>);
+
+/// The layer around the routes: gives each request its slot, and when the handler is done
+/// commits the transaction, or rolls it back on an `AppError` ([`Rollback`]) or a 5xx. A commit
+/// that fails turns the answer into a 500, so the client does not believe it was saved.
+pub(crate) async fn scope_middleware(mut request: Request, next: Next) -> Response {
+    let slot = RequestSlot::default();
+    request.extensions_mut().insert(slot.clone());
+    let response = next.run(request).await;
+    let Some(shared) = slot.0.get() else {
+        return response;
+    };
+    let rollback =
+        response.extensions().get::<Rollback>().is_some() || response.status().is_server_error();
+    match shared.finish(rollback).await {
+        Ok(()) => response,
+        Err(error) => AppError::Internal(anyhow::anyhow!(
+            "the request's transaction did not commit: {error}"
+        ))
+        .into_response(),
+    }
+}
+
+/// The request's scope: from the cache, else from the app's resolver, else the user alone.
+pub(crate) async fn resolve(parts: &mut Parts, state: &AppState) -> Result<Scope, AppError> {
+    if let Some(ResolvedScope(scope)) = parts.extensions.get::<ResolvedScope>() {
+        return Ok(scope.clone());
+    }
+    if parts.extensions.get::<Resolving>().is_some() {
+        return Err(AppError::Internal(anyhow::anyhow!(IN_RESOLVER)));
+    }
+    let scope = match state.scoping().resolver.clone() {
+        Some(resolver) => {
+            parts.extensions.insert(Resolving);
+            let mut auth = Authorize::new(parts, state);
+            let result = resolver.resolve_boxed(&mut auth).await;
+            parts.extensions.remove::<Resolving>();
+            result?
+        }
+        None => user_scope(parts.extensions.get::<CurrentUser>()),
+    };
+    parts.extensions.insert(ResolvedScope(scope.clone()));
+    Ok(scope)
+}
+
+/// The request's [`ScopedDb`]: every one of a request shares the same transaction.
+pub(crate) async fn scoped_db(parts: &mut Parts, state: &AppState) -> Result<ScopedDb, AppError> {
+    let slot = parts
+        .extensions
+        .get::<RequestSlot>()
+        .cloned()
+        .ok_or_else(|| AppError::Internal(anyhow::anyhow!(NO_LAYER)))?;
+    if let Some(shared) = slot.0.get() {
+        return Ok(ScopedDb {
+            shared: shared.clone(),
+        });
+    }
+    let scope = resolve(parts, state).await?;
+    let conn = match &state.scoping().pool {
+        Some(pool) => Conn::Pool(pool.clone()),
+        None => Conn::Direct(state.db.clone()),
+    };
+    let shared = slot
+        .0
+        .get_or_init(|| Arc::new(Shared::new(scope, conn)))
+        .clone();
+    Ok(ScopedDb { shared })
+}
+
+impl<S> FromRequestParts<S> for Scope
+where
+    AppState: FromRef<S>,
+    S: Send + Sync,
+{
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        resolve(parts, &AppState::from_ref(state)).await
+    }
+}
+
+/// The database of a handler, in the request's transaction, with the request's scope.
+///
+/// ```ignore
+/// async fn show(db: ScopedDb, Path((_, id)): Path<(Uuid, Uuid)>) -> Result<Html<String>, AppError> {
+///     let item = sql!("SELECT * FROM items WHERE id = {id}").optional(&db).await?;
+///     ..
+/// }
+/// ```
+///
+/// - It works where `state.db` works: `sql!`, entities, a repository over `C: ConnectionTrait`.
+/// - The transaction opens at the first statement, on a pool of its own, with the scope set.
+///   Every clone shares it. `db.begin()` opens a savepoint in it.
+/// - When the handler is done it commits, also for a 4xx the handler returned as `Ok`. It rolls
+///   back when the handler returned an `AppError`, the answer is a 5xx or the handler panicked.
+/// - [`commit`](Self::commit) and [`rollback`](Self::rollback) end it halfway; the next
+///   statement opens another with the same scope.
+/// - Used after the request ended (in a `tokio::spawn`), it fails: clone [`scope`](Self::scope)
+///   and call `scope.begin(&state.db)` there.
+///
+/// On SQLite there is no transaction per request, since its pool has one connection: each
+/// statement commits on its own, as on `state.db`, and `db.begin()` opens a real transaction.
+#[derive(Clone)]
+pub struct ScopedDb {
+    shared: Arc<Shared>,
+}
+
+impl<S> FromRequestParts<S> for ScopedDb
+where
+    AppState: FromRef<S>,
+    S: Send + Sync,
+{
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        scoped_db(parts, &AppState::from_ref(state)).await
+    }
+}
+
+impl std::fmt::Debug for ScopedDb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScopedDb")
+            .field("scope", &self.shared.scope)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ScopedDb {
+    /// The request's scope: clone it for work that outlives the request.
+    pub fn scope(&self) -> &Scope {
+        &self.shared.scope
+    }
+
+    /// Commit what was done so far. The next statement opens another transaction with the same
+    /// scope: to keep a failed attempt and then return the error, for instance. No-op on SQLite.
+    pub async fn commit(&self) -> Result<(), DbErr> {
+        self.shared.end_now(false).await
+    }
+
+    /// Roll back what was done so far, and go on as [`commit`](Self::commit) does.
+    pub async fn rollback(&self) -> Result<(), DbErr> {
+        self.shared.end_now(true).await
+    }
+}
+
+enum Conn {
+    /// Postgres: the requests' pool, where the transaction opens.
+    Pool(DatabaseConnection),
+    /// SQLite: `state.db`, each statement on its own.
+    Direct(DatabaseConnection),
+}
+
+enum TxState {
+    Idle,
+    Open(DatabaseTransaction),
+    Ended,
+}
+
+struct Shared {
+    scope: Scope,
+    conn: Conn,
+    state: Mutex<TxState>,
+}
+
+impl Shared {
+    fn new(scope: Scope, conn: Conn) -> Self {
+        Self {
+            scope,
+            conn,
+            state: Mutex::new(TxState::Idle),
+        }
+    }
+
+    /// The open transaction, opened now when there is none. Postgres only.
+    async fn open(&self, pool: &DatabaseConnection) -> Result<MutexGuard<'_, TxState>, DbErr> {
+        let mut state = self.state.lock().await;
+        match &*state {
+            TxState::Open(_) => {}
+            TxState::Ended => return Err(DbErr::Custom(ENDED.into())),
+            TxState::Idle => {
+                let tx = self.scope.begin(pool).await?;
+                *state = TxState::Open(tx);
+            }
+        }
+        Ok(state)
+    }
+
+    /// Fail once the request ended. SQLite only.
+    async fn live(&self) -> Result<(), DbErr> {
+        match &*self.state.lock().await {
+            TxState::Ended => Err(DbErr::Custom(ENDED.into())),
+            _ => Ok(()),
+        }
+    }
+
+    /// End the request: commit or roll back what is open, and refuse anything after.
+    async fn finish(&self, rollback: bool) -> Result<(), DbErr> {
+        let previous = std::mem::replace(&mut *self.state.lock().await, TxState::Ended);
+        match previous {
+            TxState::Open(tx) if rollback => tx.rollback().await,
+            TxState::Open(tx) => tx.commit().await,
+            TxState::Idle | TxState::Ended => Ok(()),
+        }
+    }
+
+    /// End what is open now, and go back to idle.
+    async fn end_now(&self, rollback: bool) -> Result<(), DbErr> {
+        let mut state = self.state.lock().await;
+        match std::mem::replace(&mut *state, TxState::Idle) {
+            TxState::Open(tx) if rollback => tx.rollback().await,
+            TxState::Open(tx) => tx.commit().await,
+            TxState::Idle => Ok(()),
+            TxState::Ended => {
+                *state = TxState::Ended;
+                Err(DbErr::Custom(ENDED.into()))
+            }
+        }
+    }
+
+    /// A refusal of row-level security names the parts of the scope that were set.
+    fn annotate(&self, error: DbErr) -> DbErr {
+        if crate::error::is_row_security_refusal(&error.to_string()) {
+            DbErr::Custom(format!("{error} (scope: {})", self.scope.summary()))
+        } else {
+            error
+        }
+    }
+}
+
+fn open_tx(state: &TxState) -> &DatabaseTransaction {
+    match state {
+        TxState::Open(tx) => tx,
+        _ => unreachable!("Shared::open leaves the transaction open"),
+    }
+}
+
+#[async_trait::async_trait]
+impl ConnectionTrait for ScopedDb {
+    fn get_database_backend(&self) -> DatabaseBackend {
+        match &self.shared.conn {
+            Conn::Pool(_) => DatabaseBackend::Postgres,
+            Conn::Direct(db) => db.get_database_backend(),
+        }
+    }
+
+    async fn execute(&self, stmt: Statement) -> Result<ExecResult, DbErr> {
+        match &self.shared.conn {
+            Conn::Pool(pool) => {
+                let state = self.shared.open(pool).await?;
+                open_tx(&state)
+                    .execute(stmt)
+                    .await
+                    .map_err(|e| self.shared.annotate(e))
+            }
+            Conn::Direct(db) => {
+                self.shared.live().await?;
+                db.execute(stmt).await
+            }
+        }
+    }
+
+    async fn execute_unprepared(&self, sql: &str) -> Result<ExecResult, DbErr> {
+        match &self.shared.conn {
+            Conn::Pool(pool) => {
+                let state = self.shared.open(pool).await?;
+                open_tx(&state)
+                    .execute_unprepared(sql)
+                    .await
+                    .map_err(|e| self.shared.annotate(e))
+            }
+            Conn::Direct(db) => {
+                self.shared.live().await?;
+                db.execute_unprepared(sql).await
+            }
+        }
+    }
+
+    async fn query_one(&self, stmt: Statement) -> Result<Option<QueryResult>, DbErr> {
+        match &self.shared.conn {
+            Conn::Pool(pool) => {
+                let state = self.shared.open(pool).await?;
+                open_tx(&state)
+                    .query_one(stmt)
+                    .await
+                    .map_err(|e| self.shared.annotate(e))
+            }
+            Conn::Direct(db) => {
+                self.shared.live().await?;
+                db.query_one(stmt).await
+            }
+        }
+    }
+
+    async fn query_all(&self, stmt: Statement) -> Result<Vec<QueryResult>, DbErr> {
+        match &self.shared.conn {
+            Conn::Pool(pool) => {
+                let state = self.shared.open(pool).await?;
+                open_tx(&state)
+                    .query_all(stmt)
+                    .await
+                    .map_err(|e| self.shared.annotate(e))
+            }
+            Conn::Direct(db) => {
+                self.shared.live().await?;
+                db.query_all(stmt).await
+            }
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl TransactionTrait for ScopedDb {
+    /// A savepoint in the request's transaction on Postgres; a transaction on SQLite.
+    async fn begin(&self) -> Result<DatabaseTransaction, DbErr> {
+        self.begin_with_config(None, None).await
+    }
+
+    async fn begin_with_config(
+        &self,
+        isolation_level: Option<IsolationLevel>,
+        access_mode: Option<AccessMode>,
+    ) -> Result<DatabaseTransaction, DbErr> {
+        match &self.shared.conn {
+            Conn::Pool(pool) => {
+                let state = self.shared.open(pool).await?;
+                open_tx(&state)
+                    .begin_with_config(isolation_level, access_mode)
+                    .await
+            }
+            Conn::Direct(db) => {
+                self.shared.live().await?;
+                db.begin_with_config(isolation_level, access_mode).await
+            }
+        }
+    }
+
+    async fn transaction<F, T, E>(&self, callback: F) -> Result<T, TransactionError<E>>
+    where
+        F: for<'c> FnOnce(
+                &'c DatabaseTransaction,
+            ) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'c>,
+            > + Send,
+        T: Send,
+        E: std::fmt::Display + std::fmt::Debug + Send,
+    {
+        self.transaction_with_config(callback, None, None).await
+    }
+
+    /// Runs `callback` in a savepoint, and lets go of the request's transaction meanwhile, so the
+    /// callback may use the `ScopedDb` too.
+    async fn transaction_with_config<F, T, E>(
+        &self,
+        callback: F,
+        isolation_level: Option<IsolationLevel>,
+        access_mode: Option<AccessMode>,
+    ) -> Result<T, TransactionError<E>>
+    where
+        F: for<'c> FnOnce(
+                &'c DatabaseTransaction,
+            ) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<T, E>> + Send + 'c>,
+            > + Send,
+        T: Send,
+        E: std::fmt::Display + std::fmt::Debug + Send,
+    {
+        let tx = self
+            .begin_with_config(isolation_level, access_mode)
+            .await
+            .map_err(TransactionError::Connection)?;
+        match callback(&tx).await {
+            Ok(value) => {
+                tx.commit().await.map_err(TransactionError::Connection)?;
+                Ok(value)
+            }
+            Err(error) => {
+                tx.rollback().await.map_err(TransactionError::Connection)?;
+                Err(TransactionError::Transaction(error))
+            }
+        }
+    }
+}

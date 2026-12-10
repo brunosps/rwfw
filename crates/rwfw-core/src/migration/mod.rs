@@ -163,11 +163,24 @@ pub const CORE_MIGRATIONS_MODULE: &str = "rwfw";
 
 /// The framework's own tables, applied before any module's.
 pub fn core_migrations() -> Vec<Migration> {
-    vec![Migration::new(
-        "202612080001",
-        "create_flash_table",
-        include_str!("../migrations/202612080001_create_flash_table.sql"),
-    )]
+    vec![
+        Migration::new(
+            "202612080001",
+            "create_flash_table",
+            include_str!("../migrations/202612080001_create_flash_table.sql"),
+        ),
+        Migration::with_sqlite(
+            "202612100001",
+            "create_rwfw_scope",
+            include_str!("../migrations/202612100001_create_rwfw_scope.sql"),
+            include_str!("../migrations/202612100001_create_rwfw_scope.sqlite.sql"),
+        )
+        .down(include_str!(
+            "../migrations/202612100001_create_rwfw_scope.down.sql"
+        ))
+        // SQLite has no row-level security, and the up made nothing there.
+        .down_sqlite("SELECT 1;"),
+    ]
 }
 
 /// The migrations of the framework and of `modules`, by module, in the order they run.

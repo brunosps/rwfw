@@ -1,0 +1,63 @@
+error[E0277]: `FromPath<Uuid>` does not resolve a scope
+ --> tests/ui/scope_without_check.rs:7:48
+  |
+7 |     let _ = RwfwApp::new(config.clone()).scope(scope::from_path::<uuid::Uuid>("vault_id"));
+  |                                          ----- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ a tenant from the path or a header needs `.check(..)`
+  |                                          |
+  |                                          required by a bound introduced by this call
+  |
+  = help: the trait `ScopeResolver` is not implemented for `FromPath<Uuid>`
+  = note: check the tenant against the user before it reaches the database: `scope::from_path::<Uuid>("vault_id").check(is_member)` (docs/TENANCY.md)
+help: the following other types implement trait `ScopeResolver`
+ --> src/scope/resolver.rs
+  |
+  | / impl<S, F, Fut> ScopeResolver for Checked<S, F>
+  | | where
+  | |     S: TenantSource,
+  | |     F: Fn(TenantCheck<S::Tenant>) -> Fut + Send + Sync + 'static,
+  | |     Fut: Future<Output = Result<bool, AppError>> + Send,
+  | |________________________________________________________^ `Checked<S, F>`
+...
+  | / impl<F, Fut, T> ScopeResolver for FromUser<F, T>
+  | | where
+  | |     F: Fn(UserLookup) -> Fut + Send + Sync + 'static,
+  | |     Fut: Future<Output = Result<Option<T>, AppError>> + Send,
+  | |     T: Display + Send + 'static,
+  | |________________________________^ `FromUser<F, T>`
+note: required by a bound in `RwfwApp::scope`
+ --> src/app.rs
+  |
+  |     pub fn scope(mut self, resolver: impl crate::scope::ScopeResolver) -> Self {
+  |                                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `RwfwApp::scope`
+
+error[E0277]: `FromHeader<i64>` does not resolve a scope
+ --> tests/ui/scope_without_check.rs:8:40
+  |
+8 |     let _ = RwfwApp::new(config).scope(scope::from_header::<i64>("x-tenant"));
+  |                                  ----- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ a tenant from the path or a header needs `.check(..)`
+  |                                  |
+  |                                  required by a bound introduced by this call
+  |
+  = help: the trait `ScopeResolver` is not implemented for `FromHeader<i64>`
+  = note: check the tenant against the user before it reaches the database: `scope::from_path::<Uuid>("vault_id").check(is_member)` (docs/TENANCY.md)
+help: the following other types implement trait `ScopeResolver`
+ --> src/scope/resolver.rs
+  |
+  | / impl<S, F, Fut> ScopeResolver for Checked<S, F>
+  | | where
+  | |     S: TenantSource,
+  | |     F: Fn(TenantCheck<S::Tenant>) -> Fut + Send + Sync + 'static,
+  | |     Fut: Future<Output = Result<bool, AppError>> + Send,
+  | |________________________________________________________^ `Checked<S, F>`
+...
+  | / impl<F, Fut, T> ScopeResolver for FromUser<F, T>
+  | | where
+  | |     F: Fn(UserLookup) -> Fut + Send + Sync + 'static,
+  | |     Fut: Future<Output = Result<Option<T>, AppError>> + Send,
+  | |     T: Display + Send + 'static,
+  | |________________________________^ `FromUser<F, T>`
+note: required by a bound in `RwfwApp::scope`
+ --> src/app.rs
+  |
+  |     pub fn scope(mut self, resolver: impl crate::scope::ScopeResolver) -> Self {
+  |                                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `RwfwApp::scope`

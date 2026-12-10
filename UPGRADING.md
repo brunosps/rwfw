@@ -3,6 +3,45 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.17 → Unreleased
+
+Nothing breaks for an app that sets no `runtime_role` and protects no table. Two things change for every
+app: the next `rwfw migrate` runs a core migration that adds the `rwfw_*` functions to `public`, and a
+write that row-level security refuses is a 404 instead of a 500 (no app had row-level security).
+
+### Act as a runtime role
+
+On Postgres, add the role to `config/*.yaml`:
+
+```yaml
+database:
+  runtime_role: coffrebox_runtime
+```
+
+A superuser login makes it, and gives it its grants, at boot. A login without `CREATEROLE` stops with the
+SQL a database admin runs once: `CREATE ROLE coffrebox_runtime NOLOGIN NOINHERIT; GRANT coffrebox_runtime
+TO <login>;`. Put it in `config/test.yaml` too, so the tests act as it.
+
+### Protect the tables, one at a time
+
+For each table with a tenant's rows:
+
+1. a migration with `SELECT rwfw_protect('<table>', '<tenant column>');` in the Postgres body, not the
+   SQLite one, and `rwfw_unprotect` in the down;
+2. the resolver, once: `RwfwApp::new(config).scope(scope::from_path::<Uuid>("vault_id").check(member))`,
+   `from_header`, `from_user`, or a `ScopeResolver` of the app;
+3. `db: ScopedDb` instead of `state.db` in the handlers that touch the table;
+4. `Scope::new().tenant(id).begin(&state.db)` in workers and commands, and `Scope::unscoped("why")` where
+   they cross tenants (claiming jobs, an admin page, a webhook that finds the account);
+5. a test with `assert_tenant_tables_protected(app.db(), &["vault_id"], &[])`.
+
+The first `rwfw_protect` makes the role `<login>_unscoped`. A login without `CREATEROLE` stops there
+with the SQL for an admin. A `UNIQUE (email)` on a protected table spans tenants; make it
+`UNIQUE (vault_id, email)` where the value is per tenant.
+
+An app that tests only on SQLite does not test the isolation: the database keeps tenants apart only on
+Postgres. `rwfw docs tenancy` has the rest.
+
 ## 0.1.0-alpha.16 → 0.1.0-alpha.17
 
 One break, for code that used `rwfw_core::query` (`SqlQuery`, `render_template`, `SearchColumn`,

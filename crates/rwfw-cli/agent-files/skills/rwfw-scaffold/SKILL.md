@@ -15,6 +15,7 @@ description: "Generate RWFW code with rwfw generate model or rwfw generate scaff
    pages in `crates/app/tests/<module>_<resource>.rs`. Keep the test passing when you change the pages;
    `rwfw docs testing` covers factories and asserts.
    The generated code reads and writes through SeaORM; a query it cannot say goes through `sql!`
-   (`rwfw docs sql`).
+   (`rwfw docs sql`). In an app with tenants, protect the new table in its Postgres migration
+   (`rwfw_protect`) and have the handlers take `db: ScopedDb` (`rwfw docs tenancy`).
 5. Verify: `cargo test --workspace`, `rwfw migrate`, then create, edit and delete a record under
    `rwfw dev`.

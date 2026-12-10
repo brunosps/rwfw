@@ -1,0 +1,5 @@
+# Read by the framework's own tests (`#[rwfw_macros::test]`, `TestApp`). On Postgres the test
+# apps act as this role, as an app made by `rwfw new` does (R17, docs/TENANCY.md); SQLite
+# ignores it. `RWFW__DATABASE__RUNTIME_ROLE` still wins.
+database:
+  runtime_role: rwfw_test_runtime

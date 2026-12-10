@@ -183,6 +183,11 @@ cargo check
 # RWFW_TEST_DATABASE_URL. RWFW_SMOKE_SKIP_TESTS=1 skips them.
 test -f config/test.yaml
 test -f crates/app/tests/home.rs
+# On Postgres the app acts as a role that owns nothing, so row-level security applies to it, in
+# its tests too (R17).
+grep -q 'runtime_role: "' config/development.yaml
+grep -q 'runtime_role: "' config/test.yaml
+grep -q 'runtime_role: "' config/production.yaml
 # SQL takes values as parameters (R16): the guard test comes with the app, and runs with the rest.
 grep -q "assert_sql_is_bound" crates/app/tests/sql_guard.rs
 grep -q '#\[rwfw_macros::test\]' crates/app/tests/blog.rs
@@ -196,6 +201,10 @@ if [[ "${RWFW_SMOKE_SKIP_TESTS:-0}" != "1" ]]; then
     test -f config/test.yaml
     if grep -q "^database:" config/test.yaml; then
       echo "config/test.yaml of a SQLite app names a database" >&2
+      exit 1
+    fi
+    if grep -q "runtime_role" config/*.yaml; then
+      echo "a SQLite app has a runtime_role" >&2
       exit 1
     fi
     # The CLI that `run_rwfw` just built, called as it is: through `cargo run`, each command

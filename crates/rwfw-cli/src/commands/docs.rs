@@ -470,6 +470,7 @@ mod tests {
                 "sql",
                 "sso",
                 "template-contract",
+                "tenancy",
                 "testing",
                 "upgrading",
             ]

@@ -107,6 +107,25 @@ impl<'a> Authorize<'a> {
         self.parts
     }
 
+    pub(crate) fn parts_mut(&mut self) -> &mut Parts {
+        self.parts
+    }
+
+    /// A header's value, when it is there and is text.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.parts
+            .headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+    }
+
+    /// The request's [`ScopedDb`](crate::scope::ScopedDb), in its transaction with its scope: a
+    /// rule sees the tenant's rows as the handler will. Not inside a scope resolver, which the
+    /// scope depends on.
+    pub async fn db(&mut self) -> Result<crate::scope::ScopedDb, AppError> {
+        crate::scope::scoped_db(self.parts, self.state).await
+    }
+
     /// Whether the answer shows the errors of `field`. False only in live validation, for a
     /// field the user did not touch: a [`Input::check`] that costs can skip it.
     pub fn validates(&self, field: &str) -> bool {

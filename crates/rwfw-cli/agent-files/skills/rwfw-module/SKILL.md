@@ -23,6 +23,10 @@ description: "Create or change an RWFW module: its routes (src/routes), migratio
    - prefix table names with the module name;
    - read and write through the SeaORM entities in `models/`; SQL they do not say well goes through
      `sql!`, with each value as a parameter and only `&'static str` as text (`rwfw docs sql`);
+   - in an app with tenants, a table with a tenant's rows gets `SELECT rwfw_protect('<table>',
+     '<tenant column>');` in its Postgres migration and `rwfw_unprotect` in its down, and its handlers
+     take `db: ScopedDb` instead of `state.db`; code that crosses tenants says why with
+     `Scope::unscoped("..")` (`rwfw docs tenancy`);
    - declare permissions in `permissions()`; a form checks one with `#[rwfw_macros::input(authorize =
      can(..))]` on its input, another route with `user.can(..)`.
 4. Verify: `cargo check --workspace`, `cargo test --workspace`, `rwfw migrate`, `rwfw migrate status`,
