@@ -81,10 +81,15 @@ pub(crate) async fn scope_middleware(mut request: Request, next: Next) -> Respon
         response.extensions().get::<Rollback>().is_some() || response.status().is_server_error();
     match shared.finish(rollback).await {
         Ok(()) => response,
-        Err(error) => AppError::Internal(anyhow::anyhow!(
+        Err(error) => {
+            if crate::bus::is_queue_full(&error.to_string()) {
+                tracing::error!(target: "rwfw::bus", "{}", crate::bus::QUEUE_FULL);
+            }
+            AppError::Internal(anyhow::anyhow!(
             "the request's transaction did not commit: {error}"
         ))
-        .into_response(),
+        .into_response()
+        }
     }
 }
 

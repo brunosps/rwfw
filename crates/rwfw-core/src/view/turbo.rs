@@ -54,27 +54,48 @@ impl TurboStream {
         self
     }
 
+    /// The `<turbo-stream>` element. The target and the method are escaped; the HTML goes in
+    /// as it is.
     pub fn render(&self) -> String {
+        let target = escape_attr(&self.target);
         if self.action == TurboAction::Remove {
-            format!(
-                r#"<turbo-stream action="remove" target="{}"></turbo-stream>"#,
-                self.target
-            )
+            format!(r#"<turbo-stream action="remove" target="{target}"></turbo-stream>"#)
         } else {
             let method = self
                 .method
                 .as_deref()
-                .map(|method| format!(r#" method="{method}""#))
+                .map(|method| format!(r#" method="{}""#, escape_attr(method)))
                 .unwrap_or_default();
             format!(
-                r#"<turbo-stream action="{}" target="{}"{}><template>{}</template></turbo-stream>"#,
+                r#"<turbo-stream action="{}" target="{target}"{method}><template>{}</template></turbo-stream>"#,
                 self.action.as_str(),
-                self.target,
-                method,
                 self.html
             )
         }
     }
+}
+
+/// `<turbo-stream action="refresh">`: Turbo reloads the page, by morph when the page asks for it
+/// (`<meta name="turbo-refresh-method" content="morph">`). What an SSE stream sends on a gap of
+/// the bus or on a reconnection (`docs/BUS.md`).
+pub fn refresh() -> String {
+    r#"<turbo-stream action="refresh"></turbo-stream>"#.to_string()
+}
+
+/// A value for an attribute between double quotes.
+fn escape_attr(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '&' => escaped.push_str("&amp;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            c => escaped.push(c),
+        }
+    }
+    escaped
 }
 
 impl IntoResponse for TurboStream {
@@ -108,6 +129,26 @@ mod tests {
             stream.render(),
             r#"<turbo-stream action="remove" target="post_1"></turbo-stream>"#
         );
+    }
+
+    #[test]
+    fn the_attributes_are_escaped() {
+        let stream = TurboStream::new(TurboAction::Update, r#"a"><script>"#, "<b>ok</b>")
+            .method("m'&");
+        assert_eq!(
+            stream.render(),
+            r#"<turbo-stream action="update" target="a&quot;&gt;&lt;script&gt;" method="m&#39;&amp;"><template><b>ok</b></template></turbo-stream>"#
+        );
+        let remove = TurboStream::new(TurboAction::Remove, "x\"y", "");
+        assert_eq!(
+            remove.render(),
+            r#"<turbo-stream action="remove" target="x&quot;y"></turbo-stream>"#
+        );
+    }
+
+    #[test]
+    fn refresh_is_a_bare_stream() {
+        assert_eq!(refresh(), r#"<turbo-stream action="refresh"></turbo-stream>"#);
     }
 
     #[test]

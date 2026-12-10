@@ -14,8 +14,15 @@ pub struct AppState {
     pub db: DatabaseConnection,
     pub shared_data: Arc<SharedData>,
     pub view: ViewRenderer,
-    /// Broadcast channel for Turbo Stream fragments delivered over SSE.
+    /// Broadcast channel for Turbo Stream fragments delivered over SSE, in this process only.
+    #[deprecated(
+        since = "0.1.0-alpha.19",
+        note = "use `state.bus` (docs/BUS.md)"
+    )]
     pub broadcaster: tokio::sync::broadcast::Sender<String>,
+    /// The app's bus: its instances tell each other that something changed (see
+    /// [`crate::bus`] and `docs/BUS.md`).
+    pub bus: crate::bus::Bus,
     /// Dev-only channel that pushes live-reload tokens (`"css"` / `"reload"`) to
     /// the browser via the `/__rwfw/livereload` SSE endpoint.
     pub dev_reload: tokio::sync::broadcast::Sender<String>,
@@ -164,6 +171,9 @@ impl RwfwApp {
             self.resolver.clone(),
             scope_pool,
         ));
+        // The bus, on the app's pool: the boot refuses a `bus:` section that would not work.
+        let bus = crate::bus::Bus::start(&self.config, &db).await?;
+        crate::bus::offer_to_test(&bus);
         if !crate::flash::table_ready(&db).await {
             tracing::error!(
                 "The rwfw_flash table is missing: run the app's `migrate` command. Until then \
@@ -287,12 +297,14 @@ impl RwfwApp {
         let (broadcaster, _rx) = tokio::sync::broadcast::channel::<String>(256);
         let (dev_reload, _dev_rx) = tokio::sync::broadcast::channel::<String>(16);
 
+        #[allow(deprecated)]
         let state = AppState {
             config: Arc::new(self.config),
             db,
             shared_data,
             view,
             broadcaster,
+            bus,
             dev_reload,
             overlay_root,
             app_web_root: self.app_web_root.clone(),

@@ -55,6 +55,17 @@ impl From<sea_orm::DbErr> for AppError {
     }
 }
 
+/// A bus error from a handler's `?`: a database error takes the way of [`sea_orm::DbErr`], the
+/// rest is an internal error.
+impl From<crate::bus::BusError> for AppError {
+    fn from(error: crate::bus::BusError) -> Self {
+        match error {
+            crate::bus::BusError::Database(error) => error.into(),
+            other => AppError::Internal(other.into()),
+        }
+    }
+}
+
 /// Postgres's refusal of a row by a policy: "new row violates row-level security policy".
 pub(crate) fn is_row_security_refusal(message: &str) -> bool {
     message.contains("violates row-level security policy")

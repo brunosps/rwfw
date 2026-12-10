@@ -4,6 +4,7 @@ extern crate self as rwfw_core;
 pub mod app;
 pub mod assets;
 pub mod auth;
+pub mod bus;
 pub mod clock;
 pub mod command;
 pub mod config;
