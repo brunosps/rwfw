@@ -28,6 +28,8 @@ description: "Create or change an RWFW module: its routes (src/routes), migratio
      take `db: ScopedDb` instead of `state.db`; code that crosses tenants says why with
      `Scope::unscoped("..")` (`rwfw docs tenancy`);
    - declare permissions in `permissions()`; a form checks one with `#[rwfw_macros::input(authorize =
-     can(..))]` on its input, another route with `user.can(..)`.
+     can(..))]` on its input, another route with `user.can(..)`;
+   - work after the request is a job of the module, `#[job(name = "<module>.<job>")]`: use the
+     `rwfw-jobs` skill.
 4. Verify: `cargo check --workspace`, `cargo test --workspace`, `rwfw migrate`, `rwfw migrate status`,
    then open the pages under `rwfw dev`.

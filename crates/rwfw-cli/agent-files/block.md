@@ -31,6 +31,9 @@ Rules:
   bind parameter. Never put a value in SQL text with `format!`: `crates/app/tests/sql_guard.rs` fails
   where code does.
 - Every RWFW crate, in every `Cargo.toml`, uses the same version from the same source.
+- Work that runs after the request, on a timer or for long goes in a job (`rwfw docs jobs`), enqueued
+  with `state.jobs.enqueue_in(&db, ..)` in the request's transaction; never a `tokio::spawn` from a
+  handler, which a restart loses.
 - Tests of routes are `#[rwfw_macros::test]` with `TestApp` (`rwfw docs testing`): the app in memory, a
   database per test. Code reads the time with `rwfw_core::clock::now()`, which a test can move.
 

@@ -1,0 +1,5 @@
+error[E0026]: struct `SyncAccount` does not have a field named `acount_id`
+ --> tests/ui/bad_job_key.rs:9:57
+  |
+9 | #[job(name = "accounts.sync", unique = "pending", key = "{acount_id}")]
+  |                                                         ^^^^^^^^^^^^^ struct `SyncAccount` does not have this field

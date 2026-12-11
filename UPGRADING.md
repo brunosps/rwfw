@@ -3,6 +3,74 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.19 → 0.1.0-alpha.20
+
+The job queue arrives ([docs/JOBS.md](docs/JOBS.md)). Nothing breaks for an app that registers no job,
+except the two type changes at the end. The new `main.rs` is recommended for every app, because it
+brings the graceful shutdown of HTTP, and required for one that registers a job.
+
+1. **Run `migrate`.** The core migration `202612110001_create_rwfw_jobs` makes the job tables. A worker
+   refuses to start without them.
+2. **Move `main.rs` to `rwfw_core::process::run`, and add `build_app` to `lib.rs`:**
+
+   ```rust
+   // lib.rs: what build_router did, returning the App; build_router calls it.
+   pub async fn build_app(config: AppConfig) -> anyhow::Result<rwfw_core::app::App> {
+       let mut builder = rwfw_core::app::RwfwApp::new(config).web_root(/* as before */);
+       for module in registered_modules() {
+           builder = builder.module(module);
+       }
+       Ok(builder.build_app().await?.map_router(|router| router.route("/", get(root_redirect))))
+   }
+
+   pub async fn build_router(config: AppConfig) -> anyhow::Result<Router> {
+       build_app(config).await?.into_router()
+   }
+   ```
+
+   ```rust
+   // main.rs
+   #[tokio::main]
+   async fn main() -> anyhow::Result<()> {
+       rwfw_core::process::run(
+           rwfw_core::process::Entry::new(my_app::build_app)
+               .migrations(my_app::run_migrations)
+               .modules(my_app::registered_modules),
+       )
+       .await
+   }
+   ```
+
+   `process::run` loads the config, sets up the log, serves with `ConnectInfo<SocketAddr>` and passes
+   `__rwfw` on, so `rwfw jobs ..` reaches the app. The `main`'s own arguments go to
+   `.commands(my_app::run_command)`; a command that must run before the config loads stays in `main`,
+   before the call. A `main` that keeps its own shape calls `rwfw_core::process::serve(app, role)` after
+   `build_app`, and hands `__rwfw` to `rwfw_core::command::run`. Without one of them, the boot refuses
+   when jobs are registered: "jobs are registered (..), but nothing in this process can run them".
+3. **The image.** The entrypoint ends with `exec rwfw-app "$@"`, and the Dockerfile's runtime stage sets
+   `ENV RWFW__JOBS__APP_NAME=<the app's package>`: in the image every binary is called `rwfw-app`, and
+   the app's name is what tells two apps on one database apart.
+4. **To split web and worker** (optional): `RWFW__ROLE=web` on the web service, and a `worker` service of
+   the same image with `command: ["worker"]`, `RWFW_RUN_MIGRATIONS: "0"`, a `stop_grace_period` above
+   `jobs.shutdown_secs` + 2 s, and `healthcheck: disable: true`: the worker opens no HTTP port, and an
+   image's `HEALTHCHECK` would mark it unhealthy ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)).
+5. **Behind PgBouncer in transaction mode,** keep (or set) `bus.listen_url`; without it the worker polls
+   every `jobs.poll_secs`.
+6. **Hand-made workers** move one job type at a time, with the recipe of the guide. A worker that claimed
+   with `unscoped` (the advice of 0.1.0-alpha.18) can stop: a `#[job]` runs with the scope stored in its
+   row.
+7. **A test server** that the app boots with `build_router` and a config that comes neither from
+   `AppConfig::for_test` nor from `TestApp` refuses when the app registers jobs: give that config
+   `role: web`.
+
+Two type changes:
+
+- `Scope::begin` returns `ScopedTransaction`, which derefs to `DatabaseTransaction`. Only code that
+  names the type breaks: change it to `ScopedTransaction`, or let the type go.
+- `AppState.broadcaster` is gone, as 0.1.0-alpha.19 announced: move to the bus with the section below.
+
+`rwfw dev` now stops the app with SIGTERM to its process group, and waits 3 s before it kills it.
+
 ## 0.1.0-alpha.18 → 0.1.0-alpha.19
 
 Nothing breaks for an app whose config has no `bus:` section of its own. That section is now RWFW's,

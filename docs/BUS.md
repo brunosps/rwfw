@@ -792,12 +792,21 @@ async fn a_post_on_one_instance_reaches_the_other(app: TestApp) {
 - On SQLite each instance has a memory bus of its own, and a message does not cross from one to
   the other. The tests of what crosses run on Postgres.
 
+## The job queue's notices
+
+The job queue (`docs/JOBS.md`) wakes its workers through the bus: an enqueue publishes `rwfw.jobs`, with
+the queue as the id, in the enqueuing transaction, so a worker wakes at the commit. A worker that misses
+a notice finds the job at its next poll. The channel is the framework's; an app does not subscribe to it.
+
+A job that reports progress publishes like a handler: `ctx.state().bus.publish(..)`, or
+`publish_in(ctx.db(), ..)` to send it with the job's completion. The `demo.export` job of the dogfood app
+publishes `demo.export` with `<job id>-<percent>` as it goes.
+
 ## From `state.broadcaster`
 
-`AppState.broadcaster`, a broadcast of HTML inside one process, is deprecated since
-0.1.0-alpha.19 and goes in 0.1.0-alpha.20. Until then it works as before, and it reaches only the
-instance that sent. Move to the bus with the pattern of [Live pages over
-SSE](#live-pages-over-sse): publish the channel and the id, and render on the viewer's connection.
+`AppState.broadcaster` was removed in 0.1.0-alpha.20 (UPGRADING). Move to the bus with the pattern of
+[Live pages over SSE](#live-pages-over-sse): publish the channel and the id, and render on the viewer's
+connection.
 
 ## What it does not cover
 

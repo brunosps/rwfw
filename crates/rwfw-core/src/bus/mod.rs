@@ -449,6 +449,21 @@ impl Bus {
         self.inner.close();
     }
 
+    /// How full the server's notification queue was at the bus's last heartbeat, when the bus
+    /// listens on Postgres and the reading is recent: the job queue's breaker.
+    pub(crate) fn notification_usage(&self) -> Option<f64> {
+        match &self.inner.driver {
+            Driver::Memory => None,
+            #[cfg(feature = "postgres")]
+            Driver::Postgres(pg) => pg.notification_usage(),
+        }
+    }
+
+    /// The bus was closed: the tasks that live as long as the app stop.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.inner.registry.phase() == registry::Phase::Closed
+    }
+
     /// True when the bus hears what is published: always on the memory bus; on Postgres, once
     /// its listener has heard its own ping, until it loses its connection.
     pub fn is_listening(&self) -> bool {
@@ -535,27 +550,6 @@ impl Bus {
         }
         let _ = drop;
     }
-}
-
-tokio::task_local! {
-    /// Where `RwfwApp::build` leaves its bus for the test harness that built it.
-    static TEST_SLOT: Arc<std::sync::Mutex<Option<Bus>>>;
-}
-
-/// Leave the bus where the test harness can take it, when a harness is building the app.
-pub(crate) fn offer_to_test(bus: &Bus) {
-    let _ = TEST_SLOT.try_with(|slot| {
-        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(bus.clone());
-    });
-}
-
-/// Run `build` with a slot for the bus of the app it builds, and return the bus it left.
-#[cfg(feature = "testing")]
-pub(crate) async fn build_with_slot<F: Future>(build: F) -> (F::Output, Option<Bus>) {
-    let slot = Arc::new(std::sync::Mutex::new(None));
-    let output = TEST_SLOT.scope(slot.clone(), build).await;
-    let bus = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-    (output, bus)
 }
 
 #[cfg(test)]

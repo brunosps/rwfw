@@ -1,5 +1,10 @@
 use std::process::Stdio;
+use std::time::Duration;
 use tokio::process::{Child, Command};
+
+/// The shutdown the app gets under `rwfw dev` (`jobs.shutdown_secs`), so a Ctrl-C stops it
+/// quickly; `rwfw dev` waits a second more before it kills.
+const SHUTDOWN_SECS: u64 = 2;
 
 const CARGO_WATCH_FALLBACK_MESSAGE: &str =
     "cargo-watch não encontrado; rodando cargo run sem auto-restart de Rust";
@@ -24,7 +29,7 @@ pub async fn run() -> anyhow::Result<()> {
         },
         signal = tokio::signal::ctrl_c() => {
             signal?;
-            let _ = app.kill().await;
+            stop(&mut app).await;
             Ok(())
         }
     };
@@ -44,13 +49,40 @@ fn spawn_rust_app(app_package: &str) -> anyhow::Result<Child> {
         println!("{CARGO_WATCH_FALLBACK_MESSAGE}");
     }
 
-    Ok(Command::new(dev_command.program)
+    let mut command = Command::new(dev_command.program);
+    command
         .args(&dev_command.args)
         .env("RWFW_ENV", "development")
+        .env("RWFW__JOBS__SHUTDOWN_SECS", SHUTDOWN_SECS.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .spawn()?)
+        .stderr(Stdio::inherit());
+    // A group of its own: the terminal's Ctrl-C reaches `rwfw dev` alone, which then stops the
+    // app with SIGTERM, so it gives its running jobs back.
+    #[cfg(unix)]
+    command.process_group(0);
+    Ok(command.spawn()?)
+}
+
+/// SIGTERM to the app's group, `shutdown_secs + 1` s to finish, then SIGKILL. Elsewhere, kill.
+async fn stop(app: &mut Child) {
+    #[cfg(unix)]
+    if let Some(pid) = app.id().and_then(|pid| i32::try_from(pid).ok()) {
+        // SAFETY: `kill` takes plain integers; a negative pid names the child's process group.
+        unsafe {
+            libc::kill(-pid, libc::SIGTERM);
+        }
+        let grace = Duration::from_secs(SHUTDOWN_SECS + 1);
+        if tokio::time::timeout(grace, app.wait()).await.is_err() {
+            // SAFETY: as above.
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+            let _ = app.wait().await;
+        }
+        return;
+    }
+    let _ = app.kill().await;
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -66,6 +66,24 @@ impl From<crate::bus::BusError> for AppError {
     }
 }
 
+/// A refused enqueue is a 500 with its message in the log, as any internal error; a database
+/// error goes through `From<DbErr>`, as the bus's does.
+impl From<crate::jobs::QueueError> for AppError {
+    fn from(error: crate::jobs::QueueError) -> Self {
+        match error {
+            crate::jobs::QueueError::Database(error) => error.into(),
+            other => AppError::Internal(other.into()),
+        }
+    }
+}
+
+/// A service the app never provided is a 500, with the type in the log.
+impl From<crate::jobs::MissingService> for AppError {
+    fn from(error: crate::jobs::MissingService) -> Self {
+        AppError::Internal(error.into())
+    }
+}
+
 /// Postgres's refusal of a row by a policy: "new row violates row-level security policy".
 pub(crate) fn is_row_security_refusal(message: &str) -> bool {
     message.contains("violates row-level security policy")

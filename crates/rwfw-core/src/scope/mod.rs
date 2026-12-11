@@ -21,10 +21,13 @@ mod request;
 pub(crate) mod resolver;
 pub(crate) mod role;
 
+mod transaction;
+
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::{self, Display};
 
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, DbErr, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, TransactionTrait};
 
 use crate::sql::{Sql, sql};
 
@@ -34,6 +37,7 @@ pub use resolver::{
     Checked, FromHeader, FromPath, FromUser, ScopeResolver, TenantCheck, UserLookup, from_header,
     from_path, from_user,
 };
+pub use transaction::ScopedTransaction;
 
 /// The Postgres setting with the tenant: `rwfw_tenant_id()` reads it.
 pub const TENANT_SETTING: &str = "rwfw.tenant_id";
@@ -51,7 +55,8 @@ pub const USER_SETTING: &str = "rwfw.user_id";
 pub struct Scope {
     tenant: Option<String>,
     user: Option<String>,
-    values: BTreeMap<&'static str, String>,
+    /// `Cow`, because a job's scope comes back from its row ([`Scope::restore`]).
+    values: BTreeMap<Cow<'static, str>, String>,
     unscoped: Option<&'static str>,
 }
 
@@ -100,8 +105,38 @@ impl Scope {
             is_app_key(key),
             "Scope::set: `{key}` is not an app key; app keys look like `app.condominio`"
         );
-        self.values.insert(key, value.to_string());
+        self.values.insert(Cow::Borrowed(key), value.to_string());
         self
+    }
+
+    /// A scope from what a job's row keeps: the tenant (`''` for none), the user and the app's
+    /// keys. A key that is not an app key is an error, which makes the job dead.
+    pub(crate) fn restore(
+        tenant: &str,
+        user: Option<&str>,
+        values: impl IntoIterator<Item = (String, String)>,
+    ) -> Result<Scope, String> {
+        let mut scope = Scope::new();
+        if !tenant.is_empty() {
+            scope.tenant = Some(tenant.to_string());
+        }
+        scope.user = user.map(str::to_string);
+        for (key, value) in values {
+            if !is_app_key(&key) {
+                return Err(format!(
+                    "the job's scope has `{key}`, which is not an app key"
+                ));
+            }
+            scope.values.insert(Cow::Owned(key), value);
+        }
+        Ok(scope)
+    }
+
+    /// The app's keys and their values, for a job's row.
+    pub(crate) fn values(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.values
+            .iter()
+            .map(|(key, value)| (key.as_ref(), value.as_str()))
     }
 
     pub fn tenant_id(&self) -> Option<&str> {
@@ -126,19 +161,20 @@ impl Scope {
         self.unscoped
     }
 
-    /// Open a transaction with this scope: the sea-orm transaction, set up on Postgres. Dropping
-    /// it without `commit` rolls it back, as with `db.begin()`.
+    /// Open a transaction with this scope, set up on Postgres: a [`ScopedTransaction`], which
+    /// derefs to the sea-orm transaction and knows its scope, so a job enqueued in it runs with
+    /// it. Dropping it without `commit` rolls it back, as with `db.begin()`.
     ///
     /// On a transaction it opens a savepoint, where this scope replaces the outer one. A rollback
     /// of the savepoint brings the outer scope back; a commit keeps this one until the outer
     /// transaction ends, as Postgres does with `SET LOCAL`.
-    pub async fn begin<C>(&self, db: &C) -> Result<DatabaseTransaction, DbErr>
+    pub async fn begin<C>(&self, db: &C) -> Result<ScopedTransaction, DbErr>
     where
         C: TransactionTrait + ConnectionTrait,
     {
         let tx = db.begin().await?;
         self.apply(&tx).await?;
-        Ok(tx)
+        Ok(ScopedTransaction::new(tx, self.clone()))
     }
 
     /// Put this scope in the transaction `tx` is in. No-op outside Postgres.
@@ -173,6 +209,7 @@ impl Scope {
             sql!("set_config({USER_SETTING}, {user}, true)"),
         ];
         for (key, value) in &self.values {
+            let key = key.to_string();
             parts.push(sql!("set_config({key}, {value}, true)"));
         }
         if self.unscoped.is_some() {

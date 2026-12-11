@@ -35,5 +35,9 @@ sha2 = { workspace = true }
 # read in `vendor/range.rs`.
 semver = "1"
 
+[target.'cfg(unix)'.dependencies]
+# `rwfw dev` sends SIGTERM to the app's process group on Ctrl-C.
+libc = "0.2"
+
 [dev-dependencies]
 axum = { workspace = true }

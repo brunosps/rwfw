@@ -75,9 +75,25 @@ struct Shared {
     drop_own_pings: AtomicBool,
     /// When the last warning about an invalid payload went out (one a minute at most).
     invalid_warned: Mutex<Option<Instant>>,
+    /// How full the server's notification queue was at the last ping (`f64` bits), and when:
+    /// the job queue's breaker reads it.
+    usage: Mutex<Option<(f64, Instant)>>,
 }
 
 impl PgDriver {
+    /// How full the server's notification queue was at the last ping, from 0 to 1, if that
+    /// ping is recent (two heartbeats).
+    pub(crate) fn notification_usage(&self) -> Option<f64> {
+        let usage = *self
+            .shared
+            .usage
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        usage
+            .filter(|(_, at)| at.elapsed() < self.shared.heartbeat * 2)
+            .map(|(usage, _)| usage)
+    }
+
     /// The driver of `db`, the app's pool. With `bus.listen_url`, the probe runs now: the only
     /// connection the bus opens at the boot.
     pub(crate) async fn new(
@@ -114,6 +130,7 @@ impl PgDriver {
             closed: watch::Sender::new(false),
             drop_own_pings: AtomicBool::new(false),
             invalid_warned: Mutex::new(None),
+            usage: Mutex::new(None),
         });
         if bus.listen_url.is_some() {
             probe(&shared, &app_options).await?;
@@ -501,6 +518,12 @@ impl Supervisor {
                 let usage = row
                     .and_then(|row| row.try_get::<f64>("", "usage").ok())
                     .unwrap_or(0.0);
+                *self
+                    .shared
+                    .usage
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some((usage, Instant::now()));
                 if usage > QUEUE_WARN {
                     tracing::warn!(
                         target: TARGET,

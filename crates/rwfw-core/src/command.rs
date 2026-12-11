@@ -15,6 +15,8 @@
 //!   after it ran, because the next `migrate` would stop on it.
 //! - `migrate:rollback [--step N] [--force]` undoes the last batch, or the last N migrations.
 //!   With `env: production` it only lists them, unless `--force`.
+//! - `jobs:status`, `jobs:list`, `jobs:show`, `jobs:retry`, `jobs:cancel`, `jobs:pause`,
+//!   `jobs:resume` and `jobs:purge` look at and fix the job queue (`docs/JOBS.md`).
 //!
 //! The names carry a colon on purpose: a `main.rs` from before them reads only the first word,
 //! and would run `migrate` if `rwfw migrate rollback` sent `migrate rollback`.
@@ -87,6 +89,9 @@ where
             let options = RollbackOptions::parse(rest)?;
             let db = crate::db::connect(config).await?;
             roll_back(config, &db, &modules(), options, out).await
+        }
+        command if crate::jobs::admin::COMMANDS.contains(&command) => {
+            crate::jobs::admin::run(command, rest, config, out).await
         }
         other => anyhow::bail!("Unknown RWFW app command: {other}"),
     }

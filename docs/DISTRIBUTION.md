@@ -85,6 +85,36 @@ Without `oidc`, the `/auth/sso/*` routes answer with an error redirect to the lo
 only the local session; the OIDC tables are still migrated. A database URL whose driver was left out
 fails at connect with a message naming the missing feature.
 
+## Deploying the roles
+
+A generated app's binary (`rwfw-app` in its image) runs the role its first argument names (`web`,
+`worker` or `all`), or the config's `role`, `all` by default ([JOBS.md](JOBS.md)). The generated compose
+file runs one `app` service in the `all` role: dev and small apps run everything in one process. To split
+HTTP from the job worker:
+
+```yaml
+services:
+  app:
+    image: my-app
+    environment:
+      RWFW__ROLE: web
+  worker:
+    image: my-app
+    command: ["worker"]
+    environment:
+      RWFW_RUN_MIGRATIONS: "0"    # the app service migrates
+    stop_grace_period: 12s        # above jobs.shutdown_secs (8) + 2
+    healthcheck:
+      disable: true               # the worker role opens no HTTP port
+```
+
+- The image's entrypoint runs `exec rwfw-app "$@"`, so the app is PID 1 and gets the SIGTERM, and the
+  argument reaches it.
+- The Dockerfile sets `RWFW__JOBS__APP_NAME` to the app's package: the worker records the app and the
+  environment in the queues it serves, and refuses a database another app's worker uses.
+- A `HEALTHCHECK` on the image would mark the worker unhealthy, and Coolify then fails the deploy: turn it
+  off on the worker service.
+
 ## Releasing
 
 Run from the release branch, with the gate green:

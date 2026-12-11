@@ -466,6 +466,7 @@ mod tests {
                 "cli-contract",
                 "distribution",
                 "frontend",
+                "jobs",
                 "modules",
                 "reactive",
                 "sql",

@@ -12,8 +12,9 @@ Status: ⬜ a fazer · 🟨 em andamento · ✅ pronto · ⏸️ adiado
 1. **Front sem npm é inegociável.** Hotwire + MiniJinja, JS vendorizado com SRI, CSP sem `'unsafe-inline'`.
    Nada do que vier do Laravel (Inertia, React, Vite, Echo) entra pelo caminho dele; entra a ideia, traduzida.
 2. **Postgres no lugar do Redis.** Fila, agendador, cache, rate limit e fan-out de tempo real ficam no Postgres
-   que todo app já tem (a linha do Solid Queue/Cache/Cable do Rails 8). Driver em memória para dev, SQLite e
-   desktop. Redis fica como driver opcional para depois.
+   que todo app já tem (a linha do Solid Queue/Cache/Cable do Rails 8). Barramento com driver em memória
+   para dev, SQLite e desktop; a fila usa a mesma tabela no SQLite (R19). Redis fica como driver opcional
+   para depois.
 3. **Entra o que cobre lacuna e resolve dor, bem feito.** Não é paridade por paridade: cada item responde a
    algo que algum app (lettrebox, neodrive, Vizzita, clia, Coffrebox) já precisou ou resolveu na mão.
 4. **Quebra com guia.** Pode quebrar entre alphas; toda quebra entra no `UPGRADING.md` com o que trocar, e
@@ -120,7 +121,7 @@ Avisos enviados:
 
 O front vem primeiro porque é o foco. Dentro dele, os fragmentos abrem caminho para lazy, polling e
 validação ao vivo. Os testes vêm antes da infraestrutura em Postgres porque fila, agendador e cache precisam
-de relógio controlável e fakes desde o primeiro dia. O barramento LISTEN/NOTIFY vem antes da fila porque
+de relógio controlável desde o primeiro dia (a fila testa na tabela real, pelo `app.jobs()`, sem fake). O barramento LISTEN/NOTIFY vem antes da fila porque
 acorda o worker e depois serve ao tempo real. E-mail e notificações dependem da fila.
 
 ### Onda 0 — preparar o terreno
@@ -236,9 +237,9 @@ Postgres; o guia é `rwfw docs tenancy`.
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
 | R18 | Barramento: driver memória + Postgres LISTEN/NOTIFY | R14 | ✅ | [r18-barramento](specs/r18-barramento.md) |
-| R19 | Fila própria (`#[job]`, papéis `web`/`worker`/`all`, unicidade/throttle, enqueue na transação) | R14, R18 | ⬜ | — |
+| R19 | Fila própria (`#[job]`, papéis `web`/`worker`/`all`, unicidade/throttle, enqueue na transação) | R14, R18 | 🟨 | [r19-fila](specs/r19-fila.md) |
 | R20 | Agendador: cron no código + lease no Postgres | R19 | ⬜ | — |
-| R21 | Cache memória + Postgres; rate limit sobre Postgres | R14 | ⬜ | — |
+| R21 | Cache memória + Postgres; rate limit sobre Postgres; orçamento de chamadas de saída | R14 | ⬜ | — |
 | R22 | E-mail: `#[derive(Mailable)]`, SMTP/SES/log com failover, sempre pela fila, Mailpit + `/dev/mail` | R19 | ⬜ | — |
 
 O R18 ficou pronto e saiu na 0.1.0-alpha.19 em 10/12/2026. O `state.bus` leva um canal e um id entre as
@@ -337,8 +338,8 @@ foi entregue e o `app.another_instance(..)` sobe a segunda instância no mesmo b
   `<turbo-stream action="refresh">` e a página se recarrega por morph (o `.live()` do Laravel, sem montar HTML
   no evento). Quando quiser, o evento manda turbo-streams específicos.
 - **Várias instâncias (R18):** driver em memória + Postgres LISTEN/NOTIFY. O payload leva só canal e id
-  (limite de 8 KB do NOTIFY). Sem Redis. O pg-boss não serve aqui: é fila com polling e entrega cada job a um
-  consumidor só, e o tempo real precisa entregar cada mensagem a todas as instâncias.
+  (limite de 8 KB do NOTIFY). Sem Redis. O pg-boss não serve aqui: é fila (com NOTIFY opcional desde a 12.21)
+  e entrega cada job a um consumidor só, e o tempo real precisa entregar cada mensagem a todas as instâncias.
 
 ### Filas e agendador (rodadas 5 e 6)
 
@@ -392,8 +393,8 @@ studio só começa com o roadmap inteiro pronto, então a onda 6 vem no fim sem 
 ### Testes, dados e agentes (rodada 7)
 
 - **Testes (R14):** `#[rwfw::test]` sobe o app em memória com banco isolado por teste, relógio controlável e
-  asserts de HTML e turbo-stream, em paralelo; `#[derive(Factory)]` monta dados. Os fakes (e-mail, fila,
-  storage, eventos, HTTP) entram junto com cada serviço. O e2e chromiumoxide continua.
+  asserts de HTML e turbo-stream, em paralelo; `#[derive(Factory)]` monta dados. Os fakes (e-mail,
+  storage, eventos, HTTP) entram junto com cada serviço; a fila testa na tabela real (R19). O e2e chromiumoxide continua.
 - **Rotas verificadas (R07):** `route!("/blog/posts/{id}", id = ..)` no Rust e
   `route('/blog/posts/{id}', id=..)` no template, pelo caminho da rota. Renomear rota quebra o boot, não o
   usuário.

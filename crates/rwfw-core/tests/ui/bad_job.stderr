@@ -1,0 +1,77 @@
+error: #[job] needs `name = "module.job"`: the stable name stored in each row
+  --> tests/ui/bad_job.rs:20:14
+   |
+20 | impl Job for NoName {
+   |              ^^^^^^
+
+error: a job name is lower-case letters, digits, `_`, `.`, `:` and `-`, 1 to 100 bytes; by convention `<module>.<job>`
+  --> tests/ui/bad_job.rs:26:14
+   |
+26 | #[job(name = "Billing.Send")]
+   |              ^^^^^^^^^^^^^^
+
+error: a queue name is lower-case letters, digits, `_`, `.` and `-`, 1 to 64 bytes
+  --> tests/ui/bad_job.rs:33:38
+   |
+33 | #[job(name = "billing.send", queue = "Mail Box")]
+   |                                      ^^^^^^^^^^
+
+error: #[job] does not know `retries`; its keys are name, queue, priority, attempts, backoff, backoff_max, timeout, unique, debounce, max_wait, throttle, throttle_drop, after_dead, key, expire_after, sensitive, unscoped, max_snoozes
+  --> tests/ui/bad_job.rs:40:30
+   |
+40 | #[job(name = "billing.send", retries = 3)]
+   |                              ^^^^^^^
+
+error: `15 seconds` has no known unit: use ms, s, m, h or d, such as "15s" or "1h"
+  --> tests/ui/bad_job.rs:47:40
+   |
+47 | #[job(name = "billing.send", backoff = "15 seconds")]
+   |                                        ^^^^^^^^^^^^
+
+error: a job has one dedupe rule: unique, debounce or throttle
+  --> tests/ui/bad_job.rs:55:14
+   |
+55 | impl Job for DebounceAndUnique {
+   |              ^^^^^^^^^^^^^^^^^
+
+error: debounce and throttle need a key: without one, calls with different args never merge. Add `key = "{field}"` or write `fn key(&self)`
+  --> tests/ui/bad_job.rs:62:14
+   |
+62 | impl Job for DebounceNoKey {
+   |              ^^^^^^^^^^^^^
+
+error: debounce and throttle need a key: without one, calls with different args never merge. Add `key = "{field}"` or write `fn key(&self)`
+  --> tests/ui/bad_job.rs:69:14
+   |
+69 | impl Job for ThrottleNoKey {
+   |              ^^^^^^^^^^^^^
+
+error: after_dead goes with unique or debounce: it holds their key after a dead job
+  --> tests/ui/bad_job.rs:75:43
+   |
+75 | #[job(name = "billing.send", after_dead = "1h")]
+   |                                           ^^^^
+
+error: the `rwfw.` prefix belongs to the framework's jobs: name yours `<module>.<job>`
+  --> tests/ui/bad_job.rs:82:14
+   |
+82 | #[job(name = "rwfw.send")]
+   |              ^^^^^^^^^^^
+
+error: timeout is at most 24h
+  --> tests/ui/bad_job.rs:89:40
+   |
+89 | #[job(name = "billing.send", timeout = "2d")]
+   |                                        ^^^^
+
+error: max_wait is at least the debounce
+  --> tests/ui/bad_job.rs:96:58
+   |
+96 | #[job(name = "billing.send", debounce = "1m", max_wait = "30s", key = "{account_id}")]
+   |                                                          ^^^^^
+
+error: #[job] needs `async fn run(self, ctx: JobContext) -> Result<(), JobError>`
+   --> tests/ui/bad_job.rs:104:14
+    |
+104 | impl Job for NoRun {}
+    |              ^^^^^

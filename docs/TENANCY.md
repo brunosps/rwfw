@@ -283,7 +283,9 @@ app's state and the signed-in user, plus `header(name)`. A resolver cannot use t
   transaction and calls code that uses `state.db` does not wait on a connection it holds itself.
   Writing through `state.db` to a row the request's transaction locked still waits.
 - **After the request,** a `ScopedDb` kept somewhere (a `tokio::spawn`, a struct) fails with "the
-  request's scope ended". Clone the scope instead:
+  request's scope ended". Work that outlives the request goes in a job (`docs/JOBS.md`): it keeps the
+  request's tenant and user, runs with them, and survives a restart. For a short task that may be lost,
+  clone the scope:
 
   ```rust
   let scope = db.scope().clone();

@@ -1,0 +1,27 @@
+---
+name: rwfw-jobs
+description: "Add or change background work in an RWFW app: a job (#[job]), an enqueue, retries, uniqueness, debounce or throttle, periodic work, the worker's roles and deploy, or `rwfw jobs` to look at the queue. Use before writing code that should run after the request, on a timer, or outside the request's time."
+---
+<!-- rwfw:generated -->
+
+1. Run `rwfw docs jobs` and read the whole guide; it is the version of RWFW this app uses.
+2. Rules that matter here:
+   - a job is a struct of its args (`Serialize + Deserialize`) with `#[job(name = "<module>.<job>", ..)]`
+     on its `impl Job for T`. The name is stored in every row: never rename it; a change the old args
+     cannot be read into takes a new name;
+   - enqueue in the request's transaction, `state.jobs.enqueue_in(&db, job)` with the handler's
+     `ScopedDb`, so a failed request leaves no job. `enqueue(job)` commits on its own;
+   - the job runs with the tenant and user that enqueued it. Write through `ctx.db()`: it commits with the
+     job's completion. Get the app's services with `ctx.get::<T>()`, given by `RwfwApp::provide`;
+   - a job may run more than once: make what it does outside `ctx.db()` idempotent, and pass
+     `ctx.idempotency_key()` to providers that take one;
+   - a job a poller enqueues from the state of the domain takes `unique` (or `debounce`) with an explicit
+     `key` and `after_dead`, so a broken record does not loop;
+   - blocking or CPU work goes in `ctx.spawn_blocking(|flag| ..)`, never a bare
+     `tokio::task::spawn_blocking`;
+   - periodic work is a job that enqueues its next run, seeded in `RwfwApp::on_worker`; never a
+     `tokio::spawn` loop in `build_app`;
+   - `main.rs` calls `rwfw_core::process::run`; the roles are `web`, `worker` and `all`;
+   - a test uses `let jobs = app.jobs();` with `jobs.run_due()`, `jobs.perform(job)` and the
+     `assert_enqueued*` asserts; a fake service goes in with `TestApp::builder().provide(..)`.
+3. Verify: `cargo test --workspace`, and `rwfw jobs status` against the dev database.

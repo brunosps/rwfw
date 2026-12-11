@@ -16,6 +16,7 @@ mod bus;
 mod database;
 mod factory;
 mod jar;
+mod jobs;
 mod request;
 mod response;
 mod sql_guard;
@@ -41,6 +42,7 @@ use crate::sql::{Sql, sql};
 pub use bus::TestBus;
 pub use database::{KEEP_DATABASE, TEST_DATABASE_URL};
 pub use factory::{Factory, FactoryBuilder, Row, TEST_SEED};
+pub use jobs::{Perform, Performed, Queued, Ran, TestJobs, WorkerGuard};
 pub use request::TestRequest;
 pub use response::{Node, TestResponse};
 /// `#[derive(Factory)]`: see [`Factory`].
@@ -77,17 +79,30 @@ struct Inner {
     factories: Arc<factory::State>,
     jar: Mutex<jar::CookieJar>,
     servers: Mutex<Vec<tokio::task::AbortHandle>>,
-    /// The bus `RwfwApp::build` made, when the router came from it.
-    bus: Option<crate::bus::Bus>,
+    /// The state `RwfwApp::build` made, when the router came from it: the app's bus, jobs
+    /// and services.
+    state: Option<crate::app::AppState>,
+    /// The fakes the builder gave, for `another_instance`.
+    fakes: Vec<crate::app::Fake>,
+    /// The worker `start_worker` started; it stops with the last clone.
+    worker: Mutex<Option<crate::jobs::WorkerHandle>>,
     /// Last field: dropped after the pools above, by the last instance.
     database: Arc<database::TestDatabase>,
 }
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        // The listener ends before its database goes.
-        if let Some(bus) = &self.bus {
-            bus.close();
+        // The worker and the listener end before their database goes.
+        if let Some(worker) = self
+            .worker
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            drop(worker);
+        }
+        if let Some(state) = &self.state {
+            state.bus.close();
         }
         for server in self
             .servers
@@ -116,6 +131,7 @@ pub struct TestAppBuilder {
     overrides: Vec<(String, config::Value)>,
     manifest_dir: Option<PathBuf>,
     seed: Option<u64>,
+    fakes: Vec<crate::app::Fake>,
 }
 
 impl TestAppBuilder {
@@ -137,6 +153,19 @@ impl TestAppBuilder {
     /// same seed, the same values.
     pub fn seed(mut self, seed: u64) -> Self {
         self.seed = Some(seed);
+        self
+    }
+
+    /// Put `value` in place of the service of type `T` the app provides
+    /// (`RwfwApp::provide`): a fake mailer, a gateway that records. `T` is the exact type the
+    /// app provides and gets, such as `Arc<dyn MailBackend>`. The build fails when the app
+    /// never provides `T`.
+    pub fn provide<T: Send + Sync + 'static>(mut self, value: T) -> Self {
+        self.fakes.push(crate::app::Fake {
+            type_id: std::any::TypeId::of::<T>(),
+            type_name: std::any::type_name::<T>(),
+            value: Arc::new(value),
+        });
         self
     }
 
@@ -188,8 +217,11 @@ impl TestAppBuilder {
         let config = config.with_override("database.url", database.url.as_str())?;
 
         let clock = Clock::controlled();
-        let (router, bus) =
-            crate::bus::build_with_slot(clock.clone().scope(build_router(config.clone()))).await;
+        let (router, state) = crate::app::build_with_slot(
+            self.fakes.clone(),
+            clock.clone().scope(build_router(config.clone())),
+        )
+        .await;
         let router = router?;
         let db = crate::db::connect_url_with(&database.url, Some(2)).await?;
         let factories = match self.seed {
@@ -206,7 +238,9 @@ impl TestAppBuilder {
                 factories: Arc::new(factories),
                 jar: Mutex::default(),
                 servers: Mutex::default(),
-                bus,
+                state,
+                fakes: self.fakes,
+                worker: Mutex::default(),
                 database: Arc::new(database),
             }),
         })
@@ -260,7 +294,7 @@ impl TestApp {
     pub fn bus(&self) -> impl Future<Output = TestBus> + '_ {
         let caller = Location::caller();
         async move {
-            let Some(bus) = self.inner.bus.clone() else {
+            let Some(bus) = self.inner.state.as_ref().map(|state| state.bus.clone()) else {
                 panic!("{caller}: the app has no bus: its router did not come from RwfwApp::build");
             };
             TestBus::new(bus)
@@ -282,7 +316,8 @@ impl TestApp {
         let caller = Location::caller();
         async move {
             let config = self.inner.config.clone();
-            let (router, bus) = crate::bus::build_with_slot(
+            let (router, state) = crate::app::build_with_slot(
+                self.inner.fakes.clone(),
                 self.inner.clock.clone().scope(build_router(config.clone())),
             )
             .await;
@@ -301,7 +336,9 @@ impl TestApp {
                     factories: self.inner.factories.clone(),
                     jar: Mutex::default(),
                     servers: Mutex::default(),
-                    bus,
+                    state,
+                    fakes: self.inner.fakes.clone(),
+                    worker: Mutex::default(),
                     database: self.inner.database.clone(),
                 }),
             }

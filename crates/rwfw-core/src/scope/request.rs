@@ -22,8 +22,8 @@ use crate::input::Authorize;
 
 const NO_LAYER: &str = "ScopedDb needs the scope layer that RwfwApp::build adds; this route was \
                         added outside it";
-const ENDED: &str = "the request's scope ended; for work that outlives the request, clone \
-                     `db.scope()` and call `scope.begin(&state.db)` (docs/TENANCY.md)";
+const ENDED: &str = "this ScopedDb ended with its request or job; for work that outlives it, \
+                     clone `db.scope()` and call `scope.begin(&state.db)` (docs/TENANCY.md)";
 const IN_RESOLVER: &str = "a scope resolver cannot use the request's ScopedDb, which depends on \
                            it; open `Scope::begin` with the scope the check needs";
 
@@ -203,6 +203,32 @@ impl std::fmt::Debug for ScopedDb {
 }
 
 impl ScopedDb {
+    /// A job's database (`ctx.db()`): on Postgres the transaction opens at the first statement,
+    /// on `pool` (the jobs' pool), with the job's scope; on SQLite each statement runs on `db`.
+    pub(crate) fn for_job(
+        scope: Scope,
+        pool: Option<DatabaseConnection>,
+        db: DatabaseConnection,
+    ) -> Self {
+        let conn = match pool {
+            Some(pool) => Conn::Pool(pool),
+            None => Conn::Direct(db),
+        };
+        Self {
+            shared: Arc::new(Shared::new(scope, conn)),
+        }
+    }
+
+    /// End it, and hand over the transaction it has open, if any: the worker writes the job's
+    /// completion in it and commits. Anything after fails as after a request.
+    pub(crate) async fn take_transaction(&self) -> Option<DatabaseTransaction> {
+        let previous = std::mem::replace(&mut *self.shared.state.lock().await, TxState::Ended);
+        match previous {
+            TxState::Open(tx) => Some(tx),
+            TxState::Idle | TxState::Ended => None,
+        }
+    }
+
     /// The request's scope: clone it for work that outlives the request.
     pub fn scope(&self) -> &Scope {
         &self.shared.scope
@@ -255,7 +281,7 @@ impl Shared {
             TxState::Open(_) => {}
             TxState::Ended => return Err(DbErr::Custom(ENDED.into())),
             TxState::Idle => {
-                let tx = self.scope.begin(pool).await?;
+                let tx = self.scope.begin(pool).await?.into_inner();
                 *state = TxState::Open(tx);
             }
         }

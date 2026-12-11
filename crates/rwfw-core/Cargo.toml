@@ -104,6 +104,10 @@ required-features = ["testing"]
 name = "bus"
 required-features = ["testing"]
 
+[[test]]
+name = "jobs"
+required-features = ["testing"]
+
 [dev-dependencies]
 # `#[input]` from the outside: the macro with its runtime, and the code it refuses.
 rwfw-macros = { path = "../rwfw-macros" }
