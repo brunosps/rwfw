@@ -67,6 +67,8 @@ pub(crate) const CHANNEL: &str = "rwfw.jobs";
 pub(crate) const DEAD_HOOK: &str = "rwfw.dead_hook";
 /// The longest key.
 pub(crate) const MAX_KEY: usize = 200;
+/// The longest wait of a retry: 100 years, as good as never.
+pub(crate) const MAX_DELAY: Duration = Duration::from_secs(100 * 365 * 86_400);
 /// The longest timeout of an attempt.
 pub(crate) const MAX_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
 /// What `last_error` keeps.
@@ -846,12 +848,15 @@ pub(crate) fn human(duration: Duration) -> String {
 }
 
 /// The delay before attempt `attempt + 1`: `min(max, base × 2^min(attempt − 1, 20))`, with a
-/// jitter of ±25%, in saturating arithmetic.
+/// jitter of ±25%, in saturating arithmetic, and never past [`MAX_DELAY`], so the `run_at`
+/// stays a time both databases can write.
 pub(crate) fn backoff(base: Duration, max: Duration, attempt: u32) -> Duration {
     let exponent = attempt.saturating_sub(1).min(20);
-    let raw = base.saturating_mul(1u32 << exponent).min(max);
+    let raw = base.saturating_mul(1u32 << exponent).min(max).min(MAX_DELAY);
     let jitter = 0.75 + 0.5 * random_unit();
-    Duration::from_secs_f64((raw.as_secs_f64() * jitter).max(0.0))
+    Duration::try_from_secs_f64(raw.as_secs_f64() * jitter)
+        .unwrap_or(raw)
+        .min(MAX_DELAY)
 }
 
 /// A number in [0, 1), from a random uuid: enough for a jitter.

@@ -113,9 +113,10 @@ pub async fn run(entry: Entry) -> anyhow::Result<()> {
         Err(_) => crate::logging::init_default(),
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let role = match args.first().map(String::as_str) {
-        None => config.role()?,
-        Some("__rwfw") => {
+    let role = match Argument::read(&args)? {
+        Argument::None => config.role()?,
+        Argument::Role(role) => role,
+        Argument::Rwfw(command) => {
             let migrations = entry.migrations.clone();
             let migrate = async |config: &AppConfig| match &migrations {
                 Some(migrations) => migrations(config.clone()).await,
@@ -124,33 +125,51 @@ pub async fn run(entry: Entry) -> anyhow::Result<()> {
                      `.migrations(my_app::run_migrations)` to its Entry"
                 ),
             };
-            return crate::command::run(&args[1..], &config, migrate, entry.modules).await;
+            return crate::command::run(command, &config, migrate, entry.modules).await;
         }
-        Some(first) => match Role::parse(first) {
-            Some(role) => {
-                if args.len() > 1 {
-                    anyhow::bail!(
-                        "the role `{first}` takes no more arguments (got `{}`)",
-                        args[1..].join(" ")
-                    );
-                }
-                role
+        Argument::Other(first) => {
+            if let Some(commands) = entry.commands
+                && commands(config, args.clone()).await?
+            {
+                return Ok(());
             }
-            None => {
-                if let Some(commands) = entry.commands
-                    && commands(config, args.clone()).await?
-                {
-                    return Ok(());
-                }
-                anyhow::bail!(
-                    "unknown command `{first}`; use web, worker, all or __rwfw <command>"
-                );
-            }
-        },
+            anyhow::bail!("unknown command `{first}`; use web, worker, all or __rwfw <command>");
+        }
     };
     let config = config.with_override("role", role.as_str())?;
     let app = (entry.build)(config).await?;
     serve(app, role).await
+}
+
+/// What the first argument of the process asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Argument<'a> {
+    /// No argument: the config's role.
+    None,
+    Role(Role),
+    /// `__rwfw` and what follows it.
+    Rwfw(&'a [String]),
+    /// Anything else, for the app's commands.
+    Other(&'a str),
+}
+
+impl<'a> Argument<'a> {
+    fn read(args: &'a [String]) -> anyhow::Result<Self> {
+        let Some(first) = args.first() else {
+            return Ok(Argument::None);
+        };
+        if first == "__rwfw" {
+            return Ok(Argument::Rwfw(&args[1..]));
+        }
+        match Role::parse(first) {
+            Some(_) if args.len() > 1 => anyhow::bail!(
+                "the role `{first}` takes no more arguments (got `{}`)",
+                args[1..].join(" ")
+            ),
+            Some(role) => Ok(Argument::Role(role)),
+            None => Ok(Argument::Other(first)),
+        }
+    }
 }
 
 /// Serve a built app as `role`: HTTP with `ConnectInfo<SocketAddr>` and a graceful shutdown,
@@ -300,5 +319,47 @@ impl Signals {
         {
             let _ = tokio::signal::ctrl_c().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    #[test]
+    fn the_first_argument_picks_what_the_process_does() {
+        assert_eq!(Argument::read(&args(&[])).unwrap(), Argument::None);
+        assert_eq!(Argument::read(&args(&["web"])).unwrap(), Argument::Role(Role::Web));
+        assert_eq!(
+            Argument::read(&args(&["worker"])).unwrap(),
+            Argument::Role(Role::Worker)
+        );
+        assert_eq!(Argument::read(&args(&["all"])).unwrap(), Argument::Role(Role::All));
+        let rwfw = args(&["__rwfw", "jobs:status", "--x"]);
+        assert_eq!(
+            Argument::read(&rwfw).unwrap(),
+            Argument::Rwfw(&rwfw[1..])
+        );
+        assert_eq!(
+            Argument::read(&args(&["wroker"])).unwrap(),
+            Argument::Other("wroker")
+        );
+        assert_eq!(
+            Argument::read(&args(&["admin", "web"])).unwrap(),
+            Argument::Other("admin")
+        );
+        assert_eq!(
+            Argument::read(&args(&["--help"])).unwrap(),
+            Argument::Other("--help")
+        );
+        let error = Argument::read(&args(&["worker", "now"])).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the role `worker` takes no more arguments (got `now`)"
+        );
     }
 }
