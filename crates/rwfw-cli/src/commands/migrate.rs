@@ -1,5 +1,6 @@
-//! `rwfw migrate`, `rwfw migrate status` and `rwfw migrate rollback`: they run inside the app's
-//! binary (`cargo run -p <app> -- __rwfw <command>`), which hands them to `rwfw_core::command`.
+//! `rwfw migrate`, `rwfw migrate status`, `rwfw migrate rollback` and `rwfw jobs ..`: they run
+//! inside the app's binary (`cargo run -p <app> -- __rwfw <command>`), which hands them to
+//! `rwfw_core::command`.
 
 use std::io::IsTerminal;
 use std::process::Stdio;
@@ -45,7 +46,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         );
     }
     if !status.success() {
-        anyhow::bail!("App migration command failed with {status}");
+        anyhow::bail!("The app's `{}` failed with {status}", args.join(" "));
     }
     Ok(())
 }

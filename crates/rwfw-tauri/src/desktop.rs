@@ -29,21 +29,47 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use crate::ServerHandle;
 
+/// Boot the app with `build_app` in-process on a loopback port, with its job worker (role
+/// `all`), open a webview window pointed at it, and stop it when that window closes: the
+/// running jobs get [`SHUTDOWN`](crate::SHUTDOWN), and the rest go back to the queue for the
+/// next start. Call from a Tauri `setup` hook. Migrations are the caller's responsibility (run
+/// them before building the window).
+pub fn attach_app<F, Fut>(app: &tauri::App, config: AppConfig, build_app: F) -> anyhow::Result<()>
+where
+    F: FnOnce(AppConfig) -> Fut + Send + 'static,
+    Fut: Future<Output = anyhow::Result<rwfw_core::app::App>> + Send + 'static,
+{
+    let handle: ServerHandle =
+        tauri::async_runtime::block_on(crate::serve_app_in_background_with(config, build_app))?;
+    open_window(app, handle)
+}
+
 /// Boot `router_factory` in-process on a loopback port, open a webview window
 /// pointed at it, and cancel the server when that window closes. Call from a
 /// Tauri `setup` hook. Migrations are the caller's responsibility (run them
-/// before building the window).
+/// before building the window). It runs no job: with jobs registered it refuses, and the app
+/// calls [`attach_app`].
 pub fn attach<F, Fut>(app: &tauri::App, config: AppConfig, router_factory: F) -> anyhow::Result<()>
 where
     F: FnOnce(AppConfig) -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<Router>> + Send + 'static,
 {
+    if !rwfw_core::jobs::__registered_jobs().is_empty() && !config.is_test_harness() {
+        anyhow::bail!(
+            "jobs are registered, but rwfw_tauri::desktop::attach cannot run them: call \
+             attach_app(app, config, build_app)"
+        );
+    }
     // Tauri's async runtime is Tokio; block the setup hook on async boot.
     let handle: ServerHandle =
         tauri::async_runtime::block_on(crate::serve_in_background_with(config, router_factory))?;
+    open_window(app, handle)
+}
 
+fn open_window(app: &tauri::App, handle: ServerHandle) -> anyhow::Result<()> {
     let url = format!("{}/", handle.base_url());
-    let token = handle.cancellation_token();
+    let handle = std::sync::Arc::new(handle);
+    let closing = handle.clone();
 
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
         .title("RWFW")
@@ -55,7 +81,9 @@ where
             event,
             WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
         ) {
-            token.cancel();
+            // The jobs that run get a short while, the rest go back to the queue; then the
+            // server stops. A second event finds nothing left to stop.
+            tauri::async_runtime::block_on(closing.stop_jobs(crate::SHUTDOWN));
         }
     });
 

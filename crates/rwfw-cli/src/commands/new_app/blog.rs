@@ -164,7 +164,9 @@ pub fn registered_modules() -> Vec<Box<dyn Module>> {
         .collect()
 }
 
-pub async fn build_router(config: AppConfig) -> anyhow::Result<Router> {
+/// The app: its router and its state. `main.rs` hands it to `rwfw_core::process::run`, which
+/// serves it and runs the job worker as the role says (`rwfw docs jobs`).
+pub async fn build_app(config: AppConfig) -> anyhow::Result<rwfw_core::app::App> {
     let mut app_builder = rwfw_core::app::RwfwApp::new(config)
         .web_root(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web"));
 
@@ -173,9 +175,14 @@ pub async fn build_router(config: AppConfig) -> anyhow::Result<Router> {
     }
 
     Ok(app_builder
-        .build()
+        .build_app()
         .await?
-        .route("/", axum::routing::get(root_redirect)))
+        .map_router(|router| router.route("/", axum::routing::get(root_redirect))))
+}
+
+/// The router alone, for the tests (`TestApp`).
+pub async fn build_router(config: AppConfig) -> anyhow::Result<Router> {
+    build_app(config).await?.into_router()
 }
 
 async fn root_redirect() -> Redirect {
@@ -202,57 +209,18 @@ pub(super) fn app_main_rs(context: &AppTemplateContext) -> String {
 }
 
 pub(super) fn app_main_template() -> &'static str {
-    r#"use rwfw_core::config::AppConfig;
+    r#"//! The app's process: with no argument it serves HTTP and runs the jobs (role `all`);
+//! `web` and `worker` split them, and `__rwfw <command>` runs `rwfw migrate`, `rwfw jobs ..`
+//! and the others. `rwfw docs jobs` has the roles and the shutdown.
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let config = AppConfig::load()?;
-    init_logging(&config);
-
-    // `rwfw migrate`, `rwfw migrate status` and `rwfw migrate rollback` run here
-    // (`rwfw_core::command`).
-    let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("__rwfw") {
-        let args: Vec<String> = args.collect();
-        return rwfw_core::command::run(
-            &args,
-            &config,
-            __APP_CRATE_IDENT__::run_migrations,
-            __APP_CRATE_IDENT__::registered_modules,
-        )
-        .await;
-    }
-
-    serve(config).await
-}
-
-fn init_logging(config: &AppConfig) {
-    if let Ok(logging_config) = config.logging() {
-        rwfw_core::logging::init(&logging_config);
-    } else {
-        rwfw_core::logging::init_default();
-    }
-}
-
-async fn serve(config: AppConfig) -> anyhow::Result<()> {
-    tracing::info!("Starting RWFW application");
-
-    let router = __APP_CRATE_IDENT__::build_router(config.clone()).await?;
-
-    let server_config = config
-        .server()
-        .unwrap_or_else(|_| rwfw_core::config::ServerConfig {
-            host: "0.0.0.0".to_string(),
-            port: 3000,
-        });
-
-    let addr = format!("{}:{}", server_config.host, server_config.port);
-    tracing::info!(addr = %addr, "Server listening");
-
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
-    axum::serve(listener, router).await?;
-
-    Ok(())
+    rwfw_core::process::run(
+        rwfw_core::process::Entry::new(__APP_CRATE_IDENT__::build_app)
+            .migrations(__APP_CRATE_IDENT__::run_migrations)
+            .modules(__APP_CRATE_IDENT__::registered_modules),
+    )
+    .await
 }
 "#
 }

@@ -54,6 +54,9 @@ ARG APP_PACKAGE
 ENV APP_PACKAGE=${{APP_PACKAGE}}
 ENV RWFW_ENV=production
 ENV RWFW_RUN_MIGRATIONS=1
+# Every image's binary is called rwfw-app: the job worker names the app by its package, so
+# two apps on one database are told apart (`rwfw docs jobs`).
+ENV RWFW__JOBS__APP_NAME=${{APP_PACKAGE}}
 WORKDIR /app
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libstdc++6 \
@@ -181,7 +184,9 @@ if [ "${RWFW_RUN_MIGRATIONS:-1}" = "1" ]; then
   rwfw-app __rwfw migrate
 fi
 
-exec rwfw-app
+# The arguments go through: `rwfw-app worker` runs the job worker alone, `rwfw-app web` HTTP
+# alone, and none both (`rwfw docs jobs`). exec makes the app PID 1, so it gets the SIGTERM.
+exec rwfw-app "$@"
 "#
     .to_string()
 }

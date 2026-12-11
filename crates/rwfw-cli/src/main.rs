@@ -21,6 +21,15 @@ enum Commands {
         #[command(subcommand)]
         what: Option<MigrateCommands>,
     },
+    /// Look at and fix the job queue: status, list, show, retry, cancel, pause, resume, purge
+    /// (`rwfw docs jobs`). They run inside the app's binary, as `__rwfw jobs:<what>`
+    Jobs {
+        /// status, list, show, retry, cancel, pause, resume or purge
+        what: String,
+        /// The command's own arguments, such as `--state dead` or job ids
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Run database seeds
     Seed {
         #[command(subcommand)]
@@ -309,6 +318,17 @@ async fn main() -> anyhow::Result<()> {
                 }
             };
             commands::migrate::run(&args).await?
+        }
+        Commands::Jobs { what, args } => {
+            const WHAT: [&str; 8] = [
+                "status", "list", "show", "retry", "cancel", "pause", "resume", "purge",
+            ];
+            if !WHAT.contains(&what.as_str()) {
+                anyhow::bail!("`rwfw jobs {what}` is not a command; use {}", WHAT.join(", "));
+            }
+            let mut forwarded = vec![format!("jobs:{what}")];
+            forwarded.extend(args);
+            commands::migrate::run(&forwarded).await?
         }
         Commands::Seed { what } => match what {
             Some(SeedCommands::Admin {

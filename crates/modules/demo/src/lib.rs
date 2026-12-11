@@ -1,3 +1,5 @@
+pub mod export;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -80,6 +82,7 @@ impl Module for DemoModule {
             .route(declare("/lazy/broken"), axum::routing::get(broken))
             .route(declare("/poll"), axum::routing::get(poll).post(start_job))
             .route(declare("/poll/broken"), axum::routing::get(broken))
+            .route(declare("/export"), axum::routing::post(export::start))
     }
 
     fn nav_items(&self) -> Vec<NavItem> {

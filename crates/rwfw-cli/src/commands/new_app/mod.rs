@@ -1344,7 +1344,7 @@ fn create_tauri_dirs(app_dir: &Path) -> anyhow::Result<()> {
 }
 
 /// Emit a `src-tauri/` desktop shell: a `<app>-desktop` crate that boots the
-/// app's `build_router` in-process (via `rwfw-tauri`) and opens a Tauri window.
+/// app's `build_app` in-process (via `rwfw-tauri`), with its job worker, and opens a Tauri window.
 fn write_tauri_shell(app_dir: &Path, context: &AppTemplateContext) -> anyhow::Result<()> {
     create_tauri_dirs(app_dir)?;
     write_file(
@@ -1396,9 +1396,10 @@ fn tauri_build_rs() -> String {
 }
 
 fn tauri_main_rs(context: &AppTemplateContext) -> String {
-    r#"// Desktop shell for the RWFW app. Boots `build_router` in-process on
-// 127.0.0.1:0 with graceful shutdown (owned by rwfw-tauri) and opens a native
-// window pointed at the ephemeral local address.
+    r#"// Desktop shell for the RWFW app. Boots `build_app` in-process on
+// 127.0.0.1:0 with its job worker and graceful shutdown (owned by rwfw-tauri) and opens a
+// native window pointed at the ephemeral local address. Closing the window gives the running
+// jobs 2 s and puts the rest back in the queue for the next start.
 #![cfg_attr(
     all(not(debug_assertions), target_os = "windows"),
     windows_subsystem = "windows"
@@ -1415,7 +1416,7 @@ fn main() -> anyhow::Result<()> {
 
     tauri::Builder::default()
         .setup(move |app| {
-            rwfw_tauri::desktop::attach(app, config, __APP_CRATE_IDENT__::build_router)
+            rwfw_tauri::desktop::attach_app(app, config, __APP_CRATE_IDENT__::build_app)
                 .map_err(|e| e.to_string())?;
             Ok(())
         })

@@ -22,7 +22,9 @@ pub fn registered_modules() -> Vec<Box<dyn Module>> {
         .collect()
 }
 
-pub async fn build_router(config: AppConfig) -> anyhow::Result<Router> {
+/// The app: its router and its state. `main.rs` hands it to `rwfw_core::process::run`, which
+/// serves it and runs the worker as the role says.
+pub async fn build_app(config: AppConfig) -> anyhow::Result<rwfw_core::app::App> {
     let mut app_builder = rwfw_core::app::RwfwApp::new(config)
         .web_root(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web"))
         .template_embed(embed::template_embed())
@@ -35,9 +37,14 @@ pub async fn build_router(config: AppConfig) -> anyhow::Result<Router> {
     // `/vendor` and `/assets` are registered by `RwfwApp::build` itself, so
     // generated apps get them too.
     Ok(app_builder
-        .build()
+        .build_app()
         .await?
-        .route("/", axum::routing::get(root_redirect)))
+        .map_router(|router| router.route("/", axum::routing::get(root_redirect))))
+}
+
+/// The router alone, for the tests (`TestApp`) and `rwfw_tauri::desktop::attach`.
+pub async fn build_router(config: AppConfig) -> anyhow::Result<Router> {
+    build_app(config).await?.into_router()
 }
 
 async fn root_redirect() -> Redirect {

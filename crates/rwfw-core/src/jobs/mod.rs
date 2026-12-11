@@ -48,6 +48,15 @@ pub use enqueue::{JobConnection, Jobs};
 pub use registry::JobRegistration;
 /// `#[job(name = "..", ..)]` on an `impl Job for T` block: see [`Job`].
 pub use rwfw_macros::job;
+
+/// The names of the jobs the binary registers: what `rwfw_tauri::desktop::attach` refuses.
+#[doc(hidden)]
+pub fn __registered_jobs() -> Vec<&'static str> {
+    inventory::iter::<JobRegistration>
+        .into_iter()
+        .map(|registration| registration.name)
+        .collect()
+}
 pub use worker::{Released, Worker, WorkerHandle};
 
 /// The target of the queue's log lines.
