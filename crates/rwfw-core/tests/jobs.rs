@@ -14,7 +14,7 @@ use rwfw_core::app::{AppState, RwfwApp};
 use rwfw_core::config::AppConfig;
 use rwfw_core::error::AppError;
 use rwfw_core::jobs::{
-    Enqueue, Enqueued, Failure, Job, JobContext, JobError, JobState, job,
+    Enqueue, Enqueued, Failure, Job, JobContext, JobError, JobState, QueueError, job,
 };
 use rwfw_core::migration::{Migration, MigrationReport, run_pending_migrations};
 use rwfw_core::module::Module;
@@ -654,4 +654,780 @@ async fn jobs_purge_deletes_old_finished_jobs_with_a_yes(app: TestApp) {
 async fn an_unknown_flag_is_refused(app: TestApp) {
     let error = command(&app, &["jobs:list", "--sate", "dead"]).await.unwrap_err();
     assert!(error.contains("does not take `--sate`"), "{error}");
+}
+
+// --- the rules of a key, by the state of the first job ---------------------------------------
+
+/// Run once with `n = 1`, it enqueues `again` under its own key, in its own transaction, and
+/// logs what came back; with `n > 1`, it logs that it ran.
+async fn reenter<J: Job>(ctx: &JobContext, rule: &str, n: u32, again: J) -> Result<(), JobError> {
+    if n > 1 {
+        return log(ctx, &format!("{rule}:{n}")).await;
+    }
+    let result = ctx.state().jobs.enqueue_in(ctx.db(), again).await?;
+    let kind = match result {
+        Enqueued::New(_) => "new",
+        Enqueued::Duplicate(_) => "duplicate",
+        Enqueued::Merged(_) => "merged",
+        _ => "other",
+    };
+    log(ctx, &format!("{rule}:{n}:{kind}")).await
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct PendingProbe {
+    id: u32,
+    n: u32,
+}
+
+#[job(name = "test.pending_probe", unique = "pending", key = "{id}")]
+impl Job for PendingProbe {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        reenter(&ctx, "pending", self.n, PendingProbe { id: 1, n: self.n + 1 }).await
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ActiveProbe {
+    id: u32,
+    n: u32,
+}
+
+#[job(name = "test.active_probe", unique = "active", key = "{id}")]
+impl Job for ActiveProbe {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        reenter(&ctx, "active", self.n, ActiveProbe { id: 1, n: self.n + 1 }).await
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct DebounceProbe {
+    id: u32,
+    n: u32,
+}
+
+#[job(name = "test.debounce_probe", debounce = "1m", key = "{id}")]
+impl Job for DebounceProbe {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        reenter(&ctx, "debounce", self.n, DebounceProbe { id: 1, n: self.n + 1 }).await
+    }
+}
+
+#[rwfw_macros::test(app = app)]
+async fn while_one_runs_pending_takes_another_and_active_does_not(app: TestApp) {
+    let jobs = app.jobs();
+    jobs.handle().enqueue(PendingProbe { id: 1, n: 1 }).await.unwrap();
+    jobs.handle().enqueue(ActiveProbe { id: 1, n: 1 }).await.unwrap();
+    jobs.run_due().await.assert_ran(2).assert_all_completed();
+    jobs.drain().await.assert_all_completed();
+    let mut seen = labels(&app).await;
+    seen.sort();
+    assert_eq!(seen, ["active:1:duplicate", "pending:1:new", "pending:2"]);
+}
+
+#[rwfw_macros::test(app = app)]
+async fn a_debounce_call_during_a_run_makes_a_new_job(app: TestApp) {
+    let jobs = app.jobs();
+    jobs.handle().enqueue(DebounceProbe { id: 1, n: 1 }).await.unwrap();
+    app.travel(chrono::Duration::seconds(61));
+    jobs.run_due().await.assert_ran(1).assert_all_completed();
+    assert_eq!(labels(&app).await, ["debounce:1:new"]);
+    jobs.run_due().await.assert_ran(0);
+    app.travel(chrono::Duration::seconds(61));
+    jobs.run_due().await.assert_ran(1).assert_all_completed();
+    assert_eq!(labels(&app).await, ["debounce:1:new", "debounce:2"]);
+}
+
+/// Freeze the app's clock on a whole second, so times read back from either database match.
+fn freeze_on_a_second(app: &TestApp) -> chrono::DateTime<chrono::Utc> {
+    use chrono::Timelike;
+    app.freeze();
+    let start = app.now().with_nanosecond(0).unwrap() + chrono::Duration::seconds(1);
+    app.travel_to(start);
+    start
+}
+
+#[rwfw_macros::test(app = app)]
+async fn debounce_runs_at_most_max_wait_after_the_first_call(app: TestApp) {
+    let jobs = app.jobs();
+    let first = freeze_on_a_second(&app);
+    // One call every 50 s: each would push the run a minute away, but max_wait (10 × 1m)
+    // holds it at 10 minutes after the first call, where it runs with the args of that call.
+    for n in 0..=12 {
+        app.travel_to(first + chrono::Duration::seconds(50 * i64::from(n)));
+        let result = jobs
+            .handle()
+            .enqueue(Settle { key: "k".into(), n })
+            .await
+            .unwrap();
+        assert_eq!(result.is_new(), n == 0, "call {n}: {result:?}");
+        let waiting = jobs.waiting::<Settle>().await;
+        let run_at = waiting[0].info.run_at();
+        let expected = (first + chrono::Duration::seconds(50 * i64::from(n) + 60))
+            .min(first + chrono::Duration::minutes(10));
+        assert_eq!(run_at, expected, "call {n}");
+        let ran = jobs.run_due().await;
+        assert_eq!(ran.len(), usize::from(n == 12), "call {n}");
+    }
+    assert_eq!(labels(&app).await, ["settle:k:12"]);
+}
+
+#[rwfw_macros::test(app = app)]
+async fn the_tenant_is_part_of_the_key(app: TestApp) {
+    let jobs = app.jobs();
+    let in_tenant = |tenant: &str, n: u32| {
+        Enqueue::new(Once { key: "same".into(), n }).scope(Scope::new().tenant(tenant))
+    };
+    let a = jobs.handle().enqueue(in_tenant("a", 1)).await.unwrap();
+    let b = jobs.handle().enqueue(in_tenant("b", 2)).await.unwrap();
+    let again = jobs.handle().enqueue(in_tenant("a", 3)).await.unwrap();
+    assert!(a.is_new() && b.is_new(), "{a:?} {b:?}");
+    assert_eq!(again, Enqueued::Duplicate(a.id().unwrap()));
+}
+
+// --- throttle ---------------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Spaced {
+    id: u32,
+    n: u32,
+}
+
+#[job(name = "test.spaced", throttle = "1m", key = "{id}")]
+impl Job for Spaced {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        log(&ctx, &format!("spaced:{}", self.n)).await
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Dropped {
+    id: u32,
+    n: u32,
+}
+
+#[job(name = "test.dropped", throttle = "1m", throttle_drop, key = "{id}")]
+impl Job for Dropped {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        log(&ctx, &format!("dropped:{}", self.n)).await
+    }
+}
+
+/// The spike of the spec: calls at 0, 59.9, 60.1, 90, 119 and 120.5 s, with a worker that
+/// runs what is due at each.
+const SPIKE: [i64; 6] = [0, 59_900, 60_100, 90_000, 119_000, 120_500];
+
+#[rwfw_macros::test(app = app)]
+async fn throttle_merges_the_calls_of_a_window_into_the_next_slot(app: TestApp) {
+    let jobs = app.jobs();
+    let start = freeze_on_a_second(&app);
+    let mut results = Vec::new();
+    for (n, at) in SPIKE.iter().enumerate() {
+        app.travel_to(start + chrono::Duration::milliseconds(*at));
+        let result = jobs.handle().enqueue(Spaced { id: 1, n: n as u32 }).await.unwrap();
+        results.push(match result {
+            Enqueued::New(_) => "new",
+            Enqueued::Merged(_) => "merged",
+            other => panic!("call {n}: {other:?}"),
+        });
+        jobs.run_due().await.assert_all_completed();
+    }
+    // 0 runs at once; 59.9 takes the slot at 60; 60.1 merges into it, and it runs; 90 takes
+    // the slot at 120; 119 and 120.5 merge into it, and it runs at 120.5 with the last args.
+    assert_eq!(results, ["new", "new", "merged", "new", "merged", "merged"]);
+    assert_eq!(labels(&app).await, ["spaced:0", "spaced:2", "spaced:5"]);
+    // The next call takes the slot after the last one's: 180.
+    app.travel_to(start + chrono::Duration::seconds(121));
+    assert!(jobs.handle().enqueue(Spaced { id: 1, n: 6 }).await.unwrap().is_new());
+    let waiting = jobs.waiting::<Spaced>().await;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].info.run_at(), start + chrono::Duration::seconds(180));
+}
+
+#[rwfw_macros::test(app = app)]
+async fn throttle_drop_lets_one_call_in_per_window(app: TestApp) {
+    let jobs = app.jobs();
+    let start = freeze_on_a_second(&app);
+    let mut results = Vec::new();
+    for (n, at) in SPIKE.iter().enumerate() {
+        app.travel_to(start + chrono::Duration::milliseconds(*at));
+        let result = jobs.handle().enqueue(Dropped { id: 1, n: n as u32 }).await.unwrap();
+        results.push(match result {
+            Enqueued::New(_) => "new".to_string(),
+            Enqueued::Throttled { until } => {
+                format!("throttled until {}", (until - start).num_milliseconds())
+            }
+            other => panic!("call {n}: {other:?}"),
+        });
+        jobs.run_due().await.assert_all_completed();
+    }
+    assert_eq!(results[0], "new");
+    assert_eq!(results[1], "throttled until 60000");
+    assert_eq!(results[2], "new");
+    assert!(results[3].starts_with("throttled"), "{results:?}");
+    assert!(results[4].starts_with("throttled"), "{results:?}");
+    assert_eq!(
+        labels(&app).await.first().map(String::as_str),
+        Some("dropped:0")
+    );
+    assert!(labels(&app).await.contains(&"dropped:2".to_string()));
+}
+
+#[rwfw_macros::test(app = app)]
+async fn throttle_drop_with_one_still_waiting_is_a_duplicate(app: TestApp) {
+    let jobs = app.jobs();
+    let first = jobs.handle().enqueue(Dropped { id: 1, n: 1 }).await.unwrap();
+    app.travel(chrono::Duration::seconds(61));
+    let second = jobs.handle().enqueue(Dropped { id: 1, n: 2 }).await.unwrap();
+    assert_eq!(second, Enqueued::Duplicate(first.id().unwrap()));
+    jobs.assert_enqueued_times::<Dropped>(1).await;
+}
+
+// --- after_dead -------------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Guarded {
+    key: String,
+}
+
+#[job(name = "test.guarded", unique = "pending", after_dead = "1h", key = "{key}")]
+impl Job for Guarded {
+    async fn run(self, _ctx: JobContext) -> Result<(), JobError> {
+        Err(JobError::fatal(anyhow::anyhow!("broken account")))
+    }
+}
+
+#[rwfw_macros::test(app = app)]
+async fn after_dead_holds_the_key_for_its_window(app: TestApp) {
+    let jobs = app.jobs();
+    let dead = jobs.perform(Guarded { key: "7".into() }).await;
+    dead.assert_dead_with("fatal");
+    let held = jobs.handle().enqueue(Guarded { key: "7".into() }).await.unwrap();
+    let Enqueued::HeldByDead { dead: holder, until } = held else {
+        panic!("not held: {held:?}");
+    };
+    assert_eq!(holder, dead.id());
+    assert!(until > app.now() + chrono::Duration::minutes(59), "{until}");
+    // Another key is free.
+    assert!(jobs.handle().enqueue(Guarded { key: "8".into() }).await.unwrap().is_new());
+    app.travel(chrono::Duration::minutes(61));
+    assert!(jobs.handle().enqueue(Guarded { key: "7".into() }).await.unwrap().is_new());
+}
+
+// --- what an enqueue refuses ------------------------------------------------------------------
+
+#[rwfw_macros::test(app = app)]
+async fn an_enqueue_refuses_a_long_key_and_a_queue_nothing_serves(app: TestApp) {
+    let jobs = app.jobs();
+    let error = jobs
+        .handle()
+        .enqueue(Once { key: "k".repeat(201), n: 1 })
+        .await
+        .unwrap_err();
+    assert!(matches!(error, QueueError::KeyTooLong), "{error}");
+    assert!(
+        jobs.handle()
+            .enqueue(Once { key: "k".repeat(200), n: 1 })
+            .await
+            .unwrap()
+            .is_new()
+    );
+    let error = jobs
+        .handle()
+        .enqueue(Enqueue::new(Record { label: "x".into() }).queue("nowhere"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, QueueError::UnknownQueue(_)), "{error}");
+}
+
+/// Runs without a scope.
+#[derive(Debug, Serialize, Deserialize)]
+struct Sweep;
+
+#[job(name = "test.sweep", unscoped = "test: every tenant")]
+impl Job for Sweep {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        log(&ctx, &format!("sweep:{}", ctx.scope().is_unscoped())).await
+    }
+}
+
+#[rwfw_macros::test(app = app)]
+async fn an_unscoped_source_is_refused_and_an_unscoped_job_runs_without_a_scope(app: TestApp) {
+    let jobs = app.jobs();
+    let tx = Scope::unscoped("test: the admin").begin(app.db()).await.unwrap();
+    let error = jobs
+        .handle()
+        .enqueue_in(&tx, Record { label: "x".into() })
+        .await
+        .unwrap_err();
+    assert!(matches!(error, QueueError::Unscoped(_)), "{error}");
+    tx.rollback().await.unwrap();
+
+    let tx = Scope::new().tenant("acme").begin(app.db()).await.unwrap();
+    jobs.handle().enqueue_in(&tx, Sweep).await.unwrap();
+    tx.commit().await.unwrap();
+    jobs.assert_enqueued_where::<Sweep>(|_, info| info.tenant().is_none_or(str::is_empty))
+        .await;
+    jobs.run_due().await.assert_all_completed();
+    assert_eq!(labels(&app).await, ["sweep:true"]);
+}
+
+// --- transactions -----------------------------------------------------------------------------
+
+#[rwfw_macros::test(app = app)]
+async fn a_scope_transaction_carries_its_tenant_and_a_rollback_leaves_no_job(app: TestApp) {
+    let jobs = app.jobs();
+    let tx = Scope::new().tenant("acme").user("u1").begin(app.db()).await.unwrap();
+    jobs.handle()
+        .enqueue_in(&tx, Record { label: "gone".into() })
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    jobs.assert_nothing_enqueued().await;
+
+    let tx = Scope::new().tenant("acme").user("u1").begin(app.db()).await.unwrap();
+    jobs.handle()
+        .enqueue_in(&tx, WhoAmI)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    jobs.assert_enqueued_where::<WhoAmI>(|_, info| {
+        info.tenant() == Some("acme") && info.user() == Some("u1")
+    })
+    .await;
+    jobs.run_due().await.assert_all_completed();
+    app.assert_database_has("job_log", json!({"label": "who", "tenant": "acme"}))
+        .await;
+}
+
+#[rwfw_macros::test(app = app)]
+async fn a_savepoint_rollback_drops_its_job(app: TestApp) {
+    use sea_orm::TransactionTrait;
+    let jobs = app.jobs();
+    let tx = app.db().begin().await.unwrap();
+    jobs.handle()
+        .enqueue_in(&tx, Record { label: "kept".into() })
+        .await
+        .unwrap();
+    let savepoint = tx.begin().await.unwrap();
+    jobs.handle()
+        .enqueue_in(&savepoint, Record { label: "dropped".into() })
+        .await
+        .unwrap();
+    savepoint.rollback().await.unwrap();
+    tx.commit().await.unwrap();
+    jobs.drain().await.assert_ran(1);
+    assert_eq!(labels(&app).await, ["kept"]);
+}
+
+#[rwfw_macros::test(app = app)]
+async fn enqueue_many_joins_the_jobs_of_a_key(app: TestApp) {
+    let jobs = app.jobs();
+    let tx = Scope::new().begin(app.db()).await.unwrap();
+    let results = jobs
+        .handle()
+        .enqueue_many_in(
+            &tx,
+            [
+                Settle { key: "k".into(), n: 1 },
+                Settle { key: "j".into(), n: 2 },
+                Settle { key: "k".into(), n: 3 },
+            ],
+        )
+        .await
+        .unwrap();
+    let onces = jobs
+        .handle()
+        .enqueue_many_in(
+            &tx,
+            [
+                Once { key: "o".into(), n: 1 },
+                Once { key: "o".into(), n: 2 },
+            ],
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(results[0].is_new() && results[1].is_new(), "{results:?}");
+    assert_eq!(results[2], Enqueued::Merged(results[0].id().unwrap()));
+    assert!(onces[0].is_new(), "{onces:?}");
+    assert_eq!(onces[1], Enqueued::Duplicate(onces[0].id().unwrap()));
+    app.travel(chrono::Duration::seconds(61));
+    jobs.drain().await.assert_all_completed();
+    let mut seen = labels(&app).await;
+    seen.sort();
+    assert_eq!(seen, ["once:o:1", "settle:j:2", "settle:k:3"]);
+}
+
+#[rwfw_macros::test(app = app)]
+async fn status_and_cancel_reach_only_the_callers_tenant(app: TestApp) {
+    let jobs = app.jobs();
+    let id = jobs
+        .handle()
+        .enqueue(Enqueue::new(Record { label: "x".into() }).scope(Scope::new().tenant("a")))
+        .await
+        .unwrap()
+        .id()
+        .unwrap();
+    let other = Scope::new().tenant("b").begin(app.db()).await.unwrap();
+    assert!(jobs.handle().status_in(&other, id).await.unwrap().is_none());
+    assert!(!jobs.handle().cancel_in(&other, id).await.unwrap());
+    other.commit().await.unwrap();
+    let none = Scope::new().begin(app.db()).await.unwrap();
+    assert!(jobs.handle().status_in(&none, id).await.unwrap().is_none());
+    none.commit().await.unwrap();
+
+    let owner = Scope::new().tenant("a").begin(app.db()).await.unwrap();
+    let info = jobs.handle().status_in(&owner, id).await.unwrap().unwrap();
+    assert_eq!(info.state(), JobState::Available);
+    assert!(jobs.handle().cancel_in(&owner, id).await.unwrap());
+    owner.commit().await.unwrap();
+    let admin = Scope::unscoped("test: the admin").begin(app.db()).await.unwrap();
+    let info = jobs.handle().status_in(&admin, id).await.unwrap().unwrap();
+    assert_eq!(info.state(), JobState::Cancelled);
+    admin.commit().await.unwrap();
+    jobs.run_due().await.assert_ran(0);
+}
+
+// --- results ----------------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Slow;
+
+#[job(name = "test.slow", timeout = "100ms", attempts = 1)]
+impl Job for Slow {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        log(&ctx, "slow").await
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Panics;
+
+#[job(name = "test.panics", attempts = 2)]
+impl Job for Panics {
+    async fn run(self, _ctx: JobContext) -> Result<(), JobError> {
+        panic!("boom");
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Quits;
+
+#[job(name = "test.quits")]
+impl Job for Quits {
+    async fn run(self, _ctx: JobContext) -> Result<(), JobError> {
+        Err(JobError::cancel("not needed any more"))
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Sleepy;
+
+#[job(name = "test.sleepy", max_snoozes = 2, attempts = 1)]
+impl Job for Sleepy {
+    async fn run(self, _ctx: JobContext) -> Result<(), JobError> {
+        Err(JobError::snooze(Duration::from_secs(1)))
+    }
+}
+
+#[rwfw_macros::test(app = app)]
+async fn a_timeout_drops_the_future(app: TestApp) {
+    let jobs = app.jobs();
+    let started = std::time::Instant::now();
+    let performed = jobs.perform(Slow).await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    performed.assert_dead_with("exhausted");
+    assert_eq!(performed.info().unwrap().last_error(), Some("timed out after 100ms"));
+    assert!(labels(&app).await.is_empty());
+}
+
+#[rwfw_macros::test(app = app)]
+async fn a_panic_is_an_error_and_retries(app: TestApp) {
+    let jobs = app.jobs();
+    let performed = jobs.perform(Panics).await;
+    performed.assert_retrying();
+    let error = performed.info().unwrap().last_error().unwrap();
+    assert!(error.starts_with("panicked: boom"), "{error}");
+}
+
+#[rwfw_macros::test(app = app)]
+async fn a_job_cancels_itself(app: TestApp) {
+    let performed = app.jobs().perform(Quits).await;
+    performed.assert_cancelled();
+}
+
+#[rwfw_macros::test(app = app)]
+async fn snoozes_past_max_snoozes_count_as_failures(app: TestApp) {
+    let jobs = app.jobs();
+    jobs.perform(Sleepy).await.assert_snoozed();
+    app.travel(chrono::Duration::seconds(2));
+    jobs.run_due().await.assert_ran(1);
+    app.travel(chrono::Duration::seconds(2));
+    let ran = jobs.run_due().await;
+    assert_eq!(ran.dead(), 1, "{ran:?}");
+    let dead = jobs.waiting::<Sleepy>().await;
+    assert!(dead.is_empty());
+}
+
+// --- expiry, names and args nobody knows ------------------------------------------------------
+
+#[rwfw_macros::test(app = app)]
+async fn expiry_counts_from_the_run_at(app: TestApp) {
+    let jobs = app.jobs();
+    jobs.handle()
+        .enqueue(
+            Enqueue::new(Record { label: "late".into() })
+                .delay(Duration::from_secs(2 * 3600))
+                .expire_after(Duration::from_secs(3600)),
+        )
+        .await
+        .unwrap();
+    // Past the hour of expiry, but before the run_at: alive.
+    app.travel(chrono::Duration::minutes(90));
+    jobs.maintain().await;
+    jobs.assert_enqueued_where::<Record>(|_, info| info.state() == JobState::Scheduled)
+        .await;
+    // An hour after the run_at, with no worker: dead.
+    app.travel(chrono::Duration::minutes(91));
+    jobs.maintain().await;
+    jobs.assert_enqueued_where::<Record>(|_, info| {
+        info.state() == JobState::Dead && info.dead_reason() == Some("expired")
+    })
+    .await;
+}
+
+async fn rename(app: &TestApp, from: &str, to: &str) {
+    sql!("UPDATE rwfw_jobs SET name = {to} WHERE name = {from}")
+        .execute(app.db())
+        .await
+        .unwrap();
+}
+
+#[rwfw_macros::test(app = app)]
+async fn a_name_no_binary_knows_waits_then_dies_without_a_hook(app: TestApp) {
+    let jobs = app.jobs();
+    jobs.handle()
+        .enqueue(Record { label: "x".into() })
+        .await
+        .unwrap();
+    rename(&app, "test.record", "gone.job").await;
+    jobs.run_due().await.assert_ran(0);
+    app.travel(chrono::Duration::hours(25));
+    jobs.maintain().await;
+    let row = sql!("SELECT state, dead_reason FROM rwfw_jobs WHERE name = 'gone.job'")
+        .one(app.db())
+        .await
+        .unwrap();
+    assert_eq!(row.try_get::<String>("", "state").unwrap(), "dead");
+    assert_eq!(
+        row.try_get::<String>("", "dead_reason").unwrap(),
+        "unknown_kind"
+    );
+    let hooks = sql!("SELECT COUNT(*) AS n FROM rwfw_jobs WHERE name = 'rwfw.dead_hook'")
+        .one(app.db())
+        .await
+        .unwrap()
+        .try_get::<i64>("", "n")
+        .unwrap();
+    assert_eq!(hooks, 0);
+}
+
+#[rwfw_macros::test(app = app)]
+async fn args_that_do_not_decode_wait_then_die(app: TestApp) {
+    let jobs = app.jobs();
+    jobs.handle()
+        .enqueue(Record { label: "x".into() })
+        .await
+        .unwrap();
+    let args = r#"{"labl":"x"}"#;
+    let update = if app.db().get_database_backend() == sea_orm::DatabaseBackend::Postgres {
+        sql!("UPDATE rwfw_jobs SET args = CAST({args} AS jsonb)")
+    } else {
+        sql!("UPDATE rwfw_jobs SET args = {args}")
+    };
+    update.execute(app.db()).await.unwrap();
+    for _ in 0..10 {
+        jobs.run_due().await.assert_ran(1);
+        app.travel(chrono::Duration::seconds(61));
+    }
+    let row = sql!("SELECT state, dead_reason, attempt FROM rwfw_jobs")
+        .one(app.db())
+        .await
+        .unwrap();
+    assert_eq!(row.try_get::<String>("", "state").unwrap(), "dead");
+    assert_eq!(
+        row.try_get::<String>("", "dead_reason").unwrap(),
+        "undecodable"
+    );
+    jobs.run_due().await.assert_ran(0);
+}
+
+// --- a type written by hand -------------------------------------------------------------------
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Hand {
+    label: String,
+}
+
+impl Job for Hand {
+    const NAME: &'static str = "test.hand";
+
+    fn options() -> rwfw_core::jobs::JobOptions {
+        rwfw_core::jobs::JobOptions::default().attempts(1)
+    }
+
+    async fn run(self, _ctx: JobContext) -> Result<(), JobError> {
+        Err(JobError::msg("no"))
+    }
+
+    async fn on_dead(self, ctx: JobContext, failure: Failure) -> Result<(), JobError> {
+        log(&ctx, &format!("hand:{}:{}", self.label, failure.reason().as_str())).await
+    }
+}
+
+rwfw_core::jobs::register!(Hand);
+
+#[rwfw_macros::test(app = app)]
+async fn a_type_written_by_hand_gets_its_hook(app: TestApp) {
+    let jobs = app.jobs();
+    jobs.perform(Hand { label: "h".into() })
+        .await
+        .assert_dead_with("exhausted");
+    jobs.drain().await.assert_all_completed();
+    assert_eq!(labels(&app).await, ["hand:h:exhausted"]);
+}
+
+#[rwfw_macros::test(app = app)]
+async fn a_macro_type_without_on_dead_enqueues_no_hook(app: TestApp) {
+    let jobs = app.jobs();
+    jobs.perform(Guarded { key: "1".into() })
+        .await
+        .assert_dead_with("fatal");
+    jobs.drain().await.assert_ran(0);
+}
+
+// --- the brake --------------------------------------------------------------------------------
+
+#[rwfw_macros::test]
+async fn the_brake_refuses_an_enqueue_past_max_backlog_but_not_a_hook() {
+    let app = boot(TestApp::builder().config("jobs.max_backlog", 3)).await;
+    let jobs = app.jobs();
+    for n in 0..4 {
+        jobs.handle()
+            .enqueue(Record { label: format!("r{n}") })
+            .await
+            .unwrap();
+    }
+    jobs.handle()
+        .enqueue(Doomed { label: "d".into() })
+        .await
+        .unwrap();
+    jobs.watch_once().await;
+    let error = jobs
+        .handle()
+        .enqueue(Record { label: "more".into() })
+        .await
+        .unwrap_err();
+    assert!(matches!(error, QueueError::Backlog { .. }), "{error}");
+    // The dead of a job in the full queue still writes its hook.
+    jobs.drain().await;
+    assert!(labels(&app).await.contains(&"dead:d:fatal".to_string()));
+}
+
+// --- two workers ------------------------------------------------------------------------------
+
+#[rwfw_macros::test(app = app)]
+async fn two_instances_run_each_job_once(app: TestApp) {
+    let other = app.another_instance(build_router).await;
+    let count: u32 = if app.db().get_database_backend() == sea_orm::DatabaseBackend::Postgres {
+        2000
+    } else {
+        300
+    };
+    let jobs = app.jobs();
+    let tx = Scope::new().begin(app.db()).await.unwrap();
+    jobs.handle()
+        .enqueue_many_in(&tx, (0..count).map(|n| Record { label: format!("{n}") }))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let theirs = other.jobs();
+    let _a = jobs.start_worker().await;
+    let _b = theirs.start_worker().await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let done = sql!("SELECT COUNT(*) AS n FROM rwfw_jobs WHERE state = 'completed'")
+            .one(app.db())
+            .await
+            .unwrap()
+            .try_get::<i64>("", "n")
+            .unwrap();
+        if done == i64::from(count) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{done} of {count} done");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    jobs.wait_idle().await;
+    theirs.wait_idle().await;
+    let row = sql!("SELECT COUNT(*) AS n, COUNT(DISTINCT label) AS d FROM job_log")
+        .one(app.db())
+        .await
+        .unwrap();
+    assert_eq!(row.try_get::<i64>("", "n").unwrap(), i64::from(count));
+    assert_eq!(row.try_get::<i64>("", "d").unwrap(), i64::from(count));
+    let max = sql!("SELECT MAX(attempt) AS m FROM rwfw_jobs")
+        .one(app.db())
+        .await
+        .unwrap()
+        .try_get::<i32>("", "m")
+        .unwrap();
+    assert_eq!(max, 1);
+}
+
+// --- Postgres only ----------------------------------------------------------------------------
+
+fn on_postgres(app: &TestApp) -> bool {
+    app.db().get_database_backend() == sea_orm::DatabaseBackend::Postgres
+}
+
+#[rwfw_macros::test(app = app)]
+async fn the_notice_goes_out_at_the_commit(app: TestApp) {
+    if !on_postgres(&app) {
+        return;
+    }
+    let bus = app.bus().await;
+    let tx = Scope::new().begin(app.db()).await.unwrap();
+    app.jobs()
+        .handle()
+        .enqueue_in(&tx, Record { label: "x".into() })
+        .await
+        .unwrap();
+    bus.settle().await;
+    bus.assert_not_delivered("rwfw.jobs");
+    tx.commit().await.unwrap();
+    bus.wait_for("rwfw.jobs").await;
+}
+
+#[rwfw_macros::test(app = app)]
+async fn concurrent_enqueues_of_one_key_leave_one_job(app: TestApp) {
+    if !on_postgres(&app) {
+        return;
+    }
+    let jobs = app.jobs().handle().clone();
+    let mut set = tokio::task::JoinSet::new();
+    for n in 0..20 {
+        let jobs = jobs.clone();
+        set.spawn(async move { jobs.enqueue(Once { key: "same".into(), n }).await });
+    }
+    let mut new = 0;
+    while let Some(result) = set.join_next().await {
+        if result.unwrap().unwrap().is_new() {
+            new += 1;
+        }
+    }
+    assert_eq!(new, 1);
+    app.jobs().assert_enqueued_times::<Once>(1).await;
 }

@@ -281,7 +281,8 @@ impl Jobs {
     /// Enqueue many jobs of one type in `conn`'s transaction, in one go: one notice per queue.
     /// Jobs of one key are joined first (the first stays under `unique`, the last args under
     /// `debounce`), and the keys go in order, so two of these at once do not deadlock. The
-    /// results follow the order given.
+    /// results follow the order given, as calls one by one would: the first job of a key gets
+    /// `New` (or what the key's state gives), the later ones `Duplicate` or `Merged`.
     pub async fn enqueue_many_in<C: JobConnection, J: Job>(
         &self,
         conn: &C,
@@ -347,8 +348,10 @@ impl Jobs {
                 if outcome.available {
                     wake.push(prepared[chosen].job.queue.clone());
                 }
+                // As if called one by one: the first call of the key gets what the insert did,
+                // and the later ones join it (under debounce, the insert carried the last args).
                 for &index in indexes {
-                    results[index] = Some(if index == chosen {
+                    results[index] = Some(if index == indexes[0] {
                         outcome.enqueued
                     } else {
                         joined(dedupe, outcome.enqueued)
