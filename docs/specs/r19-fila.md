@@ -1,6 +1,6 @@
 # R19 — Fila: `#[job]`, papéis `web`/`worker`/`all`, unicidade, debounce e throttle, enqueue na transação
 
-Status: rascunho de 11/12/2026, revisado, esperando aprovação. Antes de escrevê-la, dez escolhas foram feitas:
+Status: aprovada em 11/12/2026, em implementação. Antes de escrevê-la, dez escolhas foram feitas:
 
 - **o `process::run` do core passa a ser dono do `main.rs`.** Ele lê o argumento e o papel, trata os sinais e
   desliga tudo com graça. O `main.rs` gerado vira uma chamada ao `process::run`, e o `lib.rs` ganha o
