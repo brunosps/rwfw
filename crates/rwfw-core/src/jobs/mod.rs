@@ -604,7 +604,8 @@ pub enum DeadReason {
 }
 
 impl DeadReason {
-    pub(crate) fn as_str(&self) -> &'static str {
+    /// `exhausted`, `fatal`, `expired` or `lost_too_often`, as stored.
+    pub fn as_str(&self) -> &'static str {
         match self {
             DeadReason::Exhausted => "exhausted",
             DeadReason::Fatal => "fatal",

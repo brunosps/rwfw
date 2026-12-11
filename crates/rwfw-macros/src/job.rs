@@ -7,6 +7,9 @@ use quote::{ToTokens, quote};
 use syn::spanned::Spanned;
 use syn::{ImplItem, ItemImpl, LitBool, LitInt, LitStr, parse_macro_input};
 
+/// The crates whose jobs may use the `rwfw.` prefix (as the boot's check).
+const FRAMEWORK_CRATES: [&str; 4] = ["rwfw_core", "rwfw_tauri", "rwfw_cli", "rwfw_shared"];
+
 const KEYS: &str = "name, queue, priority, attempts, backoff, backoff_max, timeout, unique, \
                     debounce, max_wait, throttle, throttle_drop, after_dead, key, expire_after, \
                     sensitive, unscoped, max_snoozes";
@@ -159,6 +162,13 @@ fn expand(
         ));
     };
     check_name(name)?;
+    let crate_name = std::env::var("CARGO_CRATE_NAME").unwrap_or_default();
+    if name.value().starts_with("rwfw.") && !FRAMEWORK_CRATES.contains(&crate_name.as_str()) {
+        return Err(syn::Error::new(
+            name.span(),
+            "the `rwfw.` prefix belongs to the framework's jobs: name yours `<module>.<job>`",
+        ));
+    }
     if let Some(queue) = &attributes.queue {
         check_queue(queue)?;
     }

@@ -774,7 +774,7 @@ fn restart_wait(failures: u32) -> Duration {
 }
 
 /// `{hostname}:{pid}:{6 letters}`.
-fn worker_id() -> String {
+pub(crate) fn worker_id() -> String {
     let host = std::env::var("HOSTNAME")
         .ok()
         .or_else(|| std::env::var("COMPUTERNAME").ok())

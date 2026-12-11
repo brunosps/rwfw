@@ -224,7 +224,6 @@ pub(crate) fn is_missing_table(text: &str) -> bool {
 /// The database is gone (3D000): the worker stops.
 pub(crate) fn is_database_gone(error: &DbErr) -> bool {
     sqlstate(error).as_deref() == Some("3D000")
-        || error.to_string().contains("does not exist") && error.to_string().contains("database")
 }
 
 /// The pool was closed: the worker stops.

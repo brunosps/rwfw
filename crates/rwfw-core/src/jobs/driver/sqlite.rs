@@ -1164,3 +1164,38 @@ pub(crate) async fn tuples(
 ) -> Result<Option<(i64, i64, Option<f64>)>, DbErr> {
     Ok(None)
 }
+
+/// The rows of `name` (every row with `None`), in any state, oldest first, with their args:
+/// the asserts of the tests.
+pub(crate) async fn rows_named(
+    db: &impl ConnectionTrait,
+    name: Option<&str>,
+) -> Result<Vec<(JobInfo, Option<serde_json::Value>)>, DbErr> {
+    let columns = super::INFO_COLUMNS;
+    let mut query = sql!("SELECT {columns:raw}, args FROM rwfw_jobs");
+    if let Some(name) = name {
+        let name = name.to_string();
+        query.push(sql!(" WHERE name = {name}"));
+    }
+    query.push(sql!(" ORDER BY id"));
+    let rows = query.all(db).await?;
+    rows.iter()
+        .map(|row| Ok((info_from(row)?, super::get_json(row, "args")?)))
+        .collect()
+}
+
+/// Set a waiting job's attempt count, so its next claim is attempt `attempt + 1`: the
+/// `perform(..).attempt(n)` of the tests.
+pub(crate) async fn set_attempt(
+    db: &impl ConnectionTrait,
+    id: i64,
+    attempt: i32,
+) -> Result<bool, DbErr> {
+    let changed = sql!(
+        "UPDATE rwfw_jobs SET attempt = {attempt}
+          WHERE id = {id} AND state IN ('scheduled', 'available')"
+    )
+    .execute(db)
+    .await?;
+    Ok(changed == 1)
+}
