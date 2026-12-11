@@ -43,7 +43,16 @@ pub struct AppState {
     services: Services,
     /// What this process does: serve HTTP, run jobs, or both.
     role: crate::config::Role,
+    /// What runs once when the worker starts ([`RwfwApp::on_worker`]).
+    on_worker: Arc<Vec<WorkerHook>>,
 }
+
+/// A hook of [`RwfwApp::on_worker`].
+pub(crate) type WorkerHook = Arc<
+    dyn Fn(AppState) -> std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// The app's services, by exact type. Immutable once the app is built.
 pub(crate) type Services =
@@ -80,6 +89,10 @@ impl AppState {
     pub fn role(&self) -> crate::config::Role {
         self.role
     }
+
+    pub(crate) fn worker_hooks(&self) -> &[WorkerHook] {
+        &self.on_worker
+    }
 }
 
 #[derive(Clone)]
@@ -99,6 +112,7 @@ pub struct RwfwApp {
     declared_routes: Vec<String>,
     resolver: Option<Arc<dyn crate::scope::resolver::ErasedResolver>>,
     services: std::collections::HashMap<std::any::TypeId, Arc<dyn std::any::Any + Send + Sync>>,
+    on_worker: Vec<WorkerHook>,
 }
 
 impl RwfwApp {
@@ -113,7 +127,21 @@ impl RwfwApp {
             declared_routes: Vec::new(),
             resolver: None,
             services: std::collections::HashMap::new(),
+            on_worker: Vec::new(),
         }
+    }
+
+    /// Run `hook` once when this process's worker starts (roles `worker` and `all`, and the
+    /// harness's `start_worker()`), in a task of its own: the claim does not wait for it, and an
+    /// error goes to the log. The place to seed self-rescheduling jobs until R20.
+    pub fn on_worker<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(AppState) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        self.on_worker
+            .push(Arc::new(move |state: AppState| Box::pin(hook(state))));
+        self
     }
 
     /// Give the app a service its handlers and jobs get with `state.get::<T>()` and
@@ -357,6 +385,7 @@ impl RwfwApp {
             scoping,
             services: Arc::new(self.services),
             role,
+            on_worker: Arc::new(self.on_worker),
         };
 
         // Dev-only: watch the app + module `web/` dirs and push reload signals to

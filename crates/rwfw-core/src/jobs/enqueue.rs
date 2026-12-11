@@ -117,6 +117,47 @@ pub(crate) struct Inner {
     pub(crate) waiting: Mutex<HashMap<String, u64>>,
     /// The server's notification queue is too full: enqueues do not notify (the breaker).
     pub(crate) quiet: AtomicBool,
+    /// The worker of this process, for `/health`.
+    pub(crate) health: WorkerHealth,
+}
+
+/// What `/health` says of the worker: its state, and how many jobs it runs.
+#[derive(Default)]
+pub(crate) struct WorkerHealth {
+    state: std::sync::atomic::AtomicU8,
+    running: std::sync::atomic::AtomicUsize,
+}
+
+impl WorkerHealth {
+    pub(crate) const OFF: u8 = 0;
+    pub(crate) const RUNNING: u8 = 1;
+    pub(crate) const DRAINING: u8 = 2;
+    pub(crate) const RESTARTING: u8 = 3;
+
+    pub(crate) fn set(&self, state: u8) {
+        self.state.store(state, Ordering::Relaxed);
+    }
+
+    pub(crate) fn state(&self) -> &'static str {
+        match self.state.load(Ordering::Relaxed) {
+            Self::RUNNING => "running",
+            Self::DRAINING => "draining",
+            Self::RESTARTING => "restarting",
+            _ => "off",
+        }
+    }
+
+    pub(crate) fn started(&self) {
+        self.running.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn finished(&self) {
+        self.running.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn running(&self) -> usize {
+        self.running.load(Ordering::Relaxed)
+    }
 }
 
 impl std::fmt::Debug for Jobs {
@@ -161,6 +202,7 @@ impl Jobs {
                 registry,
                 waiting: Mutex::new(HashMap::new()),
                 quiet: AtomicBool::new(false),
+                health: WorkerHealth::default(),
             }),
         }
     }
@@ -191,6 +233,10 @@ impl Jobs {
 
     pub(crate) fn clock(&self) -> &Clock {
         &self.inner.clock
+    }
+
+    pub(crate) fn health(&self) -> &WorkerHealth {
+        &self.inner.health
     }
 
     /// Enqueue in `conn`'s transaction, with its scope: the job exists when the transaction

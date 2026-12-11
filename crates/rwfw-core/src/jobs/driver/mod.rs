@@ -147,8 +147,6 @@ pub(crate) struct Back {
 pub(crate) enum BackDone {
     /// The state it went to (`cancelled` when a cancel was asked).
     State(String),
-    /// A newer waiting job holds the key: this one became `cancelled`.
-    Superseded(i64),
     /// The fence found no row.
     Fenced,
 }

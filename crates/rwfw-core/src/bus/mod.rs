@@ -449,6 +449,21 @@ impl Bus {
         self.inner.close();
     }
 
+    /// How full the server's notification queue was at the bus's last heartbeat, when the bus
+    /// listens on Postgres and the reading is recent: the job queue's breaker.
+    pub(crate) fn notification_usage(&self) -> Option<f64> {
+        match &self.inner.driver {
+            Driver::Memory => None,
+            #[cfg(feature = "postgres")]
+            Driver::Postgres(pg) => pg.notification_usage(),
+        }
+    }
+
+    /// The bus was closed: the tasks that live as long as the app stop.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.inner.registry.phase() == registry::Phase::Closed
+    }
+
     /// True when the bus hears what is published: always on the memory bus; on Postgres, once
     /// its listener has heard its own ping, until it loses its connection.
     pub fn is_listening(&self) -> bool {

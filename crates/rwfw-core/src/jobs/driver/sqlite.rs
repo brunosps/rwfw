@@ -1152,3 +1152,15 @@ pub(crate) async fn table_exists(db: &impl ConnectionTrait) -> Result<bool, DbEr
     .await?;
     Ok(get_int(&row, "n")? > 0)
 }
+
+/// SQLite has no notification queue.
+pub(crate) async fn notification_usage(_db: &impl ConnectionTrait) -> Result<f64, DbErr> {
+    Ok(0.0)
+}
+
+/// SQLite has no dead tuples to watch.
+pub(crate) async fn tuples(
+    _db: &impl ConnectionTrait,
+) -> Result<Option<(i64, i64, Option<f64>)>, DbErr> {
+    Ok(None)
+}
