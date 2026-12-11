@@ -1,12 +1,12 @@
 # R19 — Fila: `#[job]`, papéis `web`/`worker`/`all`, unicidade, debounce e throttle, enqueue na transação
 
-Status: rascunho de 11/12/2026, esperando aprovação. Antes de escrevê-la, dez escolhas foram feitas:
+Status: rascunho de 11/12/2026, revisado, esperando aprovação. Antes de escrevê-la, dez escolhas foram feitas:
 
 - **o `process::run` do core passa a ser dono do `main.rs`.** Ele lê o argumento e o papel, trata os sinais e
-  desliga tudo com graça. O `main.rs` gerado vira cinco linhas, e o `lib.rs` ganha o `build_app`. Cada app
-  edita os dois arquivos uma vez agora, e o R20 e o R32 não pedem outra edição;
-- **um `main.rs` antigo com jobs registrados não sobe.** Ele enfileiraria sem nunca rodar: é o backlog
-  silencioso de 8 dias da Vizzita. O papel `web` libera, para quando outro processo roda os jobs;
+  desliga tudo com graça. O `main.rs` gerado vira uma chamada ao `process::run`, e o `lib.rs` ganha o
+  `build_app`. Cada app edita os dois arquivos uma vez agora, e o R20 e o R32 não pedem outra edição;
+- **um `main.rs` antigo com jobs registrados não sobe.** Ele enfileiraria sem nunca rodar: é a causa provável
+  do backlog silencioso de 8 dias da Vizzita. O papel `web` libera, para quando outro processo roda os jobs;
 - **sem Postgres, a fila é a mesma tabela no SQLite.** O job entra no mesmo commit do dado e sobrevive a um
   restart. O princípio 2 do ROADMAP muda: o barramento tem driver em memória, e a fila não;
 - **o trabalho de banco do job roda em `ctx.db()`, uma transação do framework que faz commit junto com a
@@ -24,8 +24,24 @@ Status: rascunho de 11/12/2026, esperando aprovação. Antes de escrevê-la, dez
 - **no throttle, a chamada que chega dentro da janela é juntada no próximo slot por padrão,** e o
   `throttle_drop` descarta.
 
+A revisão adversarial levantou duas escolhas a mais, feitas na mesma entrevista:
+
+- **os serviços que o app monta entram no `AppState` por `provide`.** O `RwfwApp::provide(valor)` guarda um
+  `Arc<T>` por tipo. O handler o pega com `state.get::<T>()`, e o job com `ctx.get::<T>()`. O teste troca o
+  serviço por um falso com o `TestApp::provide`. O backend de e-mail do lettrebox e o `Pagamentos` do
+  api-broker entram assim;
+- **os apps ganham ganchos para o que faziam no próprio `main`.** O `Entry` do `process::run` vira um builder,
+  para crescer sem quebrar. O `commands` recebe os comandos do app (o `admin` do Coffrebox). O
+  `RwfwApp::on_worker` roda uma vez quando o worker sobe, só nos papéis `worker` e `all`, e é onde os jobs
+  periódicos são semeados até o R20. O `process::serve(app, role)` dá o desligamento do
+  [item 10](#10-desligamento-e-deploy) a um `main` próprio.
+
+A spec passou por uma revisão adversarial antes de ir para aprovação: quatro leituras (fatos, código, itens
+seguintes, falhas), cada uma com um verificador que tentou refutá-la. O que ela achou já está no texto.
+
 Item R19 do [ROADMAP](../ROADMAP.md), onda 3 (Postgres como infraestrutura). Depende do R14 (o banco por teste
-e o relógio) e do R18 (o barramento). O R20, o R22, o R28, o R29, o R30 e o R32 dependem dele.
+e o relógio) e do R18 (o barramento). O R20, o R22, o R28, o R29, o R30 e o R32 dependem dele, e o R26 e o R34
+dependem através do R22.
 
 ## O que acontece hoje
 
@@ -44,9 +60,9 @@ Lido no código do rwfw e dos apps em 10 e 11/12/2026.
    - o `rwfw dev` para o app com `kill()`, que é SIGKILL (`dev.rs:19-34`).
 4. **O R18 passou ao R19** o worker, os papéis, o jeito de uma tarefa de fundo pegar o barramento, o poll de
    reserva e o desligamento gracioso (`r18-barramento.md`, "Fora do R18"). O canal `rwfw.jobs` já é válido.
-5. **O padrão de worker que o R17 documenta** é reivindicar sem escopo e rodar cada job no seu `Scope::begin`
-   (`docs/TENANCY.md`). O `Scope` não se serializa: as chaves `app.*` e a razão do `unscoped` são
-   `&'static str` (`scope/mod.rs:51-56`).
+5. **O padrão de worker que o R17 documenta** é reivindicar com `Scope::unscoped("worker: claim jobs")` e rodar
+   cada job no seu `Scope::begin` (`docs/TENANCY.md`). O `Scope` não se serializa: as chaves `app.*` e a razão
+   do `unscoped` são `&'static str` (`scope/mod.rs:51-56`).
 6. **O relógio de teste chega ao `clock::now()`,** não ao `NOW()` do banco nem ao `tokio::time`
    (`clock.rs`). O `Clock::is_controlled()` diz se o relógio é o de teste (`clock.rs:71-73`).
 7. **O `/health` é estático** e não consulta o banco (`app.rs:432-437`).
@@ -55,11 +71,11 @@ Lido no código do rwfw e dos apps em 10 e 11/12/2026.
 
 | App (pin) | Trabalho de fundo hoje | O que dói |
 |---|---|---|
-| lettrebox (alpha.3) | tabela própria `lettrebox.jobs`, 11 tipos, tick de 5 s no processo web, `SKIP LOCKED` em lote de 10, 5 tentativas, heartbeat de 15 s, recoloca após 60 s | o heartbeat só cobre o job que está rodando, e os outros 9 do lote podem rodar duas vezes; o `reconcile` e o `reverify` são re-enfileirados do estado do domínio a cada ~2,5 min para sempre; os testes forçam o tempo por SQL (`force_job_due`); 16 enqueues em transação e 13 fora |
-| api-broker (alpha.5) | laços de 10 s (pagamentos, inbox), 30 s, 1 h e 24 h em `tokio::spawn`, com CAS | sem teto de tentativas (backoff até 6 h, de propósito); `Erro::Aguardar` adia sem gastar tentativa; sem desligamento gracioso; o `rearme.rs` pede "todas as instâncias drenadas" e não há como drenar; o login é NOCREATEROLE; tem `main.rs` próprio |
+| lettrebox (alpha.3) | tabela própria `lettrebox.jobs`, 11 tipos, tick de 5 s no processo web, `SKIP LOCKED` em lote de 10, 5 tentativas, heartbeat de 15 s, recoloca após 60 s | o heartbeat só cobre o job que está rodando; com duas instâncias (hoje roda uma), os outros 9 do lote poderiam rodar duas vezes; quando falham sem parar (Stalwart ou DNS fora), o `reconcile` e o `reverify` são re-enfileirados do estado do domínio a cada ~2,5 min, para sempre, porque um job `failed` não conta na checagem; os testes forçam o tempo por SQL (`force_job_due`); 16 enqueues em transação e 13 fora |
+| api-broker (alpha.5) | laços de 10 s (pagamentos, inbox), 30 s, 1 h e 24 h em `tokio::spawn`, com CAS | sem teto de tentativas (backoff até 6 h, de propósito); `Erro::Aguardar` adia o item até o maior entre o backoff e a espera pedida, mas a tentativa já foi contada no claim (como não há teto, só sobe o expoente do backoff); sem desligamento gracioso; o `rearme.rs` pede "todas as instâncias drenadas" e não há como drenar; o login é NOCREATEROLE; tem `main.rs` próprio |
 | Coffrebox (alpha.7) | e-mails de segurança em `tokio::spawn` a partir do handler | o aviso se perde num erro ou num restart |
 | portal do clia | SMTP síncrono dentro do handler | o request espera o SMTP |
-| neodrive (alpha.7) | nenhum | — |
+| neodrive (alpha.7) | nenhum | nada |
 
 **O que a Vizzita (pg-boss 11.1.2) ensinou, e o que responde a cada lição:**
 
@@ -69,9 +85,9 @@ Lido no código do rwfw e dos apps em 10 e 11/12/2026.
 | Bravas: um poller re-enfileirava do estado do domínio a cada 5 s; 1,9 milhão de jobs, 108 criados por minuto | `unique` mais `after_dead`; o freio de backlog e o alarme pela derivada ([item 11](#11-tentativas-dead-prazo-retenção-e-crescimento)) |
 | a policy corrigida no código não chegava à fila: o `createQueue` não faz nada se a fila existe, e o `updateQueue` recusa | não há policy guardada por fila: as opções vêm do tipo na hora de rodar |
 | `POWER(2, 127481)` estourou o float8 e derrubou o poll; 127.481 e 1.288.812 tentativas | backoff em Rust com conta saturada e teto; tentativas sempre finitas |
-| o fetch levava 3,9 s com 1,9 milhão de linhas, porque o índice não seguia o `ORDER BY` | índice parcial igual ao `ORDER BY` do claim, com teste de EXPLAIN |
+| o fetch levava ~2 s com 1,9 milhão de linhas, segundo a memória do incidente, porque o índice não seguia o `ORDER BY` (reproduzido com o pg-boss 11.1.2: 3,9 s, contra 2 ms com um índice na ordem do `ORDER BY`) | índice parcial igual ao `ORDER BY` do claim, com teste de EXPLAIN |
 | a DLQ era uma fila que ninguém consumia: 84 mil e 99 mil dead | `dead` é um estado, com `error` no log, `on_dead` e retenção |
-| um worker parado 8 dias voltou com backlog; o agendador ligado na API enchia filas que ninguém consumia | o boot recusa o `main.rs` que não roda jobs; o alarme "fila sem worker"; o papel `web` nunca roda manutenção |
+| um worker parado 8 dias voltou com 184 jobs de limpeza horária; a causa provável (inferida do código e de um experimento) é o agendador ligado na API, que enchia filas que ninguém consumia | o boot recusa o `main.rs` que não roda jobs; o alarme "fila sem worker"; o papel `web` nunca roda manutenção |
 | `stop()` falhava os jobs em voo, e o timeout não cancelava: 929 linhas de drenagem própria | desligamento que devolve o job sem gastar tentativa, e toda transição cercada |
 | 77 s entre o porteiro chamar e o push sair, por um cron de minuto | o aviso na transação acorda o worker em milissegundos |
 | `job_common` de 1942 MB, que só voltou com `VACUUM FULL` | fillfactor 70, autovacuum por tabela, retenção curta e o guia sobre transações longas |
@@ -80,12 +96,15 @@ Lido no código do rwfw e dos apps em 10 e 11/12/2026.
 
 ### Verificado num Postgres 16
 
-Postgres 16.15 no `rwfw-db-1`, em bancos descartáveis, já apagados. Os scripts estão em
-`~/trabalho/rwfw/r19-spike/`.
+Postgres 16.15 no `rwfw-db-1`, em bancos descartáveis, já apagados. Os scripts do spike estão em
+`~/trabalho/rwfw/r19-spike/` (e1 a e8). Os das outras medições (o checar e inserir, a espera de 2,6 s, o claim
+de 0,807 ms e o 23505, o heartbeat em lote, o WARNING do VACUUM, o papel de execução, o SQLite e as
+conferências da revisão) estão em `~/trabalho/rwfw/r19-spike/extra/`.
 
 - **Claim:**
-  - com o índice parcial `(queue, priority DESC, run_at, id) WHERE state='available'`, 0,155 ms. Só com a PK,
-    75,1 ms;
+  - com o índice parcial `(queue, priority, run_at, id) WHERE state='available'` e o `ORDER BY` na mesma
+    ordem, o SELECT do claim levou 0,155 ms e o claim inteiro (CTE e UPDATE) 0,40 ms; só com a PK, 75,1 ms. A
+    forma com `priority DESC` do item 6 foi medida à parte (0,807 ms, abaixo);
   - com os jobs futuros no mesmo índice, cada claim leu 3045 buffers e levou 33,3 ms. Com um estado
     `scheduled` à parte e um stager, 33 buffers e 0,129 ms. O stager promove 1000 linhas em 18 ms;
   - 500 mil concluídos guardados não pesam no claim (0,19 a 0,21 ms): o índice parcial fica em 2448 kB, contra
@@ -94,9 +113,10 @@ Postgres 16.15 no `rwfw-db-1`, em bancos descartáveis, já apagados. Os scripts
     não como condição do índice;
   - 8 processos reivindicando 50 mil jobs não pegaram nenhum duas vezes.
 - **Unicidade:**
-  - checar e depois inserir deixou passar 15 de 20 enqueues concorrentes da mesma chave. Com um índice único
-    parcial e `ON CONFLICT`, passou 1;
-  - o segundo enqueue da mesma chave espera o commit do primeiro: 1,99 s no spike, 2,6 s num teste à parte;
+  - checar e depois inserir, com 0,2 s entre os dois para abrir a janela, deixou passar 15 de 20 enqueues
+    concorrentes da mesma chave. Com um índice único parcial e `ON CONFLICT`, passou 1;
+  - o segundo enqueue da mesma chave espera o commit ou o rollback do primeiro, o tempo que for (nos testes, os
+    ~2 s e ~2,6 s que faltavam à transação A, que dormia de propósito);
   - duas transações que pegam duas chaves em ordem inversa dão deadlock (40P01);
   - no debounce, um índice que cobre `running` perde a chamada que chega durante a execução;
   - o retry de um job `pending` quando já existe um pendente mais novo com a mesma chave dá 23505.
@@ -110,8 +130,11 @@ Postgres 16.15 no `rwfw-db-1`, em bancos descartáveis, já apagados. Os scripts
     é a frequência do vacuum;
   - com o autovacuum padrão (naptime de 60 s), o heap foi de 59 para 4757 páginas em 56 s; um VACUUM a cada 5 s
     levou a vazão de 3698 para 4566 tps;
-  - uma transação longa com xid em qualquer banco do servidor levou a vazão de 1409 para 327 tps, e o claim
-    passou a ler 18.056 buffers e levar 10,3 ms;
+  - uma transação longa com xid aberta no mesmo banco levou a vazão de 1409 para 327 tps, e o claim passou a
+    ler 18.056 buffers e levar 10,3 ms. Aberta em outro banco do mesmo servidor, ela só segura o vacuum da fila
+    através do snapshot de alguma transação aberta no banco da fila (medido à parte: sem transação local, o
+    VACUUM removeu as 20.000 linhas mortas; com um snapshot aberto no banco da fila, removeu 0). Sob carga
+    sempre há uma, então na prática o efeito vale;
   - um papel que não é dono da tabela recebe `WARNING: permission denied to vacuum`, e o comando termina sem
     erro, sem fazer nada.
 - **Lease:**
@@ -132,20 +155,26 @@ Postgres 16.15 no `rwfw-db-1`, em bancos descartáveis, já apagados. Os scripts
   - com RLS, a conclusão de um job de outro tenant vira `UPDATE 0` em silêncio, dentro da transação com
     escopo;
   - uma chave única sem o tenant engole em silêncio o job do outro tenant e revela que a chave existe;
-  - um limite de jobs simultâneos por tenant só ficou certo com uma tabela de semáforo, ou travando a linha do
-    tenant e recontando.
+  - no modelo de lease, um limite de jobs simultâneos por tenant só ficou certo com uma tabela de semáforo, ou
+    travando a linha do tenant e recontando (segurar um advisory lock com a transação aberta durante o job
+    também limitou, mas é o modelo descartado, e desperdiçou slots).
 - **O papel de execução do R17** usa `SKIP LOCKED`, advisory lock e `pg_notify` sem grant extra.
-- **SQLite 3.45** (o do Python, não o embutido): não tem `FOR UPDATE`. O `UPDATE … RETURNING`, o `ON
-  CONFLICT` com índice parcial e o upsert do debounce funcionam.
+- **SQLite 3.45** (o do Python, não o embutido): não tem `FOR UPDATE`, `LEAST`, `GREATEST`, `now()` nem
+  `make_interval`. O `UPDATE … RETURNING`, o `ON CONFLICT` com índice parcial e o upsert do debounce com o
+  `min()` escalar funcionam. No 3.46.0 embutido, a revisão conferiu formas soltas: um `INSERT … SELECT` só
+  aceita o `ON CONFLICT` com `WHERE true` antes dele; num merge, o `last_insert_rowid()` continua com o id do
+  último INSERT; e um `DROP … IF EXISTS public.x` passa sem erro e sem apagar nada.
 
 **Não verificado,** e por isso vira teste de aceitação em [Testes](#testes):
 
 - que o SIGTERM chega ao app como PID 1 na imagem gerada;
 - que uma conexão SSE aberta segura o desligamento gracioso do axum;
 - o prazo de parada do Coolify;
-- o SQLite 3.46.0 embutido no `libsqlite3-sys`;
-- se o pool de escopo abre conexão logo no boot;
+- a migration inteira no SQLite 3.46.0 embutido no `libsqlite3-sys`;
 - o plano do claim com jobs de nomes desconhecidos na frente da fila;
+- o custo da contagem dos `scheduled` do freio com um milhão deles nas próximas 24 h, em várias filas;
+- como o cargo-watch repassa o sinal no reinício de cada save: se ele matar o app sem esperar, cada save
+  durante um job é uma perda em dev, e o teste do `rwfw dev` com cargo-watch diz o que acontece;
 - as vazões, medidas com o host em load de 13 a 22: podem variar até 2×. Os resultados de correção, de lock
   e de plano não dependem da carga.
 
@@ -155,10 +184,14 @@ Postgres 16.15 no `rwfw-db-1`, em bancos descartáveis, já apagados. Os scripts
   binário roda.
 - **O R20:**
   - o agendador roda nos papéis `worker` e `all`;
-  - cada tick enfileira com `unique = "pending"` e a chave do tick;
+  - `unique = "pending"` só segura o tick enquanto o primeiro espera. O R20 escolhe a regra do tick (por
+    exemplo, num job interno do agendador) sem trocar a regra dos tipos do app;
   - o lease do agendador usa o relógio do banco, como a fila.
 - **O R22:** o job do core `rwfw.mail.send`, que renderiza com o `ViewRenderer`.
-- **O R26, o R28 e o R29:** o trait `Job`, o snooze e o `ctx.db()`.
+- **O R26, o R28 e o R29:** o trait `Job`, o `ctx.db()` e o enqueue na transação. Um passo e um sono duráveis
+  do R29 saem do `Ok` com a continuação enfileirada no próprio `ctx.db()`
+  (`enqueue_in(ctx.db(), Enqueue::new(..).delay(d))`), que faz commit junto com a conclusão cercada. Não saem
+  do snooze, que volta atrás o `ctx.db()`, nem do `ctx.db().commit()` no meio, que não é cercado.
 - **O R30:** o `stats()`, os estados e os comandos `jobs:*`.
 - **O R32:** os campos estáveis do tracing.
 - **Os apps:** veja os avisos em [Release](#release).
@@ -187,7 +220,8 @@ impl Job for SendReceipt {
             .optional_as::<Invoice>(ctx.db())
             .await?
             .ok_or_else(|| JobError::cancel("the invoice is gone"))?;
-        mailer::send(&invoice, ctx.idempotency_key()).await?;   // qualquer erro: retry com backoff
+        let mailer = ctx.get::<Mailer>()?;                       // um serviço do app (RwfwApp::provide)
+        mailer.send(&invoice, ctx.idempotency_key()).await?;    // qualquer erro: retry com backoff
         let now = Sql::now();
         sql!("UPDATE invoices SET receipt_sent_at = {now} WHERE id = {id}")
             .execute(ctx.db())
@@ -228,18 +262,20 @@ impl Job for SendReceipt {
   | `attempts` | `10` | total de execuções, no mínimo 1. Não há "ilimitado" |
   | `backoff` / `backoff_max` | `"15s"` / `"1h"` | exponencial com jitter ([item 11](#11-tentativas-dead-prazo-retenção-e-crescimento)) |
   | `timeout` | `"5m"` | prazo de cada tentativa, até 24 h |
-  | `unique` | — | `"pending"` ou `"active"` ([item 3](#3-unicidade-debounce-e-throttle)) |
-  | `debounce` / `max_wait` | — / 10 × `debounce` | não combina com `unique` nem com `throttle` |
-  | `throttle` (+ `throttle_drop`) | — | não combina com `unique` nem com `debounce` |
-  | `after_dead` | — | só com `unique` ou `debounce`: depois de um dead, segura a chave por esse tempo |
-  | `key` | os args inteiros | string de formato sobre os campos (`"{account_id}:{kind}"`), conferida pelo `format!`. Sem ela, a chave é o sha-256 dos args em JSON canônico. Até 200 bytes. Também dá para escrever `fn key(&self)` |
-  | `expire_after` | — | o job que ainda espera depois de `run_at + expire_after` vira dead com o motivo `expired` |
+  | `unique` | nenhum | `"pending"` ou `"active"` ([item 3](#3-unicidade-debounce-e-throttle)) |
+  | `debounce` / `max_wait` | nenhum / 10 × `debounce` | não combina com `unique` nem com `throttle` |
+  | `throttle` (+ `throttle_drop`) | nenhum | não combina com `unique` nem com `debounce` |
+  | `after_dead` | nenhum | só com `unique` ou `debounce`: depois de um dead, segura a chave por esse tempo |
+  | `key` | os args inteiros; obrigatória com `debounce` ou `throttle` | string de formato sobre os campos (`"{account_id}:{kind}"`), conferida pelo `format!`. Sem ela, a chave é o sha-256 dos args em JSON canônico. Até 200 bytes. Também dá para escrever `fn key(&self)`. Com `debounce` ou `throttle`, a macro recusa a falta: "debounce and throttle need a key: without one, calls with different args never merge". No `unique`, o guia recomenda chave explícita: um campo novo com `#[serde(default)]` muda o hash e deixa entrar um job duplicado por chave no deploy |
+  | `expire_after` | nenhum | o job que ainda espera depois de `run_at + expire_after` vira dead com o motivo `expired` |
   | `sensitive` | `false` | os args nunca aparecem no log nem no CLI, e saem da linha quando o job termina |
-  | `unscoped` | — | `unscoped = "billing: contas a cobrar"`: o job roda com `Scope::unscoped(razão)` |
+  | `unscoped` | nenhum | `unscoped = "billing: contas a cobrar"`: o job roda com `Scope::unscoped(razão)` |
   | `max_snoozes` | `100` | quantos snoozes antes de o snooze contar como falha |
 
 - **A regra de dedupe é uma por tipo** (`unique`, `debounce` ou `throttle`), e o enqueue só pode trocar a
-  chave, não a regra. Uma regra por enqueue é como as policies do pg-boss divergiram.
+  chave, não a regra. No pg-boss, a regra vinha de dois lugares, a policy guardada na fila e as opções de cada
+  `send` (`singletonKey`, `singletonSeconds`), e os dois divergiram: um `singletonKey` numa fila `standard`
+  não deduplica, e a policy corrigida no código não chegava à fila.
 - **O registro é pelo `inventory`,** por `::rwfw_core::__private::inventory`, como o `route!`. A crate do
   módulo precisa estar linkada; o `extern crate mod_x;` que os módulos já pedem resolve (`docs/MODULES.md`).
 - **O boot confere:**
@@ -299,7 +335,6 @@ state.jobs.enqueue_many_in(&db, ids.into_iter().map(|id| Index { id })).await?; 
       pub async fn resume(&self, queue: &str) -> Result<(), QueueError>;
   }
 
-  #[must_use]
   #[non_exhaustive]
   pub enum Enqueued {
       New(JobId),
@@ -311,6 +346,9 @@ state.jobs.enqueue_many_in(&db, ids.into_iter().map(|id| Index { id })).await?; 
   impl Enqueued { pub fn id(&self) -> Option<JobId>; pub fn is_new(&self) -> bool; }
   ```
 
+  O `Enqueued` não é `#[must_use]`: o caso comum ignora o resultado, e o `Result` já obriga o `?`. Quem
+  precisa saber se o job entrou usa `.is_new()` ou `.id()`.
+
 - **O builder `Enqueue::new(job)`:** `.delay(Duration)`, `.run_at(DateTime<Utc>)`, `.priority(i16)`,
   `.queue(&str)`, `.attempts(u32)`, `.timeout(Duration)`, `.key(impl Display)`, `.scope(Scope)` e
   `.expire_after(Duration)`. O `From<J: Job>` deixa passar o struct puro. `attempts` e `timeout` dados aqui
@@ -318,14 +356,18 @@ state.jobs.enqueue_many_in(&db, ids.into_iter().map(|id| Index { id })).await?; 
   um incidente alcança o que já está na fila.
 - **`JobConnection` é selado.** Vale para o `ScopedDb`, a `ScopedTransaction`, a `DatabaseTransaction`, a
   `DatabaseConnection` e as referências a eles. Um `#[diagnostic::on_unimplemented]` diz quais são.
-- **`enqueue_many_in`** faz um comando só, com as chaves ordenadas, para duas chamadas concorrentes não
-  darem deadlock. Um aviso por fila.
+- **`enqueue_many_in`** junta por chave em Rust antes do SQL: no debounce ficam os últimos args, e os outros
+  devolvem `Merged` com o id da linha; no `unique` fica o primeiro, e os outros devolvem `Duplicate`. Depois
+  faz um comando só, com as chaves ordenadas, para duas chamadas concorrentes não darem deadlock. Os tipos com
+  `throttle` vão um a um, em ordem de chave, na mesma transação, e no SQLite o debounce também vai chave a
+  chave ([item 3](#3-unicidade-debounce-e-throttle)). Um aviso por fila.
 - **Conferido antes do SQL,** para a transação de quem chama continuar inteira (a regra do R18):
   - os args acima de `jobs.max_args_bytes` (64 KB): "guarde numa tabela e passe o id";
   - a chave acima de 200 bytes;
   - uma fila que nenhum job registrado nomeia e que não está em `jobs.queues`, porque nenhum processo a serviria;
   - a fonte sem escopo ([item 4](#4-o-escopo-do-tenant));
-  - a fila acima de `max_backlog` ([item 11](#11-tentativas-dead-prazo-retenção-e-crescimento)).
+  - a fila acima de `max_backlog` ([item 11](#11-tentativas-dead-prazo-retenção-e-crescimento)). Os enqueues
+    internos, como o `rwfw.dead_hook`, nunca passam pelo freio: um dead nunca falha por causa dele.
 - **`QueueError` é `#[non_exhaustive]`.** O `From<QueueError> for AppError` passa o `Database` pelo
   `From<DbErr>`, como o `BusError`. Dentro de uma transação, um erro do banco já a abortou: propague com `?`.
 - **As armadilhas, que o guia diz:**
@@ -349,23 +391,33 @@ são únicos entre tenants. `tenant_id` vazio quer dizer sem tenant, como o `rwf
 | sem regra | `New` | `New` | `New` | `New` |
 | `unique = "pending"` | `Duplicate(primeiro)` | `New`: a mudança que chegou durante a execução não se perde | `New` | `New`, ou `HeldByDead` dentro do `after_dead` |
 | `unique = "active"` | `Duplicate` | `Duplicate`: a mudança durante a execução é descartada (o guia diz) | `New` | `New` ou `HeldByDead` |
-| `debounce = d` | `Merged(primeiro)`: args trocados; se ainda `scheduled`, `run_at = min(agora + d, primeiro + max_wait)` | `New`, com `run_at = agora + d` | `New` | `New` ou `HeldByDead` |
+| `debounce = d` | `Merged(primeiro)`: args trocados; se ainda não rodou (`scheduled` com `runs = 0`), `run_at = min(agora + d, primeiro + max_wait)`; se já rodou e espera um backoff ou um snooze, o horário fica | `New`, com `run_at = agora + d` | `New` | `New` ou `HeldByDead` |
 | `throttle = p` (juntar) | `Merged(pendente)`: args trocados, horário mantido | `New` no próximo slot | `New` no próximo slot | `New` no próximo slot |
 | `throttle = p, throttle_drop` | `Throttled { until }` se um job foi aceito há menos de `p` | o mesmo | o mesmo | o mesmo |
 
-- **`unique = "pending"`** é "no máximo um esperando; um pode estar rodando ao mesmo tempo" (o `short` do
-  pg-boss, o `ShouldBeUniqueUntilProcessing` do Laravel). **`"active"`** é "nunca dois ao mesmo tempo, e
-  nenhum esperando enquanto um roda" (o `exclusive` do pg-boss).
+- **`unique = "pending"`** é "no máximo um esperando; um pode estar rodando ao mesmo tempo" (próximo do
+  `short` do pg-boss e do `ShouldBeUniqueUntilProcessing` do Laravel, que não seguram a chave num job que
+  espera o retry; aqui o retry em `scheduled` segura). **`"active"`** é "nunca dois ao mesmo tempo, e nenhum
+  esperando enquanto um roda" (o `exclusive` do pg-boss).
 - **O debounce** roda `d` depois da última chamada de uma rajada, e no máximo `max_wait` depois da primeira.
   1000 chamadas viram uma linha com os últimos args. Uma chamada durante a execução cria um job novo, então a
   última mudança nunca se perde. O índice do debounce cobre só `scheduled` e `available`: um índice que cobre
   `running` perde essa chamada.
+  - Num job que já rodou e espera um backoff ou um snooze, a chamada troca os args e mantém o horário. A
+    tentativa seguinte roda com os args novos, sem zerar `attempt`.
+  - Um pendente da chave sempre recebe o merge, mesmo dentro do `after_dead`. Sem pendente e com um dead na
+    janela, volta `HeldByDead`.
+  - Cada merge recalcula `expires_at = run_at novo + expire_after` (a linha guarda `expire_after_ms`), para
+    uma rajada mais longa que o prazo não matar os últimos args.
 - **O throttle espaça os `run_at`, não as execuções.** Um job aceito marca o próximo slot em `run_at + p`. Um
   retry com backoff menor que `p`, o atraso do stager e a espera por um slot livre não respeitam o período; o
-  guia diz isso.
+  guia diz isso. O job do throttle grava `unique_mode = 'pending'`, e o merge usa o índice dos pendentes. A
+  guarda do tenant é conferida por uma leitura antes de tocar em `rwfw_job_throttles`, para uma recusa não
+  gastar a janela. O prazo de vida conta do slot (o `run_at` gravado), não do pedido.
   - **Juntar (o padrão):** a chamada dentro da janela vira, ou atualiza, um job pendente no próximo slot, e a
     última mudança sempre roda. O custo é travar a linha da chave em todo enqueue, até o commit de quem
-    enfileira: 1.537 tentativas por segundo numa chave só.
+    enfileira. Sozinho, em autocommit, um upsert que trava a chave fez 1.537 por segundo; dentro de um
+    request, os enqueues de uma mesma chave passam um de cada vez, cada um esperando o commit do anterior.
   - **`throttle_drop`:** uma chamada por janela entra, e as outras voltam `Throttled { until }`. A recusa é
     decidida por uma leitura sem lock: 14.628 por segundo.
 - **`after_dead = "1h"`:** durante uma hora depois que um job com a chave morreu, o enqueue devolve
@@ -375,62 +427,101 @@ são únicos entre tenants. `tenant_id` vazio quer dizer sem tenant, como o `rwf
   enfileira a partir do estado do domínio.
 - **A volta a um estado que segura a chave.** O retry, o release ou o resgate de um job `pending` quando já
   existe um pendente mais novo com a mesma chave daria 23505. O worker trata esse erro e grava `cancelled`,
-  com o motivo "superseded by job N": o mais novo tem os args mais novos. O `jobs:retry` de um dead cuja
-  chave está ocupada recusa e diz qual job a segura.
-- **O SQL,** no Postgres. O SQLite usa as mesmas formas, sem `FOR UPDATE` e com `last_insert_rowid()` no lugar
-  do `xmax`. Todo horário sai de `COALESCE($now, now())` ([item 7](#7-o-sql-do-worker)).
+  com o motivo "superseded by job N" em `last_error`: o mais novo tem os args mais novos. Cada linha
+  transiciona sozinha. O release do desligamento é um UPDATE cercado por job, e o reaper e a varredura de
+  prazo abrem um SAVEPOINT por linha. Um 23505 desfaz só aquela linha, que vira `cancelled` no mesmo
+  savepoint, e o lote segue. O `jobs:retry` de um dead cuja chave está ocupada recusa e diz qual job a
+  segura.
+- **O SQL,** no Postgres. Todo horário sai do próprio comando, de `COALESCE($now, statement_timestamp())`
+  ([item 7](#7-o-sql-do-worker)), e não de `now()`, que é o início da transação: a transação do request
+  começou antes do enqueue, e um job imediato entraria `scheduled`, sem aviso. O horário também não sai do
+  Rust, porque um app com o relógio adiantado em relação ao banco faria o mesmo. O enqueue manda `$delay_secs`
+  (0 no job imediato), e só o `.run_at(t)`, um horário absoluto no relógio do app, vai como literal em
+  `$run_at`. O `state` e o `expires_at` saem desse `run_at` no próprio SQL. O `$now` só é dado no harness, com
+  o relógio controlado. A guarda do tenant e o `NOT EXISTS` do `after_dead` entram em toda forma de insert.
 
   ```sql
-  -- sem regra, unique e after_dead: nunca checar e depois inserir
+  -- sem regra e unique: nunca checar e depois inserir
+  WITH t AS (SELECT COALESCE($now, statement_timestamp()) AS ts),
+       c AS (SELECT ts, COALESCE($run_at, ts + make_interval(secs => $delay_secs)) AS run_at FROM t)
   INSERT INTO public.rwfw_jobs (name, queue, state, priority, args, tenant_id, user_id, scope_values,
-                                unique_key, unique_mode, run_at, expires_at, max_attempts, timeout_ms,
-                                sensitive, created_at)
-  SELECT $name, $queue,
-         CASE WHEN $run_at <= COALESCE($now, now()) THEN 'available' ELSE 'scheduled' END,
-         $priority, $args, $tenant, $user, $values, $key, $mode, $run_at, $expires,
-         $max_attempts, $timeout_ms, $sensitive, COALESCE($now, now())
-   WHERE ($explicit OR NULLIF(current_setting('rwfw.tenant_id', true), '') IS NULL
-                    OR current_setting('rwfw.tenant_id', true) = $tenant)      -- guarda do tenant
+                                unique_key, unique_mode, run_at, expires_at, expire_after_ms,
+                                max_attempts, timeout_ms, sensitive, created_at)
+  SELECT $name, $queue, CASE WHEN c.run_at <= c.ts THEN 'available' ELSE 'scheduled' END,
+         $priority, $args, $tenant, $user, $values, $key, $mode, c.run_at,
+         c.run_at + make_interval(secs => $expire_after_ms / 1000.0), $expire_after_ms,  -- NULL: sem prazo
+         $max_attempts, $timeout_ms, $sensitive, c.ts
+    FROM c
+   WHERE ($explicit OR $unscoped_type                                           -- guarda do tenant
+          OR NULLIF(current_setting('rwfw.tenant_id', true), '') IS NULL
+          OR current_setting('rwfw.tenant_id', true) = $tenant)
      AND NOT EXISTS (SELECT 1 FROM public.rwfw_jobs d                           -- só com after_dead
                       WHERE d.state = 'dead' AND d.name = $name AND d.tenant_id = $tenant
                         AND d.unique_key = $key
-                        AND d.finished_at > COALESCE($now, now()) - make_interval(secs => $after_dead))
+                        AND d.finished_at > c.ts - make_interval(secs => $after_dead))
   ON CONFLICT DO NOTHING
   RETURNING id, state;
   -- nenhuma linha: uma leitura diz se foi Duplicate, HeldByDead ou a guarda do tenant. Se quem segurava
   -- a chave terminou entre os dois comandos, o INSERT se repete, até 3 vezes.
 
-  -- debounce
-  INSERT INTO public.rwfw_jobs (.., state, run_at, run_by, unique_key, unique_mode, ..)
-  VALUES (.., 'scheduled', COALESCE($now, now()) + $wait, COALESCE($now, now()) + $max_wait, $key, 'pending', ..)
+  -- debounce: um pendente da chave sempre junta, mesmo dentro do after_dead
+  WITH c AS (SELECT COALESCE($now, statement_timestamp()) AS ts)
+  INSERT INTO public.rwfw_jobs (.., state, run_at, run_by, expires_at, expire_after_ms, unique_key,
+                                unique_mode, created_at, ..)
+  SELECT .., 'scheduled', c.ts + $wait, c.ts + $max_wait,
+         c.ts + $wait + make_interval(secs => $expire_after_ms / 1000.0), $expire_after_ms, $key,
+         'pending', c.ts, ..
+    FROM c
+   WHERE <a guarda do tenant, como acima>
+     AND (NOT EXISTS (<o dead da chave dentro do after_dead, como acima>)
+          OR EXISTS (SELECT 1 FROM public.rwfw_jobs p
+                      WHERE p.name = $name AND p.tenant_id = $tenant AND p.unique_key = $key
+                        AND p.unique_mode IS NOT NULL AND p.state IN ('scheduled', 'available')))
   ON CONFLICT (name, tenant_id, unique_key)
      WHERE unique_mode IS NOT NULL AND state IN ('scheduled', 'available')
-  DO UPDATE SET args   = EXCLUDED.args,
-                run_at = CASE WHEN rwfw_jobs.state = 'scheduled'
-                              THEN LEAST(EXCLUDED.run_at, rwfw_jobs.run_by) ELSE rwfw_jobs.run_at END
+  DO UPDATE SET args       = EXCLUDED.args,
+                run_at     = CASE WHEN rwfw_jobs.state = 'scheduled' AND rwfw_jobs.runs = 0
+                                  THEN LEAST(EXCLUDED.run_at, rwfw_jobs.run_by) ELSE rwfw_jobs.run_at END,
+                expires_at = CASE WHEN rwfw_jobs.state = 'scheduled' AND rwfw_jobs.runs = 0
+                                  THEN LEAST(EXCLUDED.run_at, rwfw_jobs.run_by) ELSE rwfw_jobs.run_at END
+                             + make_interval(secs => rwfw_jobs.expire_after_ms / 1000.0)
   RETURNING id, (xmax = 0) AS inserted;
 
   -- throttle, juntando (o padrão), na transação de quem enfileira
+  SELECT <a guarda do tenant, como acima>;            -- falsa: recusa antes de tocar na janela
   INSERT INTO public.rwfw_job_throttles (name, tenant_id, unique_key, next_at)
   VALUES ($name, $tenant, $key, $epoch)
   ON CONFLICT (name, tenant_id, unique_key) DO UPDATE SET next_at = rwfw_job_throttles.next_at
   RETURNING next_at;                                  -- trava a linha da chave até o commit
-  -- run_at := max(agora, next_at); upsert pendente que mantém o run_at e troca os args
+  -- run_at := GREATEST(COALESCE($now, statement_timestamp()), next_at); upsert do pendente, com
+  -- unique_mode = 'pending' e expires_at = run_at + expire_after, que mantém o run_at e troca os args
   -- só quando inseriu: UPDATE rwfw_job_throttles SET next_at = run_at + período
 
-  -- throttle_drop
+  -- throttle_drop, depois da mesma leitura da guarda
   SELECT next_at FROM public.rwfw_job_throttles
    WHERE name = $name AND tenant_id = $tenant AND unique_key = $key;   -- sem lock: > agora → Throttled
   INSERT INTO public.rwfw_job_throttles (name, tenant_id, unique_key, next_at)
-  VALUES ($name, $tenant, $key, COALESCE($now, now()) + $period)
+  VALUES ($name, $tenant, $key, COALESCE($now, statement_timestamp()) + $period)
   ON CONFLICT (name, tenant_id, unique_key) DO UPDATE SET next_at = EXCLUDED.next_at
-   WHERE rwfw_job_throttles.next_at <= COALESCE($now, now())
+   WHERE rwfw_job_throttles.next_at <= COALESCE($now, statement_timestamp())
   RETURNING next_at;                                  -- nenhuma linha → Throttled; senão, o INSERT do job
   ```
 
   O `ON CONFLICT DO NOTHING` sem alvo cobre os dois índices únicos. O `DO NOTHING` não grava versão de linha
   numa duplicata, o que importa quando um poller enfileira a mesma chave a cada poucos segundos. Um rollback
   de quem enfileira desfaz o job e a janela do throttle juntos.
+
+  **No SQLite,** a estrutura é a mesma, no dialeto dele: sem `FOR UPDATE`, sem o prefixo `public.`, sem alias
+  no `RETURNING`, com `min`/`max` escalares no lugar de `LEAST`/`GREATEST`, com `WHERE true` antes do
+  `ON CONFLICT` num `INSERT … SELECT` (sem ele, o parser lê o `ON` como de um JOIN), e com os horários
+  calculados em Rust pelo `clock::now()` e passados como texto do `Sql::time`, porque o SQLite não tem `now()`
+  nem `make_interval`. O arquivo é local, então o relógio do app e o do banco são o mesmo. Não há `xmax`, e o
+  `last_insert_rowid()` não serve: num merge ele continua com o id do último INSERT da conexão, que numa
+  rajada da mesma chave é o próprio job. Por isso o debounce e o modo juntar do throttle rodam dentro de um
+  `BEGIN IMMEDIATE` (ou de um savepoint, quando já há transação), chave a chave, com dois comandos:
+  `INSERT … ON CONFLICT DO NOTHING RETURNING id` (voltou uma linha: `New`); se nada voltou, `UPDATE … WHERE
+  name = $name AND tenant_id = $tenant AND unique_key = $key AND state IN ('scheduled','available') RETURNING
+  id` (`Merged`); se o UPDATE também não acha a linha, o INSERT se repete, até 3 vezes.
 
 ### 4. O escopo do tenant
 
@@ -457,10 +548,16 @@ são únicos entre tenants. `tenant_id` vazio quer dizer sem tenant, como o `rwf
   viram um `Scope` pelo `Scope::restore(..)`, `pub(crate)`, que confere cada chave com a regra `app.` e
   transforma uma chave ruim num dead. Por dentro, o `Scope` passa a guardar as chaves como
   `Cow<'static, str>`; o `set(&'static str, ..)` e o `get(&str)` públicos não mudam.
+- **Um tipo `unscoped`** grava `tenant_id = ''`, `user_id` NULL e nenhuma chave `app.*`, porque roda com
+  `Scope::unscoped(razão)`. A chave dele é global, não por tenant.
 - **A guarda do tenant no INSERT, no Postgres.** O INSERT só passa se o `rwfw.tenant_id` da sessão estiver
-  vazio, for igual ao tenant do job, ou se o escopo vier de `.scope(..)`. Ela pega a `ScopedTransaction`
-  passada adiante como `&DatabaseTransaction`, onde o tipo perde o escopo: "this transaction has tenant 7,
-  and job `x` would run without one". É o que o `WITH CHECK` de uma RLS daria, sem RLS na tabela.
+  vazio, for igual ao tenant do job, se o escopo vier de `.scope(..)` ou se o tipo for `unscoped`:
+  `($explicit OR $unscoped_type OR <sessão sem tenant> OR <tenant igual>)`. Assim um request com tenant
+  enfileira um tipo `unscoped`. A guarda pega a `ScopedTransaction` passada adiante como
+  `&DatabaseTransaction`, onde o tipo perde o escopo: "this transaction has tenant 7, and job `x` would run
+  without one". É o que o `WITH CHECK` de uma RLS daria, sem RLS na tabela. Só o tenant é guardado: uma
+  `ScopedTransaction` sem tenant passada como `&DatabaseTransaction` perde o usuário e as chaves `app.*` sem
+  aviso (com tenant, a guarda já recusa).
 - **Isso segue o R17:** "o tenant não viaja escondido num task-local". Ele viaja na linha do job.
 
 ### 5. Rodar um job
@@ -481,8 +578,24 @@ impl JobContext {
     pub fn cancelled(&self) -> impl Future<Output = ()> + Send;   // desligamento, cancelamento ou lease
     pub fn is_cancelled(&self) -> bool;
     pub fn cancel_reason(&self) -> Option<CancelReason>;
+    pub fn get<T: Send + Sync + 'static>(&self) -> Result<Arc<T>, MissingService>;   // um serviço do app
+    pub fn spawn_blocking<R: Send + 'static>(&self, f: impl FnOnce() -> R + Send + 'static)
+        -> impl Future<Output = R> + Send;    // segura o slot e o lease até f voltar (item 9)
 }
 ```
+
+**Os serviços do app.** O `AppState` não tem lugar para o que o app monta (o backend de e-mail do lettrebox, o
+`Pagamentos` do api-broker). O `Module::services()`, que existe e nunca foi chamado, continua como está, e o
+R19 não o usa. O R19 acrescenta `RwfwApp::provide<T: Send + Sync + 'static>(self, valor: T) -> Self`. Ele
+guarda um `Arc<T>` por tipo num mapa imutável dentro do `AppState`
+(`Arc<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>`), e o último `provide` de um tipo vale.
+
+- o handler pega o serviço por `state.get::<T>() -> Result<Arc<T>, MissingService>`, e o job por
+  `ctx.get::<T>()`;
+- o `build_app` do app chama o `provide`. O teste troca o serviço por um falso com `TestApp::provide(valor)`,
+  aplicado depois do `build_app` (o último vale);
+- um `get` de tipo não provido devolve o erro com o nome do tipo: "service `my_app::Mailer` was not provided;
+  call RwfwApp::provide(..) in build_app". No job, o `MissingService` converte em `JobError`: retry comum.
 
 **`ctx.db()` é um `ScopedDb` montado para o job,** com as mesmas regras do request (R17):
 
@@ -492,6 +605,11 @@ impl JobContext {
   cerca não acha a linha (o lease se perdeu e outra tentativa é dona do job), o worker faz rollback, e os
   efeitos de banco da tentativa velha somem. São efeitos de banco exatamente uma vez, para jobs cujos efeitos
   estão todos no banco;
+- **se a conclusão ou o commit do `ctx.db()` falhar** (a transação já abortada por um erro que o job engoliu,
+  um conflito, a fila de avisos cheia, a conexão caída no commit), o worker faz rollback e grava o desfecho
+  como `Err` pelo pool de controle, com a mesma cerca e um `warn`. A mensagem vai em `last_error`: "the job
+  returned Ok, but its transaction did not commit: <erro>". Num commit de resultado desconhecido, se a
+  conclusão entrou, a cerca dá `UPDATE 0` e nada mais acontece. Gasta tentativa e nunca conta como perda;
 - no `Err`, no pânico, no timeout, no snooze e no cancel, a transação volta atrás. Para guardar alguma coisa e
   ainda assim devolver o erro, chame `ctx.db().commit()` antes;
 - um job que nunca chama `ctx.db()` não segura conexão enquanto roda, e a conclusão vai pelo pool de controle;
@@ -505,25 +623,37 @@ propósito, para o `?` funcionar com qualquer erro por `From<E: Into<anyhow::Err
 
 | Devolvido | Estado depois | Gasta tentativa | Notas |
 |---|---|---|---|
-| `Ok(())` | `completed` | — | cercado, na transação do job |
+| `Ok(())` | `completed` | não se aplica | cercado, na transação do job |
 | `Err(e)` (qualquer `?`) | `scheduled` em `agora + backoff(tentativa)`, ou `dead` quando acabam | sim | `last_error` guarda a mensagem, cortada em 4 KB |
 | `JobError::retry_in(d, e)` | `scheduled` em `agora + d` | sim | para um `Retry-After` |
 | `JobError::fatal(e)` | `dead` na hora, com `on_dead` | sim | sem mais tentativas |
-| `JobError::snooze(d)` | `scheduled` em `agora + d` | **não** | depois de `max_snoozes`, o snooze conta como falha. É o `Aguardar` do api-broker |
-| `JobError::cancel(motivo)` | `cancelled` | — | sem alarme e sem `on_dead` ("a fatura foi apagada") |
+| `JobError::snooze(d)` | `scheduled` em `agora + d` | **não** | depois de `max_snoozes`, o snooze conta como falha. Faz o que o `Aguardar` do api-broker queria fazer, mas sem gastar tentativa: lá o claim já a contava |
+| `JobError::cancel(motivo)` | `cancelled` | não se aplica | sem alarme e sem `on_dead` ("a fatura foi apagada") |
 | pânico | como `Err` | sim | cada tentativa roda no seu `tokio::spawn`, e o `JoinError::is_panic` vira "panicked: <mensagem>" |
 | timeout | como `Err` | sim | "timed out after 5m" ([item 9](#9-o-worker-em-execução)) |
-| args que não decodificam | `scheduled` em +60 s, até 10 vezes, depois `dead` sem `on_dead` | não | cobre o rolling deploy em que um worker antigo conhece o nome mas não um campo novo |
+| qualquer desfecho que não seja `Ok`, com o cancelamento pedido ou depois do token `Shutdown` | `cancelled`, com "cancel requested" em `last_error` e sem `on_dead`; ou `available` (o release do desligamento) | não | vale para `Err`, `retry_in`, snooze, pânico, timeout e abort. O pedido de cancelamento (`cancel_requested_at`) vence o desligamento. O release não gasta tentativa até `max_releases`. O job que para por conta própria devolve o erro que quiser |
+| args que não decodificam | `scheduled` em +60 s, até 10 vezes (contadas em `decode_failures`), depois `dead` sem `on_dead` | não | cobre o rolling deploy em que um worker antigo conhece o nome mas não um campo novo |
 
 **`on_dead`** é um job interno durável, `rwfw.dead_hook`, enfileirado na mesma transação que marca o dead, na
 fila do job. Ganha retries como qualquer job, e o estado final do domínio não depende do último `catch`.
 
-- Só existe para os tipos que definem `on_dead`.
+- Quem marca o dead e conhece o tipo só enfileira o hook se o tipo define `on_dead`. Quem não conhece o tipo
+  (um binário antigo num rolling deploy) enfileira o hook mesmo assim. O hook que roda num binário que não
+  conhece o tipo-alvo faz snooze de 60 s até um worker que o conheça pegá-lo (o tipo interno tem
+  `max_snoozes` de 1440, um dia).
+- Os args do hook são `{dead_id, runs}`. Ele lê a linha com `WHERE id = $1 AND state = 'dead' AND runs = $2`
+  e, se não a acha (o `jobs:retry` a trouxe de volta, ou a purga a apagou), conclui com um `warn`, sem rodar o
+  `on_dead`.
 - Roda com o escopo do job morto. O `Failure` traz `reason()` (`Exhausted`, `Fatal`, `Expired`,
   `LostTooOften`, `#[non_exhaustive]`), `error()` e `attempt()`.
-- Não roda para args que não decodificam nem para nomes desconhecidos: não há como montar o `self`.
-- Num job `sensitive`, os args saem da linha morta depois que o hook termina. Um job sensível morto, por isso,
-  não volta pelo `jobs:retry`.
+- Um `dead(unknown_kind)` (a varredura de nomes órfãos) não enfileira hook: nenhum binário vivo conhece o
+  tipo. Quando o tipo voltar, o `jobs:retry` traz o job de volta.
+- Não roda para args que não decodificam: não há como montar o `self`.
+- Num job `sensitive`, os args saem da linha morta depois que o hook termina, com a mesma cerca. Um job
+  sensível morto, por isso, não volta pelo `jobs:retry`.
+- O `jobs:retry` recusa um id com o hook pendente ("job #12 has its on_dead pending; retry it after the hook
+  runs"), e o `jobs:purge` o pula.
+- Um hook que morre dá só o `error` e não ganha outro hook.
 
 ### 6. O esquema
 
@@ -536,16 +666,20 @@ fila do job. Ganha retries como qualquer job, e o estado final do domínio não 
 | `available` | `running` | o claim: `attempt + 1`, `runs + 1`, `worker_id`, `lease_until` |
 | `running` | `completed` | `Ok`, cercado |
 | `running` | `scheduled` | erro com tentativas sobrando, `retry_in`, snooze; o reaper num lease vencido |
-| `running` | `available` | o release no desligamento: não gasta tentativa até `max_releases` |
+| `running` | `available` | o release no desligamento, e todo desfecho que não seja `Ok` depois do token `Shutdown`: não gasta tentativa até `max_releases` |
 | `running` | `dead` | tentativas acabadas, `fatal`, `losses` no teto, args que não decodificam |
-| `running` | `cancelled` | `JobError::cancel`, ou superado por um pendente mais novo da mesma chave |
+| `running` | `cancelled` | `JobError::cancel`; superado por um pendente mais novo da mesma chave; com `cancel_requested_at` preenchido, todo desfecho que não seja `Ok` (o resgate do reaper e o release do desligamento também) |
 | `scheduled`/`available` | `dead` | o prazo de vida (`expires_at`), ou o nome que nenhum worker conhece |
-| `scheduled`/`available` | `cancelled` | `cancel_in`, `jobs:cancel` |
-| `running` | (cancelamento pedido) | `cancel_in` grava `cancel_requested_at`, e o heartbeat dispara o token do job |
-| `dead`/`cancelled` | `available` | `jobs:retry`: `attempt = 0`; recusado se outro job segura a chave ou se os args saíram |
+| `scheduled`/`available` | `cancelled` | `cancel_in`, na transação de quem chama; `jobs:cancel` |
+| `running` | (cancelamento pedido) | `cancel_in` grava `cancel_requested_at` num comando próprio, em autocommit, fora da transação de quem chama; o heartbeat dispara o token do job |
+| `dead`/`cancelled` | `available` | `jobs:retry`: `attempt`, `losses`, `snoozes`, `releases` e `decode_failures` voltam a 0; `cancel_requested_at`, `dead_reason`, `finished_at`, `worker_id` e `last_error` ficam NULL; `run_at = agora`; `expires_at = agora + expire_after` do tipo, ou NULL (`--no-expire` o limpa). Recusado se outro job segura a chave, se os args saíram ou se o hook do `on_dead` ainda está pendente |
 | `completed`/`cancelled`/`dead` | (apagado) | a retenção |
 
-**A migration do core `202612110001_create_rwfw_jobs`,** com `.sqlite.sql` e `.down.sql:`
+O motivo de um `cancelled` ("superseded by job N", "cancel requested", "cancelled by jobs:cancel", o texto do
+`JobError::cancel`) vai em `last_error`. O `dead_reason` é só dos dead.
+
+**A migration do core `202612110001_create_rwfw_jobs`,** com `.sqlite.sql`, `.down.sql` e `.down.sqlite.sql`
+(pelo `.down_sqlite(..)`, como a 202612100001):
 
 ```sql
 CREATE TABLE public.rwfw_jobs (
@@ -563,11 +697,13 @@ CREATE TABLE public.rwfw_jobs (
     run_at              TIMESTAMPTZ NOT NULL,
     run_by              TIMESTAMPTZ,                   -- teto do debounce
     expires_at          TIMESTAMPTZ,
+    expire_after_ms     INTEGER,                       -- para o debounce recalcular expires_at
     attempt             INTEGER NOT NULL DEFAULT 0,    -- conta para o teto de tentativas
     runs                INTEGER NOT NULL DEFAULT 0,    -- todo claim; a cerca
     releases            INTEGER NOT NULL DEFAULT 0,
     losses              INTEGER NOT NULL DEFAULT 0,
     snoozes             INTEGER NOT NULL DEFAULT 0,
+    decode_failures     INTEGER NOT NULL DEFAULT 0,    -- voltas por args que não decodificam; o teto é 10
     max_attempts        INTEGER,                       -- só quando dado no enqueue
     timeout_ms          INTEGER,                       -- idem
     worker_id           TEXT,
@@ -604,7 +740,7 @@ CREATE TABLE public.rwfw_job_queues (
     paused_at     TIMESTAMPTZ,
     paused_reason TEXT,
     worked_at     TIMESTAMPTZ,    -- último heartbeat de um worker que serve a fila
-    worked_by     TEXT,           -- "{env}/{bus.channel}" desse worker
+    worked_by     TEXT,           -- "{app}/{env}" desse worker
     waiting       BIGINT,         -- a última contagem, até max_backlog + 1
     sampled_at    TIMESTAMPTZ
 );
@@ -622,26 +758,37 @@ CREATE TABLE public.rwfw_job_throttles (
   - o claim lê só o índice parcial de `available`, na ordem exata do `ORDER BY` do claim;
   - os jobs futuros ficam em `scheduled`, com índice próprio, para o claim não atravessá-los;
   - `lease_until` fica sem índice, para o heartbeat ser HOT; o reaper usa `(worker_id, id) WHERE running`;
-  - nenhuma coluna de horário tem `DEFAULT`: o SQL grava o horário pelo `COALESCE($now, now())`.
-- **O nome vai qualificado por `public.`** no DDL e nas consultas, como o ledger (`public.rwfw_migrations`),
-  por causa do achado do R17 sobre o `search_path`.
+  - nenhuma coluna de horário tem `DEFAULT`: no Postgres, o SQL grava o horário pelo
+    `COALESCE($now, statement_timestamp())`; no SQLite, o horário vem do Rust, pelo `clock::now()`, como texto
+    do `Sql::time` ([item 7](#7-o-sql-do-worker)).
+- **O nome vai qualificado por `public.`** no DDL e nas consultas do Postgres, como o ledger
+  (`public.rwfw_migrations`), por causa do achado do R17 sobre o `search_path`. O SQLite vai sem o prefixo.
 - **Os grants não pedem código.** O `prepare` do R17 dá ao papel de execução e ao papel unscoped SELECT,
   INSERT, UPDATE e DELETE nas tabelas novas, pelos `ALTER DEFAULT PRIVILEGES`.
 - **O gêmeo do SQLite** tem a mesma forma: `INTEGER PRIMARY KEY AUTOINCREMENT`, que nunca reusa um id (então
   uma cerca velha nunca acerta um job novo), horários `TEXT` pelo `Sql::time`, args `TEXT`, booleanos
   `INTEGER`, os mesmos `CHECK`s e índices parciais, sem parâmetros de armazenamento.
-- **O down** apaga as três tabelas.
+- **O down** apaga as três tabelas. O do SQLite é o `.down.sqlite.sql` e vai sem `public.`, porque lá um
+  `DROP … IF EXISTS public.x` passa sem erro e sem apagar nada.
 - **O corpo do Postgres congela depois do release** (o checksum cobre). O R28, o R29 e o R32 acrescentam as
   colunas deles em migrations próprias; um `ADD COLUMN` sem default é só catálogo.
+- **Um estado ou um modo de unicidade novo** não é só catálogo. Ele pede trocar os `CHECK`s `rwfw_jobs_state`
+  e `rwfw_jobs_unique_mode` e rever os índices parciais que listam estados (`claim`, `expiring`,
+  `unique_pending`, `unique_active`). No Postgres, é um `DROP`/`ADD CONSTRAINT`. No SQLite, que não altera
+  `CHECK`, é reconstruir a tabela numa migration: criar, copiar, trocar e refazer os índices.
 - **Sem a tabela no boot:** o papel `worker` recusa subir com "run migrate", e o enqueue devolve
   `QueueError::NotMigrated`.
 
 ### 7. O SQL do worker
 
-**O relógio.** Todo horário da fila sai de `COALESCE($now, now())`. O `$now` é o `state.clock.now()` só quando
-o relógio é o de teste (`is_controlled()`). Em produção vale o relógio do banco: o lease e o reaper comparam
-horários escritos por instâncias diferentes, e a diferença entre os relógios delas não entra. Os testes
-continuam com o `travel`. O driver do SQLite sempre passa o `$now`.
+**O relógio.** Todo horário da fila sai do SQL, de `COALESCE($now, statement_timestamp())`. Não do `now()`,
+que é o início da transação: no enqueue, a transação de quem enfileira pode ter começado bem antes. O `$now` é
+o `state.clock.now()` e só vai preenchido no harness, com o relógio de teste (`is_controlled()`). Em produção
+vale o relógio do banco: o lease e o reaper comparam horários escritos por instâncias diferentes, e a diferença
+entre os relógios delas não entra. Os testes continuam com o `travel`. O enqueue manda `$delay_secs` (0 no job
+imediato), e só o `.run_at(t)` absoluto entra como literal ([item 3](#3-unicidade-debounce-e-throttle)). No
+SQLite, que não tem `now()` nem `make_interval`, os horários saem do Rust, pelo `clock::now()`, como texto do
+`Sql::time`: o banco roda dentro do processo, então o relógio do app e o do banco são o mesmo.
 
 **Claim,** por fila, só quantos jobs vão começar agora:
 
@@ -649,23 +796,32 @@ continuam com o `travel`. O driver do SQLite sempre passa o `$now`.
 WITH next AS MATERIALIZED (
   SELECT id FROM public.rwfw_jobs
    WHERE state = 'available' AND queue = $1 AND name = ANY($2)    -- os nomes que este binário conhece
+     AND NOT EXISTS (SELECT 1 FROM public.rwfw_job_queues q        -- a pausa, no próprio comando
+                      WHERE q.name = $1 AND q.paused_at IS NOT NULL)
    ORDER BY priority DESC, run_at, id
    LIMIT $3                                                        -- os slots livres da fila
    FOR UPDATE SKIP LOCKED)
 UPDATE public.rwfw_jobs j
    SET state = 'running', attempt = j.attempt + 1, runs = j.runs + 1, worker_id = $4,
-       attempted_at = COALESCE($5, now()), lease_until = COALESCE($5, now()) + make_interval(secs => $6)
+       attempted_at = COALESCE($5, statement_timestamp()),
+       lease_until = COALESCE($5, statement_timestamp()) + make_interval(secs => $6)
   FROM next WHERE j.id = next.id
 RETURNING j.id, j.name, j.args, j.tenant_id, j.user_id, j.scope_values, j.attempt, j.runs,
           j.max_attempts, j.timeout_ms, j.expires_at, j.created_at, j.sensitive,
-          j.snoozes, j.releases, j.losses;
+          j.snoozes, j.releases, j.losses, j.decode_failures;
 ```
 
 - O `LIMIT` igual aos slots livres não deixa job reivindicado esperando sem heartbeat: o bug latente do lote
   de 10 do lettrebox.
-- O `name = ANY($2)` faz um binário antigo, num rolling deploy, nunca pegar um nome que não conhece.
+- O `name = ANY($2)` faz um binário antigo, num rolling deploy, nunca pegar um nome que não conhece. A exceção
+  é o `rwfw.dead_hook`, que todo binário conhece: o hook de um tipo que este binário não conhece faz snooze de
+  60 s até um worker que o conheça ([item 5](#5-rodar-um-job)).
 - O `MATERIALIZED` é a cerca de otimização que o Oban precisou (#652).
-- A fila pausada é pulada antes do claim, pela leitura de `rwfw_job_queues`; o claim não tem join.
+- A pausa é conferida no próprio claim, não numa leitura antes dele. O Postgres avalia o `NOT EXISTS` uma vez
+  (One-Time Filter), e o plano continua no índice `rwfw_jobs_claim`. Um claim que começou antes do commit da
+  pausa ainda passa, mas leva milissegundos, e o job dele aparece em `running`. Por isso, drenar é esperar o
+  `drained` do `jobs:status`: `running 0` com a pausa gravada há mais de `heartbeat_secs`
+  ([item 10](#10-desligamento-e-deploy)).
 - Um job reivindicado com o prazo de vida vencido vira `dead(expired)` sem rodar.
 - No SQLite: `UPDATE … WHERE id IN (SELECT … LIMIT $3) RETURNING …`. As escritas são em série, então dois
   processos no mesmo arquivo nunca pegam a mesma linha.
@@ -673,27 +829,36 @@ RETURNING j.id, j.name, j.args, j.tenant_id, j.user_id, j.scope_values, j.attemp
 **Stager e próximo devido:**
 
 ```sql
-WITH due AS MATERIALIZED (
-  SELECT id FROM public.rwfw_jobs
-   WHERE state = 'scheduled' AND run_at <= COALESCE($1, now())
-   ORDER BY run_at LIMIT 1000 FOR UPDATE SKIP LOCKED)
-UPDATE public.rwfw_jobs j SET state = 'available' FROM due WHERE j.id = due.id
-RETURNING j.queue;
+UPDATE public.rwfw_jobs SET state = 'available'
+ WHERE id = ANY(ARRAY(SELECT id FROM public.rwfw_jobs
+                       WHERE state = 'scheduled' AND run_at <= COALESCE($1, statement_timestamp())
+                       ORDER BY run_at LIMIT 1000 FOR UPDATE SKIP LOCKED))
+RETURNING queue;
 
 SELECT min(run_at) FROM public.rwfw_jobs WHERE state = 'scheduled';   -- Index Only Scan
 ```
 
-As filas promovidas acordam localmente e são publicadas em `rwfw.jobs`, para as outras instâncias. O worker
-dorme até o menor entre o próximo devido e o poll, então um job atrasado ou um retry começa na hora.
+O `ARRAY(..)` evita o Hash Join com Seq Scan na tabela inteira que uma CTE materializada escolhe, porque o
+planejador estima as 1000 linhas do `LIMIT`: 55 ms contra 1,6 ms para promover 48 linhas numa tabela de 70 mil.
+O stager roda em todo despertar de cada fila.
 
-**Heartbeat,** um por processo a cada `heartbeat_secs`, no pool de controle:
+As filas promovidas acordam localmente e são publicadas em `rwfw.jobs`, para as outras instâncias. O worker
+dorme até o menor entre o próximo devido que ele conhece e o poll. Um retry ou um job que ele já viu começa na
+hora. Um job `scheduled` enfileirado por outro processo, com `run_at` antes do próximo poll (um `delay` ou um
+`debounce` menor que `poll_secs`), pode começar até `poll_secs` depois do horário.
+
+**Heartbeat,** um por processo a cada `heartbeat_secs`. No Postgres, ele roda na thread própria do heartbeat,
+com runtime e conexão próprios, fora do pool de controle ([item 9](#9-o-worker-em-execução)). No SQLite, roda
+no runtime do app, pelo pool único, e serve para o pedido de cancelamento e o `worked_at`: lá o lease não
+decide nada para o próprio processo (veja o reaper).
 
 ```sql
 WITH mine AS (
   SELECT id FROM public.rwfw_jobs
    WHERE state = 'running' AND worker_id = $1 AND id = ANY($2)
    FOR UPDATE SKIP LOCKED)
-UPDATE public.rwfw_jobs j SET lease_until = COALESCE($3, now()) + make_interval(secs => $4)
+UPDATE public.rwfw_jobs j
+   SET lease_until = COALESCE($3, statement_timestamp()) + make_interval(secs => $4)
   FROM mine WHERE j.id = mine.id
 RETURNING j.id, j.cancel_requested_at IS NOT NULL AS cancel;
 ```
@@ -704,14 +869,16 @@ RETURNING j.id, j.cancel_requested_at IS NOT NULL AS cancel;
 - Para os ids que não voltaram, uma leitura sem lock diz se a linha ainda é `running` com o meu `worker_id` e o
   meu `runs`. Se não é, o lease se perdeu: o token do job dispara e sai um `warn`.
 - `cancel = true` também dispara o token.
-- O mesmo heartbeat grava `worked_at` e `worked_by` nas filas que o processo serve.
+- Depois de renovar os leases, o heartbeat grava `worked_at` e `worked_by` nas filas que o processo serve, num
+  comando à parte, com `SKIP LOCKED`.
 
 **Transições cercadas.** Toda transição depois do claim leva
 `WHERE id = $id AND runs = $runs AND state = 'running' AND worker_id = $me`:
 
 ```sql
 UPDATE public.rwfw_jobs
-   SET state = 'completed', finished_at = COALESCE($now, now()), worker_id = NULL, lease_until = NULL,
+   SET state = 'completed', finished_at = COALESCE($now, statement_timestamp()),
+       worker_id = NULL, lease_until = NULL,
        args = CASE WHEN sensitive THEN NULL ELSE args END
  WHERE id = $id AND runs = $runs AND state = 'running' AND worker_id = $me;
 ```
@@ -720,44 +887,75 @@ UPDATE public.rwfw_jobs
 - Nenhuma linha quer dizer uma tentativa velha: o resultado é descartado, a transação do `ctx.db()` volta
   atrás, e sai um `warn`.
 
-**Reaper,** na manutenção, a cada `heartbeat_secs`:
+**Reaper,** à parte da manutenção, a cada `heartbeat_secs` (15), nos papéis `worker` e `all`:
 
 ```sql
-SELECT id, name, attempt, runs, losses, max_attempts, unique_key FROM public.rwfw_jobs
- WHERE state = 'running' AND lease_until < COALESCE($1, now())
+SELECT id, name, attempt, runs, losses, max_attempts, unique_key, worker_id, lease_until,
+       cancel_requested_at
+  FROM public.rwfw_jobs
+ WHERE state = 'running' AND lease_until < COALESCE($1, statement_timestamp())
  ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED;
 ```
 
-Em Rust, cada linha vai para `scheduled` em `agora + backoff`, com `losses + 1` e `last_error = "lease lapsed:
-worker <id> stopped renewing it"`, ou para `dead`. Um nome que este binário não conhece usa o backoff e as
-tentativas padrão da config. No SQLite, o reaper nunca colhe os jobs do próprio processo.
+Em Rust, cada linha transiciona sozinha, num SAVEPOINT próprio, e o lote segue:
 
-**Prazo de vida, poda e órfãos,** na manutenção, em lotes de 1000, uma transação por lote:
+- com `cancel_requested_at` preenchido, vai para `cancelled`, com "cancel requested" em `last_error` e sem
+  `on_dead`;
+- senão, vai para `scheduled` em `agora + backoff`, com `losses + 1` e `last_error = "lease lapsed: worker <id>
+  stopped renewing it"`, ou para `dead` (tentativas acabadas, ou `losses` no teto: `lost_too_often`). O
+  `run_at` nunca fica antes de `lease_until + heartbeat_secs`, uma folga sobre o abort da auto-cerca na
+  instância velha ([item 9](#9-o-worker-em-execução));
+- um 23505 (um pendente mais novo com a mesma chave) desfaz só aquela linha, que vira `cancelled` no mesmo
+  savepoint, com "superseded by job N" em `last_error`;
+- um nome que este binário não conhece nunca é dado como `exhausted`: vai para `scheduled` com o backoff padrão
+  e `losses + 1`, e só vira `dead` por `losses ≥ max_losses` (`lost_too_often`). Ao marcar esse dead, o reaper
+  enfileira o `rwfw.dead_hook` mesmo sem saber se o tipo tem `on_dead` ([item 5](#5-rodar-um-job)).
+
+No SQLite, o lease não decide nada para o próprio processo: o reaper pula os ids que estão no conjunto vivo
+deste processo, em memória, e colhe o resto, inclusive as linhas com o `worker_id` deste processo que saíram do
+conjunto.
+
+**Prazo de vida, poda e órfãos,** na manutenção, a cada `maintenance_secs` (30) com jitter, em lotes de 1000,
+uma transação por lote:
 
 - **prazo:** `state IN ('scheduled','available') AND expires_at < agora`, pelo `rwfw_jobs_expiring`, para
-  `dead(expired)` com `on_dead`. A expiração continua durante uma pausa; o guia diz;
+  `dead(expired)` com `on_dead`, um SAVEPOINT por linha, como no reaper. A expiração continua durante uma
+  pausa; o guia diz;
 - **poda:** por estado terminal,
   `DELETE … WHERE id IN (SELECT id … WHERE state = $s AND finished_at < $corte ORDER BY finished_at LIMIT
   1000 FOR UPDATE SKIP LOCKED)`, repetindo enquanto os lotes voltam cheios, por até 10 s por rodada. As linhas
   de throttle com `next_at` de mais de um dia também saem;
 - **nomes órfãos:** a varredura olha a frente de cada fila, os 1000 primeiros na ordem do claim, que é onde um
   órfão atrasa o claim. Um nome que este binário não conhece, esperando há mais de 10 min, dá `warn`; há mais
-  de 24 h, vira `dead(unknown_kind)`. Os dois prazos são configuráveis.
+  de 24 h, vira `dead(unknown_kind)`, sem hook ([item 5](#5-rodar-um-job)). Os dois prazos são configuráveis.
 
-**Stats,** por fila, limitados:
+**Stats,** por fila, limitados, contados pelo vigia ([item 9](#9-o-worker-em-execução)). O freio conta os dois
+primeiros, cada um pelo seu índice parcial; um `scheduled` para depois das próximas 24 h não conta:
 
 ```sql
-SELECT count(*) FROM (SELECT 1 FROM public.rwfw_jobs
+SELECT count(*) FROM (SELECT 1 FROM public.rwfw_jobs                       -- pelo rwfw_jobs_claim
                        WHERE state = 'available' AND queue = $q LIMIT $max_backlog + 1) s;
+SELECT count(*) FROM (SELECT 1 FROM public.rwfw_jobs                       -- pelo rwfw_jobs_due
+                       WHERE state = 'scheduled' AND queue = $q
+                         AND run_at < COALESCE($now, statement_timestamp()) + interval '24 hours'
+                       LIMIT $max_backlog + 1) s;
 SELECT run_at FROM public.rwfw_jobs WHERE state = 'available' AND queue = $q
  ORDER BY priority DESC, run_at, id LIMIT 1;          -- a espera de quem está na frente
 ```
 
+O `rwfw_jobs_due` não tem a fila, então a contagem dos `scheduled` percorre os das próximas 24 h de todas as
+filas até achar `max_backlog + 1` desta. É uma varredura por fila por minuto, feita por um processo só. O
+índice continua sem a fila porque o stager e o próximo devido o leem sem fila. O custo com um milhão de
+`scheduled` nas próximas 24 h está em "Não verificado".
+
 ### 8. Acordar
 
 - **O enqueue publica o aviso na mesma transação:** `state.bus.publish_in(conn, Message::new("rwfw.jobs",
-  queue))`, só quando o job entrou `available`. Um job atrasado, um debounce e um merge não avisam: o timer do
-  próximo devido os acha. O payload é constante por fila, então vários enqueues numa transação viram um aviso.
+  queue))`, só quando o job entrou `available`. Um job atrasado, um debounce e um merge não avisam: o worker
+  os acha pelo timer do próximo devido ou pelo poll. Um deles enfileirado por outro processo, com `run_at`
+  antes do próximo poll (um `delay` ou um `debounce` menor que `poll_secs`), pode começar até `poll_secs`
+  depois do horário ([item 7](#7-o-sql-do-worker)). O payload é constante por fila, então vários enqueues numa
+  transação viram um aviso.
 - **O worker assina `rwfw.jobs`.** O `Delivery::Message(m)` acorda a fila `m.id()`, e o `Delivery::Gap`
   acorda todas. Os despertares passam por um `tokio::sync::Notify` por fila, então uma rajada de avisos faz um
   claim por fila.
@@ -779,9 +977,9 @@ SELECT run_at FROM public.rwfw_jobs WHERE state = 'available' AND queue = $q
   - `jobs.notify: false` deixa só o poll, para quem medir o custo;
   - **o disjuntor:** com a fila de avisos do servidor acima de 50%, o enqueue para de avisar até ela cair
     abaixo de 25%, com um `warn` por minuto. Com a fila cheia, todo commit que notifica falharia com 54000 (o
-    R18), e o aviso é dispensável, porque o poll cobre. A leitura vem do heartbeat do barramento quando o
-    processo ouve; num processo que não ouve (um `web` sem assinatura), a fila lê
-    `pg_notification_queue_usage()` a cada 30 s pelo pool do app.
+    R18), e o aviso é dispensável, porque o poll cobre. Num processo que ouve, a leitura vem do heartbeat do
+    barramento, que passa a guardar o último valor. Num processo que não ouve (um `web` sem assinatura), o
+    vigia ([item 9](#9-o-worker-em-execução)) lê `pg_notification_queue_usage()` a cada 30 s pelo pool do app.
 - **O efeito entre apps:** a trava é do servidor inteiro, então o NOTIFY do enqueue de um app põe em série os
   commits que notificam de outros apps no mesmo Postgres. O guia diz, com o `jobs.notify: false`.
 - **SQLite:** o barramento em memória entrega na hora do publish, antes do commit. Não faz mal aqui: o claim
@@ -792,13 +990,33 @@ SELECT run_at FROM public.rwfw_jobs WHERE state = 'available' AND queue = $q
 ### 9. O worker em execução
 
 - **`jobs::Worker::start(state: AppState) -> WorkerHandle`** sobe um supervisor por processo. O
-  `process::run`, o `rwfw-tauri` e o `TestJobs::start_worker` o chamam; um `main` próprio também pode.
+  `process::run`, o `process::serve`, o `attach_app` do `rwfw-tauri` e o `TestJobs::start_worker` o chamam; um
+  `main` próprio também pode. O `Worker::start` não lê o papel: quem chama decide. Ao subir, ele roda os
+  ganchos `on_worker` do app ([item 12](#12-papéis-e-ponto-de-entrada)).
+- **O `WorkerHandle`:**
+  - `shutdown(prazo).await -> Released` faz os passos 1, 3, 4 e 5 do [item 10](#10-desligamento-e-deploy):
+    para o claim, dispara o token com `Shutdown`, espera até o prazo e devolve o que sobrou, sem gastar
+    tentativa;
+  - `is_idle()`;
+  - o `Drop` aborta sem devolver: o lease vence, e o reaper resgata;
+  - o `process::run`, o `process::serve`, o `attach_app` e o `TestApp` começam o `shutdown` do handle antes do
+    `bus.close()` (no item 10, ele começa no passo 1, e o `publish` do release continua funcionando depois do
+    `close()`). Um `main` próprio guarda o handle até o fim, porque largá-lo derruba o worker. Para ter o
+    resto do item 10 (sinais, HTTP com graça, `bus.close()`), ele usa o `rwfw_core::process::serve(app, role)`.
 - **O supervisor:**
   - tem um `worker_id` = `{hostname}:{pid}:{6 letras}`;
-  - roda o laço de cada fila, o heartbeat e a manutenção, todos dentro de `state.clock.clone().scope(..)`;
-  - guarda só referências fracas ao `AppState`, como o ouvinte do R18, e para quando o banco some (SQLSTATE
-    3D000) ou o pool fecha. Um `TestApp` que apaga o banco não deixa o worker em laço;
-  - num outro erro, reinicia com espera de 1 s a 30 s e um `warn` por queda. Nunca para calado;
+  - roda o laço de cada fila, o heartbeat, o reaper, a manutenção e cada tarefa de tentativa e de `on_dead`
+    dentro de `state.clock.clone().scope(..)`, porque o `tokio::spawn` não herda o relógio;
+  - guarda um clone forte do `AppState`, porque o `JobContext` o entrega aos jobs. Para pelo `WorkerHandle`,
+    quando o banco some (SQLSTATE 3D000) ou quando o pool fecha. Um `TestApp` que apaga o banco não deixa o
+    worker em laço;
+  - num outro erro, reinicia com espera de 1 s a 30 s e um `warn` por queda. Nunca para calado. O reinício
+    recomeça só os laços das filas, o reaper e a manutenção: o `worker_id`, as tarefas em voo e o heartbeat
+    continuam;
+  - uma transição que falha (conclusão, retry, dead, release) se repete com espera de 1 s a 30 s até gravar,
+    e o id continua no conjunto do heartbeat enquanto isso. Uma conclusão ou um commit do `ctx.db()` que
+    falha volta atrás, e o desfecho é gravado como `Err` pelo pool de controle, com `warn`; não é perda
+    ([item 5](#5-rodar-um-job));
   - mostra o estado no `/health`.
 - **As filas:** um processo roda todas as filas que algum job registrado nomeia, mais as de `jobs.queues`.
   - A concorrência é por fila: `jobs.queues.<nome>`, ou `jobs.concurrency` (5) para as outras.
@@ -807,70 +1025,115 @@ SELECT run_at FROM public.rwfw_jobs WHERE state = 'available' AND queue = $q
     Vizzita antes dos seeds).
 - **O laço de cada fila:**
   1. espera o aviso, o poll, o timer do próximo devido, um slot livre ou o desligamento;
-  2. pula se a fila está pausada;
-  3. roda o stager;
-  4. reivindica os slots livres e sobe uma tarefa por job;
-  5. se o claim encheu os slots, tenta de novo quando um liberar.
+  2. roda o stager;
+  3. reivindica os slots livres e sobe uma tarefa por job. O claim confere a pausa no próprio comando
+     ([item 7](#7-o-sql-do-worker)), então uma fila pausada não começa nada;
+  4. se o claim encheu os slots, tenta de novo quando um liberar.
 - **Os pools, no Postgres:** o worker tem pools próprios que nunca atendem requests, montados com as opções
   do pool do app (agem como o papel de execução, como o ouvinte do R18):
-  - **o de controle,** com 2 conexões (`application_name=rwfw_jobs`): claim, heartbeat, transições e
-    manutenção. Nenhum handler o pega, então o heartbeat não espera na fila dos requests;
-  - **o dos jobs,** do tamanho da soma das concorrências, para o `ctx.db()`. Abre conexões sob demanda.
+  - **o de controle,** com 2 conexões (`application_name=rwfw_jobs`): claim, transições e manutenção. Nenhum
+    handler o pega;
+  - **o do heartbeat,** com 1 conexão (`application_name=rwfw_jobs_heartbeat`), aberta na thread do
+    heartbeat (abaixo), com `acquire_timeout` igual a `heartbeat_secs`. Nada mais a pega, então o heartbeat
+    não espera a fila dos requests nem a manutenção;
+  - **o dos jobs,** do tamanho da soma das concorrências, para o `ctx.db()`.
 
-  No SQLite tudo divide a única conexão do app.
+  Os três usam `ConnectOptions::connect_lazy(true)` e só abrem conexão no primeiro uso. Sem isso, o
+  `Database::connect` do sea-orm abre e testa uma conexão no boot, que fica ociosa até o `idle_timeout` do
+  sqlx (10 min). No SQLite tudo divide a única conexão do app.
 - **O timeout de cada tentativa:**
   - no prazo, a tarefa é abortada, e o future cai no próximo `.await`;
   - a transição espera a tarefa terminar. Se ela não terminou 10 s depois do abort, é código bloqueante: sai
     um `error` ("job #42 (reports.build) ignored its timeout for 10s; it is blocking a thread: move it to
-    spawn_blocking"), o slot continua ocupado (a thread está mesmo ocupada), e o heartbeat para de renovar
-    esse job, para o lease vencer e o job ser tentado em outro lugar;
+    ctx.spawn_blocking"), o slot continua ocupado (a thread está mesmo ocupada), e o job sai do conjunto do
+    heartbeat, para o lease vencer e o job ser tentado em outro lugar;
+  - o `ctx.spawn_blocking(f)` segura o slot e o lease até a closure voltar, mesmo depois do abort do timeout.
+    O `tokio::task::spawn_blocking` direto não tem essa garantia: o abort solta só o `JoinHandle`, e o slot
+    se libera com a closure ainda rodando. O guia diz;
   - nem o timer do tokio nem o `tokio::time` seguem o relógio de teste.
-- **O lease:** 60 s, renovado a cada 15 s. O boot exige `heartbeat_secs <= lease_secs / 2`. A vitalidade
+- **O lease:** 60 s, renovado a cada 15 s. O boot exige `heartbeat_secs <= lease_secs / 3`. A vitalidade
   (lease) é separada do prazo da tentativa (timeout).
-- **A auto-cerca, só no Postgres:** um job cuja linha não foi confirmada por `lease_secs - heartbeat_secs`
-  (o banco ou a rede caíram) recebe o token com o motivo `LeaseMayBeLost`; quando o lease vence, a tarefa é
-  abortada, porque outra instância pode já estar rodando o job. A conclusão dela é cercada de qualquer jeito.
-  No SQLite não há auto-cerca: o heartbeat espera a única conexão, e uma espera longa não quer dizer outra
-  instância.
+- **O heartbeat, no Postgres,** roda junto com a auto-cerca numa thread do sistema, com um runtime
+  `current_thread` próprio e a conexão do heartbeat. A fila passa a ela o conjunto vivo (o id, o `runs` e a
+  hora do abort de cada job), e ela dispara os tokens e os `AbortHandle`, que funcionam de qualquer thread.
+  Assim, jobs presos na CPU em número igual às threads do runtime do app não param o heartbeat dos outros: um
+  job bloqueante tira do conjunto só o próprio job, 10 s depois do abort. Um ciclo sem conexão conta como não
+  confirmado, sem reiniciar o supervisor.
+- **A auto-cerca, só no Postgres:** o prazo local de cada job conta do instante em que o último heartbeat
+  confirmado foi enviado, não de quando a resposta chegou. Sem confirmação (o banco ou a rede caíram), o job
+  recebe o token com o motivo `LeaseMayBeLost` em `envio + lease_secs − heartbeat_secs`, e a tarefa é
+  abortada em `envio + lease_secs` (45 s e 60 s com os padrões), porque outra instância pode rodar o job
+  depois que o lease vence. O banco carimbou o `lease_until` depois do envio, então a tarefa local termina até
+  ele vencer, e o job resgatado só volta em `lease_until + heartbeat_secs` ([item 7](#7-o-sql-do-worker)):
+  essa é a folga. Com `heartbeat_secs` até um terço do lease, o token só sai depois de pelo menos um heartbeat
+  sem confirmação. A conclusão é cercada de qualquer jeito.
+- **No SQLite** não há thread à parte nem auto-cerca (uma conexão só). O heartbeat roda no runtime do app,
+  pelo pool único, e serve para o pedido de cancelamento e o `worked_at`. Um heartbeat ou um claim que estoura
+  o `acquire_timeout` pula o ciclo sem erro. O lease não decide nada para o próprio processo: o reaper pula os
+  ids do conjunto vivo em memória e colhe o resto, inclusive as linhas com o `worker_id` deste processo que
+  saíram do conjunto.
 - **O cancelamento:** `cancel_in(id)` e `jobs:cancel`:
-  - um job `scheduled` ou `available` vira `cancelled`;
-  - um `running` ganha `cancel_requested_at`, e o próximo heartbeat dispara o token. O job pode terminar
-    mesmo assim;
+  - um job `scheduled` ou `available` vira `cancelled`, na transação de quem chama;
+  - num job `running`, o `cancel_in` grava `cancel_requested_at` num comando próprio, em autocommit no pool
+    do app, fora da transação de quem chama, e o pedido não volta atrás com ela. O pool do app existe em todo
+    papel, então uma página num processo `web` cancela do mesmo jeito. O tenant do filtro sai da conexão de
+    quem chama (`current_setting('rwfw.tenant_id', true)`) e vai como parâmetro do comando. O próximo
+    heartbeat dispara o token. O job pode terminar mesmo assim;
+  - com `cancel_requested_at` preenchido, todo desfecho que não seja `Ok` (`Err`, `retry_in`, `snooze`,
+    pânico, timeout, abort, o resgate do reaper e o release do desligamento) grava `cancelled`, com o motivo
+    "cancel requested" em `last_error`, sem `on_dead`. `Ok` grava `completed`. O reaper lê a coluna, e só o
+    `jobs:retry` a limpa;
   - `status_in` e `cancel_in` filtram pelo tenant da conexão (salvo numa conexão unscoped), então uma página
     só vê os jobs do seu tenant.
-- **A manutenção** (stager, reaper, prazo, poda, órfãos e alarmes) roda só nos papéis `worker` e `all`, em
-  toda instância, a cada `maintenance_secs` (30) com jitter, sem trava de "uma instância por rodada". A
-  segurança vem do `SKIP LOCKED`. Um lock de transação não cobre uma rodada de várias transações, e um lock de
-  sessão quebra no PgBouncer; a eleição de líder é do R20. **O papel `web` nunca roda manutenção.**
+- **A manutenção** (stager, prazo, poda e órfãos) roda só nos papéis `worker` e `all`, em toda instância, a
+  cada `maintenance_secs` (30) com jitter, sem trava de "uma instância por rodada". **O reaper** roda à parte,
+  nos mesmos papéis, a cada `heartbeat_secs` (15). A segurança vem do `SKIP LOCKED`. Um lock de transação não
+  cobre uma rodada de várias transações, e um lock de sessão quebra no PgBouncer; a eleição de líder é do R20.
+  **O papel `web` nunca roda manutenção.**
+- **O vigia** roda em todo processo com jobs registrados, de qualquer papel, fora da config de teste
+  ([item 12](#12-papéis-e-ponto-de-entrada)): a amostra por fila e o freio, os alarmes do
+  [item 11](#11-tentativas-dead-prazo-retenção-e-crescimento) (menos o dos nomes órfãos, que sai da varredura
+  da manutenção) e a leitura do disjuntor ([item 8](#8-acordar)). Quem o sobe é o `RwfwApp` no `build()` e no
+  `build_app()`, então um `main` próprio e o papel `web` também o têm. Ele usa o pool do app e para no
+  `bus.close()` (ou com o runtime). Num processo que ouve o barramento, o uso da fila de avisos vem do
+  heartbeat do barramento, que passa a guardar o último valor; num que não ouve, o vigia lê
+  `pg_notification_queue_usage()` a cada 30 s.
 
 ### 10. Desligamento e deploy
 
-O `process::run` trata SIGTERM e SIGINT. Com o handler instalado, o app como PID 1 recebe o SIGTERM.
+O `process::run` trata SIGTERM e SIGINT, e o `process::serve` faz o mesmo para um `main` próprio
+([item 12](#12-papéis-e-ponto-de-entrada)). Com o handler instalado, o app como PID 1 recebe o SIGTERM.
 
-1. Para o claim e o accept do HTTP (`with_graceful_shutdown`).
+1. Para o claim (o `shutdown` do `WorkerHandle` começa aqui) e o accept do HTTP (`with_graceful_shutdown`).
 2. `bus.close()`: as conexões SSE terminam, e o `EventSource` reconecta noutra instância com o refresh do R18.
    O `publish` continua funcionando depois do `close()`.
-3. Dispara o token de cada job, com o motivo `Shutdown`, para quem para por conta própria.
+3. Dispara o token de cada job, com o motivo `Shutdown`, para quem para por conta própria. Depois dele, todo
+   desfecho que não seja `Ok` vira release (`available`, sem gastar tentativa até `max_releases`), e não
+   retry. Com o cancelamento pedido, vira `cancelled` ([item 9](#9-o-worker-em-execução)).
 4. Espera os requests e os jobs em andamento, até `jobs.shutdown_secs` (8 s, abaixo dos 10 s do Docker antes
    do SIGKILL).
-5. Aborta o que sobrou e devolve, num UPDATE cercado:
+5. Aborta o que sobrou, inclusive o future do `axum::serve` com os requests que não terminaram, e devolve os
+   jobs, num UPDATE cercado por job:
    - o job volta para `available` com `run_at = agora`, e o release publica `rwfw.jobs`, para outra instância
      pegar na hora;
    - não gasta tentativa enquanto `releases < max_releases` (10); depois, o release conta;
-   - o release que bate num pendente mais novo da mesma chave vira `cancelled(superseded)`.
-6. Fecha os pools e sai com 0.
+   - o release que bate num pendente mais novo da mesma chave vira `cancelled` ("superseded by job N"), e os
+     outros jobs seguem;
+   - um job com o cancelamento pedido vira `cancelled`.
+6. Fecha os pools com prazo de 1 s e sai com `std::process::exit(0)`, sem esperar o `Drop` do runtime: um
+   `spawn_blocking` ou uma tarefa presa não seguram a saída.
 
-Um segundo sinal pula para o passo 5.
+Um segundo sinal, em qualquer passo, devolve o que ainda roda e sai.
 
 | Situação | O que acontece com um job em andamento |
 |---|---|
 | desligamento gracioso | termina dentro do prazo, ou volta sem gastar tentativa. Efeitos parciais são possíveis: pelo menos uma vez |
 | rolling deploy | o mesmo, e o aviso do release acorda a instância nova. Um worker antigo nunca pega um nome novo; args que ele não decodifica esperam 60 s, até 10 vezes |
-| SIGKILL, OOM, `panic = "abort"` | a linha fica `running` até o lease vencer, e o reaper a resgata em cerca de lease + 30 s. Conta a tentativa e `losses + 1`; com 3 perdas, `dead(lost_too_often)`, para um job que derruba o processo não derrubar um processo por tentativa |
-| partição de rede | a auto-cerca aborta o job; a outra instância o resgata depois do lease; as conclusões são cercadas |
+| SIGKILL, OOM, `panic = "abort"` | a linha fica `running` até o lease vencer, e o reaper a resgata entre lease e lease + `heartbeat_secs` (de 60 a 75 s com os padrões); ela volta a rodar depois do backoff, nunca antes de `lease_until + heartbeat_secs`. Conta a tentativa e `losses + 1`; com 3 perdas, `dead(lost_too_often)`, para um job que derruba o processo não derrubar um processo por tentativa |
+| partição de rede | a auto-cerca aborta o job antes de o lease vencer no banco; a outra instância o resgata depois do lease; as conclusões são cercadas |
 | `main.rs` anterior ao R19 | o boot recusa se há jobs registrados ([item 12](#12-papéis-e-ponto-de-entrada)) |
-| `rwfw dev` com Ctrl-C | SIGTERM, até 3 s, e só então o kill; o `development.yaml` gerado põe `jobs.shutdown_secs: 2` |
-| drenar sem sair (o `rearme.rs` do api-broker) | `jobs:pause --all`, esperar `running 0` no `jobs:status`, e `jobs:resume --all` |
+| `rwfw dev` com Ctrl-C | o app roda num grupo de processos próprio, e o Ctrl-C vira um SIGTERM a esse grupo; o `rwfw dev` espera `shutdown_secs + 1` s e só então mata. O `rwfw dev` passa `jobs.shutdown_secs: 2` pelo ambiente, então vale também para os apps que já existem |
+| drenar sem sair (o `rearme.rs` do api-broker) | `jobs:pause --all`, esperar o `jobs:status` mostrar `drained` (`running 0`, com a pausa gravada há mais de `heartbeat_secs`), e `jobs:resume --all`. Isso drena só os jobs: os requests que chamam o provedor continuam |
 
 **Pelo menos uma vez, e o que o guia pede:** idempotência nos handlers; uma chave de dedupe onde fizer
 sentido; o `ctx.db()` para o trabalho de banco; o `ctx.idempotency_key()` para APIs de fora.
@@ -885,14 +1148,17 @@ sentido; o `ctx.db()` para o trabalho de banco; o `ctx.idempotency_key()` para A
 - **O dead é um estado,** não uma fila que ninguém lê:
   - os motivos são `exhausted`, `fatal`, `expired`, `lost_too_often`, `undecodable` e `unknown_kind`;
   - nada o reivindica de novo;
-  - cada um sai como `error` no log e roda o `on_dead`;
+  - cada um sai como `error` no log e roda o `on_dead`, menos o `undecodable`, que não tem como montar o
+    `self` ([item 5](#5-rodar-um-job));
   - o `jobs:retry` traz de volta.
-- **O prazo de vida é opcional e conta do `run_at` pedido no enqueue:** `expires_at = run_at +
-  expire_after`, fixo. Vale para o job que espera, antes da primeira tentativa ou entre tentativas; um job
-  rodando não é interrompido. Sem prazo, um worker parado por dias acumula jobs, os alarmes disparam, e tudo
-  roda quando ele volta: e-mail não vence. O guia recomenda o prazo para trabalho que perde o sentido, como um
-  push que não serve depois de 30 s. O pg-boss apaga em silêncio o que está na fila há 14 dias; aqui o
-  vencido aparece como `dead(expired)`.
+- **O prazo de vida é opcional e conta do `run_at` gravado:** `expires_at = run_at + expire_after`, no SQL
+  do enqueue. No debounce, cada chamada que junta recalcula `expires_at = run_at novo + expire_after`; no
+  throttle, o prazo conta do slot gravado, não do pedido. Para isso, a linha guarda `expire_after_ms`. O
+  `jobs:retry` o recalcula a partir de agora. Fora isso, o prazo é fixo. Vale para o job que espera, antes da
+  primeira tentativa ou entre tentativas; um job rodando não é interrompido. Sem prazo, um worker parado por
+  dias acumula jobs, os alarmes disparam, e tudo roda quando ele volta: e-mail não vence. O guia recomenda o
+  prazo para trabalho que perde o sentido, como um push que não serve depois de 30 s. O pg-boss apaga em
+  silêncio o que está na fila há 14 dias; aqui o vencido aparece como `dead(expired)`.
 - **Retenção:** `completed` 24 h, `cancelled` 24 h e `dead` 14 d, configuráveis. `completed_hours: 0` apaga
   na conclusão. Os args de um job sensível saem quando ele termina, e do dead depois do `on_dead`.
 - **Limites:**
@@ -906,24 +1172,42 @@ sentido; o `ctx.db()` para o trabalho de banco; o `ctx.idempotency_key()` para A
   | linhas de throttle | a poda depois de um dia |
   | linhas de fila | uma por fila |
 
-- **O freio de backlog.** Acima de `max_backlog` jobs `available` numa fila (1 milhão por padrão; 0 desliga),
+- **O freio de backlog.** Acima de `max_backlog` jobs esperando numa fila (1 milhão por padrão; 0 desliga),
   o enqueue falha com "queue `default` has about 1,000,000 jobs waiting (jobs.max_backlog); enqueue refused.
-  A loop may be enqueueing (docs/JOBS.md#runaway)". A contagem é amostrada: uma vez por minuto por fila, o
-  primeiro processo com jobs registrados que pega a vez (um UPDATE condicional em `rwfw_job_queues.sampled_at`)
-  conta até `max_backlog + 1` e grava em `waiting`. Cada processo relê a tabela a cada minuto, e o enqueue
-  compara com o que está em memória, sem SQL.
-- **Os alarmes,** no log com alvo `rwfw::jobs`:
-  - `warn` quando uma fila passa de `backlog_warn` (10 mil);
+  A loop may be enqueueing (docs/JOBS.md#runaway)". Esperando quer dizer `available`, mais `scheduled` com
+  `run_at` nas próximas 24 h. Um `scheduled` mais distante não conta, para lembretes agendados não travarem a
+  fila. Os enqueues internos (o `rwfw.dead_hook`) nunca passam pelo freio.
+- **A amostra** é do vigia ([item 9](#9-o-worker-em-execução)). Uma vez por minuto por fila, o primeiro
+  processo com jobs registrados que pega a vez conta os dois estados, cada um pelo seu índice parcial, até
+  `max_backlog + 1`, e grava em `waiting`. A vez é pega em autocommit, e o INSERT cria a linha da fila que
+  nenhum worker serviu ainda:
+
+  ```sql
+  INSERT INTO public.rwfw_job_queues (name, sampled_at) VALUES ($q, COALESCE($now, statement_timestamp()))
+  ON CONFLICT (name) DO UPDATE SET sampled_at = EXCLUDED.sampled_at
+   WHERE rwfw_job_queues.sampled_at IS NULL
+      OR rwfw_job_queues.sampled_at < EXCLUDED.sampled_at - interval '1 minute'
+  RETURNING name;                                        -- voltou linha: a vez é deste processo
+  ```
+
+  A contagem roda fora da transação que trava a linha, e o `waiting` é gravado depois. Cada processo relê a
+  tabela a cada minuto, e o enqueue compara com o que está em memória, sem SQL.
+- **Os alarmes,** no log com alvo `rwfw::jobs`, saem do vigia, menos o dos nomes órfãos, que sai da
+  varredura da manutenção:
+  - `warn` quando os jobs esperando numa fila (`available` e `scheduled` das próximas 24 h, como no freio)
+    passam de `backlog_warn` (10 mil);
   - `warn` quando a fila cresceu nas últimas 5 amostras e a espera de quem está na frente passa de 5 min (a
     regra da Vizzita: medir a derivada, não a taxa);
   - `error`, a cada 5 min, quando uma fila tem jobs esperando e nenhum worker a serviu nos últimos 2 min
-    (`worked_at`). Pega o `main.rs` velho que escapou, e a divisão de papéis que esqueceu uma fila;
+    (`worked_at`). Pega o `main.rs` velho que escapou, e a divisão de papéis que esqueceu uma fila, porque o
+    vigia roda em todo papel;
   - `warn` para nomes órfãos;
   - `warn` quando `n_dead_tup > 10 × n_live_tup` e o último autovacuum tem mais de 10 min.
 - **VACUUM:** o worker não tenta, porque o papel de execução não é dono e o comando passaria sem fazer nada.
   A migration, que roda como dono, põe os parâmetros de autovacuum e o fillfactor. O guia explica o
   `autovacuum_naptime` (do servidor, não da tabela) para vazão alta, as transações longas que seguram o
-  horizonte (qualquer uma com xid no servidor, e as leituras em REPEATABLE READ) e o
+  horizonte (no banco da fila, as que têm xid, os comandos longos e as leituras em REPEATABLE READ; em outro
+  banco do servidor, as que têm xid, enquanto houver transação aberta no banco da fila) e o
   `idle_in_transaction_session_timeout` nos papéis web.
 
 ### 12. Papéis e ponto de entrada
@@ -933,16 +1217,17 @@ sentido; o `ctx.db()` para o trabalho de banco; o `ctx.idempotency_key()` para A
 ```rust
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    rwfw_core::process::run(rwfw_core::process::Entry {
-        build: my_app::build_app,
-        run_migrations: my_app::run_migrations,
-        modules: my_app::registered_modules,
-    })
+    rwfw_core::process::run(
+        rwfw_core::process::Entry::new(my_app::build_app)
+            .migrations(my_app::run_migrations)
+            .modules(my_app::registered_modules),
+    )
     .await
 }
 ```
 
-O `process::run` carrega a config, liga o log e lê o argumento:
+O `Entry` é um builder, para crescer sem quebrar. O `process::run` carrega a config, liga o log e lê o
+argumento:
 
 | Argumento | O que faz |
 |---|---|
@@ -951,12 +1236,21 @@ O `process::run` carrega a config, liga o log e lê o argumento:
 | `worker` | só o worker, sem listener HTTP |
 | `all` | os dois |
 | `__rwfw <comando>` | o `command::run`, como hoje |
-| qualquer outro | o erro "unknown command `wroker`; use web, worker, all or __rwfw <command>", no lugar do web calado de hoje |
+| qualquer outro, e o `--help` | o `commands` do app; sem ele, ou com `Ok(false)`, o erro "unknown command `wroker`; use web, worker, all or __rwfw <command>", no lugar do web calado de hoje |
 
+- **Os comandos do app** vão no `.commands(my_app::run_command)`, opcional:
+  `async fn run_command(config: AppConfig, args: Vec<String>) -> anyhow::Result<bool>`. O `process::run` o
+  chama com os argumentos que não são papel nem `__rwfw`, depois de carregar a config e ligar o log.
+  `Ok(false)` quer dizer "não conheço", e aí vale o erro "unknown command". Um comando que precisa rodar antes
+  da config (o `healthcheck` do api-broker) fica no `main`, antes da chamada ao `process::run`.
+- **O HTTP** sobe com
+  `axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(..)`,
+  como nos `main.rs` do lettrebox, do Coffrebox e do api-broker. Assim o `ConnectInfo<SocketAddr>` continua
+  chegando aos handlers e aos middlewares. O `main.rs` gerado de hoje não o tem, e passa a ter.
 - **Precedência do papel:** o argumento, depois a chave `role` no topo da config (`RWFW__ROLE` pelo carregador
   de sempre), depois `all`. O papel fica no topo, e não em `jobs`, porque também governa o agendador do R20.
 - **O `lib.rs`** ganha o `build_app`, e o `build_router` fica para o `TestApp`, o `#[rwfw_macros::test]` e o
-  `rwfw-tauri`:
+  `attach` antigo do `rwfw-tauri`:
 
   ```rust
   pub async fn build_app(config: AppConfig) -> anyhow::Result<rwfw_core::app::App> {
@@ -971,8 +1265,26 @@ O `process::run` carrega a config, liga o log e lê o argumento:
   ```
 
   O `RwfwApp::build_app()` devolve `App { router, state }`, com `map_router`, `state()`, `into_parts()` e
-  `into_router()`. Um `main` próprio, como o do api-broker, usa `build_app`, `into_parts` e
-  `Worker::start(state)`.
+  `into_router()`.
+- **Um `main` próprio,** como o do api-broker, tem dois caminhos:
+  - `rwfw_core::process::serve(app: App, role: Role) -> anyhow::Result<()>`, com o `App` que o `build_app`
+    devolve, depois de carregar a config.
+    Ele faz o item 10 inteiro: sinais, HTTP com graça e `ConnectInfo`, worker, `bus.close()` e saída;
+  - `build_app`, `into_parts` e `Worker::start(state)`, que devolve o `WorkerHandle`
+    ([item 9](#9-o-worker-em-execução)). O `main` guarda o handle até o fim, porque largá-lo derruba o worker,
+    e desliga pelo `WorkerHandle::shutdown(prazo)`.
+- **`RwfwApp::on_worker(|state: AppState| async move { .. })`** roda uma vez quando o worker sobe, só nos
+  papéis `worker` e `all`: pelo `process::run`, pelo `attach_app` do desktop, pelo `Worker::start` de um
+  `main` próprio e pelo `start_worker()` do `app.jobs()`. Nunca roda sozinho num teste. Um erro dá `error` no
+  log, e o worker segue.
+  - É o lugar para semear, até o R20, os jobs periódicos que se reagendam. O tipo tem `unique = "pending"` e
+    uma chave fixa; o job termina com `enqueue_in(ctx.db(), Enqueue::new(..).delay(intervalo))`, e a
+    continuação faz commit junto com a conclusão.
+  - Duas instâncias que semeiam ao mesmo tempo podem criar duas cadeias, que se juntam na continuação
+    seguinte: a continuação que acha um pendente com a chave devolve `Duplicate`, e a cadeia dela para.
+  - Com `unique = "active"` a cadeia não funciona: a continuação, inserida antes da conclusão na mesma
+    transação, acha a própria linha `running` com a chave.
+  - Um laço em `tokio::spawn` no `build_app` roda também no papel `web` e em cada teste; o guia diz.
 - **A recusa do boot.** O `RwfwApp::build()` e o `App::into_router()` jogam o `AppState` fora, então nenhum
   worker pode subir depois deles. Com jobs registrados e papel diferente de `web`, os dois recusam fora do
   harness de testes:
@@ -981,33 +1293,52 @@ O `process::run` carrega a config, liga o log e lê o argumento:
   > main.rs starts the app without rwfw_core::process::run (UPGRADING, 0.1.0-alpha.20). Set `role: web` if
   > another process runs the jobs
 
-  O job interno `rwfw.dead_hook` não conta; um job do core como o e-mail do R22 conta. O que escapa (um `main`
-  próprio que nunca chama `Worker::start`) cai no alarme "fila sem worker".
+  - **O harness é a config de teste:** o `AppConfig::for_test`, o `for_test_sqlite` e o `load_for_test`
+    marcam a config (um campo que nem o YAML nem o ambiente põem), e só essa marca libera. O slot task-local
+    não decide a recusa. Com a marca, o `build` não recusa, o vigia não sobe e nenhum worker sobe sozinho.
+  - Assim a suíte do `rwfw-app` (o `tests/common`, o e2e, o `routes.rs`, o `lazy_poll.rs` e os outros) e o
+    `tests/headless.rs` do `rwfw-tauri`, que usam o `for_test`, continuam passando sem mudança com o
+    `demo.export` registrado. Um teste de app que monta a config de outro jeito precisa de `role: web`.
+  - Um job do core conta para a recusa só quando a config o liga: o `rwfw.mail.send` do R22 conta quando o
+    app configura `mail`. O job interno `rwfw.dead_hook` não conta.
+  - O que escapa (um `main` próprio que nunca chama `Worker::start`) cai no alarme "fila sem worker", que o
+    vigia dá em todo processo com jobs registrados ([item 9](#9-o-worker-em-execução)).
 - **O papel `worker` não abre listener HTTP no R19.** O compose e o Dockerfile gerados não têm healthcheck
   HTTP no app.
-- **No papel `worker`,** o `build` não monta o pool de escopo, porque o processo não atende requests. Se o
-  sqlx abre esse pool no boot é um dos pontos não verificados.
+- **No papel `worker`,** o `build` não monta o pool de escopo, porque o processo não atende requests. Nos
+  outros papéis, o pool de escopo abre uma conexão no boot.
 - **Deploy:**
   - o entrypoint vira `exec rwfw-app "$@"`;
   - o compose gerado continua com um serviço `app` no papel `all` ("dev e apps pequenos rodam tudo num
     processo");
   - o `DISTRIBUTION.md` mostra a divisão: `app` com `RWFW__ROLE=web`, e `worker` com `command: ["worker"]`,
-    `RWFW_RUN_MIGRATIONS=0` e `stop_grace_period` acima de `jobs.shutdown_secs` + 2 s.
-- **`rwfw dev`** roda o papel `all`, lista as filas do worker e para com SIGTERM, espera até 3 s e só então
-  mata.
-- **`rwfw-tauri`** ganha `attach_app(build_app)`: sobe o worker (papel `all`, SQLite), e o fechamento da
-  janela roda o desligamento com 2 s de prazo. Nenhum app usa o `rwfw-tauri` ainda.
+    `RWFW_RUN_MIGRATIONS=0`, `stop_grace_period` acima de `jobs.shutdown_secs` + 2 s e
+    `healthcheck: disable: true`. O papel `worker` não abre HTTP, e o `HEALTHCHECK` que a imagem do
+    Coffrebox, do neodrive e do api-broker traz o deixaria `unhealthy`, o que faz o Coolify dar o deploy como
+    falho.
+- **`rwfw dev`** roda o papel `all` e lista as filas do worker:
+  - passa `RWFW__JOBS__SHUTDOWN_SECS=2` no ambiente do filho, como já passa o `RWFW_ENV`;
+  - sobe o filho num grupo de processos próprio (`CommandExt::process_group(0)`), para o Ctrl-C do terminal
+    não chegar ao app direto;
+  - no Ctrl-C, manda o SIGTERM ao grupo, espera `shutdown_secs + 1` s (3 s) e só então mata o grupo. O
+    reinício a cada save, com o cargo-watch, é um dos pontos não verificados.
+- **`rwfw-tauri`** ganha `attach_app(app, config, build_app)`: sobe o worker (papel `all`, SQLite), e o
+  fechamento da janela roda o desligamento com 2 s de prazo. O template desktop do `rwfw new` passa a
+  chamá-lo. O `attach(app, config, build_router)` antigo, com jobs registrados, recusa, com uma mensagem que
+  aponta o `attach_app`. Nenhum app usa o `rwfw-tauri` ainda.
 - **Um app e um ambiente por banco.** A `public.rwfw_jobs` é uma por banco, como o ledger das migrations. O
-  worker grava `worked_by = "{env}/{bus.channel}"` nas filas que serve. Ao subir, se outra dupla serviu
-  alguma dessas filas nos últimos 2 min, ele recusa ("another app or environment works queue `mail` in this
-  database (production/rwfw_bus); give each its own database"). Em execução, a mesma situação dá `error` e
-  o worker para de servir a fila.
+  worker grava `worked_by = "{app}/{env}"` nas filas que serve, com `{app}` igual ao nome do arquivo do
+  executável (`std::env::current_exe()`), que `jobs.app_name` sobrescreve. O canal do barramento não entra.
+  Ao subir, se outra dupla serviu alguma dessas filas nos últimos 2 min, ele recusa ("another app or
+  environment works queue `mail` in this database (my-app/production); give each its own database"). Em
+  execução, a mesma situação dá `error` a cada 5 min, e o worker continua servindo os nomes que conhece.
 
 ### 13. Configuração
 
 ```yaml
 role: all                  # web | worker | all; o argumento da linha de comando vence
 jobs:
+  app_name: ~              # o {app} do worked_by (item 12); sem valor, o nome do executável
   concurrency: 5           # jobs ao mesmo tempo, por fila, para as filas que não estão abaixo
   queues: {}               # por fila neste processo, ex.: { mail: 2, bulk: 0 }; 0 = não roda aqui
   poll_secs: 5
@@ -1033,15 +1364,15 @@ jobs:
 - **O boot recusa:**
   - a seção que não se lê e um `role` inválido;
   - um nome de fila inválido;
-  - zeros onde não cabem, `lease_secs < 10` e `heartbeat_secs > lease_secs / 2`;
+  - zeros onde não cabem, `lease_secs < 10` e `heartbeat_secs > lease_secs / 3`;
   - concorrência fora de 0 a 1000;
   - um `after_dead` de algum tipo maior que `retention.dead_days`;
   - o papel `worker` sem a tabela.
 - **O boot avisa:**
   - uma fila em `jobs.queues` que nenhum job usa;
   - no Postgres, quando as conexões que este processo pode abrir (o pool do app, o de escopo, o ouvinte, o
-    de controle e o dos jobs) passam da metade do `max_connections` do servidor. O guia faz a conta para
-    várias réplicas.
+    de controle, o do heartbeat e o dos jobs) passam da metade do `max_connections` do servidor. O guia faz a
+    conta para várias réplicas.
 - **O harness** não sobe worker sozinho; os testes de timeout e de lease usam valores curtos
   (`jobs.lease_secs: 10` com `heartbeat_secs: 1`, `timeout = "1s"` no tipo).
 
@@ -1053,6 +1384,13 @@ jobs:
 - **Postgres:** `SKIP LOCKED`, `xmax = 0` para "inseriu", `jsonb`, `timestamptz`.
 - **SQLite e desktop:**
   - a mesma tabela, então o enqueue é transacional numa `Scope::begin` e os jobs sobrevivem ao restart;
+  - a mesma estrutura de SQL, com o dialeto do [item 3](#3-unicidade-debounce-e-throttle): sem `FOR UPDATE`,
+    sem o prefixo `public.`, sem alias no `RETURNING`, `min`/`max` escalares no lugar de `LEAST`/`GREATEST`,
+    `WHERE true` antes do `ON CONFLICT` num `INSERT … SELECT`, e os horários vindos do Rust (`clock::now()` em
+    texto do `Sql::time`), porque o SQLite não tem `now()` nem `make_interval`;
+  - sem `xmax`, o debounce e o modo juntar do throttle usam dois comandos dentro de um `BEGIN IMMEDIATE` (ou
+    de um savepoint, quando já há transação): o `INSERT … ON CONFLICT DO NOTHING RETURNING id` e, se nada
+    voltou, o `UPDATE … RETURNING id`;
   - os jobs dividem a única conexão para o trabalho de banco: a vazão é baixa, e um job com transação longa
     trava o app inteiro;
   - o `ScopedDb` do SQLite não tem transação de request, então um job enfileirado pelo handler faz commit na
@@ -1082,8 +1420,9 @@ jobs:
   nada usa estado de sessão nem advisory lock de sessão. O LISTEN precisa do `bus.listen_url` (R18); sem ele,
   o worker faz poll.
 - **O orçamento de conexões por processo `all`:** o pool do app (16 por padrão), o de escopo (16), o ouvinte
-  (1), o de controle (2) e o dos jobs (a soma das concorrências). São tetos, abertos sob demanda; três
-  réplicas com tudo cheio já passam dos 100 do Postgres padrão. O guia faz a conta.
+  (1), o de controle (2), o do heartbeat (1) e o dos jobs (a soma das concorrências). São tetos, abertos sob
+  demanda, salvo a conexão que o pool do app e o de escopo abrem no boot; três réplicas com tudo cheio já
+  passam dos 100 do Postgres padrão. O guia faz a conta.
 
 ### 16. Observabilidade e health
 
@@ -1095,8 +1434,8 @@ jobs:
   |---|---|
   | `debug` | enfileirado, reivindicado, concluído |
   | `info` | worker subiu (papel e filas), jobs devolvidos no desligamento |
-  | `warn` | retry agendado, lease perdido ou conclusão descartada pela cerca, resgate, args que não decodificam, nome órfão, backlog e derivada, tuplas mortas, disjuntor, barramento sem ouvir, queda do banco |
-  | `error` | dead, `on_dead` que falhou, job preso depois do timeout, fila sem worker, outro ambiente no banco |
+  | `warn` | retry agendado, lease perdido ou conclusão descartada pela cerca, conclusão ou commit do `ctx.db()` que falhou, resgate, args que não decodificam, hook do `on_dead` que não acha a linha morta, nome órfão, backlog e derivada, tuplas mortas, disjuntor, barramento sem ouvir, queda do banco |
+  | `error` | dead, `on_dead` que falhou, `on_worker` que falhou, job preso depois do timeout, fila sem worker, outro app ou ambiente no banco |
 
 - **`state.jobs.stats()`** devolve, por fila: `scheduled`, `available`, `running` e `dead` (contagens
   limitadas), a espera de quem está na frente, `paused` e `worked_at`.
@@ -1106,17 +1445,18 @@ jobs:
 ### 17. Comandos `jobs:*`
 
 Rodam como `<app> __rwfw jobs:…`, pelo login, e o `rwfw jobs …` os repassa como o `rwfw migrate`. O nome com
-dois-pontos segue a regra do `command.rs`.
+dois-pontos segue a regra do `command.rs`. Um app com `run_rwfw_command` próprio, como os cinco de hoje, só
+ganha os `jobs:*` quando passa o `__rwfw` ao `rwfw_core::command::run`.
 
 | Comando | O que faz |
 |---|---|
-| `jobs:status` | por fila: contagens, espera de quem está na frente, pausa, último worker |
+| `jobs:status` | por fila: contagens, espera de quem está na frente, pausa, último worker e `drained` (`running 0`, com a pausa gravada há mais de `heartbeat_secs`) |
 | `jobs:list [--state dead] [--queue q] [--name n] [--limit 50]` | id, nome, fila, estado, tentativa, `run_at`, `last_error`; args cortados, e escondidos nos sensíveis |
 | `jobs:show <id>` | a linha inteira, com o erro; `<sensitive>` no lugar dos args |
-| `jobs:retry <id>…` ou `jobs:retry --dead [--name n] [--since 2h] --limit N [--yes]` | volta para `available` com `attempt = 0`. O lote mostra a contagem antes e exige `--limit`, para não reencher a fila com 99 mil dead. Recusa o job cuja chave está ocupada e o que perdeu os args |
+| `jobs:retry <id>… [--no-expire]` ou `jobs:retry --dead [--name n] [--since 2h] --limit N [--no-expire] [--yes]` | volta para `available` com `run_at = agora`. Zera `attempt`, `losses`, `snoozes`, `releases` e `decode_failures`; põe NULL em `cancel_requested_at`, `dead_reason`, `finished_at`, `worker_id` e `last_error`; `expires_at = agora + expire_after` do tipo, ou NULL (`--no-expire` limpa). O lote mostra a contagem antes e exige `--limit`, para não reencher a fila com 99 mil dead. Recusa o job cuja chave está ocupada, o que perdeu os args e o que tem o `on_dead` pendente |
 | `jobs:cancel <id>…` ou `jobs:cancel --name n [--state available]` | cancela os que esperam e pede o cancelamento dos que rodam; também é como se descartam nomes órfãos |
-| `jobs:pause <fila> \| --all [--reason ..]` e `jobs:resume …` | drenar sem sair |
-| `jobs:purge --state dead [--name n] --before 7d [--yes]` | apaga em lotes |
+| `jobs:pause <fila> \| --all [--reason ..]` e `jobs:resume …` | drenar sem sair; a fila drenou quando o `jobs:status` mostra `drained` |
+| `jobs:purge --state dead [--name n] --before 7d [--yes]` | apaga em lotes; pula o dead que tem o `on_dead` pendente |
 
 Os comandos que deixam jobs prontos publicam `rwfw.jobs`; qualquer papel do banco pode fazer NOTIFY.
 
@@ -1156,23 +1496,32 @@ async fn a_failing_receipt_retries_then_dies(app: TestApp) {
 - **`perform(job).attempt(n)` → `Performed`:** uma linha real, rodada na hora como se fosse a tentativa `n`,
   com `assert_completed`, `assert_retrying`, `assert_snoozed`, `assert_cancelled` e `assert_dead`.
 - **`maintain()`:** uma rodada de manutenção.
+- **`watch_once()`:** uma rodada do vigia (a amostra, o freio, os alarmes e a leitura do disjuntor), que no
+  harness não sobe sozinho.
 - **`start_worker() -> WorkerGuard` e `wait_idle()`:** um worker de verdade em segundo plano, para os testes de
-  concorrência com o `another_instance`. O `wait_idle` espera até 5 s e, se estourar, mostra os estados.
+  concorrência com o `another_instance`. Ele roda o `on_worker` do app. O `wait_idle` espera até 5 s e,
+  se estourar, mostra os estados.
+- **`TestApp::provide(valor)`** troca um serviço do app por um falso. É aplicado depois do `build_app`, e o
+  último `provide` de um tipo vale, então o `state.get::<T>()` e o `ctx.get::<T>()` devolvem o falso.
 - **Como o harness chega ao app:** o slot task-local do R18 passa a levar o `AppState` inteiro, não só o
   `Bus`. O `TestApp` o guarda num campo, e o `Drop` para o worker antes do `bus.close()` e do banco.
-- **Nenhum worker sobe sozinho num teste:** os testes rodam num runtime de uma thread e devem ser
-  determinísticos.
+- **Nenhum worker sobe sozinho num teste,** nem o vigia, nem o `on_worker`: os testes rodam num runtime de uma
+  thread e devem ser determinísticos.
 - **O que o teste pode supor:** no Postgres, um rollback não deixa job; no SQLite, o `ScopedDb` faz commit a
   cada comando, e o job fica, como o dado. Unicidade, debounce, throttle, backoff e prazo seguem o `travel`.
 
 ### 19. O guia e o resto da documentação
 
 - **`docs/JOBS.md`, servido por `rwfw docs jobs`, em inglês:**
-  - declarar um job, as opções, evoluir os args;
+  - declarar um job, as opções, a chave explícita no `unique` (um campo novo com `#[serde(default)]` muda o
+    hash dos args), evoluir os args;
   - `enqueue_in` contra `enqueue`, e a regra do escopo;
   - a tabela de dedupe, `after_dead` e o laço do poller;
   - os resultados, o `on_dead` e o `ctx.db()`;
-  - timeouts e `spawn_blocking`;
+  - os serviços do app (`provide`, `state.get` e `ctx.get`);
+  - o trabalho periódico até o R20: o job que se reagenda, semeado no `on_worker`, ou o `throttle_drop` com
+    chave fixa, e por que não um laço em `tokio::spawn` no `build_app`;
+  - timeouts e o `ctx.spawn_blocking` (o `tokio::task::spawn_blocking` direto não segura o slot nem o lease);
   - papéis, deploy, `stop_grace_period`, desligamento e o que acontece num deploy;
   - pelo menos uma vez e idempotência;
   - retenção, alarmes, o freio (`#runaway`), o vacuum e as transações longas;
@@ -1182,17 +1531,21 @@ async fn a_failing_receipt_retries_then_dies(app: TestApp) {
   - o CLI e os testes;
   - migrar um worker feito à mão, com o lettrebox e o api-broker de exemplo.
 - **Os outros guias:**
-  - `TESTING.md`: o `app.jobs()`, e a linha de "fakes for queues" sai;
+  - `TESTING.md`: o `app.jobs()` e o `TestApp::provide`, e a linha de "fakes for queues" sai;
   - `TENANCY.md`: a seção do worker aponta para os jobs e para a `ScopedTransaction`;
   - `BUS.md`: o canal `rwfw.jobs` e o custo;
   - `MODULES.md`: jobs em módulos, que precisam estar linkados;
-  - `ARCHITECTURE.md` e `DISTRIBUTION.md`: papéis, compose e entrypoint;
+  - `ARCHITECTURE.md` e `DISTRIBUTION.md`: papéis, compose e entrypoint; no `DISTRIBUTION.md`, o serviço
+    `worker` com `healthcheck: disable: true`, porque o papel `worker` não abre HTTP;
   - o link em `crates/rwfw-core/docs/`.
 - **Skills:** uma nova, `rwfw-jobs`, em `crates/rwfw-cli/agent-files/skills/`. A `rwfw-module`, a `rwfw-testing` e a
   `rwfw-upgrade` apontam para ela.
 - **ROADMAP:**
   - o princípio 2, como no item 14;
-  - a linha "o pg-boss … é fila com polling": o pg-boss tem NOTIFY opcional desde a 12.21.
+  - a linha "o pg-boss … é fila com polling": o pg-boss tem NOTIFY opcional desde a 12.21;
+  - a Ordem ("fakes desde o primeiro dia") e a rodada 7 ("Os fakes (e-mail, fila, …)"): a fila testa na
+    tabela real, pelo `app.jobs()`, sem fake;
+  - a linha do R21 ganha "orçamento de chamadas de saída" ([Fora do R19](#fora-do-r19)).
 
 ## Mensagens
 
@@ -1210,13 +1563,15 @@ Ao subir:
   are kept (jobs.retention.dead_days)";
 - "the rwfw_jobs table is missing: run the app's `migrate` command";
 - a recusa do `main.rs` antigo, no [item 12](#12-papéis-e-ponto-de-entrada);
-- "another app or environment works queue `mail` in this database (production/rwfw_bus); give each its own
+- a recusa do `attach` antigo do `rwfw-tauri`: "jobs are registered, but rwfw_tauri::desktop::attach cannot
+  run them: call attach_app(app, config, build_app)";
+- "another app or environment works queue `mail` in this database (rwfw-app/production); give each its own
   database";
 - `warn`: "jobs.queues lists `mial`, which no job uses";
-- `warn`: "this process can open 182 connections (app 16, scope 16, bus 1, jobs 2 + 147), more than half of
-  the server's max_connections (100)".
+- `warn`: "this process can open 183 connections (app 16, scope 16, bus 1, jobs 2 + heartbeat 1 + 147), more
+  than half of the server's max_connections (100)".
 
-Na execução (`QueueError`):
+Na execução (`QueueError`, os comandos `jobs:*` e o `MissingService`):
 
 - "job args are 300 KB; the limit is 64 KB (jobs.max_args_bytes): store the data in a table and pass its id";
 - "job key is longer than 200 bytes";
@@ -1230,13 +1585,18 @@ Na execução (`QueueError`):
 - o deadlock: "two transactions enqueued unique jobs in opposite key order (deadlock); enqueue in key order or
   use enqueue_many_in";
 - `jobs:retry`: "job #12 cannot be retried: job #40 with the same key is waiting or running" e "job #12 is
-  sensitive and its args are gone".
+  sensitive and its args are gone";
+- `jobs:retry`, com o hook do `on_dead` pendente: "job #12 has its on_dead pending; retry it after the hook
+  runs";
+- o `get` de um serviço que o app não proveu (`MissingService`, que no job vira retry): "service
+  `my_app::Mailer` was not provided; call RwfwApp::provide(..) in build_app".
 
 No log (alvo `rwfw::jobs`):
 
 - `info`: "jobs worker started (role all): queues mail (2), default (5)";
 - `info`: "released 3 running jobs at shutdown: #40, #41, #44";
 - `warn`: "job billing.send_receipt #42 failed (attempt 2 of 10), retrying in 30s: <erro>";
+- `warn`: "job billing.send_receipt #42 returned Ok, but its transaction did not commit: <erro>";
 - `error`: "job billing.send_receipt #42 is dead after 10 attempts: <erro>";
 - `warn`: "job #42 (billing.send_receipt) lost its lease; attempt 1's result was discarded";
 - `warn`: "job #42 (billing.send_receipt) was rescued: worker <id> stopped renewing its lease";
@@ -1254,7 +1614,11 @@ No log (alvo `rwfw::jobs`):
 - `warn`: "rwfw_jobs has 2,400,000 dead tuples against 30,000 live, and autovacuum last ran 25m ago; a long
   transaction may be holding it back (docs/JOBS.md#vacuum)";
 - `warn`: "the jobs worker lost its database connection; retrying";
-- `error`: "on_dead of billing.send_receipt #42 failed (attempt 3 of 10): <erro>".
+- `error`: "on_dead of billing.send_receipt #42 failed (attempt 3 of 10): <erro>";
+- `warn`: "the dead row of job #42 (run 3) was retried or purged; its on_dead did not run";
+- `error`: "an on_worker hook failed: <erro>; the worker keeps running";
+- `error`, a cada 5 min: "another app or environment works queue `mail` in this database (other-app/production);
+  this worker keeps serving the jobs it knows".
 
 ## Onde o código mora
 
@@ -1263,32 +1627,45 @@ No log (alvo `rwfw::jobs`):
     `JobError`, `Failure`, `QueueError`, `JobConnection`, `register!` e a reexportação do `#[job]`;
   - `registry.rs`: o registro pelo `inventory` e as conferências de nome;
   - `enqueue.rs`: os inserts sem regra, unique, debounce e throttle, a guarda do tenant e o freio;
-  - `context.rs`: `JobContext` e o `ScopedDb` do job;
-  - `worker.rs`: o supervisor, as filas, o heartbeat, o timeout, o desligamento e o `WorkerHandle`;
-  - `maintenance.rs`: stager, reaper, prazo, poda, órfãos, amostras e alarmes;
+  - `context.rs`: `JobContext`, com o `get` e o `spawn_blocking`, e o `ScopedDb` do job;
+  - `worker.rs`: o supervisor, as filas, o heartbeat, o timeout, o desligamento e o `WorkerHandle`
+    (`shutdown` e `is_idle`);
+  - `maintenance.rs`: stager, reaper, prazo, poda e órfãos;
+  - `watch.rs`: o vigia, com a amostra por fila, o freio, os alarmes de fila sem worker e da derivada e a
+    leitura do disjuntor;
   - `driver/{mod,postgres,sqlite}.rs`.
-- `crates/rwfw-core/src/process.rs`: `Entry`, `run`, o argumento, os papéis e os sinais.
-- `crates/rwfw-core/src/app.rs`: o campo `jobs`; `build_app` e `App`; a recusa do boot; o slot de teste com
-  o `AppState`; o `/health`; nenhum pool de escopo no papel `worker`.
+- `crates/rwfw-core/src/process.rs`: o `Entry` (o builder, com `migrations`, `modules` e `commands`), `run`,
+  `serve`, o argumento, os papéis, os sinais e o HTTP com `ConnectInfo`.
+- `crates/rwfw-core/src/app.rs`: o campo `jobs`; `build_app` e `App`; o `provide` e o `get`; o `on_worker`; o
+  vigia, que o `build` sobe; a recusa do boot; o slot de teste com o `AppState`; o `/health`; nenhum pool de
+  escopo no papel `worker`.
 - `crates/rwfw-core/src/scope/`: a `ScopedTransaction`; as chaves `Cow` e o `Scope::restore`; o `ScopedDb`
   para o job, com a mensagem de "escopo terminou" genérica.
-- `crates/rwfw-core/src/bus/`: a leitura da fila de avisos exposta como `pub(crate)` para o disjuntor.
-- `crates/rwfw-core/src/migrations/202612110001_create_rwfw_jobs{,.sqlite,.down}.sql` e o `core_migrations()`.
-- `crates/rwfw-core/src/config.rs`: `JobsConfig`, `Role` e os getters.
+- `crates/rwfw-core/src/bus/`: o heartbeat do ouvinte guarda a última leitura da fila de avisos, exposta como
+  `pub(crate)` para o disjuntor.
+- `crates/rwfw-core/src/migrations/202612110001_create_rwfw_jobs{,.sqlite,.down,.down.sqlite}.sql`, com o
+  `.down_sqlite(..)`, e o `core_migrations()`.
+- `crates/rwfw-core/src/config.rs`: `JobsConfig`, `Role`, os getters e a marca da config de teste, que o
+  `for_test`, o `for_test_sqlite` e o `load_for_test` põem.
 - `crates/rwfw-core/src/error.rs`: `From<QueueError> for AppError`.
 - `crates/rwfw-core/src/command.rs`: `jobs:*`.
-- `crates/rwfw-core/src/testing/`: `TestJobs`, o slot, o `Drop` e a exceção no assert de tabelas de tenant.
+- `crates/rwfw-core/src/testing/`: `TestJobs`, o `TestApp::provide`, o slot, o `Drop` e a exceção no assert de
+  tabelas de tenant.
 - `crates/rwfw-macros/src/job.rs`: o `#[job]`, com testes `trybuild`.
 - `crates/rwfw-cli`:
   - `rwfw jobs` repassa ao app;
-  - `new_app`: `main.rs`, `lib.rs`, o entrypoint com `"$@"` e o `development.yaml`;
-  - `dev.rs`: SIGTERM primeiro;
+  - `new_app`: `main.rs`, `lib.rs`, o entrypoint com `"$@"` e o `main.rs` do `src-tauri`, que passa a chamar
+    `rwfw_tauri::desktop::attach_app(app, config, build_app)`;
+  - `dev.rs`: o app num grupo de processos próprio (`process_group(0)`), `RWFW__JOBS__SHUTDOWN_SECS=2` no
+    ambiente, o SIGTERM ao grupo e a espera de `shutdown_secs + 1` s antes do kill;
   - o tópico `jobs` do `rwfw docs` e a skill `rwfw-jobs`.
-- `crates/rwfw-tauri`: `attach_app`.
+- `crates/rwfw-tauri`: `attach_app`, e a recusa do `attach` antigo com jobs registrados.
 - `crates/rwfw-app` (dogfood):
   - `main.rs` e `lib.rs` novos;
   - um job `demo.export` que publica o progresso no barramento, o exemplo do guia;
-  - o e2e do R08 fica como está.
+  - os testes ficam como estão, o e2e do R08 entre eles: a config de teste que eles usam (`AppConfig::for_test`
+    e `for_test_sqlite`) libera o boot com o `demo.export` registrado. O `tests/headless.rs` do `rwfw-tauri`
+    também.
 - `docs/JOBS.md` (com o link em `crates/rwfw-core/docs/`), `TESTING.md`, `TENANCY.md`, `BUS.md`,
   `MODULES.md`, `ARCHITECTURE.md`, `DISTRIBUTION.md`, as skills, CHANGELOG, UPGRADING e ROADMAP.
 
@@ -1305,8 +1682,9 @@ No log (alvo `rwfw::jobs`):
 - **Dispatch depois do commit** (o Laravel Rust). Um push que falha depois do commit perde o job.
 - **Segurar o lock da linha ou uma transação durante o job todo** (o underway). Prende uma conexão, faz de cada
   job uma transação longa, que degrada o claim, e perde o debounce.
-- **Adotar o apalis, o graphile_worker_rs ou o pgboss.** Estão no sqlx 0.9, e o rwfw usa o sqlx 0.8.6 do
-  sea-orm, então não dividem a transação; os esquemas e as APIs são alheios; o ROADMAP já decidiu.
+- **Adotar o apalis, o graphile_worker_rs ou o pgboss.** O apalis-postgres 1.2 e o graphile_worker 0.15 estão
+  no sqlx 0.9, e o rwfw usa o 0.8.6 do sea-orm, então não dividem a transação. O pgboss é 0.1.0-rc5 e
+  amarraria o rwfw ao schema do pg-boss. Nos três, os esquemas e as APIs são alheios, e o ROADMAP já decidiu.
 - **Particionar a tabela.** O índice parcial já mantém o claim em 0,8 ms com 750 mil linhas, e particionar
   pede DDL que o papel de execução não roda.
 - **Uma tabela de heartbeat por processo,** no lugar do lease por job. Um job preso continuaria reivindicado
@@ -1316,7 +1694,7 @@ No log (alvo `rwfw::jobs`):
   `ON CONFLICT` não insere nada.
 - **Janelas fixas no throttle.** Dois jobs passam com 0,2 s de intervalo na virada, e a janela fica presa à
   retenção.
-- **Debounce com uma linha por chamada** (o Laravel). 1000 linhas contra 1.
+- **Debounce com uma linha por chamada** (o Laravel Rust). 1000 linhas contra 1.
 - **O dead segurando a chave até alguém agir** (`active_or_dead`). Para o laço de vez, mas deixa o item parado
   mesmo quando a causa já passou. Foi a opção recusada na entrevista.
 - **"Ilimitado" com prazo de vida finito, e 25 tentativas em cerca de 3 dias.** Recusadas na entrevista.
@@ -1339,9 +1717,13 @@ No log (alvo `rwfw::jobs`):
 ## Fora do R19
 
 - **R20:** cron, o lease do agendador e o enqueue periódico. Até lá, `unique = "pending"` com a chave do tick
-  deixa um app enfileirar trabalho periódico sem duplicar.
-- **R21:** orçamentos externos (as 1000 chamadas por hora do api-broker) e rate limit; o `snooze` cobre até
-  lá.
+  não basta entre instâncias com timers próprios: se o job da primeira já começou ou terminou, a segunda
+  cria outro. Há duas saídas: timers em cada instância que enfileiram um tipo com
+  `throttle = "<intervalo>", throttle_drop` e chave fixa, que aceita um por janela qualquer que seja o estado
+  do anterior; ou a cadeia que se reagenda, semeada no `on_worker`.
+- **R21:** o rate limit sobre Postgres também serve de orçamento de chamadas de saída (as 1000 por hora do
+  api-broker): o job consulta o limitador e faz `snooze` quando ele recusa. Até lá, o `snooze` com o contador
+  do próprio app cobre. A linha do R21 no ROADMAP ganha "orçamento de chamadas de saída".
 - **R22:** e-mail. **R26:** notificações. **R28:** chains e batches. **R29:** workflows duráveis.
 - **R30:** o painel e o histórico por tentativa. **R32:** trace id, métricas e OpenTelemetry.
 - Concorrência global por chave ou por tenant ("no máximo 2 rodando por tenant"). O spike deixou o desenho certo
@@ -1355,10 +1737,10 @@ No log (alvo `rwfw::jobs`):
 
 0.1.0-alpha.20. Tira também o `broadcaster`, depreciado na alpha.19.
 
-**Nada quebra para quem não define job:**
+**Nada quebra agora para quem não define job, fora o `broadcaster`:**
 
 - a migration nova cria três tabelas no próximo `migrate`;
-- sem job registrado, nenhum worker nem manutenção roda, e o boot não recusa nada;
+- sem job registrado, nenhum worker, manutenção ou vigia roda, e o boot não recusa nada;
 - o `/health` ganha campos;
 - o `build_router` e o `TestApp` continuam como estão.
 
@@ -1366,9 +1748,13 @@ No log (alvo `rwfw::jobs`):
 
 - `Scope::begin` devolve `ScopedTransaction`, que faz `Deref` para `DatabaseTransaction`. Quebra só quem
   escreve o tipo;
-- o `rwfw dev` para o app com SIGTERM primeiro;
+- o `AppState.broadcaster` sai, como avisado na alpha.19. Nenhum app o usa;
+- o `rwfw dev` sobe o app num grupo de processos próprio, o para com SIGTERM primeiro e passa
+  `jobs.shutdown_secs: 2` pelo ambiente;
 - o `main.rs` novo é recomendado para todos, porque traz o desligamento gracioso do HTTP, e obrigatório para
-  quem registra um job.
+  quem registra um job;
+- quando o R22 chegar, um app que configura `mail` precisa do `main.rs` novo, porque o job `rwfw.mail.send`
+  do core passa a contar para a recusa do boot.
 
 **No UPGRADING:**
 
@@ -1376,44 +1762,88 @@ No log (alvo `rwfw::jobs`):
 2. trocar o `main.rs` pelo `process::run` e acrescentar o `build_app` ao `lib.rs` (o `build_router` passa a
    chamá-lo). Sem isso, o boot recusa quando há jobs registrados;
 3. mudar o entrypoint para `exec rwfw-app "$@"`;
-4. para separar web e worker: `RWFW__ROLE=web` no serviço web, um serviço `worker` com a mesma imagem, e
-   `stop_grace_period` acima de `jobs.shutdown_secs` + 2 s;
+4. para separar web e worker: `RWFW__ROLE=web` no serviço web, um serviço `worker` com a mesma imagem,
+   `stop_grace_period` acima de `jobs.shutdown_secs` + 2 s e o healthcheck da imagem desligado no `worker`
+   (`healthcheck: disable: true`). O papel `worker` não abre HTTP, e um `HEALTHCHECK` HTTP no Dockerfile o
+   deixaria `unhealthy`;
 5. atrás de um PgBouncer em modo transação, manter (ou pôr) o `bus.listen_url`; sem ele, o worker faz poll a
    cada `poll_secs`;
 6. onde o tipo `DatabaseTransaction` aparece numa variável que recebe o `Scope::begin`, trocar por
    `ScopedTransaction`, ou deixar o tipo sair;
-7. migrar workers feitos à mão um tipo de job por vez, com a receita do JOBS.md.
+7. migrar workers feitos à mão um tipo de job por vez, com a receita do JOBS.md;
+8. trocar o `broadcaster` pelo barramento, como na seção da alpha.19;
+9. um servidor de teste que o app sobe com `build_router` e uma config que não vem do `AppConfig::for_test`
+   nem do `TestApp` recusa o boot quando o app registra jobs: ponha `role: web` nessa config.
 
 **Avisos aos apps, pela inbox do ai-memory, só depois do item pronto:**
 
+- **Em todos os avisos:**
+  - os `jobs:*` só chegam a quem passa o `__rwfw` ao `rwfw_core::command::run`. O `process::run` já passa. O
+    `run_rwfw_command` próprio de cada app hoje só conhece `migrate`: quem fica com ele delega o `__rwfw`;
+  - o conselho da alpha.18 de reivindicar com `unscoped` vale para o worker próprio, enquanto ele existir. O
+    `#[job]` roda no escopo gravado, e a `rwfw_jobs` não tem RLS;
+  - num serviço `worker` à parte, desligar o healthcheck HTTP da imagem (`healthcheck: disable: true`). O
+    Coffrebox, o neodrive e o api-broker têm um no Dockerfile;
+  - quando o R22 chegar, um app que configura `mail` precisa do `main.rs` novo.
 - **lettrebox:**
   - os 11 tipos viram `#[job]`, e o `enqueue_job_in_tx` vira `enqueue_in(&tx, ..)`;
-  - o payload sensível vira `sensitive` mais `expire_after`;
+  - o `StalwartBackend` e o `BillingJobHandler` entram por `provide` no `build_app`. Os testes passam o backend
+    falso por `TestApp::provide`, no lugar do `process_once(repo, backend, config)`;
+  - o payload sensível vira `sensitive`: os args saem quando o job termina, o que cobre o
+    `purge_after_success` e a purga de 900 s dos terminados. O `expire_after` só entra se o app quiser que uma
+    troca de senha que ainda espera morra, o que hoje não acontece;
   - o `reconcile` e o `reverify` ganham `unique` com `after_dead`, o que para o re-enfileiramento a cada
-    ~2,5 min;
-  - a execução dupla do lote de 10 some;
-  - o enqueue periódico espera o R20, ou usa `unique = "pending"` até lá;
+    ~2,5 min quando eles falham sem parar;
+  - o risco latente de execução dupla do lote de 10, com mais de uma instância, some;
+  - o `enqueue_periodic_jobs` sai do tick e vira um job que se reagenda, semeado no `on_worker`, ou espera o
+    R20;
+  - o admin (o retry de `/admin/jobs/{id}/retry` e os jobs falhos na página da conta) não tem API pública no
+    R19: o `Jobs` só tem `status_in` e `cancel_in`, e `jobs:retry` e `jobs:list` são do CLI. Até o R30, a
+    falha vai para a tabela do domínio pelo `on_dead` (a caixa em `failed`, com o erro), e o retry do admin
+    vira um enqueue novo, como o `retry_mailbox` já faz. O dead sai em 14 dias; se a página usar os dead,
+    `retention.dead_days` maior;
+  - drenar `lettrebox.jobs` antes do deploy que tira o worker próprio (o worker velho até zerar, ou copiar os
+    pendentes), porque nada lê a tabela velha depois;
+  - o `job_events` pode continuar, gravado pelo job no `ctx.db()`;
+  - o `process::run` serve com `ConnectInfo<SocketAddr>`, como o `main.rs` de hoje. Sem ele, as quatro rotas
+    do onboarding responderiam 500;
   - os testes usam o `app.jobs()` no lugar do `force_job_due`.
 - **api-broker:**
   - o inbox de pagamentos pode virar um job enfileirado na transação do webhook, sem o laço de 10 s;
+  - `Pagamentos`, `Telefonia`, `ApiV1` e `Recuperador` entram por `provide`;
   - o backoff sem teto vira `attempts` grande e finito com `on_dead`;
-  - o `Erro::Aguardar` vira `JobError::snooze`;
-  - a drenagem do `rearme.rs` vira `jobs:pause --all`;
-  - o `main` próprio usa `build_app`, `into_parts` e `Worker::start`, e ganha o `AppState` que o laço de
-    pagamentos não tem;
+  - o `Erro::Aguardar` vira `JobError::snooze`, que ao contrário de hoje não conta tentativa nem sobe o
+    backoff;
+  - os laços de 30 s, 1 h e 24 h saem do `build_router`: viram jobs que se reagendam, ou ficam num `main`
+    próprio só no papel `worker`;
+  - o `jobs:pause --all` drena só o que virou job, e só depois de o `__rwfw` passar ao
+    `rwfw_core::command::run`. Os passos `recuperar_envios`, `reconciliar_pendentes`, `reconciliar_meios` e
+    `reconciliar_cadastros`, o `spawn_recovery` em `tokio::spawn` e os handlers que chamam o provedor (criar,
+    cancelar, segunda via) continuam, então o `rearme.rs` ainda pede parar o tráfego financeiro;
+  - o `main` próprio usa o `rwfw_core::process::serve(app, role)`, que faz o desligamento do item 10 e dá aos
+    jobs o `AppState` que o laço de pagamentos não tem. Um `main` que sobe o worker com `build_app`,
+    `into_parts` e `Worker::start` guarda o `WorkerHandle` até o fim e desliga com `shutdown(prazo)`. O
+    `healthcheck`, que roda antes da config, fica no `main`;
   - roda com o login NOCREATEROLE, e nada no R19 pede papel novo.
-- **Coffrebox:** os avisos de segurança em `tokio::spawn` podem virar jobs agora; o SMTP vem com o R22; o
-  código de cadastro que responde 503 fica no request.
+- **Coffrebox:**
+  - os avisos de segurança em `tokio::spawn` podem virar jobs agora; o SMTP vem com o R22; o código de
+    cadastro que responde 503 fica no request;
+  - registrar um job pede o `main.rs` novo; os comandos `admin` e o `--help` vão para o `commands` do `Entry`;
+  - o `process::run` serve com `ConnectInfo<SocketAddr>`. Sem ele, o `ip_do_cliente` poria todos os clientes
+    no balde `unknown` dos limites por IP;
+  - os testes que sobem o servidor por `build_router` montam a config pelo `AppConfig::for_test`, que libera o
+    boot com jobs registrados. Um que a monte de outro jeito precisa de `role: web`.
 - **portal do clia** (sem inbox; recebe pela main): o SMTP síncrono nos handlers vira job; o convite mantém o
   caminho "e-mail não enviado" até o job morrer; a expiração do WIRED espera o R20.
-- **neodrive:** nada a fazer; a limpeza do `pair_request` espera o R20.
+- **neodrive:** nada a fazer agora; a limpeza do `pair_request` espera o R20.
 
 ## Testes
 
 **Core, sem banco:**
 
 - a macro `#[job]` com `trybuild`: sem `name`, nome ou fila inválidos, chave desconhecida, duração inválida,
-  `debounce` com `unique`, `after_dead` sem regra, `key` com um campo que não existe, o prefixo `rwfw.`;
+  `debounce` com `unique`, `debounce` sem `key`, `throttle` sem `key`, `after_dead` sem regra, `key` com um
+  campo que não existe, o prefixo `rwfw.`;
 - os padrões do `JobOptions`;
 - backoff: saturação com a tentativa 127.481 e com `u32::MAX`, os limites do jitter, o teto;
 - a chave: o tenant entra, os args são canônicos, o limite de 200 bytes;
@@ -1424,12 +1854,16 @@ No log (alvo `rwfw::jobs`):
 
 **Core, no SQLite:**
 
-- a migration e o down, no SQLite 3.46.0 embutido: o `ON CONFLICT` com índice parcial, o `RETURNING` e o
-  upsert do debounce;
+- a migration e o down, no SQLite 3.46.0 embutido: o `ON CONFLICT` com índice parcial, o `RETURNING` e os
+  dois comandos do debounce; o rollback apaga as três tabelas, conferido no `sqlite_master`, e um `migrate`
+  depois dele as cria de novo;
 - enqueue pelo `ScopedDb` e pela `ScopedTransaction`; um rollback na `Scope::begin` não deixa job;
 - as tabelas de unicidade, debounce e throttle, iguais às do Postgres;
+- duas chamadas seguidas de debounce na mesma chave, na mesma conexão, devolvem `New` e depois `Merged`;
+- o `enqueue_many_in` com a mesma chave repetida no lote dá o mesmo resultado que no Postgres;
 - claim, retry, snooze, dead, `on_dead`, prazo e poda;
 - o release no desligamento;
+- com uma transação de 10 s segurando a conexão, a conclusão concorrente chega a `completed`;
 - o job sobrevive a fechar e reabrir o arquivo;
 - dois pools no mesmo arquivo nunca pegam o mesmo job;
 - o worker acorda pelo barramento em memória.
@@ -1439,6 +1873,7 @@ No log (alvo `rwfw::jobs`):
 - **plano:**
   - com 500 mil `scheduled`, 50 mil `available` e 200 mil concluídos, o EXPLAIN do claim usa o
     `rwfw_jobs_claim`, sem Sort e sem Seq Scan;
+  - com a mesma carga, o EXPLAIN do stager não tem Seq Scan na `rwfw_jobs`;
   - com 10 mil jobs de nome desconhecido na frente da fila, o claim continua no índice, e o tempo fica
     registrado no teste;
 - **exatamente uma vez:** duas instâncias (`another_instance`) e 8 slots em 5000 jobs; todo job conclui uma
@@ -1447,21 +1882,38 @@ No log (alvo `rwfw::jobs`):
   - um `Err` ou um 5xx do handler não deixa job;
   - o rollback de um savepoint descarta o job;
   - o aviso só chega depois do commit (`app.bus().wait_for("rwfw.jobs")`);
+  - com o relógio do banco (sem `$now`), um `enqueue_in` depois de outro comando na mesma transação entra
+    `available` e avisa;
+  - um job imediato entra `available` mesmo com o relógio do app adiantado em relação ao banco. Esses dois
+    rodam no próprio `rwfw-core`, chamando o driver com `$now` nulo, porque o `TestApp` sempre usa o relógio
+    controlado;
 - **escopo:**
   - o tenant e o usuário do request ficam gravados, e os da `ScopedTransaction` também;
   - a fonte unscoped é recusada, e o `#[job(unscoped)]` roda sem escopo;
+  - um request com tenant enfileira um `#[job(unscoped)]`: a linha entra com `tenant_id` vazio, e, num tipo
+    com `unique`, o mesmo enqueue vindo de outro tenant dá `Duplicate`;
   - a guarda recusa uma transação crua com tenant e um job sem tenant;
   - numa tabela protegida, o `ctx.db()` só vê o tenant do job e não grava no de outro;
   - o `assert_tenant_tables_protected` pula as tabelas da fila;
 - **unicidade:**
   - cada regra em cada estado, com o resultado da tabela do item 3;
+  - cada regra com a guarda do tenant e com `after_dead`;
   - 20 sessões concorrentes na mesma chave deixam uma linha;
   - um enqueue concorrente da mesma chave espera o commit ou o rollback do primeiro;
   - `after_dead`: `HeldByDead` dentro da janela, `New` depois;
   - o retry de um `pending` superado vira `cancelled`, e o `jobs:retry` recusa a chave ocupada;
+  - um lote do reaper e um release com um job superado e um normal: o normal volta (`scheduled` com
+    `losses + 1`, ou `available`), e o superado vira `cancelled`;
+  - o `jobs:retry` de um `dead(expired)` roda, e o de um `dead(lost_too_often)` aguenta outras duas perdas;
   - `enqueue_many_in` em duas transações com chaves em ordem inversa não dá deadlock;
-- **debounce:** 1000 enqueues deixam uma linha com os últimos args; o `max_wait` limita o horário; um enqueue
-  durante a execução cria um job novo;
+  - `enqueue_many_in` com a mesma chave repetida no lote, em cada regra, não aborta a transação e devolve
+    `Merged` (debounce e throttle), `Duplicate` (`unique`) ou `Throttled` (`throttle_drop`) na posição certa;
+    no debounce ficam os últimos args;
+- **debounce:**
+  - 1000 enqueues deixam uma linha com os últimos args; o `max_wait` limita o horário; um enqueue durante a
+    execução cria um job novo;
+  - com um dead dentro do `after_dead` e um pendente da mesma chave, o enqueue dá `Merged`, com os args novos;
+  - uma chamada durante o backoff ou o snooze não adianta o `run_at`;
 - **throttle:** a linha do tempo do spike (59,9 / 60,1 / 90 / 119 / 120,5 s) nos dois modos, com o `travel`;
 - **cerca:**
   - com lease curto e o heartbeat pausado, o reaper passa o job para a tentativa 2;
@@ -1470,53 +1922,92 @@ No log (alvo `rwfw::jobs`):
   - o lease sobrevive a um job mais longo que ele;
   - com uma linha travada por outra transação, o heartbeat leva milissegundos, renova as outras, e o job da
     linha travada não é dado como perdido;
+  - com tantos jobs presos na CPU quantas threads o runtime tem, os leases dos outros jobs continuam sendo
+    renovados;
+  - um `cancel_in` de um job rodando, dentro de uma transação de 2 min, grava o pedido na hora, e o job não
+    perde o lease;
 - **desligamento:** o release não gasta tentativa até `max_releases`, depois gasta, e publica `rwfw.jobs`;
-  `losses` no teto dá `dead(lost_too_often)`;
-- **resultados:** o timeout derruba o future; o job bloqueante sai no log e não libera o slot; pânico;
-  snooze e o teto dele; `cancel_in` de um job rodando;
-- **args:** os que não decodificam esperam e depois morrem; um job sensível perde os args ao terminar, e o
-  `jobs:retry` o recusa;
-- **prazo:** conta do `run_at`; um job com `delay` maior que o prazo não morre antes de rodar;
-- **nomes:** um nome desconhecido não é reivindicado, dá `warn`, e morre depois do prazo configurado;
-- **filas:** a fila desconhecida no enqueue é recusada; pausa e retomada;
+  `losses` no teto dá `dead(lost_too_often)`; o `WorkerHandle::shutdown(prazo)` devolve o job que ainda roda
+  sem gastar tentativa;
+- **resultados:**
+  - o timeout derruba o future; o job bloqueante sai no log e não libera o slot; pânico; snooze e o teto dele;
+  - `cancel_in` de um job rodando; um job que devolve `Err` depois do `cancel_in` vira `cancelled`, sem
+    `on_dead`; um que devolve `Err` depois do SIGTERM volta sem gastar tentativa;
+  - um job que engole um erro de SQL e devolve `Ok` vai para retry com a mensagem, e não para o reaper;
+- **args:**
+  - os que não decodificam esperam e depois morrem; um job sensível perde os args ao terminar, e o
+    `jobs:retry` o recusa;
+  - o `jobs:retry` com o `on_dead` pendente é recusado; um hook que não acha a linha morta com o mesmo `runs`
+    conclui com `warn`, sem rodar o `on_dead` e sem apagar os args;
+- **prazo:** conta do `run_at`; um job com `delay` maior que o prazo não morre antes de rodar; uma rajada de
+  debounce mais longa que o prazo roda os últimos args;
+- **nomes:** um nome desconhecido não é reivindicado, dá `warn`, e morre depois do prazo configurado; o
+  reaper de um binário que não conhece o tipo não decide `exhausted`;
+- **filas:** a fila desconhecida no enqueue é recusada; pausa e retomada; depois da pausa, nenhum claim
+  começa; o `jobs:status` mostra `drained` só com `running 0` e a pausa gravada há mais de `heartbeat_secs`;
 - **acordar:**
   - um job enfileirado começa em menos de 1 s sem esperar o poll;
   - uma lacuna dispara um claim;
   - com o barramento sem ouvir, o poll drena;
-  - o disjuntor, com a leitura da fila simulada;
-- **manutenção:** a poda em lotes; o alarme pela derivada; o "fila sem worker"; o freio de backlog com um
-  `max_backlog` baixo;
-- **ambiente:** um segundo worker com outro `env` no mesmo banco é recusado;
+  - o disjuntor, com a leitura da fila simulada e o `watch_once()`;
+- **manutenção:** a poda em lotes;
+- **vigia** (pelo `watch_once()`; o do papel `web` também pelo binário, em Processo):
+  - o alarme pela derivada;
+  - só com o papel `web` e um job enfileirado, o `error` de fila sem worker sai em até 2 min, e o freio liga
+    com um `max_backlog` baixo;
+  - um debounce em fuga, sem worker, é recusado pelo freio; o dead de um job numa fila acima do limite ainda
+    grava o hook;
+- **ambiente:** um segundo worker com outro `env` no mesmo banco é recusado, e outro app no mesmo banco e no
+  mesmo `env` também; um deploy que troca `bus.channel` não é recusado;
 - **ciclo de vida:** o worker para no 3D000 e no `Drop` do `TestApp`, sem ficar em laço;
 - **grants:** o papel de execução basta.
 
 **`TestApp`:** `run_due`, `drain` e o seu limite, `perform(..).attempt(n)`, `maintain`, os asserts e o
-`start_worker` com o `another_instance`, nos dois bancos onde cabe.
+`start_worker` com o `another_instance`, nos dois bancos onde cabe. Com o `start_worker`, um job e um
+`on_dead` que gravam `Sql::now()` gravam o horário do `travel`.
+
+**Serviços do app:** um job pega pelo `ctx.get::<T>()` um serviço provido no `build_app`; o `TestApp::provide`
+troca o serviço por um falso; um `get` de tipo não provido devolve o erro com o nome do tipo.
 
 **Processo** (o binário do `rwfw-app`):
 
 - com `worker`, um SIGTERM devolve um job longo e sai com 0 dentro do `shutdown_secs`;
-- `wroker` sai com o erro;
-- um `build_router` com jobs registrados, fora do harness, é recusado;
+- um job preso num `spawn_blocking` que ignora o SIGTERM não impede a saída com 0 dentro de
+  `shutdown_secs` + 2 s;
+- `wroker` sai com o erro; um argumento que o `commands` do app conhece roda o comando, e um para o qual ele
+  devolve `Ok(false)` sai com o "unknown command";
+- o `on_worker` roda uma vez nos papéis `worker` e `all`, e nunca no `web`;
+- um `main` próprio (um binário de teste) com o `process::serve` devolve um job longo no SIGTERM e sai com 0;
+- uma rota com `ConnectInfo<SocketAddr>` responde 200 pelo binário do `process::run`;
+- um `build_router` com jobs registrados e uma config que não é de teste é recusado;
 - `rwfw new` gera um app cujo job roda no `rwfw dev`;
+- no `rwfw dev` com cargo-watch, um save durante um job longo: o teste registra se o job volta sem gastar
+  tentativa ou se conta uma perda;
+- um app desktop gerado com um job sobe pelo `attach_app` e roda o job;
 - na imagem gerada, o SIGTERM chega ao app como PID 1, e uma conexão SSE aberta não segura o desligamento.
 
-**O que já existe continua passando:** a suíte inteira nos dois bancos, o e2e (com o poll do R08) e o smoke.
+**O que já existe continua passando:** a suíte inteira nos dois bancos, agora com o `demo.export` registrado
+no `rwfw-app` (o `tests/common` e o `tests/headless.rs` do `rwfw-tauri` usam o `for_test` e não mudam), o e2e
+(com o poll do R08) e o smoke.
 
 ## Pronto quando
 
 - O `#[job]`, o `state.jobs` (`enqueue_in`, `enqueue`, `enqueue_many_in`, `status_in`, `cancel_in`,
-  `stats`, `pause`, `resume`), o `JobContext` com o `ctx.db()` e todos os resultados existem nos dois bancos.
+  `stats`, `pause`, `resume`), o `JobContext` com o `ctx.db()`, o `ctx.get` e o `ctx.spawn_blocking`, e todos
+  os resultados existem nos dois bancos.
 - Unique (os dois modos com `after_dead`), debounce e throttle (os dois modos) se comportam como a tabela do
   item 3.
 - O worker reivindica pelo índice parcial, promove os devidos, acorda pelo barramento e pelo poll, roda a
   concorrência por fila, renova os leases com `SKIP LOCKED`, cerca toda transição, resgata, vence, poda em
   lotes, devolve os jobs no SIGTERM e reinicia o laço nos erros.
-- O `process::run` com os papéis, o `build_app`, o `main.rs`, o `lib.rs` e o entrypoint gerados, o `rwfw dev`
-  com SIGTERM, a recusa do boot e o `attach_app` do `rwfw-tauri` existem.
+- O `process::run` com os papéis, o `ConnectInfo` e o `Entry` com `commands`, o `process::serve`, o
+  `build_app`, o `main.rs`, o `lib.rs` e o entrypoint gerados, o `rwfw dev` com SIGTERM, a recusa do boot e o
+  `attach_app` do `rwfw-tauri` existem.
+- O `RwfwApp::provide` com o `state.get` e o `TestApp::provide`, o `RwfwApp::on_worker` e o
+  `WorkerHandle::shutdown` existem.
 - `Scope::begin` devolve `ScopedTransaction`, e o escopo vai e volta pela linha do job.
-- O `app.jobs()`, os comandos `jobs:*`, o `/health`, os alarmes, o freio, o disjuntor e as recusas do boot
-  existem.
+- O `app.jobs()`, os comandos `jobs:*`, o `/health`, o vigia em todo papel (os alarmes, o freio e o
+  disjuntor) e as recusas do boot existem.
 - JOBS.md, `rwfw docs jobs`, a skill `rwfw-jobs`, TESTING, TENANCY, BUS, MODULES, ARCHITECTURE,
   DISTRIBUTION, CHANGELOG, UPGRADING e ROADMAP estão atualizados.
 - O gate passa.
