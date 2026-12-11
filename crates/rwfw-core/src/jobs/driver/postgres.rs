@@ -1118,7 +1118,7 @@ pub(crate) async fn write_waiting(
 /// Every row of `rwfw_job_queues`.
 pub(crate) async fn queue_rows(db: &impl ConnectionTrait) -> Result<Vec<QueueRow>, DbErr> {
     let rows = sql!(
-        "SELECT name, paused_at, worked_at, worked_by, waiting, sampled_at
+        "SELECT name, paused_at, paused_reason, worked_at, worked_by, waiting, sampled_at
            FROM public.rwfw_job_queues ORDER BY name"
     )
     .all(db)
@@ -1128,6 +1128,7 @@ pub(crate) async fn queue_rows(db: &impl ConnectionTrait) -> Result<Vec<QueueRow
             Ok(QueueRow {
                 name: row.try_get("", "name")?,
                 paused_at: get_time(row, "paused_at")?,
+                paused_reason: row.try_get("", "paused_reason")?,
                 worked_at: get_time(row, "worked_at")?,
                 worked_by: row.try_get("", "worked_by")?,
                 waiting: get_int_opt(row, "waiting")?,
@@ -1344,4 +1345,263 @@ pub(crate) async fn set_attempt(
     .execute(db)
     .await?;
     Ok(changed == 1)
+}
+
+// --- the jobs:* commands ---------------------------------------------------------------------
+
+/// Whether a `rwfw.dead_hook` for the row `j` waits or runs.
+const HOOK_PENDING: &str = "EXISTS (SELECT 1 FROM public.rwfw_jobs h
+                                    WHERE h.name = 'rwfw.dead_hook'
+                                      AND h.state IN ('scheduled', 'available', 'running')
+                                      AND (h.args ->> 'dead_id')::bigint = j.id)";
+
+/// `jobs:list`: the newest rows first, with their args and whether they are sensitive.
+pub(crate) async fn list(
+    db: &impl ConnectionTrait,
+    state: Option<&str>,
+    queue: Option<&str>,
+    name: Option<&str>,
+    limit: u32,
+) -> Result<Vec<(JobInfo, Option<serde_json::Value>, bool)>, DbErr> {
+    let columns = super::INFO_COLUMNS;
+    let mut query = sql!("SELECT {columns:raw}, args, sensitive FROM public.rwfw_jobs WHERE true");
+    if let Some(state) = state {
+        let state = state.to_string();
+        query.push(sql!(" AND state = {state}"));
+    }
+    if let Some(queue) = queue {
+        let queue = queue.to_string();
+        query.push(sql!(" AND queue = {queue}"));
+    }
+    if let Some(name) = name {
+        let name = name.to_string();
+        query.push(sql!(" AND name = {name}"));
+    }
+    let limit = i64::from(limit);
+    query.push(sql!(" ORDER BY id DESC LIMIT {limit}"));
+    let rows = query.all(db).await?;
+    rows.iter()
+        .map(|row| {
+            Ok((
+                info_from(row)?,
+                super::get_json(row, "args")?,
+                super::get_bool(row, "sensitive")?,
+            ))
+        })
+        .collect()
+}
+
+/// `jobs:show`: every column as text.
+pub(crate) async fn show(
+    db: &impl ConnectionTrait,
+    id: i64,
+) -> Result<Option<Vec<(&'static str, Option<String>)>>, DbErr> {
+    let columns = Sql::join(
+        super::SHOW_COLUMNS.iter().map(|column| {
+            let column: &'static str = column;
+            sql!("CAST({column:raw} AS TEXT) AS {column:raw}")
+        }),
+        ", ",
+    );
+    let query = sql!("SELECT {columns} FROM public.rwfw_jobs WHERE id = {id}");
+    let Some(row) = query.optional(db).await? else {
+        return Ok(None);
+    };
+    super::SHOW_COLUMNS
+        .iter()
+        .map(|column| Ok((*column, row.try_get::<Option<String>>("", column)?)))
+        .collect::<Result<Vec<_>, DbErr>>()
+        .map(Some)
+}
+
+/// `jobs:retry`: what the row is, before the retry.
+pub(crate) async fn retry_target(
+    db: &impl ConnectionTrait,
+    id: i64,
+) -> Result<Option<super::RetryTarget>, DbErr> {
+    let row = sql!(
+        "SELECT j.state, j.args IS NOT NULL AS has_args, j.sensitive, j.queue,
+                {HOOK_PENDING:raw} AS hook_pending
+           FROM public.rwfw_jobs j WHERE j.id = {id}"
+    )
+    .optional(db)
+    .await?;
+    row.map(|row| {
+        Ok(super::RetryTarget {
+            state: row.try_get("", "state")?,
+            has_args: super::get_bool(&row, "has_args")?,
+            sensitive: super::get_bool(&row, "sensitive")?,
+            queue: row.try_get("", "queue")?,
+            hook_pending: super::get_bool(&row, "hook_pending")?,
+        })
+    })
+    .transpose()
+}
+
+/// `jobs:retry`: a dead or cancelled job back to `available`, now. A unique violation means
+/// another job holds its key.
+pub(crate) async fn retry(
+    db: &impl ConnectionTrait,
+    id: i64,
+    no_expire: bool,
+    now: Option<DateTime<Utc>>,
+) -> Result<bool, DbErr> {
+    let ts_a = ts(now);
+    let ts_b = ts(now);
+    let keep = i32::from(!no_expire);
+    let changed = sql!(
+        "UPDATE public.rwfw_jobs
+            SET state = 'available', run_at = {ts_a}, attempt = 0, losses = 0, snoozes = 0,
+                releases = 0, decode_failures = 0, cancel_requested_at = NULL,
+                dead_reason = NULL, finished_at = NULL, worker_id = NULL, lease_until = NULL,
+                last_error = NULL,
+                expires_at = CASE WHEN {keep} = 1 AND expire_after_ms IS NOT NULL
+                                  THEN {ts_b} + make_interval(secs => expire_after_ms / 1000.0)
+                                  ELSE NULL END,
+                expire_after_ms = CASE WHEN {keep} = 1 THEN expire_after_ms ELSE NULL END
+          WHERE id = {id} AND state IN ('dead', 'cancelled') AND args IS NOT NULL"
+    )
+    .execute(db)
+    .await?;
+    Ok(changed == 1)
+}
+
+/// The job that holds the key of `id`: waiting, or running under `unique = "active"`.
+pub(crate) async fn key_holder(db: &impl ConnectionTrait, id: i64) -> Result<Option<i64>, DbErr> {
+    let row = sql!(
+        "SELECT p.id FROM public.rwfw_jobs p, public.rwfw_jobs j
+          WHERE j.id = {id} AND p.id <> j.id AND p.name = j.name AND p.tenant_id = j.tenant_id
+            AND p.unique_key = j.unique_key AND p.unique_mode IS NOT NULL
+            AND (p.state IN ('scheduled', 'available')
+                 OR (p.state = 'running' AND p.unique_mode = 'active'))
+          ORDER BY p.id LIMIT 1"
+    )
+    .optional(db)
+    .await?;
+    row.map(|row| get_int(&row, "id")).transpose()
+}
+
+/// `jobs:retry --dead`: how many dead jobs match, and the oldest `limit` of them.
+pub(crate) async fn dead_ids(
+    db: &impl ConnectionTrait,
+    name: Option<&str>,
+    since_secs: Option<f64>,
+    limit: u32,
+    now: Option<DateTime<Utc>>,
+) -> Result<(u64, Vec<i64>), DbErr> {
+    let mut filter = sql!("state = 'dead'");
+    if let Some(name) = name {
+        let name = name.to_string();
+        filter.push(sql!(" AND name = {name}"));
+    }
+    if let Some(since) = since_secs {
+        let ts = ts(now);
+        filter.push(sql!(
+            " AND finished_at >= {ts} - make_interval(secs => {since}::float8)"
+        ));
+    }
+    let count = sql!("SELECT count(*) AS n FROM public.rwfw_jobs WHERE {filter}")
+        .one(db)
+        .await?;
+    let total = get_int(&count, "n")?.max(0) as u64;
+    let limit = i64::from(limit);
+    let rows = sql!("SELECT id FROM public.rwfw_jobs WHERE {filter} ORDER BY id LIMIT {limit}")
+        .all(db)
+        .await?;
+    let ids = rows
+        .iter()
+        .map(|row| get_int(row, "id"))
+        .collect::<Result<Vec<_>, DbErr>>()?;
+    Ok((total, ids))
+}
+
+/// `jobs:cancel --name`: the waiting jobs of `name` (in `state`, if given) cancelled. Their
+/// queues.
+pub(crate) async fn cancel_named(
+    db: &impl ConnectionTrait,
+    name: &str,
+    state: Option<&str>,
+    reason: &str,
+    now: Option<DateTime<Utc>>,
+) -> Result<Vec<String>, DbErr> {
+    let name = name.to_string();
+    let reason = reason.to_string();
+    let ts = ts(now);
+    let states: Vec<String> = match state {
+        Some(state) => vec![state.to_string()],
+        None => vec!["scheduled".into(), "available".into()],
+    };
+    let rows = sql!(
+        "UPDATE public.rwfw_jobs
+            SET state = 'cancelled', finished_at = {ts}, last_error = {reason},
+                args = CASE WHEN sensitive THEN NULL ELSE args END
+          WHERE name = {name} AND state IN ({states:list})
+         RETURNING queue"
+    )
+    .all(db)
+    .await?;
+    rows.iter().map(|row| row.try_get("", "queue")).collect()
+}
+
+/// `jobs:cancel --name`: the cancellation asked of the running jobs of `name`.
+pub(crate) async fn request_cancel_named(
+    db: &impl ConnectionTrait,
+    name: &str,
+    now: Option<DateTime<Utc>>,
+) -> Result<u64, DbErr> {
+    let name = name.to_string();
+    let ts = ts(now);
+    sql!(
+        "UPDATE public.rwfw_jobs SET cancel_requested_at = COALESCE(cancel_requested_at, {ts})
+          WHERE name = {name} AND state = 'running'"
+    )
+    .execute(db)
+    .await
+}
+
+/// `jobs:purge`: how many finished jobs match.
+pub(crate) async fn purge_count(
+    db: &impl ConnectionTrait,
+    state: &str,
+    name: Option<&str>,
+    before_secs: f64,
+    now: Option<DateTime<Utc>>,
+) -> Result<u64, DbErr> {
+    let filter = purge_filter(state, name, before_secs, now);
+    let row = sql!("SELECT count(*) AS n FROM public.rwfw_jobs j WHERE {filter}")
+        .one(db)
+        .await?;
+    Ok(get_int(&row, "n")?.max(0) as u64)
+}
+
+/// `jobs:purge`: one batch of 1000 deleted. A dead job whose `on_dead` waits stays.
+pub(crate) async fn purge(
+    db: &impl ConnectionTrait,
+    state: &str,
+    name: Option<&str>,
+    before_secs: f64,
+    now: Option<DateTime<Utc>>,
+) -> Result<u64, DbErr> {
+    let filter = purge_filter(state, name, before_secs, now);
+    sql!(
+        "DELETE FROM public.rwfw_jobs
+          WHERE id IN (SELECT j.id FROM public.rwfw_jobs j WHERE {filter}
+                        ORDER BY j.finished_at LIMIT 1000 FOR UPDATE OF j SKIP LOCKED)"
+    )
+    .execute(db)
+    .await
+}
+
+fn purge_filter(state: &str, name: Option<&str>, before_secs: f64, now: Option<DateTime<Utc>>) -> Sql {
+    let state = state.to_string();
+    let ts = ts(now);
+    let mut filter = sql!(
+        "j.state = {state} AND j.finished_at < {ts} - make_interval(secs => {before_secs}::float8)
+         AND NOT (j.state = 'dead' AND {HOOK_PENDING:raw})"
+    );
+    if let Some(name) = name {
+        let name = name.to_string();
+        filter.push(sql!(" AND j.name = {name}"));
+    }
+    filter
 }

@@ -23,6 +23,7 @@
 //! The table is `public.rwfw_jobs` on Postgres and `rwfw_jobs` on SQLite, made by the core
 //! migration `202612110001_create_rwfw_jobs`.
 
+pub(crate) mod admin;
 mod context;
 pub(crate) mod driver;
 mod enqueue;

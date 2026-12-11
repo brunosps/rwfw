@@ -180,11 +180,59 @@ pub(crate) struct Lapsed {
 pub(crate) struct QueueRow {
     pub name: String,
     pub paused_at: Option<DateTime<Utc>>,
+    pub paused_reason: Option<String>,
     pub worked_at: Option<DateTime<Utc>>,
     pub worked_by: Option<String>,
     pub waiting: Option<i64>,
     pub sampled_at: Option<DateTime<Utc>>,
 }
+
+/// What `jobs:retry` reads of a row before it retries it.
+#[derive(Debug, Clone)]
+pub(crate) struct RetryTarget {
+    pub state: String,
+    pub has_args: bool,
+    pub sensitive: bool,
+    pub queue: String,
+    /// A `rwfw.dead_hook` for this row still waits or runs.
+    pub hook_pending: bool,
+}
+
+/// The columns `jobs:show` prints, in order.
+pub(crate) const SHOW_COLUMNS: [&str; 32] = [
+    "id",
+    "name",
+    "queue",
+    "state",
+    "priority",
+    "attempt",
+    "max_attempts",
+    "runs",
+    "run_at",
+    "run_by",
+    "created_at",
+    "attempted_at",
+    "finished_at",
+    "lease_until",
+    "worker_id",
+    "tenant_id",
+    "user_id",
+    "scope_values",
+    "unique_key",
+    "unique_mode",
+    "expires_at",
+    "expire_after_ms",
+    "timeout_ms",
+    "snoozes",
+    "releases",
+    "losses",
+    "decode_failures",
+    "cancel_requested_at",
+    "dead_reason",
+    "last_error",
+    "sensitive",
+    "args",
+];
 
 /// Who may see a job in `status_in` and `cancel_in`: every tenant, or one (`''` for none).
 #[derive(Debug, Clone)]
