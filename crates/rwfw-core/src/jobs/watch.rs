@@ -78,7 +78,10 @@ pub(crate) async fn once(
     force: bool,
 ) -> Result<(), DbErr> {
     let config = jobs.config();
-    let cap = config.max_backlog.max(config.backlog_warn).saturating_add(1);
+    let cap = config
+        .max_backlog
+        .max(config.backlog_warn)
+        .saturating_add(1);
     let mut queues: BTreeSet<String> = jobs.registry().queues.clone();
     for row in dispatch!(db, queue_rows(db))? {
         queues.insert(row.name);
@@ -89,7 +92,10 @@ pub(crate) async fn once(
         if took || force {
             let available = dispatch!(db, count(db, queue, "available", cap, now))?;
             let scheduled = dispatch!(db, count(db, queue, "scheduled", cap, now))?;
-            dispatch!(db, write_waiting(db, queue, available.saturating_add(scheduled)))?;
+            dispatch!(
+                db,
+                write_waiting(db, queue, available.saturating_add(scheduled))
+            )?;
         }
     }
     let rows = dispatch!(db, queue_rows(db))?;
@@ -118,7 +124,9 @@ pub(crate) async fn once(
         } else {
             None
         };
-        if config.backlog_warn > 0 && waiting > config.backlog_warn && watch.due(&row.name, "backlog")
+        if config.backlog_warn > 0
+            && waiting > config.backlog_warn
+            && watch.due(&row.name, "backlog")
         {
             tracing::warn!(
                 target: TARGET,

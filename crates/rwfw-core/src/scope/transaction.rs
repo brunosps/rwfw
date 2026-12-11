@@ -122,7 +122,9 @@ impl TransactionTrait for ScopedTransaction {
         isolation_level: Option<IsolationLevel>,
         access_mode: Option<AccessMode>,
     ) -> Result<DatabaseTransaction, DbErr> {
-        self.tx.begin_with_config(isolation_level, access_mode).await
+        self.tx
+            .begin_with_config(isolation_level, access_mode)
+            .await
     }
 
     async fn transaction<F, T, E>(&self, callback: F) -> Result<T, TransactionError<E>>

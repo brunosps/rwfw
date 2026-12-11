@@ -32,12 +32,12 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, TransactionTrait};
 use crate::sql::{Sql, sql};
 
 pub use request::{Rollback, ScopedDb};
-pub use transaction::ScopedTransaction;
 pub(crate) use request::{Scoping, scope_middleware, scoped_db};
 pub use resolver::{
     Checked, FromHeader, FromPath, FromUser, ScopeResolver, TenantCheck, UserLookup, from_header,
     from_path, from_user,
 };
+pub use transaction::ScopedTransaction;
 
 /// The Postgres setting with the tenant: `rwfw_tenant_id()` reads it.
 pub const TENANT_SETTING: &str = "rwfw.tenant_id";
@@ -123,7 +123,9 @@ impl Scope {
         scope.user = user.map(str::to_string);
         for (key, value) in values {
             if !is_app_key(&key) {
-                return Err(format!("the job's scope has `{key}`, which is not an app key"));
+                return Err(format!(
+                    "the job's scope has `{key}`, which is not an app key"
+                ));
             }
             scope.values.insert(Cow::Owned(key), value);
         }
@@ -132,7 +134,9 @@ impl Scope {
 
     /// The app's keys and their values, for a job's row.
     pub(crate) fn values(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.values.iter().map(|(key, value)| (key.as_ref(), value.as_str()))
+        self.values
+            .iter()
+            .map(|(key, value)| (key.as_ref(), value.as_str()))
     }
 
     pub fn tenant_id(&self) -> Option<&str> {

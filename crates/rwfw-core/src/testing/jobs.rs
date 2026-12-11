@@ -207,7 +207,12 @@ impl TestJobs {
             let handle = Worker::start(self.state.clone())
                 .await
                 .unwrap_or_else(|error| panic!("{caller}: the worker did not start: {error:#}"));
-            let mut slot = self.app.inner.worker.lock().unwrap_or_else(|e| e.into_inner());
+            let mut slot = self
+                .app
+                .inner
+                .worker
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             assert!(
                 slot.is_none(),
                 "{caller}: this app's worker already runs: one start_worker per instance"

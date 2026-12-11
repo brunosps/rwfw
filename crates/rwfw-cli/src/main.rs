@@ -324,7 +324,10 @@ async fn main() -> anyhow::Result<()> {
                 "status", "list", "show", "retry", "cancel", "pause", "resume", "purge",
             ];
             if !WHAT.contains(&what.as_str()) {
-                anyhow::bail!("`rwfw jobs {what}` is not a command; use {}", WHAT.join(", "));
+                anyhow::bail!(
+                    "`rwfw jobs {what}` is not a command; use {}",
+                    WHAT.join(", ")
+                );
             }
             let mut forwarded = vec![format!("jobs:{what}")];
             forwarded.extend(args);

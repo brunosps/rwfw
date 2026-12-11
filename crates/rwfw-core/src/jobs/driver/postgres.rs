@@ -242,7 +242,8 @@ pub(crate) async fn conflict(
     if let Some(holder) = get_int_opt(&row, "holder")? {
         return Ok(Conflict::Holder(holder));
     }
-    if let (Some(dead), Some(until)) = (get_int_opt(&row, "dead_id")?, get_time(&row, "dead_until")?)
+    if let (Some(dead), Some(until)) =
+        (get_int_opt(&row, "dead_id")?, get_time(&row, "dead_until")?)
     {
         return Ok(Conflict::Dead(dead, until));
     }
@@ -588,11 +589,10 @@ pub(crate) async fn owners(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let rows = sql!(
-        "SELECT id, runs, state, worker_id FROM public.rwfw_jobs WHERE id IN ({ids:list})"
-    )
-    .all(db)
-    .await?;
+    let rows =
+        sql!("SELECT id, runs, state, worker_id FROM public.rwfw_jobs WHERE id IN ({ids:list})")
+            .all(db)
+            .await?;
     rows.iter()
         .map(|row| {
             Ok((
@@ -606,7 +606,10 @@ pub(crate) async fn owners(
 }
 
 /// A row in `rwfw_job_queues` for each queue, made when missing.
-pub(crate) async fn ensure_queues(db: &impl ConnectionTrait, queues: &[String]) -> Result<(), DbErr> {
+pub(crate) async fn ensure_queues(
+    db: &impl ConnectionTrait,
+    queues: &[String],
+) -> Result<(), DbErr> {
     if queues.is_empty() {
         return Ok(());
     }
@@ -706,7 +709,11 @@ pub(crate) async fn back(
     now: Option<DateTime<Utc>>,
 ) -> Result<BackDone, DbErr> {
     let fence = self::fence(fence);
-    let target = if back.available { "'available'" } else { "'scheduled'" };
+    let target = if back.available {
+        "'available'"
+    } else {
+        "'scheduled'"
+    };
     let delay = back.delay_secs;
     let ts_a = ts(now);
     let run_at = match (back.after_lease_secs, back.floor_after_lease_secs) {
@@ -940,7 +947,8 @@ pub(crate) async fn dead_waiting(
     )
     .optional(tx)
     .await?;
-    row.map(|row| dead_row(&row).map(|(_, row)| row)).transpose()
+    row.map(|row| dead_row(&row).map(|(_, row)| row))
+        .transpose()
 }
 
 /// One batch of the purge of a finished state: the rows deleted.
@@ -1593,7 +1601,12 @@ pub(crate) async fn purge(
     .await
 }
 
-fn purge_filter(state: &str, name: Option<&str>, before_secs: f64, now: Option<DateTime<Utc>>) -> Sql {
+fn purge_filter(
+    state: &str,
+    name: Option<&str>,
+    before_secs: f64,
+    now: Option<DateTime<Utc>>,
+) -> Sql {
     let state = state.to_string();
     let ts = ts(now);
     let mut filter = sql!(

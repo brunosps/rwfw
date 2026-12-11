@@ -261,7 +261,9 @@ pub(crate) fn is_unique_violation(error: &DbErr) -> bool {
 
 /// The text of an error about the queue's table not being there.
 pub(crate) fn is_missing_table(text: &str) -> bool {
-    (text.contains("rwfw_jobs") || text.contains("rwfw_job_queues") || text.contains("rwfw_job_throttles"))
+    (text.contains("rwfw_jobs")
+        || text.contains("rwfw_job_queues")
+        || text.contains("rwfw_job_throttles"))
         && (text.contains("does not exist") || text.contains("no such table"))
 }
 
@@ -314,7 +316,10 @@ pub(crate) fn parse_time(text: &str) -> Result<DateTime<Utc>, chrono::ParseError
 }
 
 /// A JSON column: `jsonb` on Postgres, text on SQLite.
-pub(crate) fn get_json(row: &QueryResult, column: &str) -> Result<Option<serde_json::Value>, DbErr> {
+pub(crate) fn get_json(
+    row: &QueryResult,
+    column: &str,
+) -> Result<Option<serde_json::Value>, DbErr> {
     if let Ok(value) = row.try_get::<Option<serde_json::Value>>("", column) {
         return Ok(value);
     }

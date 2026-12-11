@@ -205,7 +205,11 @@ impl std::fmt::Debug for ScopedDb {
 impl ScopedDb {
     /// A job's database (`ctx.db()`): on Postgres the transaction opens at the first statement,
     /// on `pool` (the jobs' pool), with the job's scope; on SQLite each statement runs on `db`.
-    pub(crate) fn for_job(scope: Scope, pool: Option<DatabaseConnection>, db: DatabaseConnection) -> Self {
+    pub(crate) fn for_job(
+        scope: Scope,
+        pool: Option<DatabaseConnection>,
+        db: DatabaseConnection,
+    ) -> Self {
         let conn = match pool {
             Some(pool) => Conn::Pool(pool),
             None => Conn::Direct(db),

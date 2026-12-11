@@ -111,8 +111,7 @@ async fn reap_one(
             DeadReason::Exhausted
         };
         let reason = reason.as_str();
-        if let Some((state, dead)) =
-            dispatch!(conn, dead(conn, fence, reason, &error, hook, now))?
+        if let Some((state, dead)) = dispatch!(conn, dead(conn, fence, reason, &error, hook, now))?
             && state == "dead"
         {
             if hook {

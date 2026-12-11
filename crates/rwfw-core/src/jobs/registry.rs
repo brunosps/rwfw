@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::pin::Pin;
 
-use super::{Failure, Job, JobContext, JobError, JobOptions, DEAD_HOOK};
+use super::{DEAD_HOOK, Failure, Job, JobContext, JobError, JobOptions};
 use crate::config::JobsConfig;
 
 pub(crate) type JobFuture = Pin<Box<dyn Future<Output = Result<(), JobError>> + Send>>;
@@ -85,7 +85,7 @@ pub(crate) fn valid_job_name(name: &str) -> bool {
 impl Registry {
     /// Every type `inventory` found, checked against `config`: the boot's refusals.
     pub(crate) fn load(config: &JobsConfig) -> anyhow::Result<Self> {
-        Self::from_registrations(inventory::iter::<JobRegistration>.into_iter(), config)
+        Self::from_registrations(inventory::iter::<JobRegistration>, config)
     }
 
     pub(crate) fn from_registrations(

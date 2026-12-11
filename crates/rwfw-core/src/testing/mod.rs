@@ -41,8 +41,8 @@ use crate::sql::{Sql, sql};
 
 pub use bus::TestBus;
 pub use database::{KEEP_DATABASE, TEST_DATABASE_URL};
-pub use jobs::{Perform, Performed, Queued, Ran, TestJobs, WorkerGuard};
 pub use factory::{Factory, FactoryBuilder, Row, TEST_SEED};
+pub use jobs::{Perform, Performed, Queued, Ran, TestJobs, WorkerGuard};
 pub use request::TestRequest;
 pub use response::{Node, TestResponse};
 /// `#[derive(Factory)]`: see [`Factory`].

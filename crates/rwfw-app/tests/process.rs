@@ -138,7 +138,8 @@ fn an_argument_the_app_does_not_know_is_an_error() {
     let output = place.command(&["wroker"]).output().unwrap();
     assert!(!output.status.success());
     assert!(
-        text(&output).contains("unknown command `wroker`; use web, worker, all or __rwfw <command>"),
+        text(&output)
+            .contains("unknown command `wroker`; use web, worker, all or __rwfw <command>"),
         "{}",
         text(&output)
     );
@@ -174,7 +175,9 @@ async fn sigterm_gives_a_long_job_back_and_exits_zero() {
         .unwrap();
     let mut worker = place.spawn(&["worker"], "worker.log", &[]);
     until("the job to run", async || {
-        job_row(&web).await.is_some_and(|(state, ..)| state == "running")
+        job_row(&web)
+            .await
+            .is_some_and(|(state, ..)| state == "running")
     })
     .await;
     let sent = Instant::now();
@@ -182,7 +185,11 @@ async fn sigterm_gives_a_long_job_back_and_exits_zero() {
     let code = exit_within(&mut worker, Duration::from_secs(6));
     let log = place.log("worker.log");
     assert_eq!(code, Some(0), "{log}");
-    assert!(sent.elapsed() < Duration::from_secs(4), "{:?}\n{log}", sent.elapsed());
+    assert!(
+        sent.elapsed() < Duration::from_secs(4),
+        "{:?}\n{log}",
+        sent.elapsed()
+    );
     // Back in the queue, without spending its attempt.
     assert_eq!(
         job_row(&web).await,
@@ -196,7 +203,11 @@ async fn sigterm_gives_a_long_job_back_and_exits_zero() {
 async fn a_worker_of_another_app_on_the_same_database_is_refused() {
     let place = Place::new("two-apps");
     let web = place.web().await;
-    let mut first = place.spawn(&["worker"], "first.log", &[("RWFW__JOBS__APP_NAME", "shop")]);
+    let mut first = place.spawn(
+        &["worker"],
+        "first.log",
+        &[("RWFW__JOBS__APP_NAME", "shop")],
+    );
     until("the first worker to serve its queues", async || {
         sql!("SELECT COUNT(*) AS n FROM rwfw_job_queues WHERE worked_by IS NOT NULL")
             .one(&web.state().db)
@@ -207,7 +218,11 @@ async fn a_worker_of_another_app_on_the_same_database_is_refused() {
             > 0
     })
     .await;
-    let mut second = place.spawn(&["worker"], "second.log", &[("RWFW__JOBS__APP_NAME", "blog")]);
+    let mut second = place.spawn(
+        &["worker"],
+        "second.log",
+        &[("RWFW__JOBS__APP_NAME", "blog")],
+    );
     let code = exit_within(&mut second, Duration::from_secs(20));
     let log = place.log("second.log");
     assert!(matches!(code, Some(code) if code != 0), "{code:?}\n{log}");
@@ -246,5 +261,10 @@ async fn the_all_role_serves_http_and_says_its_role() {
     assert_eq!(body["role"], "all", "{body}");
     assert_eq!(body["jobs"]["worker"], "running", "{body}");
     terminate(&all);
-    assert_eq!(exit_within(&mut all, Duration::from_secs(6)), Some(0), "{}", place.log("all.log"));
+    assert_eq!(
+        exit_within(&mut all, Duration::from_secs(6)),
+        Some(0),
+        "{}",
+        place.log("all.log")
+    );
 }

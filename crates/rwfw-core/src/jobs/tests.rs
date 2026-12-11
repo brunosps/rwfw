@@ -51,7 +51,10 @@ fn options_written_by_hand_are_checked_at_boot() {
         assert!(error.contains(expected), "{error}");
     };
     refused(JobOptions::default().queue("Mail"), "queue name `Mail`");
-    refused(JobOptions::default().attempts(0), "attempts must be at least 1");
+    refused(
+        JobOptions::default().attempts(0),
+        "attempts must be at least 1",
+    );
     refused(JobOptions::default().timeout(Duration::ZERO), "timeout");
     refused(
         JobOptions::default().timeout(Duration::from_secs(24 * 3600 + 1)),
@@ -96,7 +99,14 @@ fn options_written_by_hand_are_checked_at_boot() {
 fn the_backoff_doubles_up_to_its_ceiling_with_a_quarter_of_jitter() {
     let base = Duration::from_secs(15);
     let max = Duration::from_secs(3600);
-    for (attempt, raw) in [(1, 15.0), (2, 30.0), (3, 60.0), (5, 240.0), (8, 1920.0), (9, 3600.0)] {
+    for (attempt, raw) in [
+        (1, 15.0),
+        (2, 30.0),
+        (3, 60.0),
+        (5, 240.0),
+        (8, 1920.0),
+        (9, 3600.0),
+    ] {
         for _ in 0..200 {
             let delay = backoff(base, max, attempt).as_secs_f64();
             assert!(
@@ -122,7 +132,10 @@ fn the_backoff_saturates_instead_of_overflowing() {
         backoff(huge, Duration::MAX, u32::MAX),
         backoff(Duration::MAX, Duration::MAX, 1),
     ] {
-        assert!(delay <= MAX_DELAY && delay >= MAX_DELAY.mul_f64(0.75), "{delay:?}");
+        assert!(
+            delay <= MAX_DELAY && delay >= MAX_DELAY.mul_f64(0.75),
+            "{delay:?}"
+        );
     }
 }
 
@@ -139,7 +152,10 @@ fn the_args_of_a_key_are_canonical() {
     let a = serde_json::json!({"z": 1, "a": {"y": [1, 2], "b": null}, "m": "x"});
     let b = serde_json::json!({"m": "x", "a": {"b": null, "y": [1, 2]}, "z": 1});
     assert_eq!(canonical_json(&a), canonical_json(&b));
-    assert_eq!(canonical_json(&a), r#"{"a":{"b":null,"y":[1,2]},"m":"x","z":1}"#);
+    assert_eq!(
+        canonical_json(&a),
+        r#"{"a":{"b":null,"y":[1,2]},"m":"x","z":1}"#
+    );
     // The order of an array is part of the args.
     assert_ne!(
         canonical_json(&serde_json::json!([1, 2])),

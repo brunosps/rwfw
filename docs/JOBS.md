@@ -95,7 +95,7 @@ the hook even with the default `on_dead`.
 | `stats()`, `pause(queue, reason)`, `resume(queue)` | the queues |
 
 `Enqueue::new(job)` sets what one call changes: `.delay(Duration)`, `.run_at(time)`, `.priority(n)`,
-`.queue("q")`, `.key("..")`, `.attempts(n)`, `.expire_after(d)` and `.scope(Scope)`. A plain job is
+`.queue("q")`, `.key("..")`, `.attempts(n)`, `.timeout(d)`, `.expire_after(d)` and `.scope(Scope)`. A plain job is
 `impl Into<Enqueue<J>>`.
 
 **Use `enqueue_in` with the request's `ScopedDb`.** The job then commits with the data: a handler that fails

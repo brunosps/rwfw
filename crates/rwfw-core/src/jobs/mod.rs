@@ -316,16 +316,12 @@ impl JobOptions {
         if self.after_dead.is_some()
             && !matches!(self.dedupe, Dedupe::Unique(_) | Dedupe::Debounce { .. })
         {
-            return Err(format!(
-                "job `{name}`: after_dead needs unique or debounce"
-            ));
+            return Err(format!("job `{name}`: after_dead needs unique or debounce"));
         }
         match self.dedupe {
-            Dedupe::Debounce { wait, max_wait } if wait.is_zero() || max_wait < wait => {
-                Err(format!(
-                    "job `{name}`: debounce must be above 0 and max_wait at least debounce"
-                ))
-            }
+            Dedupe::Debounce { wait, max_wait } if wait.is_zero() || max_wait < wait => Err(
+                format!("job `{name}`: debounce must be above 0 and max_wait at least debounce"),
+            ),
             Dedupe::Throttle { period, .. } if period.is_zero() => {
                 Err(format!("job `{name}`: throttle must be above 0"))
             }
@@ -335,7 +331,9 @@ impl JobOptions {
 }
 
 /// A job's id: the row's `id`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, serde::Deserialize,
+)]
 #[serde(transparent)]
 pub struct JobId(pub i64);
 
@@ -460,9 +458,14 @@ pub enum Enqueued {
     /// `debounce` or `throttle`: the waiting job took these args.
     Merged(JobId),
     /// `throttle_drop`: nothing went in.
-    Throttled { until: DateTime<Utc> },
+    Throttled {
+        until: DateTime<Utc>,
+    },
     /// `after_dead`: a dead job holds the key.
-    HeldByDead { dead: JobId, until: DateTime<Utc> },
+    HeldByDead {
+        dead: JobId,
+        until: DateTime<Utc>,
+    },
 }
 
 impl Enqueued {
@@ -721,7 +724,9 @@ impl fmt::Debug for JobError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.kind {
             ErrorKind::Error(error) => write!(f, "JobError({error:?})"),
-            ErrorKind::RetryIn(delay, error) => write!(f, "JobError::retry_in({delay:?}, {error:?})"),
+            ErrorKind::RetryIn(delay, error) => {
+                write!(f, "JobError::retry_in({delay:?}, {error:?})")
+            }
             ErrorKind::Fatal(error) => write!(f, "JobError::fatal({error:?})"),
             ErrorKind::Snooze(delay) => write!(f, "JobError::snooze({delay:?})"),
             ErrorKind::Cancel(reason) => write!(f, "JobError::cancel({reason:?})"),
@@ -761,7 +766,9 @@ pub enum QueueError {
     ArgsTooLarge { size: usize, limit: usize },
     #[error("job key is longer than {MAX_KEY} bytes")]
     KeyTooLong,
-    #[error("queue `{0}` is not served by any job or by jobs.queues, so nothing would run this job")]
+    #[error(
+        "queue `{0}` is not served by any job or by jobs.queues, so nothing would run this job"
+    )]
     UnknownQueue(String),
     #[error(
         "this scope is unscoped (`{0}`); a job does not inherit an unscoped scope: give it \
@@ -822,7 +829,7 @@ pub(crate) fn thousands(value: u64) -> String {
     let digits = value.to_string();
     let mut out = String::new();
     for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             out.push(',');
         }
         out.push(digit);
@@ -836,11 +843,11 @@ pub(crate) fn human(duration: Duration) -> String {
     if secs == 0 {
         return format!("{}ms", duration.as_millis());
     }
-    if secs % 86_400 == 0 {
+    if secs.is_multiple_of(86_400) {
         format!("{}d", secs / 86_400)
-    } else if secs % 3600 == 0 {
+    } else if secs.is_multiple_of(3600) {
         format!("{}h", secs / 3600)
-    } else if secs % 60 == 0 {
+    } else if secs.is_multiple_of(60) {
         format!("{}m", secs / 60)
     } else {
         format!("{secs}s")
@@ -852,7 +859,10 @@ pub(crate) fn human(duration: Duration) -> String {
 /// stays a time both databases can write.
 pub(crate) fn backoff(base: Duration, max: Duration, attempt: u32) -> Duration {
     let exponent = attempt.saturating_sub(1).min(20);
-    let raw = base.saturating_mul(1u32 << exponent).min(max).min(MAX_DELAY);
+    let raw = base
+        .saturating_mul(1u32 << exponent)
+        .min(max)
+        .min(MAX_DELAY);
     let jitter = 0.75 + 0.5 * random_unit();
     Duration::try_from_secs_f64(raw.as_secs_f64() * jitter)
         .unwrap_or(raw)

@@ -350,9 +350,9 @@ impl Default for JobsConfig {
 pub(crate) fn valid_queue_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-'))
+        && name.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-')
+        })
 }
 
 impl JobsConfig {
@@ -399,7 +399,9 @@ impl JobsConfig {
             }
         }
         if self.defaults.backoff_max_secs < self.defaults.backoff_secs {
-            anyhow::bail!("jobs.defaults.backoff_max_secs must be at least jobs.defaults.backoff_secs");
+            anyhow::bail!(
+                "jobs.defaults.backoff_max_secs must be at least jobs.defaults.backoff_secs"
+            );
         }
         if let Some(name) = &self.app_name
             && (name.trim().is_empty() || name.contains('/'))
@@ -543,9 +545,8 @@ impl AppConfig {
                 if text.is_empty() {
                     return Ok(Role::All);
                 }
-                Role::parse(text).ok_or_else(|| {
-                    anyhow::anyhow!("role `{text}` is not one of web, worker, all")
-                })
+                Role::parse(text)
+                    .ok_or_else(|| anyhow::anyhow!("role `{text}` is not one of web, worker, all"))
             }
             Err(config::ConfigError::NotFound(_)) => Ok(Role::All),
             Err(error) => anyhow::bail!("config `role` is invalid: {error}"),
@@ -698,7 +699,11 @@ mod tests {
             .add_source(File::from_str(yaml, config::FileFormat::Yaml))
             .build()
             .unwrap();
-        AppConfig { inner: config, test_harness: false }.bus()
+        AppConfig {
+            inner: config,
+            test_harness: false,
+        }
+        .bus()
     }
 
     #[test]
@@ -787,25 +792,40 @@ mod tests {
             .add_source(File::from_str(yaml, config::FileFormat::Yaml))
             .build()
             .unwrap();
-        AppConfig { inner: config, test_harness: false }
+        AppConfig {
+            inner: config,
+            test_harness: false,
+        }
     }
 
     #[test]
     fn the_jobs_section_is_optional() {
-        for yaml in ["server:\n  port: 1\n", "jobs:\n", "jobs: ~\n", "jobs:\n  # poll_secs: 1\n"] {
+        for yaml in [
+            "server:\n  port: 1\n",
+            "jobs:\n",
+            "jobs: ~\n",
+            "jobs:\n  # poll_secs: 1\n",
+        ] {
             let jobs = from_yaml(yaml).jobs().unwrap();
             assert_eq!(jobs.app_name, None, "{yaml:?}");
             assert_eq!(jobs.concurrency, 5);
             assert!(jobs.queues.is_empty());
             assert_eq!((jobs.poll_secs, jobs.notify), (5, true));
-            assert_eq!((jobs.lease_secs, jobs.heartbeat_secs, jobs.shutdown_secs), (60, 15, 8));
+            assert_eq!(
+                (jobs.lease_secs, jobs.heartbeat_secs, jobs.shutdown_secs),
+                (60, 15, 8)
+            );
             assert_eq!((jobs.max_releases, jobs.max_losses), (10, 3));
             assert_eq!(jobs.max_args_bytes, 65_536);
             assert_eq!((jobs.max_backlog, jobs.backlog_warn), (1_000_000, 10_000));
             assert_eq!(jobs.maintenance_secs, 30);
             assert_eq!((jobs.unknown_warn_mins, jobs.unknown_dead_hours), (10, 24));
             assert_eq!(
-                (jobs.defaults.attempts, jobs.defaults.backoff_secs, jobs.defaults.backoff_max_secs),
+                (
+                    jobs.defaults.attempts,
+                    jobs.defaults.backoff_secs,
+                    jobs.defaults.backoff_max_secs
+                ),
                 (10, 15, 3600)
             );
             assert_eq!(
@@ -839,9 +859,18 @@ mod tests {
 
     #[test]
     fn a_jobs_section_that_does_not_read_is_an_error() {
-        let error = from_yaml("jobs:\n  poll_secs: soon\n").jobs().unwrap_err().to_string();
-        assert!(error.starts_with("config `jobs` is invalid: `poll_secs`"), "{error}");
-        let error = from_yaml("jobs:\n  pol_secs: 1\n").jobs().unwrap_err().to_string();
+        let error = from_yaml("jobs:\n  poll_secs: soon\n")
+            .jobs()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with("config `jobs` is invalid: `poll_secs`"),
+            "{error}"
+        );
+        let error = from_yaml("jobs:\n  pol_secs: 1\n")
+            .jobs()
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("pol_secs"), "{error}");
         let error = from_yaml("jobs:\n  retention:\n    dead_hours: 1\n")
             .jobs()
@@ -857,16 +886,34 @@ mod tests {
             assert!(error.contains(expected), "{yaml:?}: {error}");
         };
         // The config crate lower-cases keys, so `Mail` reads as `mail`; a space does not pass.
-        refused("jobs:\n  queues:\n    'mail box': 1\n", "queue name `mail box` is not valid");
+        refused(
+            "jobs:\n  queues:\n    'mail box': 1\n",
+            "queue name `mail box` is not valid",
+        );
         refused("jobs:\n  queues:\n    mail: 1001\n", "jobs.queues.mail");
         refused("jobs:\n  concurrency: 1001\n", "jobs.concurrency");
-        refused("jobs:\n  lease_secs: 9\n", "jobs.lease_secs must be at least 10");
-        refused("jobs:\n  heartbeat_secs: 0\n", "jobs.heartbeat_secs must be at least 1");
-        refused("jobs:\n  lease_secs: 30\n  heartbeat_secs: 11\n", "a third of jobs.lease_secs");
-        refused("jobs:\n  poll_secs: 0\n", "jobs.poll_secs must be at least 1");
+        refused(
+            "jobs:\n  lease_secs: 9\n",
+            "jobs.lease_secs must be at least 10",
+        );
+        refused(
+            "jobs:\n  heartbeat_secs: 0\n",
+            "jobs.heartbeat_secs must be at least 1",
+        );
+        refused(
+            "jobs:\n  lease_secs: 30\n  heartbeat_secs: 11\n",
+            "a third of jobs.lease_secs",
+        );
+        refused(
+            "jobs:\n  poll_secs: 0\n",
+            "jobs.poll_secs must be at least 1",
+        );
         refused("jobs:\n  shutdown_secs: 0\n", "jobs.shutdown_secs");
         refused("jobs:\n  max_args_bytes: 0\n", "jobs.max_args_bytes");
-        refused("jobs:\n  retention:\n    dead_days: 0\n", "jobs.retention.dead_days");
+        refused(
+            "jobs:\n  retention:\n    dead_days: 0\n",
+            "jobs.retention.dead_days",
+        );
         refused(
             "jobs:\n  defaults:\n    backoff_secs: 60\n    backoff_max_secs: 30\n",
             "jobs.defaults.backoff_max_secs",
@@ -874,9 +921,11 @@ mod tests {
         refused("jobs:\n  app_name: a/b\n", "jobs.app_name");
         refused("jobs:\n  app_name: ' '\n", "jobs.app_name");
         // A third of the lease is fine; 0 concurrency means "not in this process".
-        assert!(from_yaml("jobs:\n  lease_secs: 30\n  heartbeat_secs: 10\n  concurrency: 0\n")
-            .jobs()
-            .is_ok());
+        assert!(
+            from_yaml("jobs:\n  lease_secs: 30\n  heartbeat_secs: 10\n  concurrency: 0\n")
+                .jobs()
+                .is_ok()
+        );
     }
 
     #[test]
@@ -887,7 +936,9 @@ mod tests {
         assert_eq!(from_yaml("role: worker\n").role().unwrap(), Role::Worker);
         let error = from_yaml("role: wroker\n").role().unwrap_err().to_string();
         assert_eq!(error, "role `wroker` is not one of web, worker, all");
-        let config = from_yaml("role: web\n").with_override("role", "worker").unwrap();
+        let config = from_yaml("role: web\n")
+            .with_override("role", "worker")
+            .unwrap();
         assert_eq!(config.role().unwrap(), Role::Worker);
         assert!(Role::All.runs_jobs() && Role::All.serves_http());
         assert!(Role::Worker.runs_jobs() && !Role::Worker.serves_http());
@@ -899,7 +950,11 @@ mod tests {
             .add_source(File::from_str(yaml, config::FileFormat::Yaml))
             .build()
             .unwrap();
-        AppConfig { inner: config, test_harness: false }.security()
+        AppConfig {
+            inner: config,
+            test_harness: false,
+        }
+        .security()
     }
 
     #[test]

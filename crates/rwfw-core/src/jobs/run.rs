@@ -174,6 +174,9 @@ impl Live {
 }
 
 /// What runs the attempts of one worker (or of the harness).
+/// Told of a job that went back to `scheduled`: its queue and how long until it is due.
+pub(crate) type OnScheduled = Arc<dyn Fn(&str, Duration) + Send + Sync>;
+
 pub(crate) struct Runner {
     pub(crate) state: AppState,
     /// Transitions: the worker's control pool on Postgres, the app's pool on SQLite.
@@ -187,7 +190,7 @@ pub(crate) struct Runner {
     /// The ids given back by the shutdown.
     pub(crate) released: Mutex<Vec<i64>>,
     /// A job went back to `scheduled` in this queue, due after this long: the worker wakes then.
-    pub(crate) on_scheduled: Option<Arc<dyn Fn(&str, Duration) + Send + Sync>>,
+    pub(crate) on_scheduled: Option<OnScheduled>,
 }
 
 /// How the job's future ended.
@@ -561,13 +564,7 @@ impl Runner {
             _ if shutdown => self.release(claimed, held_past_deadline || blocking.running() > 0),
             Ran::Returned(Err(JobError {
                 kind: ErrorKind::Error(error),
-            })) => self.retry_or_dead(
-                claimed,
-                plan.options,
-                None,
-                format!("{error:#}"),
-                plan.hook,
-            ),
+            })) => self.retry_or_dead(claimed, plan.options, None, format!("{error:#}"), plan.hook),
             Ran::Returned(Err(JobError {
                 kind: ErrorKind::RetryIn(delay, error),
             })) => self.retry_or_dead(
@@ -782,8 +779,7 @@ impl Runner {
                 hook,
             };
         }
-        let delay =
-            delay.unwrap_or_else(|| backoff(options.backoff, options.backoff_max, attempt));
+        let delay = delay.unwrap_or_else(|| backoff(options.backoff, options.backoff_max, attempt));
         tracing::warn!(
             target: TARGET,
             "job #{} failed (attempt {attempt} of {max}); retry in {}: {error}",
@@ -847,8 +843,7 @@ impl Runner {
                 hook: false,
             }
         } else {
-            let mut transition =
-                back_later(UNDECODABLE_WAIT, Settled::Retrying, true, Some(error));
+            let mut transition = back_later(UNDECODABLE_WAIT, Settled::Retrying, true, Some(error));
             if let Transition::Back { back, .. } = &mut transition {
                 back.decode_failure = true;
             }
@@ -923,7 +918,11 @@ impl Runner {
         }
     }
 
-    async fn try_write(&self, claimed: &Claimed, transition: &Transition) -> Result<Settled, DbErr> {
+    async fn try_write(
+        &self,
+        claimed: &Claimed,
+        transition: &Transition,
+    ) -> Result<Settled, DbErr> {
         let fence = self.fence_of(claimed);
         let control = &self.control;
         let now = self.now();
@@ -1030,7 +1029,12 @@ impl Runner {
 }
 
 /// A transition back to waiting after `wait`, giving the attempt back.
-fn back_later(wait: Duration, settled: Settled, give_back: bool, error: Option<String>) -> Transition {
+fn back_later(
+    wait: Duration,
+    settled: Settled,
+    give_back: bool,
+    error: Option<String>,
+) -> Transition {
     Transition::Back {
         back: Back {
             available: false,

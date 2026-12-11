@@ -567,12 +567,7 @@ tokio::task_local! {
 /// The fakes of the harness building this app, if one is.
 fn test_fakes() -> Vec<Fake> {
     TEST_SLOT
-        .try_with(|slot| {
-            slot.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .fakes
-                .clone()
-        })
+        .try_with(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).fakes.clone())
         .unwrap_or_default()
 }
 
@@ -589,10 +584,7 @@ pub(crate) async fn build_with_slot<F: Future>(
     fakes: Vec<Fake>,
     build: F,
 ) -> (F::Output, Option<AppState>) {
-    let slot = Arc::new(std::sync::Mutex::new(TestSlot {
-        fakes,
-        state: None,
-    }));
+    let slot = Arc::new(std::sync::Mutex::new(TestSlot { fakes, state: None }));
     let output = TEST_SLOT.scope(slot.clone(), build).await;
     let state = slot.lock().unwrap_or_else(|e| e.into_inner()).state.take();
     (output, state)

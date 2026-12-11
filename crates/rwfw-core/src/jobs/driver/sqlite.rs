@@ -62,7 +62,14 @@ fn dead_in_window(job: &NewJob, now: DateTime<Utc>) -> Option<Sql> {
 }
 
 /// The row values of `job`, run at `run_at`, made at `now`.
-fn insert_sql(job: &NewJob, state: &'static str, run_at: DateTime<Utc>, now: DateTime<Utc>, run_by: Option<DateTime<Utc>>, condition: Sql) -> Sql {
+fn insert_sql(
+    job: &NewJob,
+    state: &'static str,
+    run_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+    run_by: Option<DateTime<Utc>>,
+    condition: Sql,
+) -> Sql {
     let expires_at = job
         .expire_after_ms
         .map(|ms| run_at + Duration::milliseconds(ms));
@@ -107,7 +114,11 @@ pub(crate) async fn insert(
 ) -> Result<Inserted, DbErr> {
     let now = at(now);
     let run_at = job.run_at.unwrap_or(now + secs(job.delay_secs));
-    let state = if run_at <= now { "available" } else { "scheduled" };
+    let state = if run_at <= now {
+        "available"
+    } else {
+        "scheduled"
+    };
     let condition = match dead_in_window(job, now) {
         Some(exists) => sql!(" AND NOT {exists}"),
         None => Sql::new(),
@@ -177,7 +188,10 @@ pub(crate) async fn conflict(
         .await?;
         if let Some(row) = dead {
             let finished = get_time_required(&row, "finished_at")?;
-            return Ok(Conflict::Dead(get_int(&row, "id")?, finished + secs(window)));
+            return Ok(Conflict::Dead(
+                get_int(&row, "id")?,
+                finished + secs(window),
+            ));
         }
     }
     Ok(Conflict::Gone)
@@ -232,9 +246,16 @@ pub(crate) async fn debounce<C: ConnectionTrait + TransactionTrait>(
     };
     let mut pending_job = job.clone();
     pending_job.mode = Some("pending");
-    let inserted = insert_sql(&pending_job, "scheduled", run_at, now, Some(run_by), condition)
-        .optional(&tx)
-        .await?;
+    let inserted = insert_sql(
+        &pending_job,
+        "scheduled",
+        run_at,
+        now,
+        Some(run_by),
+        condition,
+    )
+    .optional(&tx)
+    .await?;
     let result = match inserted {
         Some(row) => Some((get_int(&row, "id")?, true)),
         None => match pending(&tx, job).await? {
@@ -297,7 +318,11 @@ pub(crate) async fn throttle_merge<C: ConnectionTrait + TransactionTrait>(
     .await?;
     let next_at = get_time_required(&window, "next_at")?;
     let run_at = now.max(next_at);
-    let state = if run_at <= now { "available" } else { "scheduled" };
+    let state = if run_at <= now {
+        "available"
+    } else {
+        "scheduled"
+    };
     let mut pending_job = job.clone();
     pending_job.mode = Some("pending");
     let inserted = insert_sql(&pending_job, state, run_at, now, None, Sql::new())
@@ -452,7 +477,10 @@ pub(crate) async fn claim(
     )
     .all(db)
     .await?;
-    let mut claimed = rows.iter().map(claimed_from).collect::<Result<Vec<_>, _>>()?;
+    let mut claimed = rows
+        .iter()
+        .map(claimed_from)
+        .collect::<Result<Vec<_>, _>>()?;
     claimed.sort_by_key(|job| job.id);
     Ok(claimed)
 }
@@ -527,7 +555,10 @@ pub(crate) async fn owners(
         .collect()
 }
 
-pub(crate) async fn ensure_queues(db: &impl ConnectionTrait, queues: &[String]) -> Result<(), DbErr> {
+pub(crate) async fn ensure_queues(
+    db: &impl ConnectionTrait,
+    queues: &[String],
+) -> Result<(), DbErr> {
     for queue in queues {
         let queue = queue.clone();
         sql!("INSERT INTO rwfw_job_queues (name) VALUES ({queue}) ON CONFLICT (name) DO NOTHING")
@@ -587,7 +618,9 @@ pub(crate) async fn complete(
     let fence = self::fence(fence);
     let now = Sql::time(at(now));
     let changed = if delete {
-        sql!("DELETE FROM rwfw_jobs WHERE {fence}").execute(conn).await?
+        sql!("DELETE FROM rwfw_jobs WHERE {fence}")
+            .execute(conn)
+            .await?
     } else {
         sql!(
             "UPDATE rwfw_jobs
@@ -609,7 +642,11 @@ pub(crate) async fn back(
 ) -> Result<BackDone, DbErr> {
     let now = at(now);
     let fence = self::fence(fence_of);
-    let target = if back.available { "available" } else { "scheduled" };
+    let target = if back.available {
+        "available"
+    } else {
+        "scheduled"
+    };
     // The lease's end, for the forms that count from it.
     let lease_until = if back.after_lease_secs.is_some() || back.floor_after_lease_secs.is_some() {
         let id = fence_of.id;
@@ -624,7 +661,11 @@ pub(crate) async fn back(
         None
     };
     let from_now = now + secs(back.delay_secs);
-    let run_at = match (back.after_lease_secs, back.floor_after_lease_secs, lease_until) {
+    let run_at = match (
+        back.after_lease_secs,
+        back.floor_after_lease_secs,
+        lease_until,
+    ) {
         (Some(after), _, Some(lease)) => lease + secs(after),
         (None, Some(floor), Some(lease)) => from_now.max(lease + secs(floor)),
         _ => from_now,
@@ -841,7 +882,8 @@ pub(crate) async fn dead_waiting(
     )
     .optional(tx)
     .await?;
-    row.map(|row| dead_row(&row).map(|(_, row)| row)).transpose()
+    row.map(|row| dead_row(&row).map(|(_, row)| row))
+        .transpose()
 }
 
 pub(crate) async fn prune(
@@ -1147,11 +1189,10 @@ pub(crate) async fn clear_dead_args(
 }
 
 pub(crate) async fn table_exists(db: &impl ConnectionTrait) -> Result<bool, DbErr> {
-    let row = sql!(
-        "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'rwfw_jobs'"
-    )
-    .one(db)
-    .await?;
+    let row =
+        sql!("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'rwfw_jobs'")
+            .one(db)
+            .await?;
     Ok(get_int(&row, "n")? > 0)
 }
 
@@ -1444,7 +1485,12 @@ pub(crate) async fn purge(
     .await
 }
 
-fn purge_filter(state: &str, name: Option<&str>, before_secs: f64, now: Option<DateTime<Utc>>) -> Sql {
+fn purge_filter(
+    state: &str,
+    name: Option<&str>,
+    before_secs: f64,
+    now: Option<DateTime<Utc>>,
+) -> Sql {
     let state = state.to_string();
     let cutoff = Sql::time(at(now) - secs(before_secs));
     let mut filter = sql!(

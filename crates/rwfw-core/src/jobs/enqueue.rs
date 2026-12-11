@@ -7,9 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use sea_orm::{
-    ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbErr, TransactionTrait,
-};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbErr, TransactionTrait};
 use sha2::{Digest, Sha256};
 
 use super::driver::{Conflict, Dropped, Filter, Inserted, NewJob, dispatch};
@@ -269,7 +267,10 @@ impl Jobs {
     /// Enqueue now, on the app's pool, as a statement of its own, with the empty scope unless
     /// the enqueue has `.scope(..)`. Inside a request that writes, use
     /// [`enqueue_in`](Self::enqueue_in): this one may run the job before the request commits.
-    pub async fn enqueue<J: Job>(&self, job: impl Into<Enqueue<J>>) -> Result<Enqueued, QueueError> {
+    pub async fn enqueue<J: Job>(
+        &self,
+        job: impl Into<Enqueue<J>>,
+    ) -> Result<Enqueued, QueueError> {
         let db = self.inner.db.clone();
         self.enqueue_in(&db, job).await
     }
@@ -363,7 +364,8 @@ impl Jobs {
             job.name = J::NAME,
             "jobs enqueued"
         );
-        self.wake(connection, wake.iter().map(String::as_str)).await?;
+        self.wake(connection, wake.iter().map(String::as_str))
+            .await?;
         Ok(results
             .into_iter()
             .map(|result| result.expect("every job has a result"))
@@ -391,7 +393,11 @@ impl Jobs {
     /// transaction. A running one gets a cancel request: on Postgres in a statement of its own
     /// on the app's pool, which a rollback of `conn` does not undo; on SQLite through `conn`.
     /// Its next heartbeat fires its token; it may still finish. True when it did either.
-    pub async fn cancel_in<C: JobConnection>(&self, conn: &C, id: JobId) -> Result<bool, QueueError> {
+    pub async fn cancel_in<C: JobConnection>(
+        &self,
+        conn: &C,
+        id: JobId,
+    ) -> Result<bool, QueueError> {
         let connection = conn.__connection();
         let who = match filter_of(conn).await? {
             Some(who) => who,
@@ -643,15 +649,17 @@ impl Jobs {
                 }
                 let period = period.as_secs_f64();
                 if drop {
-                    Ok(match dispatch!(conn, throttle_drop(conn, job, period, now))? {
-                        Dropped::Throttled(until) => quiet(Enqueued::Throttled { until }),
-                        Dropped::New(id, available) => new(id, available),
-                        Dropped::Duplicate(id) => quiet(Enqueued::Duplicate(JobId(id))),
-                        Dropped::Dead(dead, until) => quiet(Enqueued::HeldByDead {
-                            dead: JobId(dead),
-                            until,
-                        }),
-                    })
+                    Ok(
+                        match dispatch!(conn, throttle_drop(conn, job, period, now))? {
+                            Dropped::Throttled(until) => quiet(Enqueued::Throttled { until }),
+                            Dropped::New(id, available) => new(id, available),
+                            Dropped::Duplicate(id) => quiet(Enqueued::Duplicate(JobId(id))),
+                            Dropped::Dead(dead, until) => quiet(Enqueued::HeldByDead {
+                                dead: JobId(dead),
+                                until,
+                            }),
+                        },
+                    )
                 } else {
                     let (id, inserted, available) =
                         dispatch!(conn, throttle_merge(conn, job, period, now))?;

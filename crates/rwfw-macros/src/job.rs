@@ -44,10 +44,7 @@ struct Attributes {
     max_snoozes: Option<u32>,
 }
 
-fn expand(
-    attr: proc_macro2::TokenStream,
-    item: ItemImpl,
-) -> syn::Result<proc_macro2::TokenStream> {
+fn expand(attr: proc_macro2::TokenStream, item: ItemImpl) -> syn::Result<proc_macro2::TokenStream> {
     let mut attributes = Attributes::default();
     let parser = syn::meta::parser(|meta| {
         let key = meta
@@ -128,9 +125,9 @@ fn expand(
                 attributes.unscoped = Some(value);
             }
             _ => {
-                return Err(meta.error(format!(
-                    "#[job] does not know `{key}`; its keys are {KEYS}"
-                )));
+                return Err(
+                    meta.error(format!("#[job] does not know `{key}`; its keys are {KEYS}"))
+                );
             }
         }
         Ok(())
@@ -143,7 +140,11 @@ fn expand(
             "#[job] goes on an `impl Job for T` block",
         ));
     };
-    if trait_path.segments.last().is_none_or(|last| last.ident != "Job") {
+    if trait_path
+        .segments
+        .last()
+        .is_none_or(|last| last.ident != "Job")
+    {
         return Err(syn::Error::new_spanned(
             trait_path,
             "#[job] goes on an `impl Job for T` block",
@@ -524,9 +525,9 @@ fn check_queue(queue: &LitStr) -> syn::Result<()> {
     let text = queue.value();
     let valid = !text.is_empty()
         && text.len() <= 64
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-'));
+        && text.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-')
+        });
     if !valid {
         return Err(syn::Error::new(
             queue.span(),

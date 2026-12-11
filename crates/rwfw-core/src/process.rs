@@ -89,7 +89,9 @@ impl Entry {
         C: FnOnce(AppConfig, Vec<String>) -> Fut + 'static,
         Fut: Future<Output = anyhow::Result<bool>> + 'static,
     {
-        self.commands = Some(Box::new(move |config, args| Box::pin(commands(config, args))));
+        self.commands = Some(Box::new(move |config, args| {
+            Box::pin(commands(config, args))
+        }));
         self
     }
 }
@@ -333,17 +335,20 @@ mod tests {
     #[test]
     fn the_first_argument_picks_what_the_process_does() {
         assert_eq!(Argument::read(&args(&[])).unwrap(), Argument::None);
-        assert_eq!(Argument::read(&args(&["web"])).unwrap(), Argument::Role(Role::Web));
+        assert_eq!(
+            Argument::read(&args(&["web"])).unwrap(),
+            Argument::Role(Role::Web)
+        );
         assert_eq!(
             Argument::read(&args(&["worker"])).unwrap(),
             Argument::Role(Role::Worker)
         );
-        assert_eq!(Argument::read(&args(&["all"])).unwrap(), Argument::Role(Role::All));
-        let rwfw = args(&["__rwfw", "jobs:status", "--x"]);
         assert_eq!(
-            Argument::read(&rwfw).unwrap(),
-            Argument::Rwfw(&rwfw[1..])
+            Argument::read(&args(&["all"])).unwrap(),
+            Argument::Role(Role::All)
         );
+        let rwfw = args(&["__rwfw", "jobs:status", "--x"]);
+        assert_eq!(Argument::read(&rwfw).unwrap(), Argument::Rwfw(&rwfw[1..]));
         assert_eq!(
             Argument::read(&args(&["wroker"])).unwrap(),
             Argument::Other("wroker")

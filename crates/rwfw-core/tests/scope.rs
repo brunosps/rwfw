@@ -1009,7 +1009,10 @@ async fn the_scoped_db_refuses_work_after_the_request(app: TestApp) {
         .remove(&key)
         .expect("the handler kept it");
     let error = count(&kept).await.unwrap_err().to_string();
-    assert!(error.contains("this ScopedDb ended with its request or job"), "{error}");
+    assert!(
+        error.contains("this ScopedDb ended with its request or job"),
+        "{error}"
+    );
 
     // The scope goes on in a task of its own.
     let counted: i64 = app

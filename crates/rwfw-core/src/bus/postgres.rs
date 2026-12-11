@@ -522,7 +522,8 @@ impl Supervisor {
                     .shared
                     .usage
                     .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((usage, Instant::now()));
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some((usage, Instant::now()));
                 if usage > QUEUE_WARN {
                     tracing::warn!(
                         target: TARGET,

@@ -69,7 +69,12 @@ impl Admin {
         let _ = self.db.close().await;
     }
 
-    async fn run(&self, command: &str, args: &[String], out: &mut impl Write) -> anyhow::Result<()> {
+    async fn run(
+        &self,
+        command: &str,
+        args: &[String],
+        out: &mut impl Write,
+    ) -> anyhow::Result<()> {
         match command {
             "jobs:status" => {
                 Flags::parse(command, args, &[])?.no_positional(command)?;
@@ -79,7 +84,12 @@ impl Admin {
                 let flags = Flags::parse(
                     command,
                     args,
-                    &[("--state", true), ("--queue", true), ("--name", true), ("--limit", true)],
+                    &[
+                        ("--state", true),
+                        ("--queue", true),
+                        ("--name", true),
+                        ("--limit", true),
+                    ],
                 )?;
                 flags.no_positional(command)?;
                 self.list(&flags, out).await
@@ -107,8 +117,7 @@ impl Admin {
                 self.retry(&flags, out).await
             }
             "jobs:cancel" => {
-                let flags =
-                    Flags::parse(command, args, &[("--name", true), ("--state", true)])?;
+                let flags = Flags::parse(command, args, &[("--name", true), ("--state", true)])?;
                 self.cancel(&flags, out).await
             }
             "jobs:pause" | "jobs:resume" => {
@@ -120,7 +129,12 @@ impl Admin {
                 let flags = Flags::parse(
                     command,
                     args,
-                    &[("--state", true), ("--name", true), ("--before", true), ("--yes", false)],
+                    &[
+                        ("--state", true),
+                        ("--name", true),
+                        ("--before", true),
+                        ("--yes", false),
+                    ],
                 )?;
                 flags.no_positional(command)?;
                 self.purge(&flags, out).await
@@ -167,8 +181,7 @@ impl Admin {
             let paused = match row.and_then(|row| row.paused_at) {
                 None => "-".to_string(),
                 Some(at) => {
-                    let drained =
-                        queue.running == 0 && (now - at).num_seconds() > heartbeat;
+                    let drained = queue.running == 0 && (now - at).num_seconds() > heartbeat;
                     let reason = row
                         .and_then(|row| row.paused_reason.clone())
                         .filter(|reason| !reason.is_empty())
@@ -213,7 +226,13 @@ impl Admin {
         let limit = flags.number("--limit")?.unwrap_or(50);
         let rows = dispatch!(
             db,
-            list(db, state, flags.value("--queue"), flags.value("--name"), limit)
+            list(
+                db,
+                state,
+                flags.value("--queue"),
+                flags.value("--name"),
+                limit
+            )
         )?;
         if rows.is_empty() {
             writeln!(out, "No jobs.")?;
@@ -257,7 +276,11 @@ impl Admin {
         let sensitive = columns
             .iter()
             .any(|(column, value)| *column == "sensitive" && is_true(value.as_deref()));
-        let width = columns.iter().map(|(column, _)| column.len()).max().unwrap_or(0);
+        let width = columns
+            .iter()
+            .map(|(column, _)| column.len())
+            .max()
+            .unwrap_or(0);
         for (column, value) in columns {
             let value = match (column, value) {
                 ("args", Some(_)) if sensitive => "<sensitive>".to_string(),
@@ -359,7 +382,9 @@ impl Admin {
         let now = self.jobs.now();
         match dispatch!(db, retry(db, id, no_expire, now)) {
             Ok(true) => Ok(Ok(target.queue)),
-            Ok(false) => Ok(Err(format!("job #{id} changed meanwhile; look at it again"))),
+            Ok(false) => Ok(Err(format!(
+                "job #{id} changed meanwhile; look at it again"
+            ))),
             Err(error) if driver::is_unique_violation(&error) => {
                 let holder = dispatch!(db, key_holder(db, id))?;
                 Ok(Err(match holder {
@@ -548,9 +573,8 @@ impl Flags {
                 flags.positional.push(argument.clone());
                 continue;
             }
-            let Some((flag, takes_value)) = known
-                .iter()
-                .find(|(flag, _)| *flag == argument.as_str())
+            let Some((flag, takes_value)) =
+                known.iter().find(|(flag, _)| *flag == argument.as_str())
             else {
                 let names: Vec<&str> = known.iter().map(|(flag, _)| *flag).collect();
                 anyhow::bail!(
@@ -708,7 +732,8 @@ mod tests {
             .and_then(|_| Flags::parse("jobs:retry", &["--nope".into()], &[]))
             .unwrap_err();
         assert!(error.to_string().contains("does not take `--nope`"));
-        let error = Flags::parse("jobs:list", &["--limit".into()], &[("--limit", true)]).unwrap_err();
+        let error =
+            Flags::parse("jobs:list", &["--limit".into()], &[("--limit", true)]).unwrap_err();
         assert!(error.to_string().contains("needs a value"));
     }
 

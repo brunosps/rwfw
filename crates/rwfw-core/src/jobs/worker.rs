@@ -70,7 +70,11 @@ impl Worker {
                 "jobs.queues lists `{queue}`, but no registered job uses it"
             );
         }
-        let by = format!("{}/{}", app_name(config.app_name.as_deref()), state.config.env());
+        let by = format!(
+            "{}/{}",
+            app_name(config.app_name.as_deref()),
+            state.config.env()
+        );
         let worker_id = worker_id();
         let backend = db.get_database_backend();
         let (control, jobs_pool, heartbeat_options) = match backend {
@@ -80,7 +84,11 @@ impl Worker {
                 let control = pools::make(&db, "rwfw_jobs", 2, Duration::from_secs(8));
                 let jobs_pool =
                     pools::make(&db, "rwfw_jobs_run", slots.max(1), Duration::from_secs(30));
-                (control, Some(jobs_pool), Some(pools::options(&db, "rwfw_jobs_heartbeat")))
+                (
+                    control,
+                    Some(jobs_pool),
+                    Some(pools::options(&db, "rwfw_jobs_heartbeat")),
+                )
             }
             _ => (db.clone(), None, None),
         };
@@ -247,7 +255,10 @@ impl QueueWake {
     }
 
     fn at(&self, at: Instant) {
-        let mut next = self.next.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut next = self
+            .next
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         *next = Some(next.map_or(at, |current| current.min(at)));
         drop(next);
         self.notify.notify_one();
@@ -353,9 +364,9 @@ impl Supervisor {
                         );
                         let supervisor = self.clone();
                         let db = self.control.clone();
-                        tasks.push(self.spawn(async move {
-                            supervisor.heartbeat_loop(db, true).await
-                        }));
+                        tasks.push(
+                            self.spawn(async move { supervisor.heartbeat_loop(db, true).await }),
+                        );
                     }
                 }
             }
@@ -365,7 +376,10 @@ impl Supervisor {
                 tasks.push(self.spawn(async move { supervisor.heartbeat_loop(db, false).await }));
             }
         }
-        *self.tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = tasks;
+        *self
+            .tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = tasks;
     }
 
     /// A task within the app's clock.
@@ -488,12 +502,7 @@ impl Supervisor {
             if other != queue {
                 self.wake(other);
             }
-            if let Err(error) = self
-                .state
-                .bus
-                .publish(Message::new(CHANNEL, other))
-                .await
-            {
+            if let Err(error) = self.state.bus.publish(Message::new(CHANNEL, other)).await {
                 tracing::debug!(target: TARGET, "the notice of queue `{other}` failed: {error}");
             }
         }
@@ -789,7 +798,10 @@ fn app_name(configured: Option<&str>) -> String {
     }
     std::env::current_exe()
         .ok()
-        .and_then(|path| path.file_stem().map(|stem| stem.to_string_lossy().into_owned()))
+        .and_then(|path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+        })
         .unwrap_or_else(|| "app".to_string())
 }
 
