@@ -1,0 +1,222 @@
+//! The job types the binary links, registered through `inventory` by `#[job]` and
+//! [`register!`](crate::jobs::register), and the boot's checks of their names.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::pin::Pin;
+
+use super::{Dedupe, Failure, Job, JobContext, JobError, JobOptions, DEAD_HOOK};
+use crate::config::JobsConfig;
+
+pub(crate) type JobFuture = Pin<Box<dyn Future<Output = Result<(), JobError>> + Send>>;
+type RunFn = fn(serde_json::Value, JobContext) -> Result<JobFuture, serde_json::Error>;
+type OnDeadFn = fn(serde_json::Value, JobContext, Failure) -> Result<JobFuture, serde_json::Error>;
+
+/// One job type in the binary. `#[job]` and `register!` make it; it is not for other use.
+#[doc(hidden)]
+pub struct JobRegistration {
+    pub(crate) name: &'static str,
+    pub(crate) type_name: &'static str,
+    pub(crate) module_path: &'static str,
+    pub(crate) has_on_dead: bool,
+    pub(crate) options: fn() -> JobOptions,
+    pub(crate) run: RunFn,
+    pub(crate) on_dead: OnDeadFn,
+}
+
+impl JobRegistration {
+    pub const fn new<J: Job>(type_name: &'static str, module_path: &'static str) -> Self {
+        Self {
+            name: J::NAME,
+            type_name,
+            module_path,
+            has_on_dead: J::HAS_ON_DEAD,
+            options: J::options,
+            run: run_erased::<J>,
+            on_dead: on_dead_erased::<J>,
+        }
+    }
+}
+
+inventory::collect!(JobRegistration);
+
+fn run_erased<J: Job>(
+    args: serde_json::Value,
+    ctx: JobContext,
+) -> Result<JobFuture, serde_json::Error> {
+    let job: J = serde_json::from_value(args)?;
+    Ok(Box::pin(job.run(ctx)))
+}
+
+fn on_dead_erased<J: Job>(
+    args: serde_json::Value,
+    ctx: JobContext,
+    failure: Failure,
+) -> Result<JobFuture, serde_json::Error> {
+    let job: J = serde_json::from_value(args)?;
+    Ok(Box::pin(job.on_dead(ctx, failure)))
+}
+
+/// A registered type with its options, read once at the boot.
+pub(crate) struct JobType {
+    pub(crate) registration: &'static JobRegistration,
+    pub(crate) options: JobOptions,
+}
+
+/// The job types of the binary, checked, and the queues this process knows.
+#[derive(Default)]
+pub(crate) struct Registry {
+    pub(crate) types: HashMap<&'static str, JobType>,
+    /// The queues the types name and those `jobs.queues` lists.
+    pub(crate) queues: BTreeSet<String>,
+}
+
+/// The crates whose jobs may use the `rwfw.` prefix.
+const FRAMEWORK_CRATES: [&str; 4] = ["rwfw_core", "rwfw_tauri", "rwfw_cli", "rwfw_shared"];
+
+/// A job's name: `[a-z0-9_.:-]`, 1 to 100 bytes.
+pub(crate) fn valid_job_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 100
+        && name.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b':' | b'-')
+        })
+}
+
+impl Registry {
+    /// Every type `inventory` found, checked against `config`: the boot's refusals.
+    pub(crate) fn load(config: &JobsConfig) -> anyhow::Result<Self> {
+        Self::from_registrations(inventory::iter::<JobRegistration>.into_iter(), config)
+    }
+
+    pub(crate) fn from_registrations(
+        registrations: impl IntoIterator<Item = &'static JobRegistration>,
+        config: &JobsConfig,
+    ) -> anyhow::Result<Self> {
+        let mut types: HashMap<&'static str, JobType> = HashMap::new();
+        let mut queues: BTreeSet<String> = config.queues.keys().cloned().collect();
+        let mut sorted: Vec<&'static JobRegistration> = registrations.into_iter().collect();
+        sorted.sort_by_key(|registration| (registration.name, registration.type_name));
+        for registration in sorted {
+            let name = registration.name;
+            if !valid_job_name(name) {
+                anyhow::bail!(
+                    "job name `{name}` ({}) is not valid: use lower-case letters, digits, `_`, \
+                     `.`, `:` and `-`, 1 to 100 bytes",
+                    registration.type_name
+                );
+            }
+            if let Some(other) = types.get(name) {
+                anyhow::bail!(
+                    "job `{name}` is declared twice: {} and {}",
+                    qualified(other.registration),
+                    qualified(registration)
+                );
+            }
+            let framework = FRAMEWORK_CRATES
+                .iter()
+                .any(|krate| registration.module_path.split("::").next() == Some(krate));
+            if name.starts_with("rwfw.") && !framework {
+                anyhow::bail!(
+                    "job name `{name}` is reserved for rwfw ({})",
+                    qualified(registration)
+                );
+            }
+            let options = (registration.options)();
+            options.check(name).map_err(anyhow::Error::msg)?;
+            if let Some(after_dead) = options.after_dead {
+                let kept = std::time::Duration::from_secs(config.retention.dead_days * 86_400);
+                if after_dead > kept {
+                    anyhow::bail!(
+                        "job `{name}` holds its key {} after a dead job (after_dead), longer than \
+                         the {}d dead jobs are kept (jobs.retention.dead_days)",
+                        super::human(after_dead),
+                        config.retention.dead_days
+                    );
+                }
+            }
+            queues.insert(options.queue.to_string());
+            types.insert(
+                name,
+                JobType {
+                    registration,
+                    options,
+                },
+            );
+        }
+        Ok(Self { types, queues })
+    }
+
+    /// Whether the binary has no job type: then no worker, maintenance or watcher runs.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.types.is_empty()
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<&JobType> {
+        self.types.get(name)
+    }
+
+    /// The names this binary runs, with the framework's hook, sorted.
+    pub(crate) fn runnable_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.types.keys().map(|name| name.to_string()).collect();
+        names.push(DEAD_HOOK.to_string());
+        names.sort();
+        names
+    }
+
+    /// `billing.send_receipt and 3 more`, for the boot's refusal.
+    pub(crate) fn summary(&self) -> String {
+        let mut names: Vec<&str> = self.types.keys().copied().collect();
+        names.sort();
+        match names.len() {
+            0 => String::new(),
+            1 => names[0].to_string(),
+            n => format!("{} and {} more", names[0], n - 1),
+        }
+    }
+
+    /// The queues this process works, with their slots: the known queues, less those at 0.
+    pub(crate) fn worked_queues(&self, config: &JobsConfig) -> BTreeMap<String, u32> {
+        self.queues
+            .iter()
+            .map(|queue| (queue.clone(), config.concurrency_of(queue)))
+            .filter(|(_, slots)| *slots > 0)
+            .collect()
+    }
+
+    /// The queues `jobs.queues` lists that no type names: a warning at the boot.
+    pub(crate) fn unused_listed_queues(&self, config: &JobsConfig) -> Vec<String> {
+        let named: BTreeSet<&str> = self.types.values().map(|t| t.options.queue).collect();
+        config
+            .queues
+            .keys()
+            .filter(|queue| !named.contains(queue.as_str()))
+            .cloned()
+            .collect()
+    }
+
+    /// Whether a type with this name runs `on_dead`: unknown names do, as far as this binary
+    /// can tell (a newer binary may know them).
+    pub(crate) fn wants_hook(&self, name: &str) -> bool {
+        if name == DEAD_HOOK {
+            return false;
+        }
+        self.get(name)
+            .map(|job| job.registration.has_on_dead)
+            .unwrap_or(true)
+    }
+
+    /// The dedupe rule of a name, `None` when the name is unknown.
+    pub(crate) fn dedupe(&self, name: &str) -> Option<Dedupe> {
+        self.get(name).map(|job| job.options.dedupe)
+    }
+}
+
+/// `my_app::billing::SendReceipt`, for messages.
+fn qualified(registration: &JobRegistration) -> String {
+    let ty = registration.type_name.trim();
+    if ty.contains("::") {
+        ty.to_string()
+    } else {
+        format!("{}::{ty}", registration.module_path)
+    }
+}

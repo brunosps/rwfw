@@ -16,6 +16,7 @@ pub mod flash;
 pub mod forms;
 pub mod health;
 pub mod input;
+pub mod jobs;
 pub mod logging;
 pub mod method_override;
 pub mod migration;

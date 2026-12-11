@@ -14,12 +14,12 @@ pub struct AppState {
     pub db: DatabaseConnection,
     pub shared_data: Arc<SharedData>,
     pub view: ViewRenderer,
-    /// Broadcast channel for Turbo Stream fragments delivered over SSE, in this process only.
-    #[deprecated(since = "0.1.0-alpha.19", note = "use `state.bus` (docs/BUS.md)")]
-    pub broadcaster: tokio::sync::broadcast::Sender<String>,
     /// The app's bus: its instances tell each other that something changed (see
     /// [`crate::bus`] and `docs/BUS.md`).
     pub bus: crate::bus::Bus,
+    /// The app's queue: enqueue in the request's transaction with
+    /// `state.jobs.enqueue_in(&db, job)` (see [`crate::jobs`] and `docs/JOBS.md`).
+    pub jobs: crate::jobs::Jobs,
     /// Dev-only channel that pushes live-reload tokens (`"css"` / `"reload"`) to
     /// the browser via the `/__rwfw/livereload` SSE endpoint.
     pub dev_reload: tokio::sync::broadcast::Sender<String>,
@@ -39,7 +39,15 @@ pub struct AppState {
     modules_nav: Arc<Vec<ModuleNav>>,
     /// The scope resolver and the pool of the requests' transactions (see [`crate::scope`]).
     scoping: Arc<crate::scope::Scoping>,
+    /// What the app gave with [`RwfwApp::provide`], by type.
+    services: Services,
+    /// What this process does: serve HTTP, run jobs, or both.
+    role: crate::config::Role,
 }
+
+/// The app's services, by exact type. Immutable once the app is built.
+pub(crate) type Services =
+    Arc<std::collections::HashMap<std::any::TypeId, Arc<dyn std::any::Any + Send + Sync>>>;
 
 #[derive(Clone, serde::Serialize)]
 pub struct ModuleNav {
@@ -54,6 +62,23 @@ impl AppState {
 
     pub(crate) fn scoping(&self) -> &crate::scope::Scoping {
         &self.scoping
+    }
+
+    /// A service the app gave with [`RwfwApp::provide`]: `state.get::<Mailer>()?`. The map is
+    /// by exact type, so a service a test swaps goes in through its trait,
+    /// `provide::<Arc<dyn MailBackend>>(..)`, and comes out as `get::<Arc<dyn MailBackend>>()`.
+    pub fn get<T: Send + Sync + 'static>(&self) -> Result<Arc<T>, crate::jobs::MissingService> {
+        self.services
+            .get(&std::any::TypeId::of::<T>())
+            .and_then(|service| service.clone().downcast::<T>().ok())
+            .ok_or(crate::jobs::MissingService {
+                type_name: std::any::type_name::<T>(),
+            })
+    }
+
+    /// What this process does: `web`, `worker` or `all` (`RWFW__ROLE`).
+    pub fn role(&self) -> crate::config::Role {
+        self.role
     }
 }
 
@@ -73,6 +98,7 @@ pub struct RwfwApp {
     fallback: Option<FallbackFn>,
     declared_routes: Vec<String>,
     resolver: Option<Arc<dyn crate::scope::resolver::ErasedResolver>>,
+    services: std::collections::HashMap<std::any::TypeId, Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 impl RwfwApp {
@@ -86,7 +112,17 @@ impl RwfwApp {
             fallback: None,
             declared_routes: Vec::new(),
             resolver: None,
+            services: std::collections::HashMap::new(),
         }
+    }
+
+    /// Give the app a service its handlers and jobs get with `state.get::<T>()` and
+    /// `ctx.get::<T>()`: a mail backend, a payments client. The last `provide` of a type wins.
+    /// A test swaps it before the boot with `TestApp::builder().provide(..)`.
+    pub fn provide<T: Send + Sync + 'static>(mut self, value: T) -> Self {
+        self.services
+            .insert(std::any::TypeId::of::<T>(), Arc::new(value));
+        self
     }
 
     /// Where the tenant of a request comes from: `scope::from_path::<Uuid>("vault_id")
@@ -171,6 +207,16 @@ impl RwfwApp {
         // The bus, on the app's pool: the boot refuses a `bus:` section that would not work.
         let bus = crate::bus::Bus::start(&self.config, &db).await?;
         crate::bus::offer_to_test(&bus);
+        let role = self.config.role()?;
+        let jobs_config = self.config.jobs()?;
+        let registry = Arc::new(crate::jobs::registry::Registry::load(&jobs_config)?);
+        let jobs = crate::jobs::Jobs::new(
+            db.clone(),
+            bus.clone(),
+            crate::clock::Clock::current(),
+            jobs_config,
+            registry,
+        );
         if !crate::flash::table_ready(&db).await {
             tracing::error!(
                 "The rwfw_flash table is missing: run the app's `migrate` command. Until then \
@@ -291,17 +337,15 @@ impl RwfwApp {
         let view = ViewRenderer::layered_for_app(layers, Arc::new(routes), assets.clone());
 
         let shared_data = Arc::new(SharedData::default());
-        let (broadcaster, _rx) = tokio::sync::broadcast::channel::<String>(256);
         let (dev_reload, _dev_rx) = tokio::sync::broadcast::channel::<String>(16);
 
-        #[allow(deprecated)]
         let state = AppState {
             config: Arc::new(self.config),
             db,
             shared_data,
             view,
-            broadcaster,
             bus,
+            jobs,
             dev_reload,
             overlay_root,
             app_web_root: self.app_web_root.clone(),
@@ -311,6 +355,8 @@ impl RwfwApp {
             clock: crate::clock::Clock::current(),
             modules_nav: Arc::new(modules_nav),
             scoping,
+            services: Arc::new(self.services),
+            role,
         };
 
         // Dev-only: watch the app + module `web/` dirs and push reload signals to

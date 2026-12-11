@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use config::{Config, File};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -200,9 +202,226 @@ impl BusConfig {
     }
 }
 
+/// What a process runs: `web` serves HTTP, `worker` runs the jobs, `all` does both. The
+/// command-line argument wins over the `role` key, which wins over `all` (`docs/JOBS.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Role {
+    Web,
+    Worker,
+    #[default]
+    All,
+}
+
+impl Role {
+    /// `web`, `worker` or `all`.
+    pub fn parse(text: &str) -> Option<Role> {
+        match text {
+            "web" => Some(Role::Web),
+            "worker" => Some(Role::Worker),
+            "all" => Some(Role::All),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Role::Web => "web",
+            Role::Worker => "worker",
+            Role::All => "all",
+        }
+    }
+
+    /// Whether this role runs the jobs worker: `worker` and `all`.
+    pub fn runs_jobs(&self) -> bool {
+        matches!(self, Role::Worker | Role::All)
+    }
+
+    /// Whether this role serves HTTP: `web` and `all`.
+    pub fn serves_http(&self) -> bool {
+        matches!(self, Role::Web | Role::All)
+    }
+}
+
+impl std::fmt::Display for Role {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What a job type whose name this binary does not know gets (`jobs.defaults`): the reaper's
+/// backoff and the count of attempts.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct JobDefaults {
+    pub attempts: u32,
+    pub backoff_secs: u64,
+    pub backoff_max_secs: u64,
+}
+
+impl Default for JobDefaults {
+    fn default() -> Self {
+        Self {
+            attempts: 10,
+            backoff_secs: 15,
+            backoff_max_secs: 3600,
+        }
+    }
+}
+
+/// How long finished jobs stay (`jobs.retention`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct JobRetention {
+    /// 0 deletes a job when it completes.
+    pub completed_hours: u64,
+    pub cancelled_hours: u64,
+    pub dead_days: u64,
+}
+
+impl Default for JobRetention {
+    fn default() -> Self {
+        Self {
+            completed_hours: 24,
+            cancelled_hours: 24,
+            dead_days: 14,
+        }
+    }
+}
+
+/// The `jobs:` section (`docs/JOBS.md`). Every key has a default, and the whole section is
+/// optional; a section that does not read is an error, not the defaults.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct JobsConfig {
+    /// The `{app}` of `worked_by`; the executable's file name when absent.
+    pub app_name: Option<String>,
+    /// Jobs at once, per queue, for the queues `queues` does not list.
+    pub concurrency: u32,
+    /// Jobs at once per queue in this process: `{ mail: 2, bulk: 0 }`; 0 does not run it here.
+    pub queues: BTreeMap<String, u32>,
+    pub poll_secs: u64,
+    /// The notice in the enqueue's transaction that wakes the workers.
+    pub notify: bool,
+    pub lease_secs: u64,
+    pub heartbeat_secs: u64,
+    pub shutdown_secs: u64,
+    pub max_releases: u32,
+    pub max_losses: u32,
+    pub max_args_bytes: usize,
+    /// Jobs waiting in a queue before the enqueue refuses; 0 turns the brake off.
+    pub max_backlog: u64,
+    pub backlog_warn: u64,
+    pub maintenance_secs: u64,
+    pub unknown_warn_mins: u64,
+    pub unknown_dead_hours: u64,
+    pub defaults: JobDefaults,
+    pub retention: JobRetention,
+}
+
+impl Default for JobsConfig {
+    fn default() -> Self {
+        Self {
+            app_name: None,
+            concurrency: 5,
+            queues: BTreeMap::new(),
+            poll_secs: 5,
+            notify: true,
+            lease_secs: 60,
+            heartbeat_secs: 15,
+            shutdown_secs: 8,
+            max_releases: 10,
+            max_losses: 3,
+            max_args_bytes: 65_536,
+            max_backlog: 1_000_000,
+            backlog_warn: 10_000,
+            maintenance_secs: 30,
+            unknown_warn_mins: 10,
+            unknown_dead_hours: 24,
+            defaults: JobDefaults::default(),
+            retention: JobRetention::default(),
+        }
+    }
+}
+
+/// A queue's name: `[a-z0-9_.-]`, 1 to 64 bytes.
+pub(crate) fn valid_queue_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+impl JobsConfig {
+    /// The checks of the section on its own; the boot adds those that need the job types.
+    pub(crate) fn check(&self) -> anyhow::Result<()> {
+        for (queue, concurrency) in &self.queues {
+            if !valid_queue_name(queue) {
+                anyhow::bail!(
+                    "queue name `{queue}` is not valid: use lower-case letters, digits, `_`, \
+                     `.` and `-`, 1 to 64 bytes"
+                );
+            }
+            if *concurrency > 1000 {
+                anyhow::bail!("jobs.queues.{queue} must be between 0 and 1000");
+            }
+        }
+        if self.concurrency > 1000 {
+            anyhow::bail!("jobs.concurrency must be between 0 and 1000");
+        }
+        if self.lease_secs < 10 {
+            anyhow::bail!("jobs.lease_secs must be at least 10");
+        }
+        if self.heartbeat_secs < 1 {
+            anyhow::bail!("jobs.heartbeat_secs must be at least 1");
+        }
+        if self.heartbeat_secs > self.lease_secs / 3 {
+            anyhow::bail!("jobs.heartbeat_secs must be at most a third of jobs.lease_secs");
+        }
+        let at_least_one = [
+            ("jobs.poll_secs", self.poll_secs),
+            ("jobs.shutdown_secs", self.shutdown_secs),
+            ("jobs.max_losses", u64::from(self.max_losses)),
+            ("jobs.max_args_bytes", self.max_args_bytes as u64),
+            ("jobs.maintenance_secs", self.maintenance_secs),
+            ("jobs.unknown_warn_mins", self.unknown_warn_mins),
+            ("jobs.unknown_dead_hours", self.unknown_dead_hours),
+            ("jobs.defaults.attempts", u64::from(self.defaults.attempts)),
+            ("jobs.defaults.backoff_secs", self.defaults.backoff_secs),
+            ("jobs.retention.dead_days", self.retention.dead_days),
+        ];
+        for (key, value) in at_least_one {
+            if value < 1 {
+                anyhow::bail!("{key} must be at least 1");
+            }
+        }
+        if self.defaults.backoff_max_secs < self.defaults.backoff_secs {
+            anyhow::bail!("jobs.defaults.backoff_max_secs must be at least jobs.defaults.backoff_secs");
+        }
+        if let Some(name) = &self.app_name
+            && (name.trim().is_empty() || name.contains('/'))
+        {
+            anyhow::bail!("jobs.app_name must be a name without `/`");
+        }
+        Ok(())
+    }
+
+    /// The jobs at once of `queue` in this process.
+    pub(crate) fn concurrency_of(&self, queue: &str) -> u32 {
+        self.queues.get(queue).copied().unwrap_or(self.concurrency)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     inner: Config,
+    /// Set by the test constructors (`for_test`, `for_test_sqlite`, `load_for_test`), never by
+    /// a file or the environment: the boot does not refuse an app with jobs, and no worker or
+    /// watcher starts on its own.
+    test_harness: bool,
 }
 
 impl AppConfig {
@@ -219,7 +438,10 @@ impl AppConfig {
             .add_source(config::Environment::with_prefix("RWFW").separator("__"))
             .build()?;
 
-        Ok(Self { inner: config })
+        Ok(Self {
+            inner: config,
+            test_harness: false,
+        })
     }
 
     pub fn server(&self) -> anyhow::Result<ServerConfig> {
@@ -287,6 +509,54 @@ impl AppConfig {
         })?;
         bus.check()?;
         Ok(bus)
+    }
+
+    /// The `jobs:` section: the defaults when it is absent or null, an error naming the key
+    /// when it does not read, and the checks of [`JobsConfig`].
+    pub fn jobs(&self) -> anyhow::Result<JobsConfig> {
+        let value = match self.inner.get::<config::Value>("jobs") {
+            Ok(value) if matches!(value.kind, config::ValueKind::Nil) => {
+                return Ok(JobsConfig::default());
+            }
+            Ok(value) => value,
+            Err(config::ConfigError::NotFound(_)) => return Ok(JobsConfig::default()),
+            Err(error) => anyhow::bail!("config `jobs` is invalid: {error}"),
+        };
+        let jobs: JobsConfig = serde_path_to_error::deserialize(value).map_err(|error| {
+            let path = error.path().to_string();
+            if path == "." {
+                anyhow::anyhow!("config `jobs` is invalid: {}", error.inner())
+            } else {
+                anyhow::anyhow!("config `jobs` is invalid: `{path}`: {}", error.inner())
+            }
+        })?;
+        jobs.check()?;
+        Ok(jobs)
+    }
+
+    /// The `role` key at the top: `web`, `worker` or `all`, which it is when absent. The
+    /// command-line argument goes over it: `process::run` writes it here before `build_app`.
+    pub fn role(&self) -> anyhow::Result<Role> {
+        match self.inner.get_string("role") {
+            Ok(text) => {
+                let text = text.trim();
+                if text.is_empty() {
+                    return Ok(Role::All);
+                }
+                Role::parse(text).ok_or_else(|| {
+                    anyhow::anyhow!("role `{text}` is not one of web, worker, all")
+                })
+            }
+            Err(config::ConfigError::NotFound(_)) => Ok(Role::All),
+            Err(error) => anyhow::bail!("config `role` is invalid: {error}"),
+        }
+    }
+
+    /// Whether a test constructor made this config: the boot lets an app with jobs through,
+    /// and no worker or watcher starts on its own.
+    #[doc(hidden)]
+    pub fn is_test_harness(&self) -> bool {
+        self.test_harness
     }
 
     /// Security knobs from the `security:` section, falling back to defaults
@@ -357,7 +627,10 @@ impl AppConfig {
         let config = Config::builder()
             .set_override("database.url", database_url)?
             .build()?;
-        Ok(Self { inner: config })
+        Ok(Self {
+            inner: config,
+            test_harness: true,
+        })
     }
 
     /// Build a test config backed by a SQLite file (or `:memory:`). Used by the
@@ -390,7 +663,10 @@ impl AppConfig {
             .add_source(file("test"))
             .add_source(config::Environment::with_prefix("RWFW").separator("__"))
             .build()?;
-        Ok(Self { inner: config })
+        Ok(Self {
+            inner: config,
+            test_harness: true,
+        })
     }
 
     /// Return a copy with one key overridden (dotted path, e.g.
@@ -406,7 +682,10 @@ impl AppConfig {
             .add_source(self.inner)
             .set_override(key, value)?
             .build()?;
-        Ok(Self { inner: config })
+        Ok(Self {
+            inner: config,
+            test_harness: self.test_harness,
+        })
     }
 }
 
@@ -419,7 +698,7 @@ mod tests {
             .add_source(File::from_str(yaml, config::FileFormat::Yaml))
             .build()
             .unwrap();
-        AppConfig { inner: config }.bus()
+        AppConfig { inner: config, test_harness: false }.bus()
     }
 
     #[test]
@@ -508,7 +787,7 @@ mod tests {
             .add_source(File::from_str(yaml, config::FileFormat::Yaml))
             .build()
             .unwrap();
-        AppConfig { inner: config }.security()
+        AppConfig { inner: config, test_harness: false }.security()
     }
 
     #[test]

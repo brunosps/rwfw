@@ -1,0 +1,1312 @@
+//! The queue's SQL on Postgres. Names go qualified by `public.`, as the ledger's, since an app's
+//! `search_path` may put another schema first.
+
+use chrono::{DateTime, Utc};
+use sea_orm::{ConnectionTrait, DbErr};
+
+use super::{
+    Back, BackDone, Claimed, Conflict, DeadRow, Dropped, Fence, Filter, HookTarget, Inserted,
+    Lapsed, NewJob, QueueRow, claimed_from, get_bool, get_int, get_int_opt, get_json, get_time,
+    get_time_required, hook_target, info_from, lapsed_from,
+};
+use crate::jobs::JobInfo;
+use crate::sql::{Sql, sql};
+
+/// The time of a statement: the test clock's when set, else the statement's own.
+fn ts(now: Option<DateTime<Utc>>) -> Sql {
+    sql!("COALESCE({now}::timestamptz, statement_timestamp())")
+}
+
+/// The fence: `id`, `runs`, `running` and, unless the reaper, the worker.
+fn fence(fence: &Fence<'_>) -> Sql {
+    let id = fence.id;
+    let runs = fence.runs;
+    match fence.worker {
+        Some(worker) => {
+            let worker = worker.to_string();
+            sql!("id = {id} AND runs = {runs} AND state = 'running' AND worker_id = {worker}")
+        }
+        None => sql!("id = {id} AND runs = {runs} AND state = 'running'"),
+    }
+}
+
+/// The tenant guard of an insert.
+fn guard(job: &NewJob) -> Sql {
+    let free = job.guard_free;
+    let tenant = job.tenant.clone();
+    sql!(
+        "({free} OR NULLIF(current_setting('rwfw.tenant_id', true), '') IS NULL
+          OR current_setting('rwfw.tenant_id', true) = {tenant})"
+    )
+}
+
+/// A dead job of the key inside the `after_dead` window, as of `at` (an SQL time).
+fn dead_in_window(job: &NewJob, at: Sql) -> Option<Sql> {
+    let window = job.after_dead_secs?;
+    let name = job.name.clone();
+    let tenant = job.tenant.clone();
+    let key = job.key.clone();
+    Some(sql!(
+        "EXISTS (SELECT 1 FROM public.rwfw_jobs d
+                  WHERE d.state = 'dead' AND d.name = {name} AND d.tenant_id = {tenant}
+                    AND d.unique_key = {key}
+                    AND d.finished_at > {at} - make_interval(secs => {window}::float8))"
+    ))
+}
+
+/// A pending job of the key.
+fn pending_exists(job: &NewJob) -> Sql {
+    let name = job.name.clone();
+    let tenant = job.tenant.clone();
+    let key = job.key.clone();
+    sql!(
+        "EXISTS (SELECT 1 FROM public.rwfw_jobs p
+                  WHERE p.name = {name} AND p.tenant_id = {tenant} AND p.unique_key = {key}
+                    AND p.unique_mode IS NOT NULL AND p.state IN ('scheduled', 'available'))"
+    )
+}
+
+/// `expire_after_ms` as seconds, for `make_interval`; NULL without one.
+fn expire_secs(job: &NewJob) -> Sql {
+    let ms = job.expire_after_ms;
+    sql!("({ms}::bigint / 1000.0)::float8")
+}
+
+/// The plain and unique insert: never check and then insert.
+pub(crate) async fn insert(
+    conn: &impl ConnectionTrait,
+    job: &NewJob,
+    now: Option<DateTime<Utc>>,
+) -> Result<Inserted, DbErr> {
+    let ts = ts(now);
+    let run_at = job.run_at;
+    let delay = job.delay_secs;
+    let guard = guard(job);
+    let dead = match dead_in_window(job, sql!("c.ts")) {
+        Some(exists) => sql!(" AND NOT {exists}"),
+        None => Sql::new(),
+    };
+    let expire = expire_secs(job);
+    let NewJob {
+        name,
+        queue,
+        priority,
+        args,
+        tenant,
+        user,
+        values,
+        key,
+        expire_after_ms,
+        max_attempts,
+        timeout_ms,
+        sensitive,
+        ..
+    } = job.clone();
+    let mode = job.mode.map(str::to_string);
+    let row = sql!(
+        "WITH t AS (SELECT {ts} AS ts),
+              c AS (SELECT ts, COALESCE({run_at}::timestamptz,
+                                        ts + make_interval(secs => {delay}::float8)) AS run_at
+                      FROM t)
+         INSERT INTO public.rwfw_jobs (name, queue, state, priority, args, tenant_id, user_id,
+                                       scope_values, unique_key, unique_mode, run_at, expires_at,
+                                       expire_after_ms, max_attempts, timeout_ms, sensitive,
+                                       created_at)
+         SELECT {name}, {queue}, CASE WHEN c.run_at <= c.ts THEN 'available' ELSE 'scheduled' END,
+                {priority}, {args}, {tenant}, {user}, {values}, {key}, {mode}, c.run_at,
+                c.run_at + make_interval(secs => {expire}), {expire_after_ms}, {max_attempts},
+                {timeout_ms}, {sensitive}, c.ts
+           FROM c
+          WHERE {guard}{dead}
+         ON CONFLICT DO NOTHING
+         RETURNING id, state"
+    )
+    .optional(conn)
+    .await?;
+    match row {
+        Some(row) => {
+            let state: String = row.try_get("", "state")?;
+            Ok(Inserted::New(get_int(&row, "id")?, state == "available"))
+        }
+        None => Ok(Inserted::Nothing),
+    }
+}
+
+/// Several plain jobs (no rule, no key) in one statement; their ids in the order given.
+pub(crate) async fn insert_many(
+    conn: &impl ConnectionTrait,
+    jobs: &[NewJob],
+    now: Option<DateTime<Utc>>,
+) -> Result<Vec<(i64, bool)>, DbErr> {
+    if jobs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ts = ts(now);
+    let mut rows = Vec::with_capacity(jobs.len());
+    for (ordinal, job) in jobs.iter().enumerate() {
+        let ordinal = ordinal as i64;
+        let NewJob {
+            name,
+            queue,
+            priority,
+            args,
+            tenant,
+            user,
+            values,
+            expire_after_ms,
+            max_attempts,
+            timeout_ms,
+            sensitive,
+            run_at,
+            delay_secs,
+            ..
+        } = job.clone();
+        rows.push(sql!(
+            "({ordinal}::bigint, {name}::text, {queue}::text, {priority}::smallint, {args}::jsonb,
+              {tenant}::text, {user}::text, {values}::jsonb, {run_at}::timestamptz,
+              {delay_secs}::float8, {expire_after_ms}::bigint, {max_attempts}::integer,
+              {timeout_ms}::integer, {sensitive}::boolean)"
+        ));
+    }
+    let values = Sql::join(rows, ", ");
+    let rows = sql!(
+        "WITH t AS (SELECT {ts} AS ts),
+              v (ordinal, name, queue, priority, args, tenant_id, user_id, scope_values, run_at,
+                 delay, expire_after_ms, max_attempts, timeout_ms, sensitive) AS (VALUES {values}),
+              c AS (SELECT v.*, t.ts,
+                           COALESCE(v.run_at, t.ts + make_interval(secs => v.delay)) AS at
+                      FROM v, t)
+         INSERT INTO public.rwfw_jobs (name, queue, state, priority, args, tenant_id, user_id,
+                                       scope_values, run_at, expires_at, expire_after_ms,
+                                       max_attempts, timeout_ms, sensitive, created_at)
+         SELECT name, queue, CASE WHEN at <= ts THEN 'available' ELSE 'scheduled' END, priority,
+                args, tenant_id, user_id, scope_values, at,
+                at + make_interval(secs => (expire_after_ms / 1000.0)::float8), expire_after_ms,
+                max_attempts, timeout_ms, sensitive, ts
+           FROM c
+          ORDER BY ordinal
+         RETURNING id, state"
+    )
+    .all(conn)
+    .await?;
+    let mut out = rows
+        .iter()
+        .map(|row| {
+            let state: String = row.try_get("", "state")?;
+            Ok((get_int(row, "id")?, state == "available"))
+        })
+        .collect::<Result<Vec<_>, DbErr>>()?;
+    // The ids follow the order of the rows, which follows the ordinals.
+    out.sort_by_key(|(id, _)| *id);
+    Ok(out)
+}
+
+/// Why an insert gave no row.
+pub(crate) async fn conflict(
+    conn: &impl ConnectionTrait,
+    job: &NewJob,
+    now: Option<DateTime<Utc>>,
+) -> Result<Conflict, DbErr> {
+    let ts = ts(now);
+    let name = job.name.clone();
+    let tenant = job.tenant.clone();
+    let key = job.key.clone();
+    let active = job.mode == Some("active");
+    let window = job.after_dead_secs;
+    let row = sql!(
+        "SELECT NULLIF(current_setting('rwfw.tenant_id', true), '') AS session_tenant,
+                (SELECT id FROM public.rwfw_jobs
+                  WHERE name = {name} AND tenant_id = {tenant} AND unique_key = {key}
+                    AND ((unique_mode IS NOT NULL AND state IN ('scheduled', 'available'))
+                         OR ({active} AND unique_mode = 'active' AND state = 'running'))
+                  ORDER BY id LIMIT 1) AS holder,
+                d.id AS dead_id,
+                d.finished_at + make_interval(secs => {window}::float8) AS dead_until
+           FROM (SELECT 1) one
+           LEFT JOIN LATERAL (
+                SELECT id, finished_at FROM public.rwfw_jobs
+                 WHERE {window}::float8 IS NOT NULL AND state = 'dead' AND name = {name}
+                   AND tenant_id = {tenant} AND unique_key = {key}
+                   AND finished_at > {ts} - make_interval(secs => {window}::float8)
+                 ORDER BY finished_at DESC LIMIT 1) d ON true"
+    )
+    .one(conn)
+    .await?;
+    let session: Option<String> = row.try_get("", "session_tenant")?;
+    if !job.guard_free
+        && let Some(session) = session
+        && session != job.tenant
+    {
+        return Ok(Conflict::Tenant(session));
+    }
+    if let Some(holder) = get_int_opt(&row, "holder")? {
+        return Ok(Conflict::Holder(holder));
+    }
+    if let (Some(dead), Some(until)) = (get_int_opt(&row, "dead_id")?, get_time(&row, "dead_until")?)
+    {
+        return Ok(Conflict::Dead(dead, until));
+    }
+    Ok(Conflict::Gone)
+}
+
+/// The tenant of the session, `None` without one.
+pub(crate) async fn session_tenant(conn: &impl ConnectionTrait) -> Result<Option<String>, DbErr> {
+    let row = sql!("SELECT NULLIF(current_setting('rwfw.tenant_id', true), '') AS t")
+        .one(conn)
+        .await?;
+    row.try_get("", "t")
+}
+
+/// The debounce: a waiting job of the key always takes the args, even inside `after_dead`.
+/// `Some((id, inserted))`, or `None` when a dead job of the key holds it or the guard refused.
+pub(crate) async fn debounce(
+    conn: &impl ConnectionTrait,
+    job: &NewJob,
+    wait_secs: f64,
+    max_wait_secs: f64,
+    now: Option<DateTime<Utc>>,
+) -> Result<Option<(i64, bool)>, DbErr> {
+    let ts = ts(now);
+    let guard = guard(job);
+    let dead = match dead_in_window(job, sql!("c.ts")) {
+        Some(exists) => {
+            let pending = pending_exists(job);
+            sql!(" AND (NOT {exists} OR {pending})")
+        }
+        None => Sql::new(),
+    };
+    let expire = expire_secs(job);
+    let NewJob {
+        name,
+        queue,
+        priority,
+        args,
+        tenant,
+        user,
+        values,
+        key,
+        expire_after_ms,
+        max_attempts,
+        timeout_ms,
+        sensitive,
+        ..
+    } = job.clone();
+    let row = sql!(
+        "WITH c AS (SELECT {ts} AS ts)
+         INSERT INTO public.rwfw_jobs (name, queue, state, priority, args, tenant_id, user_id,
+                                       scope_values, unique_key, unique_mode, run_at, run_by,
+                                       expires_at, expire_after_ms, max_attempts, timeout_ms,
+                                       sensitive, created_at)
+         SELECT {name}, {queue}, 'scheduled', {priority}, {args}, {tenant}, {user}, {values},
+                {key}, 'pending', c.ts + make_interval(secs => {wait_secs}::float8),
+                c.ts + make_interval(secs => {max_wait_secs}::float8),
+                c.ts + make_interval(secs => {wait_secs}::float8) + make_interval(secs => {expire}),
+                {expire_after_ms}, {max_attempts}, {timeout_ms}, {sensitive}, c.ts
+           FROM c
+          WHERE {guard}{dead}
+         ON CONFLICT (name, tenant_id, unique_key)
+            WHERE unique_mode IS NOT NULL AND state IN ('scheduled', 'available')
+         DO UPDATE SET
+            args = EXCLUDED.args,
+            run_at = CASE WHEN rwfw_jobs.state = 'scheduled' AND rwfw_jobs.runs = 0
+                          THEN LEAST(EXCLUDED.run_at, rwfw_jobs.run_by) ELSE rwfw_jobs.run_at END,
+            expire_after_ms = EXCLUDED.expire_after_ms,
+            expires_at = CASE WHEN rwfw_jobs.state = 'scheduled' AND rwfw_jobs.runs = 0
+                              THEN LEAST(EXCLUDED.run_at, rwfw_jobs.run_by)
+                              ELSE rwfw_jobs.run_at END
+                         + make_interval(secs => (EXCLUDED.expire_after_ms / 1000.0)::float8)
+         RETURNING id, (xmax = 0) AS inserted"
+    )
+    .optional(conn)
+    .await?;
+    row.map(|row| Ok((get_int(&row, "id")?, get_bool(&row, "inserted")?)))
+        .transpose()
+}
+
+/// The throttle that merges, in the caller's transaction: lock the key's window, put the job
+/// in the next slot or give the waiting one the args. `(id, inserted, available)`.
+pub(crate) async fn throttle_merge(
+    conn: &impl ConnectionTrait,
+    job: &NewJob,
+    period_secs: f64,
+    now: Option<DateTime<Utc>>,
+) -> Result<(i64, bool, bool), DbErr> {
+    let ts = ts(now);
+    let name = job.name.clone();
+    let tenant = job.tenant.clone();
+    let key = job.key.clone();
+    let window = sql!(
+        "INSERT INTO public.rwfw_job_throttles (name, tenant_id, unique_key, next_at)
+         VALUES ({name}, {tenant}, {key}, '1970-01-01T00:00:00Z'::timestamptz)
+         ON CONFLICT (name, tenant_id, unique_key) DO UPDATE SET next_at = rwfw_job_throttles.next_at
+         RETURNING next_at"
+    )
+    .one(conn)
+    .await?;
+    let next_at = get_time(&window, "next_at")?;
+    let expire = expire_secs(job);
+    let NewJob {
+        queue,
+        priority,
+        args,
+        user,
+        values,
+        expire_after_ms,
+        max_attempts,
+        timeout_ms,
+        sensitive,
+        ..
+    } = job.clone();
+    let row = sql!(
+        "WITH c AS (SELECT {ts} AS ts),
+              s AS (SELECT ts, GREATEST(ts, {next_at}::timestamptz) AS run_at FROM c)
+         INSERT INTO public.rwfw_jobs (name, queue, state, priority, args, tenant_id, user_id,
+                                       scope_values, unique_key, unique_mode, run_at, expires_at,
+                                       expire_after_ms, max_attempts, timeout_ms, sensitive,
+                                       created_at)
+         SELECT {name}, {queue}, CASE WHEN s.run_at <= s.ts THEN 'available' ELSE 'scheduled' END,
+                {priority}, {args}, {tenant}, {user}, {values}, {key}, 'pending', s.run_at,
+                s.run_at + make_interval(secs => {expire}), {expire_after_ms}, {max_attempts},
+                {timeout_ms}, {sensitive}, s.ts
+           FROM s
+         ON CONFLICT (name, tenant_id, unique_key)
+            WHERE unique_mode IS NOT NULL AND state IN ('scheduled', 'available')
+         DO UPDATE SET args = EXCLUDED.args
+         RETURNING id, (xmax = 0) AS inserted, run_at, state"
+    )
+    .one(conn)
+    .await?;
+    let id = get_int(&row, "id")?;
+    let inserted = get_bool(&row, "inserted")?;
+    let state: String = row.try_get("", "state")?;
+    if inserted {
+        let run_at = get_time_required(&row, "run_at")?;
+        sql!(
+            "UPDATE public.rwfw_job_throttles
+                SET next_at = {run_at}::timestamptz + make_interval(secs => {period_secs}::float8)
+              WHERE name = {name} AND tenant_id = {tenant} AND unique_key = {key}"
+        )
+        .execute(conn)
+        .await?;
+    }
+    Ok((id, inserted, inserted && state == "available"))
+}
+
+/// The throttle that drops: a read without a lock decides most refusals; the upsert of the
+/// window takes the slot; a waiting job of the key holds it (`Duplicate`).
+pub(crate) async fn throttle_drop(
+    conn: &impl ConnectionTrait,
+    job: &NewJob,
+    period_secs: f64,
+    now: Option<DateTime<Utc>>,
+) -> Result<Dropped, DbErr> {
+    let name = job.name.clone();
+    let tenant = job.tenant.clone();
+    let key = job.key.clone();
+    let read_ts = ts(now);
+    let window = sql!(
+        "SELECT next_at, next_at > {read_ts} AS inside FROM public.rwfw_job_throttles
+          WHERE name = {name} AND tenant_id = {tenant} AND unique_key = {key}"
+    )
+    .optional(conn)
+    .await?;
+    if let Some(row) = &window
+        && get_bool(row, "inside")?
+    {
+        return Ok(Dropped::Throttled(get_time_required(row, "next_at")?));
+    }
+    let ts_a = ts(now);
+    let ts_b = ts(now);
+    let taken = sql!(
+        "INSERT INTO public.rwfw_job_throttles (name, tenant_id, unique_key, next_at)
+         VALUES ({name}, {tenant}, {key}, {ts_a} + make_interval(secs => {period_secs}::float8))
+         ON CONFLICT (name, tenant_id, unique_key) DO UPDATE SET next_at = EXCLUDED.next_at
+          WHERE rwfw_job_throttles.next_at <= {ts_b}
+         RETURNING next_at"
+    )
+    .optional(conn)
+    .await?;
+    if taken.is_none() {
+        let row = sql!(
+            "SELECT next_at FROM public.rwfw_job_throttles
+              WHERE name = {name} AND tenant_id = {tenant} AND unique_key = {key}"
+        )
+        .one(conn)
+        .await?;
+        return Ok(Dropped::Throttled(get_time_required(&row, "next_at")?));
+    }
+    let mut free = job.clone();
+    free.guard_free = true;
+    free.mode = Some("pending");
+    match insert(conn, &free, now).await? {
+        Inserted::New(id, available) => Ok(Dropped::New(id, available)),
+        Inserted::Nothing => match conflict(conn, &free, now).await? {
+            Conflict::Holder(id) => Ok(Dropped::Duplicate(id)),
+            Conflict::Dead(id, until) => Ok(Dropped::Dead(id, until)),
+            other => Err(DbErr::Custom(format!(
+                "the throttled job did not go in: {other:?}"
+            ))),
+        },
+    }
+}
+
+/// Promote what is due; the queues of the promoted jobs, one per job.
+pub(crate) async fn stage(
+    db: &impl ConnectionTrait,
+    now: Option<DateTime<Utc>>,
+) -> Result<Vec<String>, DbErr> {
+    let ts = ts(now);
+    let rows = sql!(
+        "UPDATE public.rwfw_jobs SET state = 'available'
+          WHERE id = ANY(ARRAY(SELECT id FROM public.rwfw_jobs
+                                WHERE state = 'scheduled' AND run_at <= {ts}
+                                ORDER BY run_at LIMIT 1000 FOR UPDATE SKIP LOCKED))
+         RETURNING queue"
+    )
+    .all(db)
+    .await?;
+    rows.iter().map(|row| row.try_get("", "queue")).collect()
+}
+
+/// Seconds until the next scheduled job is due, if there is one (negative when overdue).
+pub(crate) async fn next_due(
+    db: &impl ConnectionTrait,
+    now: Option<DateTime<Utc>>,
+) -> Result<Option<f64>, DbErr> {
+    let ts = ts(now);
+    let row = sql!(
+        "SELECT EXTRACT(EPOCH FROM (SELECT min(run_at) FROM public.rwfw_jobs
+                                     WHERE state = 'scheduled') - {ts})::float8 AS secs"
+    )
+    .one(db)
+    .await?;
+    row.try_get("", "secs")
+}
+
+/// Claim up to `limit` jobs of `queue` whose names this binary knows, unless the queue is
+/// paused.
+pub(crate) async fn claim(
+    db: &impl ConnectionTrait,
+    queue: &str,
+    names: &[String],
+    limit: u32,
+    worker: &str,
+    lease_secs: f64,
+    now: Option<DateTime<Utc>>,
+) -> Result<Vec<Claimed>, DbErr> {
+    let queue = queue.to_string();
+    let worker = worker.to_string();
+    let limit = i64::from(limit);
+    let ts_a = ts(now);
+    let ts_b = ts(now);
+    let rows = sql!(
+        "WITH next AS MATERIALIZED (
+           SELECT id FROM public.rwfw_jobs
+            WHERE state = 'available' AND queue = {queue} AND name IN ({names:list})
+              AND NOT EXISTS (SELECT 1 FROM public.rwfw_job_queues q
+                               WHERE q.name = {queue} AND q.paused_at IS NOT NULL)
+            ORDER BY priority DESC, run_at, id
+            LIMIT {limit}
+            FOR UPDATE SKIP LOCKED)
+         UPDATE public.rwfw_jobs j
+            SET state = 'running', attempt = j.attempt + 1, runs = j.runs + 1, worker_id = {worker},
+                attempted_at = {ts_a},
+                lease_until = {ts_b} + make_interval(secs => {lease_secs}::float8)
+           FROM next WHERE j.id = next.id
+         RETURNING j.id, j.name, j.queue, j.args, j.tenant_id, j.user_id, j.scope_values,
+                   j.attempt, j.runs, j.max_attempts, j.timeout_ms, j.expires_at, j.created_at,
+                   j.sensitive, j.snoozes, j.releases, j.losses, j.decode_failures, j.run_at,
+                   j.attempted_at, j.unique_key"
+    )
+    .all(db)
+    .await?;
+    rows.iter().map(claimed_from).collect()
+}
+
+/// Claim one job by id, whatever its queue: the harness's `perform`.
+pub(crate) async fn claim_one(
+    db: &impl ConnectionTrait,
+    id: i64,
+    worker: &str,
+    lease_secs: f64,
+    now: Option<DateTime<Utc>>,
+) -> Result<Option<Claimed>, DbErr> {
+    let worker = worker.to_string();
+    let ts_a = ts(now);
+    let ts_b = ts(now);
+    let row = sql!(
+        "UPDATE public.rwfw_jobs j
+            SET state = 'running', attempt = j.attempt + 1, runs = j.runs + 1, worker_id = {worker},
+                attempted_at = {ts_a},
+                lease_until = {ts_b} + make_interval(secs => {lease_secs}::float8)
+          WHERE j.id = {id} AND j.state IN ('scheduled', 'available')
+         RETURNING j.id, j.name, j.queue, j.args, j.tenant_id, j.user_id, j.scope_values,
+                   j.attempt, j.runs, j.max_attempts, j.timeout_ms, j.expires_at, j.created_at,
+                   j.sensitive, j.snoozes, j.releases, j.losses, j.decode_failures, j.run_at,
+                   j.attempted_at, j.unique_key"
+    )
+    .optional(db)
+    .await?;
+    row.as_ref().map(claimed_from).transpose()
+}
+
+/// Renew the leases of `ids` that are this worker's, skipping rows another transaction locks:
+/// `(id, cancel asked)` for each renewed.
+pub(crate) async fn heartbeat(
+    db: &impl ConnectionTrait,
+    worker: &str,
+    ids: &[i64],
+    lease_secs: f64,
+    now: Option<DateTime<Utc>>,
+) -> Result<Vec<(i64, bool)>, DbErr> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let worker = worker.to_string();
+    let ts = ts(now);
+    let rows = sql!(
+        "WITH mine AS (
+           SELECT id FROM public.rwfw_jobs
+            WHERE state = 'running' AND worker_id = {worker} AND id IN ({ids:list})
+            FOR UPDATE SKIP LOCKED)
+         UPDATE public.rwfw_jobs j
+            SET lease_until = {ts} + make_interval(secs => {lease_secs}::float8)
+           FROM mine WHERE j.id = mine.id
+         RETURNING j.id, j.cancel_requested_at IS NOT NULL AS cancel"
+    )
+    .all(db)
+    .await?;
+    rows.iter()
+        .map(|row| Ok((get_int(row, "id")?, get_bool(row, "cancel")?)))
+        .collect()
+}
+
+/// Who owns `ids` now: `(id, runs, state, worker)`, read without a lock.
+pub(crate) async fn owners(
+    db: &impl ConnectionTrait,
+    ids: &[i64],
+) -> Result<Vec<(i64, i32, String, Option<String>)>, DbErr> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sql!(
+        "SELECT id, runs, state, worker_id FROM public.rwfw_jobs WHERE id IN ({ids:list})"
+    )
+    .all(db)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok((
+                get_int(row, "id")?,
+                get_int(row, "runs")? as i32,
+                row.try_get("", "state")?,
+                row.try_get("", "worker_id")?,
+            ))
+        })
+        .collect()
+}
+
+/// A row in `rwfw_job_queues` for each queue, made when missing.
+pub(crate) async fn ensure_queues(db: &impl ConnectionTrait, queues: &[String]) -> Result<(), DbErr> {
+    if queues.is_empty() {
+        return Ok(());
+    }
+    let rows = Sql::join(
+        queues.iter().map(|queue| {
+            let queue = queue.clone();
+            sql!("({queue})")
+        }),
+        ", ",
+    );
+    sql!("INSERT INTO public.rwfw_job_queues (name) VALUES {rows} ON CONFLICT (name) DO NOTHING")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// `worked_at` and `worked_by` of the queues this worker serves, skipping locked rows.
+pub(crate) async fn worked(
+    db: &impl ConnectionTrait,
+    queues: &[String],
+    by: &str,
+    now: Option<DateTime<Utc>>,
+) -> Result<(), DbErr> {
+    if queues.is_empty() {
+        return Ok(());
+    }
+    let by = by.to_string();
+    let ts = ts(now);
+    sql!(
+        "UPDATE public.rwfw_job_queues SET worked_at = {ts}, worked_by = {by}
+          WHERE name IN (SELECT name FROM public.rwfw_job_queues WHERE name IN ({queues:list})
+                         FOR UPDATE SKIP LOCKED)"
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// The queues among `queues` another app or environment served in the last 2 minutes, with
+/// who.
+pub(crate) async fn served_by_others(
+    db: &impl ConnectionTrait,
+    queues: &[String],
+    by: &str,
+    now: Option<DateTime<Utc>>,
+) -> Result<Vec<(String, String)>, DbErr> {
+    if queues.is_empty() {
+        return Ok(Vec::new());
+    }
+    let by = by.to_string();
+    let ts = ts(now);
+    let rows = sql!(
+        "SELECT name, worked_by FROM public.rwfw_job_queues
+          WHERE name IN ({queues:list}) AND worked_by IS NOT NULL AND worked_by <> {by}
+            AND worked_at > {ts} - interval '2 minutes'
+          ORDER BY name"
+    )
+    .all(db)
+    .await?;
+    rows.iter()
+        .map(|row| Ok((row.try_get("", "name")?, row.try_get("", "worked_by")?)))
+        .collect()
+}
+
+/// `completed`, or the row deleted when completed jobs are not kept.
+pub(crate) async fn complete(
+    conn: &impl ConnectionTrait,
+    fence: &Fence<'_>,
+    delete: bool,
+    now: Option<DateTime<Utc>>,
+) -> Result<bool, DbErr> {
+    let fence = self::fence(fence);
+    let ts = ts(now);
+    let changed = if delete {
+        sql!("DELETE FROM public.rwfw_jobs WHERE {fence}")
+            .execute(conn)
+            .await?
+    } else {
+        sql!(
+            "UPDATE public.rwfw_jobs
+                SET state = 'completed', finished_at = {ts}, worker_id = NULL, lease_until = NULL,
+                    args = CASE WHEN sensitive THEN NULL ELSE args END
+              WHERE {fence}"
+        )
+        .execute(conn)
+        .await?
+    };
+    Ok(changed > 0)
+}
+
+/// Back to wait (`scheduled` or `available`), or `cancelled` when a cancel was asked. A
+/// unique violation comes back as the error: the caller supersedes the job.
+pub(crate) async fn back(
+    conn: &impl ConnectionTrait,
+    fence: &Fence<'_>,
+    back: &Back,
+    now: Option<DateTime<Utc>>,
+) -> Result<BackDone, DbErr> {
+    let fence = self::fence(fence);
+    let target = if back.available { "available" } else { "scheduled" };
+    let delay = back.delay_secs;
+    let ts_a = ts(now);
+    let run_at = match (back.after_lease_secs, back.floor_after_lease_secs) {
+        (Some(after), _) => sql!("lease_until + make_interval(secs => {after}::float8)"),
+        (None, Some(floor)) => sql!(
+            "GREATEST({ts_a} + make_interval(secs => {delay}::float8),
+                      lease_until + make_interval(secs => {floor}::float8))"
+        ),
+        (None, None) => sql!("{ts_a} + make_interval(secs => {delay}::float8)"),
+    };
+    let ts_b = ts(now);
+    let error = back.error.clone();
+    let give_back = i32::from(back.give_back);
+    let snooze = i32::from(back.snooze);
+    let release = i32::from(back.release);
+    let decode = i32::from(back.decode_failure);
+    let lost = i32::from(back.lost);
+    let row = sql!(
+        "UPDATE public.rwfw_jobs SET
+            state = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE {target:raw} END,
+            run_at = CASE WHEN cancel_requested_at IS NOT NULL THEN run_at ELSE {run_at} END,
+            finished_at = CASE WHEN cancel_requested_at IS NOT NULL THEN {ts_b} ELSE NULL END,
+            last_error = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancel requested'
+                              ELSE COALESCE({error}, last_error) END,
+            args = CASE WHEN cancel_requested_at IS NOT NULL AND sensitive THEN NULL ELSE args END,
+            attempt = attempt - {give_back}, snoozes = snoozes + {snooze},
+            releases = releases + {release}, decode_failures = decode_failures + {decode},
+            losses = losses + {lost}, worker_id = NULL, lease_until = NULL
+          WHERE {fence}
+         RETURNING state"
+    )
+    .optional(conn)
+    .await?;
+    match row {
+        Some(row) => Ok(BackDone::State(row.try_get("", "state")?)),
+        None => Ok(BackDone::Fenced),
+    }
+}
+
+/// `cancelled`, superseded by the newer waiting job of the same key: after a unique violation
+/// of [`back`]. The newer one's id, or `None` when the fence found no row.
+pub(crate) async fn supersede(
+    conn: &impl ConnectionTrait,
+    fence: &Fence<'_>,
+    now: Option<DateTime<Utc>>,
+) -> Result<Option<i64>, DbErr> {
+    let id = fence.id;
+    let newer = sql!(
+        "SELECT p.id FROM public.rwfw_jobs p, public.rwfw_jobs j
+          WHERE j.id = {id} AND p.name = j.name AND p.tenant_id = j.tenant_id
+            AND p.unique_key = j.unique_key AND p.id <> j.id AND p.unique_mode IS NOT NULL
+            AND p.state IN ('scheduled', 'available')
+          ORDER BY p.id DESC LIMIT 1"
+    )
+    .optional(conn)
+    .await?;
+    let newer = match newer {
+        Some(row) => get_int(&row, "id")?,
+        None => 0,
+    };
+    let message = format!("superseded by job {newer}");
+    let fence = self::fence(fence);
+    let ts = ts(now);
+    let changed = sql!(
+        "UPDATE public.rwfw_jobs
+            SET state = 'cancelled', finished_at = {ts}, worker_id = NULL, lease_until = NULL,
+                last_error = {message}, args = CASE WHEN sensitive THEN NULL ELSE args END
+          WHERE {fence}"
+    )
+    .execute(conn)
+    .await?;
+    Ok((changed > 0).then_some(newer))
+}
+
+/// `dead`, or `cancelled` when a cancel was asked. The row, when it became dead.
+pub(crate) async fn dead(
+    conn: &impl ConnectionTrait,
+    fence: &Fence<'_>,
+    reason: &str,
+    error: &str,
+    hook: bool,
+    now: Option<DateTime<Utc>>,
+) -> Result<Option<(String, DeadRow)>, DbErr> {
+    let fence = self::fence(fence);
+    let ts = ts(now);
+    let reason = reason.to_string();
+    let error = error.to_string();
+    let row = sql!(
+        "UPDATE public.rwfw_jobs SET
+            state = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE 'dead' END,
+            dead_reason = CASE WHEN cancel_requested_at IS NOT NULL THEN NULL ELSE {reason} END,
+            last_error = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancel requested'
+                              ELSE {error} END,
+            finished_at = {ts}, worker_id = NULL, lease_until = NULL,
+            args = CASE WHEN sensitive AND (cancel_requested_at IS NOT NULL OR NOT {hook})
+                        THEN NULL ELSE args END
+          WHERE {fence}
+         RETURNING state, queue, tenant_id, user_id, scope_values, runs"
+    )
+    .optional(conn)
+    .await?;
+    row.map(|row| dead_row(&row)).transpose()
+}
+
+fn dead_row(row: &sea_orm::QueryResult) -> Result<(String, DeadRow), DbErr> {
+    Ok((
+        row.try_get("", "state")?,
+        DeadRow {
+            queue: row.try_get("", "queue")?,
+            tenant: row.try_get("", "tenant_id")?,
+            user: row.try_get("", "user_id")?,
+            values: get_json(row, "scope_values")?,
+            runs: get_int(row, "runs")? as i32,
+        },
+    ))
+}
+
+/// `cancelled` with the job's own reason (`JobError::cancel`).
+pub(crate) async fn cancel_running(
+    conn: &impl ConnectionTrait,
+    fence: &Fence<'_>,
+    reason: &str,
+    now: Option<DateTime<Utc>>,
+) -> Result<bool, DbErr> {
+    let fence = self::fence(fence);
+    let ts = ts(now);
+    let reason = reason.to_string();
+    let changed = sql!(
+        "UPDATE public.rwfw_jobs
+            SET state = 'cancelled', finished_at = {ts}, worker_id = NULL, lease_until = NULL,
+                last_error = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancel requested'
+                                  ELSE {reason} END,
+                args = CASE WHEN sensitive THEN NULL ELSE args END
+          WHERE {fence}"
+    )
+    .execute(conn)
+    .await?;
+    Ok(changed > 0)
+}
+
+/// The hook of a dead job: `rwfw.dead_hook` in the dead job's queue and scope.
+pub(crate) async fn insert_hook(
+    conn: &impl ConnectionTrait,
+    dead_id: i64,
+    row: &DeadRow,
+    now: Option<DateTime<Utc>>,
+) -> Result<i64, DbErr> {
+    let ts = ts(now);
+    let args = serde_json::json!({ "dead_id": dead_id, "runs": row.runs });
+    let name = crate::jobs::DEAD_HOOK.to_string();
+    let DeadRow {
+        queue,
+        tenant,
+        user,
+        values,
+        ..
+    } = row.clone();
+    let inserted = sql!(
+        "WITH c AS (SELECT {ts} AS ts)
+         INSERT INTO public.rwfw_jobs (name, queue, state, args, tenant_id, user_id, scope_values,
+                                       run_at, created_at)
+         SELECT {name}, {queue}, 'available', {args}, {tenant}, {user}, {values}, c.ts, c.ts
+           FROM c
+         RETURNING id"
+    )
+    .one(conn)
+    .await?;
+    get_int(&inserted, "id")
+}
+
+/// The running jobs whose lease lapsed, locked for the reaper's transaction.
+pub(crate) async fn lapsed(
+    tx: &impl ConnectionTrait,
+    now: Option<DateTime<Utc>>,
+    limit: u32,
+) -> Result<Vec<Lapsed>, DbErr> {
+    let ts = ts(now);
+    let limit = i64::from(limit);
+    let rows = sql!(
+        "SELECT id, name, attempt, runs, losses, max_attempts, worker_id, lease_until,
+                cancel_requested_at IS NOT NULL AS cancel
+           FROM public.rwfw_jobs
+          WHERE state = 'running' AND lease_until < {ts}
+          ORDER BY id LIMIT {limit} FOR UPDATE SKIP LOCKED"
+    )
+    .all(tx)
+    .await?;
+    rows.iter().map(lapsed_from).collect()
+}
+
+/// The waiting jobs past their `expires_at`, locked: `(id, name)`.
+pub(crate) async fn expiring(
+    tx: &impl ConnectionTrait,
+    now: Option<DateTime<Utc>>,
+    limit: u32,
+) -> Result<Vec<(i64, String)>, DbErr> {
+    let ts = ts(now);
+    let limit = i64::from(limit);
+    let rows = sql!(
+        "SELECT id, name FROM public.rwfw_jobs
+          WHERE state IN ('scheduled', 'available') AND expires_at IS NOT NULL
+            AND expires_at < {ts}
+          ORDER BY expires_at LIMIT {limit} FOR UPDATE SKIP LOCKED"
+    )
+    .all(tx)
+    .await?;
+    rows.iter()
+        .map(|row| Ok((get_int(row, "id")?, row.try_get("", "name")?)))
+        .collect()
+}
+
+/// A waiting job made dead without running (`expired`, `unknown_kind`). The row, when it
+/// changed.
+pub(crate) async fn dead_waiting(
+    tx: &impl ConnectionTrait,
+    id: i64,
+    reason: &str,
+    error: &str,
+    hook: bool,
+    now: Option<DateTime<Utc>>,
+) -> Result<Option<DeadRow>, DbErr> {
+    let ts = ts(now);
+    let reason = reason.to_string();
+    let error = error.to_string();
+    let row = sql!(
+        "UPDATE public.rwfw_jobs
+            SET state = 'dead', dead_reason = {reason}, last_error = {error}, finished_at = {ts},
+                args = CASE WHEN sensitive AND NOT {hook} THEN NULL ELSE args END
+          WHERE id = {id} AND state IN ('scheduled', 'available')
+         RETURNING state, queue, tenant_id, user_id, scope_values, runs"
+    )
+    .optional(tx)
+    .await?;
+    row.map(|row| dead_row(&row).map(|(_, row)| row)).transpose()
+}
+
+/// One batch of the purge of a finished state: the rows deleted.
+pub(crate) async fn prune(
+    db: &impl ConnectionTrait,
+    state: &str,
+    older_than_secs: f64,
+    now: Option<DateTime<Utc>>,
+) -> Result<u64, DbErr> {
+    let state = state.to_string();
+    let ts = ts(now);
+    sql!(
+        "DELETE FROM public.rwfw_jobs
+          WHERE id IN (SELECT j.id FROM public.rwfw_jobs j
+                        WHERE j.state = {state}
+                          AND j.finished_at
+                              < {ts} - make_interval(secs => {older_than_secs}::float8)
+                          AND NOT (j.state = 'dead' AND EXISTS (
+                                SELECT 1 FROM public.rwfw_jobs h
+                                 WHERE h.name = 'rwfw.dead_hook'
+                                   AND h.state IN ('scheduled', 'available', 'running')
+                                   AND (h.args ->> 'dead_id')::bigint = j.id))
+                        ORDER BY j.finished_at LIMIT 1000 FOR UPDATE OF j SKIP LOCKED)"
+    )
+    .execute(db)
+    .await
+}
+
+/// The throttle windows past for more than a day.
+pub(crate) async fn prune_throttles(
+    db: &impl ConnectionTrait,
+    now: Option<DateTime<Utc>>,
+) -> Result<u64, DbErr> {
+    let ts = ts(now);
+    sql!("DELETE FROM public.rwfw_job_throttles WHERE next_at < {ts} - interval '1 day'")
+        .execute(db)
+        .await
+}
+
+/// The names at the front of `queue` (the first 1000 in the claim's order): `(name, count,
+/// seconds the oldest has waited)`.
+pub(crate) async fn front(
+    db: &impl ConnectionTrait,
+    queue: &str,
+    now: Option<DateTime<Utc>>,
+) -> Result<Vec<(String, i64, f64)>, DbErr> {
+    let queue = queue.to_string();
+    let ts = ts(now);
+    let rows = sql!(
+        "SELECT name, count(*) AS n,
+                EXTRACT(EPOCH FROM {ts} - min(run_at))::float8 AS waited
+           FROM (SELECT name, run_at FROM public.rwfw_jobs
+                  WHERE state = 'available' AND queue = {queue}
+                  ORDER BY priority DESC, run_at, id LIMIT 1000) f
+          GROUP BY name"
+    )
+    .all(db)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok((
+                row.try_get("", "name")?,
+                get_int(row, "n")?,
+                row.try_get::<Option<f64>>("", "waited")?.unwrap_or(0.0),
+            ))
+        })
+        .collect()
+}
+
+/// The ids of the waiting jobs of `name` in `queue` older than `secs`.
+pub(crate) async fn orphans(
+    db: &impl ConnectionTrait,
+    queue: &str,
+    name: &str,
+    secs: f64,
+    now: Option<DateTime<Utc>>,
+) -> Result<Vec<i64>, DbErr> {
+    let queue = queue.to_string();
+    let name = name.to_string();
+    let ts = ts(now);
+    let rows = sql!(
+        "SELECT id FROM public.rwfw_jobs
+          WHERE state = 'available' AND queue = {queue} AND name = {name}
+            AND run_at < {ts} - make_interval(secs => {secs}::float8)
+          ORDER BY id LIMIT 1000"
+    )
+    .all(db)
+    .await?;
+    rows.iter().map(|row| get_int(row, "id")).collect()
+}
+
+/// A count of the jobs of `queue` in `state` (`scheduled` counts the next 24 hours), up to
+/// `cap`.
+pub(crate) async fn count(
+    db: &impl ConnectionTrait,
+    queue: &str,
+    state: &'static str,
+    cap: u64,
+    now: Option<DateTime<Utc>>,
+) -> Result<u64, DbErr> {
+    let queue = queue.to_string();
+    let cap = cap as i64;
+    let horizon = if state == "scheduled" {
+        let ts = ts(now);
+        sql!(" AND run_at < {ts} + interval '24 hours'")
+    } else {
+        Sql::new()
+    };
+    let row = sql!(
+        "SELECT count(*) AS n FROM (SELECT 1 FROM public.rwfw_jobs
+                                     WHERE state = {state} AND queue = {queue}{horizon}
+                                     LIMIT {cap}) s"
+    )
+    .one(db)
+    .await?;
+    Ok(get_int(&row, "n")?.max(0) as u64)
+}
+
+/// How long the job at the head of `queue` has waited, in seconds.
+pub(crate) async fn head_wait(
+    db: &impl ConnectionTrait,
+    queue: &str,
+    now: Option<DateTime<Utc>>,
+) -> Result<Option<f64>, DbErr> {
+    let queue = queue.to_string();
+    let ts = ts(now);
+    let row = sql!(
+        "SELECT EXTRACT(EPOCH FROM {ts} - run_at)::float8 AS waited FROM public.rwfw_jobs
+          WHERE state = 'available' AND queue = {queue}
+          ORDER BY priority DESC, run_at, id LIMIT 1"
+    )
+    .optional(db)
+    .await?;
+    match row {
+        Some(row) => row.try_get("", "waited"),
+        None => Ok(None),
+    }
+}
+
+/// The sample's turn on `queue`: true when this process takes it (autocommit).
+pub(crate) async fn take_turn(
+    db: &impl ConnectionTrait,
+    queue: &str,
+    now: Option<DateTime<Utc>>,
+) -> Result<bool, DbErr> {
+    let queue = queue.to_string();
+    let ts = ts(now);
+    let row = sql!(
+        "INSERT INTO public.rwfw_job_queues (name, sampled_at) VALUES ({queue}, {ts})
+         ON CONFLICT (name) DO UPDATE SET sampled_at = EXCLUDED.sampled_at
+          WHERE rwfw_job_queues.sampled_at IS NULL
+             OR rwfw_job_queues.sampled_at < EXCLUDED.sampled_at - interval '1 minute'
+         RETURNING name"
+    )
+    .optional(db)
+    .await?;
+    Ok(row.is_some())
+}
+
+/// Write the sample of `queue`.
+pub(crate) async fn write_waiting(
+    db: &impl ConnectionTrait,
+    queue: &str,
+    waiting: u64,
+) -> Result<(), DbErr> {
+    let queue = queue.to_string();
+    let waiting = waiting as i64;
+    sql!("UPDATE public.rwfw_job_queues SET waiting = {waiting} WHERE name = {queue}")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Every row of `rwfw_job_queues`.
+pub(crate) async fn queue_rows(db: &impl ConnectionTrait) -> Result<Vec<QueueRow>, DbErr> {
+    let rows = sql!(
+        "SELECT name, paused_at, worked_at, worked_by, waiting, sampled_at
+           FROM public.rwfw_job_queues ORDER BY name"
+    )
+    .all(db)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(QueueRow {
+                name: row.try_get("", "name")?,
+                paused_at: get_time(row, "paused_at")?,
+                worked_at: get_time(row, "worked_at")?,
+                worked_by: row.try_get("", "worked_by")?,
+                waiting: get_int_opt(row, "waiting")?,
+                sampled_at: get_time(row, "sampled_at")?,
+            })
+        })
+        .collect()
+}
+
+/// How full the server's notification queue is, from 0 to 1.
+pub(crate) async fn notification_usage(db: &impl ConnectionTrait) -> Result<f64, DbErr> {
+    let row = sql!("SELECT pg_notification_queue_usage() AS usage")
+        .one(db)
+        .await?;
+    row.try_get("", "usage")
+}
+
+/// `(dead tuples, live tuples, minutes since the last autovacuum)` of `rwfw_jobs`.
+pub(crate) async fn tuples(
+    db: &impl ConnectionTrait,
+) -> Result<Option<(i64, i64, Option<f64>)>, DbErr> {
+    let row = sql!(
+        "SELECT n_dead_tup, n_live_tup,
+                EXTRACT(EPOCH FROM now() - GREATEST(last_autovacuum, last_vacuum))::float8 / 60
+                    AS minutes
+           FROM pg_stat_user_tables WHERE schemaname = 'public' AND relname = 'rwfw_jobs'"
+    )
+    .optional(db)
+    .await?;
+    row.map(|row| {
+        Ok((
+            get_int(&row, "n_dead_tup")?,
+            get_int(&row, "n_live_tup")?,
+            row.try_get::<Option<f64>>("", "minutes")?,
+        ))
+    })
+    .transpose()
+}
+
+pub(crate) async fn pause(
+    db: &impl ConnectionTrait,
+    queue: &str,
+    reason: &str,
+    now: Option<DateTime<Utc>>,
+) -> Result<(), DbErr> {
+    let queue = queue.to_string();
+    let reason = reason.to_string();
+    let ts = ts(now);
+    sql!(
+        "INSERT INTO public.rwfw_job_queues (name, paused_at, paused_reason)
+         VALUES ({queue}, {ts}, {reason})
+         ON CONFLICT (name) DO UPDATE SET paused_at = EXCLUDED.paused_at,
+                                          paused_reason = EXCLUDED.paused_reason"
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn resume(db: &impl ConnectionTrait, queue: &str) -> Result<(), DbErr> {
+    let queue = queue.to_string();
+    sql!(
+        "UPDATE public.rwfw_job_queues SET paused_at = NULL, paused_reason = NULL
+          WHERE name = {queue}"
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Who a raw connection is: every tenant when it acts as the unscoped role, else the tenant of
+/// the session (`''` for none).
+pub(crate) async fn caller_filter(conn: &impl ConnectionTrait) -> Result<Filter, DbErr> {
+    let row = sql!(
+        "SELECT COALESCE(current_setting('rwfw.tenant_id', true), '') AS tenant,
+                current_user = public.rwfw_unscoped_role() AS all_tenants"
+    )
+    .one(conn)
+    .await?;
+    Ok(Filter {
+        all: get_bool(&row, "all_tenants")?,
+        tenant: row.try_get("", "tenant")?,
+    })
+}
+
+fn filter(filter: &Filter) -> Sql {
+    let all = filter.all;
+    let tenant = filter.tenant.clone();
+    sql!("({all} OR tenant_id = {tenant})")
+}
+
+pub(crate) async fn status(
+    conn: &impl ConnectionTrait,
+    id: i64,
+    who: &Filter,
+) -> Result<Option<JobInfo>, DbErr> {
+    let who = filter(who);
+    let columns = super::INFO_COLUMNS;
+    let row = sql!("SELECT {columns:raw} FROM public.rwfw_jobs WHERE id = {id} AND {who}")
+        .optional(conn)
+        .await?;
+    row.as_ref().map(info_from).transpose()
+}
+
+/// Cancel a waiting job, in the caller's transaction.
+pub(crate) async fn cancel_waiting(
+    conn: &impl ConnectionTrait,
+    id: i64,
+    who: &Filter,
+    reason: &str,
+    now: Option<DateTime<Utc>>,
+) -> Result<bool, DbErr> {
+    let who = filter(who);
+    let ts = ts(now);
+    let reason = reason.to_string();
+    let changed = sql!(
+        "UPDATE public.rwfw_jobs
+            SET state = 'cancelled', finished_at = {ts}, last_error = {reason},
+                args = CASE WHEN sensitive THEN NULL ELSE args END
+          WHERE id = {id} AND state IN ('scheduled', 'available') AND {who}"
+    )
+    .execute(conn)
+    .await?;
+    Ok(changed > 0)
+}
+
+/// Ask a running job to cancel: its next heartbeat fires its token.
+pub(crate) async fn request_cancel(
+    conn: &impl ConnectionTrait,
+    id: i64,
+    who: &Filter,
+    now: Option<DateTime<Utc>>,
+) -> Result<bool, DbErr> {
+    let who = filter(who);
+    let ts = ts(now);
+    let changed = sql!(
+        "UPDATE public.rwfw_jobs SET cancel_requested_at = COALESCE(cancel_requested_at, {ts})
+          WHERE id = {id} AND state = 'running' AND {who}"
+    )
+    .execute(conn)
+    .await?;
+    Ok(changed > 0)
+}
+
+/// The dead row a hook runs for, when it is still dead with the same run: `(name, args,
+/// dead_reason, last_error, attempt, sensitive)`.
+pub(crate) async fn dead_for_hook(
+    conn: &impl ConnectionTrait,
+    dead_id: i64,
+    runs: i32,
+) -> Result<Option<HookTarget>, DbErr> {
+    let row = sql!(
+        "SELECT name, args, dead_reason, last_error, attempt, sensitive FROM public.rwfw_jobs
+          WHERE id = {dead_id} AND state = 'dead' AND runs = {runs}"
+    )
+    .optional(conn)
+    .await?;
+    row.map(|row| hook_target(&row)).transpose()
+}
+
+/// A sensitive dead job's args leave once its hook ran, with the same fence.
+pub(crate) async fn clear_dead_args(
+    conn: &impl ConnectionTrait,
+    dead_id: i64,
+    runs: i32,
+) -> Result<(), DbErr> {
+    sql!(
+        "UPDATE public.rwfw_jobs SET args = NULL
+          WHERE id = {dead_id} AND state = 'dead' AND runs = {runs} AND sensitive"
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Whether the queue's table is there.
+pub(crate) async fn table_exists(db: &impl ConnectionTrait) -> Result<bool, DbErr> {
+    let row = sql!("SELECT to_regclass('public.rwfw_jobs') IS NOT NULL AS present")
+        .one(db)
+        .await?;
+    get_bool(&row, "present")
+}

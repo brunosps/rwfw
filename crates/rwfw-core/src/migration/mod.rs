@@ -180,6 +180,18 @@ pub fn core_migrations() -> Vec<Migration> {
         ))
         // SQLite has no row-level security, and the up made nothing there.
         .down_sqlite("SELECT 1;"),
+        Migration::with_sqlite(
+            "202612110001",
+            "create_rwfw_jobs",
+            include_str!("../migrations/202612110001_create_rwfw_jobs.sql"),
+            include_str!("../migrations/202612110001_create_rwfw_jobs.sqlite.sql"),
+        )
+        .down(include_str!(
+            "../migrations/202612110001_create_rwfw_jobs.down.sql"
+        ))
+        .down_sqlite(include_str!(
+            "../migrations/202612110001_create_rwfw_jobs.down.sqlite.sql"
+        )),
     ]
 }
 
