@@ -188,6 +188,11 @@ impl WorkerHandle {
         }
     }
 
+    /// What cuts a [`shutdown`](Self::shutdown)'s wait short, for a second signal.
+    pub(crate) fn hurry(&self) -> Hurry {
+        Hurry(self.supervisor.clone())
+    }
+
     /// True when no job runs.
     pub fn is_idle(&self) -> bool {
         self.supervisor
@@ -209,6 +214,26 @@ impl WorkerHandle {
                     .await
                     .is_ok()
             }
+        }
+    }
+}
+
+/// Cuts a shutdown's wait short: the jobs that still run are aborted and given back now.
+pub(crate) struct Hurry(Option<Arc<Supervisor>>);
+
+impl Hurry {
+    pub(crate) fn now(&self) {
+        if let Some(supervisor) = &self.0 {
+            supervisor.stop.send_replace(true);
+            supervisor.runner.live.fire_all(CancelReason::Shutdown);
+            supervisor.runner.deadline.send_replace(true);
+        }
+    }
+
+    /// Resolves once no job runs.
+    pub(crate) async fn idle(&self) {
+        if let Some(supervisor) = &self.0 {
+            supervisor.inflight.idle().await;
         }
     }
 }

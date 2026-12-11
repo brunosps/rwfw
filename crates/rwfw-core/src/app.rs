@@ -214,14 +214,25 @@ impl RwfwApp {
         self
     }
 
+    /// Build the app's router. With jobs registered and a role other than `web`, it refuses
+    /// outside the test harness: nothing could run the jobs once the state is gone. A `main`
+    /// uses [`build_app`](Self::build_app) and `rwfw_core::process`.
     pub async fn build(self) -> anyhow::Result<Router> {
+        self.build_app().await?.into_router()
+    }
+
+    /// Build the app: its router and its state, for `rwfw_core::process::serve` or for a
+    /// `main` that starts the worker itself (`jobs::Worker::start(state)`).
+    pub async fn build_app(mut self) -> anyhow::Result<App> {
         // As the login: the runtime role and its grants. Then the app's pools act as the role,
         // and the boot refuses what would switch the policies off for them.
         crate::scope::role::prepare(&self.config).await?;
+        let role = self.config.role()?;
         let db = crate::db::connect_runtime(&self.config).await?;
         crate::scope::check::check(&db).await?;
+        // A worker answers no request, so it has no pool for the requests' transactions.
         let scope_pool = match db.get_database_backend() {
-            sea_orm::DatabaseBackend::Postgres => {
+            sea_orm::DatabaseBackend::Postgres if role.serves_http() => {
                 let database = self.config.database()?;
                 let size = database.scope_connections.or(database.max_connections);
                 Some(crate::db::connect_runtime_with(&self.config, size).await?)
@@ -234,8 +245,6 @@ impl RwfwApp {
         ));
         // The bus, on the app's pool: the boot refuses a `bus:` section that would not work.
         let bus = crate::bus::Bus::start(&self.config, &db).await?;
-        crate::bus::offer_to_test(&bus);
-        let role = self.config.role()?;
         let jobs_config = self.config.jobs()?;
         let registry = Arc::new(crate::jobs::registry::Registry::load(&jobs_config)?);
         let jobs = crate::jobs::Jobs::new(
@@ -367,6 +376,17 @@ impl RwfwApp {
         let shared_data = Arc::new(SharedData::default());
         let (dev_reload, _dev_rx) = tokio::sync::broadcast::channel::<String>(16);
 
+        // The harness's fakes replace the app's services, before the router copies the state.
+        for fake in test_fakes() {
+            if !self.services.contains_key(&fake.type_id) {
+                anyhow::bail!(
+                    "the app never provided `{}`; provide the type the app gets, such as \
+                     Arc<dyn MailBackend>",
+                    fake.type_name
+                );
+            }
+            self.services.insert(fake.type_id, fake.value);
+        }
         let state = AppState {
             config: Arc::new(self.config),
             db,
@@ -461,12 +481,121 @@ impl RwfwApp {
             crate::clock::clock_middleware,
         ));
 
-        let router = router.with_state(state);
+        let router = router.with_state(state.clone());
+        crate::jobs::watch::spawn(&state);
+        offer_to_test(&state);
 
         // `_method` picks the handler, so it runs before routing, outside the
         // layers above: the returned router has the app as its fallback.
-        Ok(crate::method_override::around(router))
+        Ok(App {
+            router: crate::method_override::around(router),
+            state,
+        })
     }
+}
+
+/// A built app: its router and its state. `rwfw_core::process::serve` takes it whole; a
+/// `main` of its own takes it apart with [`into_parts`](Self::into_parts) and starts the
+/// worker with the state.
+pub struct App {
+    router: Router,
+    state: AppState,
+}
+
+impl App {
+    /// Change the router, as `build_router` adds the `/` redirect.
+    pub fn map_router(mut self, map: impl FnOnce(Router) -> Router) -> Self {
+        self.router = map(self.router);
+        self
+    }
+
+    pub fn state(&self) -> &AppState {
+        &self.state
+    }
+
+    pub fn router(&self) -> &Router {
+        &self.router
+    }
+
+    /// The router and the state. Whoever takes the state starts the worker
+    /// (`jobs::Worker::start`) when the role runs jobs.
+    pub fn into_parts(self) -> (Router, AppState) {
+        (self.router, self.state)
+    }
+
+    /// The router alone. With jobs registered and a role other than `web`, it refuses outside
+    /// the test harness: without the state, no worker can start.
+    pub fn into_router(self) -> anyhow::Result<Router> {
+        refuse_without_worker(&self.state)?;
+        Ok(self.router)
+    }
+}
+
+/// Jobs are registered, the role runs them, and the state is about to go: refuse.
+pub(crate) fn refuse_without_worker(state: &AppState) -> anyhow::Result<()> {
+    let registry = state.jobs.registry();
+    if registry.is_empty() || !state.role().runs_jobs() || state.config.is_test_harness() {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "jobs are registered ({}), but nothing in this process can run them: main.rs starts the \
+         app without rwfw_core::process::run (UPGRADING, 0.1.0-alpha.20). Set `role: web` if \
+         another process runs the jobs",
+        registry.summary()
+    )
+}
+
+/// A service the harness puts in place of the app's (`TestApp::builder().provide(..)`).
+#[derive(Clone)]
+pub(crate) struct Fake {
+    pub(crate) type_id: std::any::TypeId,
+    pub(crate) type_name: &'static str,
+    pub(crate) value: Arc<dyn std::any::Any + Send + Sync>,
+}
+
+/// The harness's side of a build: the fakes it gives, and the state the build leaves.
+#[derive(Default)]
+pub(crate) struct TestSlot {
+    fakes: Vec<Fake>,
+    state: Option<AppState>,
+}
+
+tokio::task_local! {
+    static TEST_SLOT: Arc<std::sync::Mutex<TestSlot>>;
+}
+
+/// The fakes of the harness building this app, if one is.
+fn test_fakes() -> Vec<Fake> {
+    TEST_SLOT
+        .try_with(|slot| {
+            slot.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .fakes
+                .clone()
+        })
+        .unwrap_or_default()
+}
+
+/// Leave the state where the harness can take it, when a harness is building the app.
+fn offer_to_test(state: &AppState) {
+    let _ = TEST_SLOT.try_with(|slot| {
+        slot.lock().unwrap_or_else(|e| e.into_inner()).state = Some(state.clone());
+    });
+}
+
+/// Run `build` with a slot that gives it `fakes`, and return the state it left.
+#[cfg(feature = "testing")]
+pub(crate) async fn build_with_slot<F: Future>(
+    fakes: Vec<Fake>,
+    build: F,
+) -> (F::Output, Option<AppState>) {
+    let slot = Arc::new(std::sync::Mutex::new(TestSlot {
+        fakes,
+        state: None,
+    }));
+    let output = TEST_SLOT.scope(slot.clone(), build).await;
+    let state = slot.lock().unwrap_or_else(|e| e.into_inner()).state.take();
+    (output, state)
 }
 
 /// The routes every app built with `RwfwApp` gets.
@@ -504,10 +633,16 @@ async fn components_catalog(
     )
 }
 
-async fn health_handler() -> axum::Json<serde_json::Value> {
+/// No query to the database: the process is up, its role, and its worker.
+async fn health_handler(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> axum::Json<serde_json::Value> {
+    let health = state.jobs.health();
     axum::Json(serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
+        "role": state.role().as_str(),
+        "jobs": { "worker": health.state(), "running": health.running() },
     }))
 }
 

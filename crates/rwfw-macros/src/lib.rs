@@ -2,6 +2,7 @@ use proc_macro::TokenStream;
 
 mod factory;
 mod input;
+mod job;
 mod reactive;
 mod route;
 mod routes;
@@ -41,6 +42,28 @@ pub fn rwfw_routes(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn route(input: TokenStream) -> TokenStream {
     route::route_impl(input)
+}
+
+/// A job type: `#[job(name = "billing.send_receipt", queue = "mail")]` on an `impl Job for T`
+/// block. It writes the trait's `NAME`, `HAS_ON_DEAD`, `options()` and, with `key = ".."`,
+/// `key()`, checks every key at compile time, and registers the type, so the worker of the
+/// binary runs it.
+///
+/// ```ignore
+/// #[job(name = "billing.send_receipt", queue = "mail", unique = "active", key = "{invoice_id}")]
+/// impl Job for SendReceipt {
+///     async fn run(self, ctx: JobContext) -> Result<(), JobError> { Ok(()) }
+/// }
+/// ```
+///
+/// The keys: `name` (required), `queue`, `priority`, `attempts`, `backoff`, `backoff_max`,
+/// `timeout`, `unique` (`"pending"` or `"active"`), `debounce` with `max_wait`, `throttle` with
+/// `throttle_drop`, `after_dead`, `key`, `expire_after`, `sensitive`, `unscoped = "reason"` and
+/// `max_snoozes`. Durations are `"500ms"`, `"15s"`, `"5m"`, `"1h"` or `"7d"`. The guide is
+/// `docs/JOBS.md` (`rwfw docs jobs`).
+#[proc_macro_attribute]
+pub fn job(attr: TokenStream, item: TokenStream) -> TokenStream {
+    job::job_impl(attr, item)
 }
 
 /// Raw SQL whose captured variables go as bind parameters: `sql!("SELECT .. WHERE id = {id}")`.

@@ -23,6 +23,7 @@ pub mod migration;
 pub mod module;
 pub mod pagination;
 pub mod precognition;
+pub mod process;
 pub mod rate_limit;
 pub mod reactive;
 pub mod repository;

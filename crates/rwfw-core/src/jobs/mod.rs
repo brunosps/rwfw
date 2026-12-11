@@ -45,7 +45,8 @@ pub use context::{CancelFlag, CancelReason, JobContext};
 pub use enqueue::{JobConnection, Jobs};
 #[doc(hidden)]
 pub use registry::JobRegistration;
-// R19-STUB: pub use rwfw_macros::job;
+/// `#[job(name = "..", ..)]` on an `impl Job for T` block: see [`Job`].
+pub use rwfw_macros::job;
 pub use worker::{Released, Worker, WorkerHandle};
 
 /// The target of the queue's log lines.

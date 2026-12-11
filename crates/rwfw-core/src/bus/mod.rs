@@ -552,26 +552,5 @@ impl Bus {
     }
 }
 
-tokio::task_local! {
-    /// Where `RwfwApp::build` leaves its bus for the test harness that built it.
-    static TEST_SLOT: Arc<std::sync::Mutex<Option<Bus>>>;
-}
-
-/// Leave the bus where the test harness can take it, when a harness is building the app.
-pub(crate) fn offer_to_test(bus: &Bus) {
-    let _ = TEST_SLOT.try_with(|slot| {
-        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(bus.clone());
-    });
-}
-
-/// Run `build` with a slot for the bus of the app it builds, and return the bus it left.
-#[cfg(feature = "testing")]
-pub(crate) async fn build_with_slot<F: Future>(build: F) -> (F::Output, Option<Bus>) {
-    let slot = Arc::new(std::sync::Mutex::new(None));
-    let output = TEST_SLOT.scope(slot.clone(), build).await;
-    let bus = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-    (output, bus)
-}
-
 #[cfg(test)]
 mod tests;
