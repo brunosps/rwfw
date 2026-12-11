@@ -541,6 +541,60 @@ only on Postgres:
 An app that tests on both databases returns early from those on SQLite, as in the example above. An app
 whose `config/test.yaml` names a Postgres server runs all of them.
 
+## Jobs
+
+`app.jobs()` runs the app's jobs on the real table, with the real runner, in the test's task and on the
+app's clock. No worker, watcher or `on_worker` hook starts by itself in a test: the test says when jobs
+run.
+
+```rust
+#[rwfw_macros::test]
+async fn paying_sends_the_receipt(app: TestApp) {
+    let jobs = app.jobs();
+    app.post("/billing/invoices/42/pay").send().await.assert_redirect();
+    jobs.assert_enqueued_where::<SendReceipt>(|job, info| job.invoice_id == 42 && info.tenant() == Some("7"))
+        .await;
+    jobs.run_due().await.assert_all_completed();
+    app.assert_database_has("invoices", json!({"id": 42, "receipt_sent": true})).await;
+}
+
+#[rwfw_macros::test]
+async fn a_failing_receipt_retries_then_dies(app: TestApp) {
+    let jobs = app.jobs();
+    jobs.perform(Enqueue::new(SendReceipt { invoice_id: 42 }).scope(Scope::new().tenant(7)))
+        .attempt(10)
+        .await
+        .assert_dead();
+}
+```
+
+- **`run_due()`** claims what is due by the app's clock, from every queue, and runs it in the test's task.
+  What those jobs enqueue waits for the next pass. The report has `assert_all_completed()`,
+  `assert_ran(n)`, `completed()`, `retrying()`, `dead()` and `names()`.
+- **`drain()`** runs passes until nothing is due, and fails past 1000 attempts: a job keeps enqueuing
+  another. A retry waits for its backoff, so `app.travel(..)` moves to it.
+- **`perform(job)`** puts in a real row and runs it at once; `.attempt(n)` runs it as attempt `n`, to
+  test the last attempt. The result has `assert_completed()`, `assert_retrying()`, `assert_snoozed()`,
+  `assert_cancelled()`, `assert_dead()` and `assert_dead_with("fatal")`. A dead job's `on_dead` runs as
+  a job of its own: `drain()` after it.
+- **The asserts** look at rows in any state and decode their args as the type, so they also check that
+  the args go through serde: `assert_enqueued::<J>()`, `assert_enqueued_where::<J>(|job, info| ..)`,
+  `assert_enqueued_times::<J>(n)`, `assert_not_enqueued::<J>()` and `assert_nothing_enqueued()`.
+  `waiting::<J>()` returns the waiting jobs with their rows.
+- **`maintain()`** is one round of the maintenance: the due jobs staged, lapsed leases rescued, expiry
+  and retention. With `app.travel(..)` it tests both.
+- **`watch_once()`** is one round of the watcher: the backlog sample, the brake and the alarms. The growth
+  alarm wants five rounds a minute apart (`app.travel(Duration::minutes(1))` between them).
+- **`start_worker()`** starts a real worker in the background, with the app's `on_worker` hooks, for a
+  test of two instances; it stops when the guard it returns goes. `wait_idle()` waits up to 5 s until it
+  runs nothing and nothing is due.
+- **Services.** `TestApp::builder().provide(value)` puts a fake in place of a service the app provides,
+  before the boot, so `state.get::<T>()` in a handler and `ctx.get::<T>()` in a job get the fake.
+  `another_instance` gets the same fakes. A fake of a type the app never provided fails the boot: provide
+  the exact type the app gets, such as `Arc<dyn MailBackend>`.
+- On Postgres a request that rolls back leaves no job. On SQLite the request's connection commits each
+  command, and the job stays, as the data does.
+
 ## Without the attribute
 
 `TestApp::boot(build_router, run_migrations).await` and `TestApp::builder()` work in any async test.
@@ -549,4 +603,5 @@ there with `app.now()`.
 
 ## What is not here yet
 
-- Fakes for mail, queues, storage and outside HTTP come with each of those services.
+- Fakes for mail, storage and outside HTTP come with each of those services. Until then, a service of
+  the app is swapped with `TestApp::builder().provide(..)` ([Jobs](#jobs)).

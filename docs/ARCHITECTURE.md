@@ -63,6 +63,14 @@ For `0.1.0-alpha.3`, RWFW should be treated as a local-framework alpha:
     the full list.
   - **Limit.** `declare` inside a router nested within `routes()` (`.nest("/admin", sub)`) records the path
     without the nest prefix.
+- `main.rs` hands the process to `rwfw_core::process::run` (0.1.0-alpha.20): it reads the role
+  (`web`, `worker` or `all`), builds the app with the app crate's `build_app`, serves HTTP, runs the job
+  worker, and on SIGTERM drains both before it exits ([JOBS.md](JOBS.md)). `RwfwApp::build_app()` returns
+  the router with the `AppState`, which the worker needs; `build()` keeps returning the router alone, and
+  refuses when jobs are registered and nothing could run them.
+- Background work is a job: a row of `rwfw_jobs` in the app's database, enqueued in the request's
+  transaction and run with its scope by the worker. The bus (`rwfw.jobs`) wakes the workers; a poll is the
+  fallback. No other service.
 - Auth identities remain local. OIDC providers link to local `auth.users` through provider+subject identity records and RWFW still issues its own session cookie. The database keeps only the SHA-256 of that cookie ([AUTH.md](AUTH.md)).
 
 ## Rendering / View Layer

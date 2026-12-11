@@ -33,6 +33,9 @@ description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, 
      does on a gap;
    - a test of two instances uses `app.another_instance(build_router).await`. It, a test that a rollback
      publishes nothing, and a test that reads right after a message from a raw transaction hold only on
-     Postgres: an app that also tests on SQLite returns early from them there.
+     Postgres: an app that also tests on SQLite returns early from them there;
+   - a test of jobs takes `let jobs = app.jobs();` and runs them with `jobs.run_due()`, `jobs.drain()` or
+     `jobs.perform(job)`; never a worker of its own. A fake service goes in with
+     `TestApp::builder().provide(..)` (the `rwfw-jobs` skill).
 3. Verify: `cargo test --workspace`. To look at the database of a failed test, run it again with
    `RWFW_TEST_KEEP_DB=1`; to get the same sample data, with the `RWFW_TEST_SEED` its output printed.

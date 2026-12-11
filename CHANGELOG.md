@@ -4,6 +4,65 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.20 (unreleased)
+
+### Added
+
+- The job queue, `rwfw_core::jobs` and `state.jobs` ([docs/JOBS.md](docs/JOBS.md)). A job is a type of
+  its args with `#[job(name = "..", ..)]` on its `impl Job`; `enqueue_in(&conn, job)` puts it in the
+  caller's transaction, so a rollback leaves no job, and the worker runs it at least once, with the scope
+  (tenant, user, values) that enqueued it. `run` returns `Ok`, an error (retried with exponential backoff
+  and jitter), `JobError::retry_in`, `fatal`, `snooze` or `cancel`; a panic and a timeout are errors.
+  What the job writes through `ctx.db()` commits with its completion. `on_dead` runs as a job of its own
+  when a job dies. `ctx.get::<T>()` and `state.get::<T>()` reach the services given with
+  `RwfwApp::provide`. `ctx.spawn_blocking` holds the slot and the lease. (R19)
+- Dedupe by `(name, tenant, key)`: `unique = "pending"` or `"active"`, `debounce` with `max_wait`,
+  `throttle` (merging or `throttle_drop`), and `after_dead` to hold a key after a dead job. Also
+  `priority`, `attempts`, `timeout`, `expire_after`, `sensitive` (args out of logs and out of the row
+  when it ends), `unscoped` and `max_snoozes`. (R19)
+- The worker: a supervisor per process, a loop per queue with its own concurrency, claims through a
+  partial index with `FOR UPDATE SKIP LOCKED`, woken by the bus (`rwfw.jobs`, sent in the enqueuing
+  transaction) and by a poll. Leases renewed by a heartbeat on a connection of its own; every transition
+  fenced by the run; a lapsed lease rescued by the reaper, three losses and the job is
+  `dead(lost_too_often)`. On Postgres and on SQLite. (R19)
+- The table `rwfw_jobs`, with `rwfw_job_queues` and `rwfw_job_throttles`, from the core migration
+  `202612110001_create_rwfw_jobs`. The maintenance expires, purges by retention, and handles names no
+  binary knows. The watcher, in every process with jobs, samples each queue: the brake past
+  `jobs.max_backlog`, warnings past `backlog_warn` and on steady growth, an error for a queue no worker
+  serves, the notification queue's breaker and the dead tuples of the table. (R19)
+- `rwfw_core::process::run(Entry::new(build_app).migrations(..).modules(..).commands(..))`, which owns
+  `main`: the roles `web`, `worker` and `all` (the argument, then the config's `role`, then `all`),
+  `__rwfw` commands, the app's own commands, HTTP with `ConnectInfo<SocketAddr>`, and a graceful shutdown
+  on SIGTERM and Ctrl-C that gives the running jobs back. `process::serve(app, role)` for a `main` of its
+  own. `RwfwApp::build_app()` returns `App` (`map_router`, `state`, `into_parts`, `into_router`), and
+  `RwfwApp::on_worker(..)` runs when the worker starts. (R19)
+- `jobs::Worker::start(state)` and its `WorkerHandle` (`shutdown(deadline)`, `is_idle`). (R19)
+- `rwfw jobs status|list|show|retry|cancel|pause|resume|purge`, run in the app's binary as
+  `__rwfw jobs:*`. (R19)
+- `/health` says the role and the worker: `{"role": "all", "jobs": {"worker": "running", "running": 0}}`.
+  (R19)
+- Tests: `app.jobs()` with `run_due()`, `drain()`, `perform(job).attempt(n)`, `maintain()`,
+  `watch_once()`, `start_worker()`, `wait_idle()` and the `assert_enqueued*` asserts;
+  `TestApp::builder().provide(..)` swaps a service for a fake. (R19)
+- `rwfw_tauri::serve_app_in_background_with` and `desktop::attach_app(app, config, build_app)`, which
+  run the worker; closing the window gives the running jobs 2 s. (R19)
+- The `rwfw-jobs` skill and `rwfw docs jobs`. (R19)
+
+### Changed
+
+- `Scope::begin` returns a `ScopedTransaction`, which derefs to the `DatabaseTransaction`. (R19)
+- `RwfwApp::build()` and `App::into_router()` refuse when jobs are registered and the role is not `web`,
+  outside the test config: nothing could run them. (R19)
+- `rwfw dev` starts the app in a process group of its own, stops it with SIGTERM before it kills, and
+  passes `RWFW__JOBS__SHUTDOWN_SECS=2`. (R19)
+- `rwfw new app` generates a `main.rs` on `process::run`, a `build_app` in `lib.rs`, an entrypoint that
+  passes its arguments (`exec rwfw-app "$@"`) and `ENV RWFW__JOBS__APP_NAME` in the Dockerfile; the
+  desktop shell calls `attach_app`. (R19)
+
+### Removed
+
+- `AppState.broadcaster`, deprecated in 0.1.0-alpha.19. (R19)
+
 ## 0.1.0-alpha.19 (2026-12-10)
 
 ### Added

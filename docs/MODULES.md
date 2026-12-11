@@ -288,6 +288,14 @@ async fn the_last_batch_rolls_back_and_forth(app: TestApp) {
 }
 ```
 
+## Jobs
+
+A module declares its jobs next to the code that enqueues them, with `#[job(name = "<module>.<job>")]`
+(`rwfw docs jobs`). The macro registers each type with `inventory`, as `ModuleRegistration` does, so the
+`extern crate mod_x;` line in the app's `lib.rs` that links the module also links its jobs. Name them
+after the module: the name is stored in every row and outlives a move of the type. A module's jobs share
+the app's queues and worker; a queue of its own is `queue = "<module>"` on the job.
+
 ## Permissions
 
 A module declares its permissions in `permissions()`:
