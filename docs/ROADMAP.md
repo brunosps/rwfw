@@ -237,7 +237,7 @@ Postgres; o guia é `rwfw docs tenancy`.
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
 | R18 | Barramento: driver memória + Postgres LISTEN/NOTIFY | R14 | ✅ | [r18-barramento](specs/r18-barramento.md) |
-| R19 | Fila própria (`#[job]`, papéis `web`/`worker`/`all`, unicidade/throttle, enqueue na transação) | R14, R18 | 🟨 | [r19-fila](specs/r19-fila.md) |
+| R19 | Fila própria (`#[job]`, papéis `web`/`worker`/`all`, unicidade/throttle, enqueue na transação) | R14, R18 | ✅ | [r19-fila](specs/r19-fila.md) |
 | R20 | Agendador: cron no código + lease no Postgres | R19 | ⬜ | — |
 | R21 | Cache memória + Postgres; rate limit sobre Postgres; orçamento de chamadas de saída | R14 | ⬜ | — |
 | R22 | E-mail: `#[derive(Mailable)]`, SMTP/SES/log com failover, sempre pela fila, Mailpit + `/dev/mail` | R19 | ⬜ | — |
@@ -252,6 +252,17 @@ caminho todo; o que não se ouve para de tentar, que é o caso do PgBouncer em m
 `bus.listen_url`. O `broadcaster` ficou depreciado e sai na alpha.20, e o blog passou ao padrão do SSE: o
 evento `rwfw-open`, o refresh na reconexão, no total mudado e na lacuna. Nos testes, o `app.bus()` grava o que
 foi entregue e o `app.another_instance(..)` sobe a segunda instância no mesmo banco. O guia é `rwfw docs bus`.
+
+O R19 ficou pronto e saiu na 0.1.0-alpha.20 em 11/12/2026. Um job é um tipo com `#[job(name = "..")]`, gravado
+na `rwfw_jobs` do banco do app e enfileirado na transação de quem grava (`state.jobs.enqueue_in(&db, ..)`):
+o rollback não deixa job, e o worker roda cada um pelo menos uma vez, com o tenant e o usuário que o
+enfileiraram. Retry com backoff, timeout, snooze, cancelamento, `on_dead`, prazo e retenção vêm junto, e
+`unique`, `debounce`, `throttle` e `after_dead` mantêm um job por chave. O worker reivindica com `SKIP LOCKED`
+por um índice parcial, acorda pelo barramento (`rwfw.jobs`) e por poll, renova o lease num heartbeat e cerca
+toda transição pela execução. O `main.rs` passa ao `rwfw_core::process::run`, com os papéis `web`, `worker` e
+`all` e o desligamento gracioso no SIGTERM, que devolve os jobs em andamento sem gastar tentativa. Um vigia
+freia a fila que cresce sem fim. Os comandos `rwfw jobs ..` operam a fila, e nos testes o `app.jobs()` roda os
+jobs na tabela real, no relógio do teste. O `broadcaster` saiu. O guia é `rwfw docs jobs`.
 
 ### Onda 4 — tempo real
 

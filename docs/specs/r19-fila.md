@@ -1,6 +1,8 @@
 # R19 — Fila: `#[job]`, papéis `web`/`worker`/`all`, unicidade, debounce e throttle, enqueue na transação
 
-Status: aprovada em 11/12/2026, em implementação. Antes de escrevê-la, dez escolhas foram feitas:
+Status: pronta em 11/12/2026, saiu na 0.1.0-alpha.20. Os testes da implementação acharam e corrigiram o pânico
+do backoff com durações enormes (agora com teto de 100 anos) e a posição do `New` no `enqueue_many_in` do
+debounce. Antes de escrevê-la, dez escolhas foram feitas:
 
 - **o `process::run` do core passa a ser dono do `main.rs`.** Ele lê o argumento e o papel, trata os sinais e
   desliga tudo com graça. O `main.rs` gerado vira uma chamada ao `process::run`, e o `lib.rs` ganha o
