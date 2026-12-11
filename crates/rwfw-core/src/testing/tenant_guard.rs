@@ -9,7 +9,9 @@ use crate::sql::sql;
 /// as `&["account_id"]`) lacks row-level security or a policy, and when
 /// a materialized view reads a protected table: row-level security does not apply to what a
 /// materialized view holds. Each exception names the table and says why:
-/// `&[("audit_events", "append-only, read by the owner only")]`. Nothing to check on SQLite.
+/// `&[("audit_events", "append-only, read by the owner only")]`. The job queue's tables
+/// (`rwfw_jobs`, `rwfw_job_throttles`) are left out: the worker claims across tenants, and each
+/// row carries the scope its job runs with (`docs/JOBS.md`). Nothing to check on SQLite.
 ///
 /// ```ignore
 /// #[rwfw_macros::test]
@@ -41,6 +43,9 @@ pub fn assert_tenant_tables_protected<'a>(
     }
 }
 
+/// The job queue's tables with a `tenant_id`, which hold every tenant's jobs on purpose.
+const QUEUE_TABLES: [&str; 3] = ["rwfw_jobs", "rwfw_job_throttles", "rwfw_job_queues"];
+
 async fn findings(
     db: &impl ConnectionTrait,
     columns: &[&str],
@@ -50,6 +55,10 @@ async fn findings(
         return Ok(Vec::new());
     }
     let excepted = |name: &str| {
+        let bare = name.rsplit_once('.').map_or(name, |(_, bare)| bare);
+        if QUEUE_TABLES.contains(&bare) {
+            return true;
+        }
         exceptions.iter().any(|(table, _)| {
             *table == name
                 || name

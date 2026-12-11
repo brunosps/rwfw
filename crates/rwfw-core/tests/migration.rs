@@ -151,9 +151,9 @@ async fn a_migration_without_a_down_stops_the_whole_rollback(app: TestApp) {
     let db = app.db();
     three_batches(db).await;
 
-    // Five steps reach the framework's flash table, which has no down, past the functions of
-    // the tenant scope, which have one.
-    let error = migration::rollback(db, &all(), Rollback::Steps(5))
+    // Six steps reach the framework's flash table, which has no down, past the job tables and
+    // the functions of the tenant scope, which have one.
+    let error = migration::rollback(db, &all(), Rollback::Steps(6))
         .await
         .unwrap_err()
         .to_string();
@@ -294,8 +294,12 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
     let backend = db.get_database_backend();
     let flash = migration::core_migrations().remove(0);
     // The ledger as RWFW wrote it before R15, with the framework's migration in it.
+    // The job tables came after R15: an app of then had none.
     for sql in [
         "DROP TABLE rwfw_migrations".to_string(),
+        "DROP TABLE rwfw_job_throttles".to_string(),
+        "DROP TABLE rwfw_job_queues".to_string(),
+        "DROP TABLE rwfw_jobs".to_string(),
         "CREATE TABLE rwfw_migrations (module_name TEXT NOT NULL, version TEXT NOT NULL, \
          name TEXT NOT NULL, checksum TEXT NOT NULL, applied_at TEXT NOT NULL, \
          PRIMARY KEY (module_name, version))"
@@ -317,7 +321,11 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
     // The newer framework's own migration goes in the same batch.
     assert_eq!(
         names(report.applied.iter().collect()),
-        ["rwfw:202612100001 create_rwfw_scope", "a:1 create_mg_a1"]
+        [
+            "rwfw:202612100001 create_rwfw_scope",
+            "rwfw:202612110001 create_rwfw_jobs",
+            "a:1 create_mg_a1"
+        ]
     );
 
     // An older RWFW keeps writing rows without the new columns.
@@ -342,6 +350,7 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
             ("rwfw", Some(1)),
             ("old", Some(1)),
             ("rwfw", Some(2)),
+            ("rwfw", Some(2)),
             ("a", Some(2))
         ],
         "{backend:?}"
@@ -353,7 +362,11 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
         .unwrap();
     assert_eq!(
         names(plan.migrations()),
-        ["a:1 create_mg_a1", "rwfw:202612100001 create_rwfw_scope"]
+        [
+            "a:1 create_mg_a1",
+            "rwfw:202612110001 create_rwfw_jobs",
+            "rwfw:202612100001 create_rwfw_scope"
+        ]
     );
 }
 
@@ -370,7 +383,7 @@ async fn status_only_reads(app: TestApp) {
             .iter()
             .all(|status| status.state == MigrationState::Pending)
     );
-    assert_eq!(statuses.len(), 5);
+    assert_eq!(statuses.len(), 6);
     assert!(
         statuses
             .iter()
