@@ -12,7 +12,7 @@ pub(crate) mod postgres;
 pub(crate) mod sqlite;
 
 use chrono::{DateTime, Utc};
-use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, QueryResult, RuntimeErr};
+use sea_orm::{DbErr, QueryResult, RuntimeErr};
 
 /// Run the driver function of `conn`'s backend: `dispatch!(conn, insert(conn, &job, now))`.
 macro_rules! dispatch {
@@ -102,14 +102,11 @@ pub(crate) struct Claimed {
     pub timeout_ms: Option<i32>,
     pub expires_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
-    pub sensitive: bool,
     pub snoozes: i32,
     pub releases: i32,
-    pub losses: i32,
     pub decode_failures: i32,
     pub run_at: DateTime<Utc>,
     pub attempted_at: DateTime<Utc>,
-    pub unique_key: Option<String>,
 }
 
 /// The fence of every transition after the claim: the run that owns the row. The reaper fences
@@ -171,7 +168,6 @@ pub(crate) struct Lapsed {
     pub losses: i32,
     pub max_attempts: Option<i32>,
     pub worker_id: Option<String>,
-    pub lease_until: Option<DateTime<Utc>>,
     pub cancel_requested: bool,
 }
 
@@ -358,10 +354,6 @@ pub(crate) fn get_int_opt(row: &QueryResult, column: &str) -> Result<Option<i64>
     Ok(row.try_get::<Option<i16>>("", column)?.map(i64::from))
 }
 
-pub(crate) fn backend_of(conn: &impl ConnectionTrait) -> DatabaseBackend {
-    conn.get_database_backend()
-}
-
 /// The claimed job of a row that the claim returned.
 pub(crate) fn claimed_from(row: &QueryResult) -> Result<Claimed, DbErr> {
     Ok(Claimed {
@@ -378,14 +370,11 @@ pub(crate) fn claimed_from(row: &QueryResult) -> Result<Claimed, DbErr> {
         timeout_ms: get_int_opt(row, "timeout_ms")?.map(|v| v as i32),
         expires_at: get_time(row, "expires_at")?,
         created_at: get_time_required(row, "created_at")?,
-        sensitive: get_bool(row, "sensitive")?,
         snoozes: get_int(row, "snoozes")? as i32,
         releases: get_int(row, "releases")? as i32,
-        losses: get_int(row, "losses")? as i32,
         decode_failures: get_int(row, "decode_failures")? as i32,
         run_at: get_time_required(row, "run_at")?,
         attempted_at: get_time_required(row, "attempted_at")?,
-        unique_key: row.try_get("", "unique_key")?,
     })
 }
 
@@ -414,11 +403,6 @@ pub(crate) fn info_from(row: &QueryResult) -> Result<super::JobInfo, DbErr> {
 pub(crate) const INFO_COLUMNS: &str = "id, name, queue, state, attempt, run_at, created_at, \
      finished_at, tenant_id, user_id, last_error, dead_reason, priority";
 
-/// The columns `claimed_from` reads.
-pub(crate) const CLAIM_COLUMNS: &str = "id, name, queue, args, tenant_id, user_id, scope_values, \
-     attempt, runs, max_attempts, timeout_ms, expires_at, created_at, sensitive, snoozes, \
-     releases, losses, decode_failures, run_at, attempted_at, unique_key";
-
 /// What the throttle that drops did.
 #[derive(Debug)]
 pub(crate) enum Dropped {
@@ -438,7 +422,6 @@ pub(crate) fn lapsed_from(row: &QueryResult) -> Result<Lapsed, DbErr> {
         losses: get_int(row, "losses")? as i32,
         max_attempts: get_int_opt(row, "max_attempts")?.map(|v| v as i32),
         worker_id: row.try_get("", "worker_id")?,
-        lease_until: get_time(row, "lease_until")?,
         cancel_requested: get_bool(row, "cancel")?,
     })
 }

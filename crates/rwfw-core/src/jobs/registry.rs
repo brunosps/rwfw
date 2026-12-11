@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::pin::Pin;
 
-use super::{Dedupe, Failure, Job, JobContext, JobError, JobOptions, DEAD_HOOK};
+use super::{Failure, Job, JobContext, JobError, JobOptions, DEAD_HOOK};
 use crate::config::JobsConfig;
 
 pub(crate) type JobFuture = Pin<Box<dyn Future<Output = Result<(), JobError>> + Send>>;
@@ -203,11 +203,6 @@ impl Registry {
         self.get(name)
             .map(|job| job.registration.has_on_dead)
             .unwrap_or(true)
-    }
-
-    /// The dedupe rule of a name, `None` when the name is unknown.
-    pub(crate) fn dedupe(&self, name: &str) -> Option<Dedupe> {
-        self.get(name).map(|job| job.options.dedupe)
     }
 }
 

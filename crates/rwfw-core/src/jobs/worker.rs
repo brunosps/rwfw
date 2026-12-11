@@ -204,18 +204,6 @@ impl WorkerHandle {
     pub fn is_off(&self) -> bool {
         self.supervisor.is_none()
     }
-
-    /// Wait until no job runs, up to `timeout`. True when idle.
-    pub(crate) async fn wait_idle(&self, timeout: Duration) -> bool {
-        match &self.supervisor {
-            None => true,
-            Some(supervisor) => {
-                tokio::time::timeout(timeout, supervisor.inflight.idle())
-                    .await
-                    .is_ok()
-            }
-        }
-    }
 }
 
 /// Cuts a shutdown's wait short: the jobs that still run are aborted and given back now.

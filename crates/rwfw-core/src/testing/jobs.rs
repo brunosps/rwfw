@@ -12,7 +12,7 @@ use crate::app::AppState;
 use crate::jobs::driver::{self, dispatch};
 use crate::jobs::run::{Runner, Settled};
 use crate::jobs::watch::Watch;
-use crate::jobs::{Enqueue, Enqueued, Job, JobId, JobInfo, JobState, Worker};
+use crate::jobs::{Enqueue, Enqueued, Job, JobId, JobInfo, JobState, Released, Worker};
 
 use super::TestApp;
 
@@ -425,6 +425,24 @@ fn states(rows: &[(JobInfo, Option<serde_json::Value>)]) -> String {
 #[must_use = "dropping the WorkerGuard stops the worker"]
 pub struct WorkerGuard {
     app: TestApp,
+}
+
+impl WorkerGuard {
+    /// Shut the worker down as SIGTERM does: no more claims, the running jobs told to stop and
+    /// given `deadline`, and what is left given back to the queue without spending an attempt.
+    pub async fn shutdown(self, deadline: Duration) -> Released {
+        let handle = self
+            .app
+            .inner
+            .worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        match handle {
+            Some(handle) => handle.shutdown(deadline).await,
+            None => Released::default(),
+        }
+    }
 }
 
 impl Drop for WorkerGuard {

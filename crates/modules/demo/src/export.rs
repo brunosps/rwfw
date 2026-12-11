@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 /// The bus channel of the progress: each message's id is `<job id>-<percent>`.
 pub const PROGRESS: &str = "demo.export";
 
-/// Build an export of `rows` rows.
+/// Build an export of `rows` rows, a millisecond a row (up to 40,000), in four steps.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ExportDemo {
     pub rows: u32,
@@ -27,17 +27,16 @@ pub struct ExportDemo {
 impl Job for ExportDemo {
     async fn run(self, ctx: JobContext) -> Result<(), JobError> {
         let id = ctx.id().get();
-        let steps = self.rows.clamp(1, 4);
-        for step in 1..=steps {
-            if ctx.is_cancelled() {
-                // The shutdown or a jobs:cancel: stop between steps; the queue runs it again.
-                return Err(JobError::msg("stopped between steps"));
+        let step = Duration::from_millis(u64::from(self.rows.min(40_000)) / 4);
+        for quarter in 1..=4u32 {
+            tokio::select! {
+                _ = tokio::time::sleep(step) => {}
+                // The shutdown or a jobs:cancel: stop now; the queue runs it again.
+                _ = ctx.cancelled() => return Err(JobError::msg("stopped halfway")),
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            let percent = step * 100 / steps;
             ctx.state()
                 .bus
-                .publish(Message::new(PROGRESS, format!("{id}-{percent}")))
+                .publish(Message::new(PROGRESS, format!("{id}-{}", quarter * 25)))
                 .await?;
         }
         Ok(())

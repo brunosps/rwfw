@@ -515,14 +515,14 @@ pub(crate) async fn claim(
            FROM next WHERE j.id = next.id
          RETURNING j.id, j.name, j.queue, j.args, j.tenant_id, j.user_id, j.scope_values,
                    j.attempt, j.runs, j.max_attempts, j.timeout_ms, j.expires_at, j.created_at,
-                   j.sensitive, j.snoozes, j.releases, j.losses, j.decode_failures, j.run_at,
-                   j.attempted_at, j.unique_key"
+                   j.snoozes, j.releases, j.decode_failures, j.run_at, j.attempted_at"
     )
     .all(db)
     .await?;
     rows.iter().map(claimed_from).collect()
 }
 
+#[cfg(feature = "testing")]
 /// Claim one job by id, whatever its queue: the harness's `perform`.
 pub(crate) async fn claim_one(
     db: &impl ConnectionTrait,
@@ -542,8 +542,7 @@ pub(crate) async fn claim_one(
           WHERE j.id = {id} AND j.state IN ('scheduled', 'available')
          RETURNING j.id, j.name, j.queue, j.args, j.tenant_id, j.user_id, j.scope_values,
                    j.attempt, j.runs, j.max_attempts, j.timeout_ms, j.expires_at, j.created_at,
-                   j.sensitive, j.snoozes, j.releases, j.losses, j.decode_failures, j.run_at,
-                   j.attempted_at, j.unique_key"
+                   j.snoozes, j.releases, j.decode_failures, j.run_at, j.attempted_at"
     )
     .optional(db)
     .await?;
@@ -1312,6 +1311,7 @@ pub(crate) async fn table_exists(db: &impl ConnectionTrait) -> Result<bool, DbEr
     get_bool(&row, "present")
 }
 
+#[cfg(feature = "testing")]
 /// The rows of `name` (every row with `None`), in any state, oldest first, with their args:
 /// the asserts of the tests.
 pub(crate) async fn rows_named(
@@ -1331,6 +1331,7 @@ pub(crate) async fn rows_named(
         .collect()
 }
 
+#[cfg(feature = "testing")]
 /// Set a waiting job's attempt count, so its next claim is attempt `attempt + 1`: the
 /// `perform(..).attempt(n)` of the tests.
 pub(crate) async fn set_attempt(

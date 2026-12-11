@@ -1431,3 +1431,73 @@ async fn concurrent_enqueues_of_one_key_leave_one_job(app: TestApp) {
     assert_eq!(new, 1);
     app.jobs().assert_enqueued_times::<Once>(1).await;
 }
+
+// --- the shutdown -----------------------------------------------------------------------------
+
+static STUBBORN_STARTED: AtomicUsize = AtomicUsize::new(0);
+static POLITE_STARTED: AtomicUsize = AtomicUsize::new(0);
+
+/// Ignores the shutdown: it is aborted at the deadline.
+#[derive(Debug, Serialize, Deserialize)]
+struct Stubborn;
+
+#[job(name = "test.stubborn", attempts = 1)]
+impl Job for Stubborn {
+    async fn run(self, _ctx: JobContext) -> Result<(), JobError> {
+        STUBBORN_STARTED.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        Ok(())
+    }
+}
+
+/// Stops when told, with an error.
+#[derive(Debug, Serialize, Deserialize)]
+struct Polite;
+
+#[job(name = "test.polite", attempts = 1)]
+impl Job for Polite {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        POLITE_STARTED.fetch_add(1, Ordering::SeqCst);
+        ctx.cancelled().await;
+        Err(JobError::msg("stopped halfway"))
+    }
+}
+
+async fn until_started(counter: &AtomicUsize) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while counter.load(Ordering::SeqCst) == 0 {
+        assert!(std::time::Instant::now() < deadline, "the job never started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn row_of(app: &TestApp, name: &str) -> (String, i64, i64) {
+    let row = sql!("SELECT state, attempt, releases FROM rwfw_jobs WHERE name = {name}")
+        .one(app.db())
+        .await
+        .unwrap();
+    (
+        row.try_get::<String>("", "state").unwrap(),
+        i64::from(row.try_get::<i32>("", "attempt").unwrap()),
+        i64::from(row.try_get::<i32>("", "releases").unwrap()),
+    )
+}
+
+#[rwfw_macros::test(app = app)]
+async fn a_shutdown_gives_running_jobs_back_without_spending_an_attempt(app: TestApp) {
+    STUBBORN_STARTED.store(0, Ordering::SeqCst);
+    POLITE_STARTED.store(0, Ordering::SeqCst);
+    let jobs = app.jobs();
+    jobs.handle().enqueue(Stubborn).await.unwrap();
+    jobs.handle().enqueue(Polite).await.unwrap();
+    let worker = jobs.start_worker().await;
+    until_started(&STUBBORN_STARTED).await;
+    until_started(&POLITE_STARTED).await;
+    let started = std::time::Instant::now();
+    let released = worker.shutdown(Duration::from_millis(300)).await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(released.len(), 2, "{released:?}");
+    // Both had one attempt: a spent one would make them dead.
+    assert_eq!(row_of(&app, "test.stubborn").await, ("available".into(), 0, 1));
+    assert_eq!(row_of(&app, "test.polite").await, ("available".into(), 0, 1));
+}

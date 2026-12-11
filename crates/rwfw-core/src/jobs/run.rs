@@ -103,10 +103,6 @@ impl Live {
         }
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.lock().len()
-    }
-
     pub(crate) fn contains(&self, id: i64) -> bool {
         self.lock().contains_key(&id)
     }

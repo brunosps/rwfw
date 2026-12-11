@@ -586,7 +586,8 @@ async fn a_failing_receipt_retries_then_dies(app: TestApp) {
 - **`watch_once()`** is one round of the watcher: the backlog sample, the brake and the alarms. The growth
   alarm wants five rounds a minute apart (`app.travel(Duration::minutes(1))` between them).
 - **`start_worker()`** starts a real worker in the background, with the app's `on_worker` hooks, for a
-  test of two instances; it stops when the guard it returns goes. `wait_idle()` waits up to 5 s until it
+  test of two instances; it stops when the guard it returns goes, or as SIGTERM stops it with
+  `guard.shutdown(deadline)`, which gives the running jobs back and returns their ids. `wait_idle()` waits up to 5 s until it
   runs nothing and nothing is due.
 - **Services.** `TestApp::builder().provide(value)` puts a fake in place of a service the app provides,
   before the boot, so `state.get::<T>()` in a handler and `ctx.get::<T>()` in a job get the fake.

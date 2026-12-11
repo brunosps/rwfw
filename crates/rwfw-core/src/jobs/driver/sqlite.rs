@@ -421,8 +421,8 @@ pub(crate) async fn next_due(
 }
 
 const RETURNING_CLAIM: &str = "RETURNING id, name, queue, args, tenant_id, user_id, scope_values, \
-     attempt, runs, max_attempts, timeout_ms, expires_at, created_at, sensitive, snoozes, \
-     releases, losses, decode_failures, run_at, attempted_at, unique_key";
+     attempt, runs, max_attempts, timeout_ms, expires_at, created_at, snoozes, releases, \
+     decode_failures, run_at, attempted_at";
 
 pub(crate) async fn claim(
     db: &impl ConnectionTrait,
@@ -457,6 +457,7 @@ pub(crate) async fn claim(
     Ok(claimed)
 }
 
+#[cfg(feature = "testing")]
 pub(crate) async fn claim_one(
     db: &impl ConnectionTrait,
     id: i64,
@@ -1166,6 +1167,7 @@ pub(crate) async fn tuples(
     Ok(None)
 }
 
+#[cfg(feature = "testing")]
 /// The rows of `name` (every row with `None`), in any state, oldest first, with their args:
 /// the asserts of the tests.
 pub(crate) async fn rows_named(
@@ -1185,6 +1187,7 @@ pub(crate) async fn rows_named(
         .collect()
 }
 
+#[cfg(feature = "testing")]
 /// Set a waiting job's attempt count, so its next claim is attempt `attempt + 1`: the
 /// `perform(..).attempt(n)` of the tests.
 pub(crate) async fn set_attempt(

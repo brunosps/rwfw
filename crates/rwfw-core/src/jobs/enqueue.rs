@@ -223,10 +223,6 @@ impl Jobs {
         &self.inner.registry
     }
 
-    pub(crate) fn db(&self) -> &DatabaseConnection {
-        &self.inner.db
-    }
-
     pub(crate) fn bus(&self) -> &Bus {
         &self.inner.bus
     }

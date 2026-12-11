@@ -1,0 +1,250 @@
+//! R19: the app's binary under `rwfw_core::process::run`: its arguments, SIGTERM with a long
+//! job, and the refusal of a second app's worker on the same database. Each test runs the real
+//! binary on a SQLite file of its own; the test enqueues as a `web` instance would.
+#![cfg(unix)]
+
+use std::path::PathBuf;
+use std::process::{Child, Command, Output};
+use std::time::{Duration, Instant};
+
+use mod_demo::export::ExportDemo;
+use rwfw_core::app::App;
+use rwfw_core::config::AppConfig;
+use rwfw_core::sql::sql;
+
+const BIN: &str = env!("CARGO_BIN_EXE_rwfw-app");
+
+/// A folder and a database of the test's own, migrated by the binary.
+struct Place {
+    dir: PathBuf,
+    url: String,
+}
+
+impl Place {
+    fn new(name: &str) -> Place {
+        let dir = std::env::temp_dir().join(format!("rwfw-process-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.join("app.db").display());
+        let place = Place { dir, url };
+        let migrated = place.command(&["__rwfw", "migrate"]).output().unwrap();
+        assert!(migrated.status.success(), "{}", text(&migrated));
+        place
+    }
+
+    /// The binary, in the folder (no config files there), with the database from the env.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(BIN);
+        command
+            .args(args)
+            .current_dir(&self.dir)
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("RWFW__DATABASE__URL", &self.url)
+            .env("RWFW__LOGGING__LEVEL", "info")
+            .env("RWFW__LOGGING__FORMAT", "compact")
+            .env("RWFW__JOBS__SHUTDOWN_SECS", "2")
+            .env("NO_COLOR", "1");
+        command
+    }
+
+    fn spawn(&self, args: &[&str], log: &str, envs: &[(&str, &str)]) -> Child {
+        let file = std::fs::File::create(self.dir.join(log)).unwrap();
+        let mut command = self.command(args);
+        command
+            .envs(envs.iter().copied())
+            .stdout(file.try_clone().unwrap())
+            .stderr(file);
+        command.spawn().unwrap()
+    }
+
+    fn log(&self, log: &str) -> String {
+        std::fs::read_to_string(self.dir.join(log)).unwrap_or_default()
+    }
+
+    /// The app in this process, as a `web` instance on the same database.
+    async fn web(&self) -> App {
+        let config = AppConfig::for_test(&self.url)
+            .unwrap()
+            .with_override("role", "web")
+            .unwrap();
+        rwfw_app::build_app(config).await.unwrap()
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+fn text(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn terminate(child: &Child) {
+    let status = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+/// Wait for the child to exit, up to `within`; its exit code.
+fn exit_within(child: &mut Child, within: Duration) -> Option<i32> {
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status.code();
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+async fn until(what: &str, mut check: impl AsyncFnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !check().await {
+        assert!(Instant::now() < deadline, "waited 30 s for {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn job_row(app: &App) -> Option<(String, i32, i32)> {
+    let row = sql!("SELECT state, attempt, releases FROM rwfw_jobs WHERE name = 'demo.export'")
+        .optional(&app.state().db)
+        .await
+        .unwrap()?;
+    Some((
+        row.try_get("", "state").unwrap(),
+        row.try_get("", "attempt").unwrap(),
+        row.try_get("", "releases").unwrap(),
+    ))
+}
+
+#[test]
+fn an_argument_the_app_does_not_know_is_an_error() {
+    let place = Place::new("arguments");
+    let output = place.command(&["wroker"]).output().unwrap();
+    assert!(!output.status.success());
+    assert!(
+        text(&output).contains("unknown command `wroker`; use web, worker, all or __rwfw <command>"),
+        "{}",
+        text(&output)
+    );
+    let output = place.command(&["worker", "now"]).output().unwrap();
+    assert!(!output.status.success());
+    assert!(
+        text(&output).contains("the role `worker` takes no more arguments (got `now`)"),
+        "{}",
+        text(&output)
+    );
+    let output = place
+        .command(&[])
+        .env("RWFW__ROLE", "wroker")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        text(&output).contains("role `wroker` is not one of web, worker, all"),
+        "{}",
+        text(&output)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sigterm_gives_a_long_job_back_and_exits_zero() {
+    let place = Place::new("sigterm");
+    let web = place.web().await;
+    // 40 s of work: far past the 2 s the shutdown gives.
+    web.state()
+        .jobs
+        .enqueue(ExportDemo { rows: 40_000 })
+        .await
+        .unwrap();
+    let mut worker = place.spawn(&["worker"], "worker.log", &[]);
+    until("the job to run", async || {
+        job_row(&web).await.is_some_and(|(state, ..)| state == "running")
+    })
+    .await;
+    let sent = Instant::now();
+    terminate(&worker);
+    let code = exit_within(&mut worker, Duration::from_secs(6));
+    let log = place.log("worker.log");
+    assert_eq!(code, Some(0), "{log}");
+    assert!(sent.elapsed() < Duration::from_secs(4), "{:?}\n{log}", sent.elapsed());
+    // Back in the queue, without spending its attempt.
+    assert_eq!(
+        job_row(&web).await,
+        Some(("available".to_string(), 0, 1)),
+        "{log}"
+    );
+    assert!(log.contains("shutting down"), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_of_another_app_on_the_same_database_is_refused() {
+    let place = Place::new("two-apps");
+    let web = place.web().await;
+    let mut first = place.spawn(&["worker"], "first.log", &[("RWFW__JOBS__APP_NAME", "shop")]);
+    until("the first worker to serve its queues", async || {
+        sql!("SELECT COUNT(*) AS n FROM rwfw_job_queues WHERE worked_by IS NOT NULL")
+            .one(&web.state().db)
+            .await
+            .unwrap()
+            .try_get::<i64>("", "n")
+            .unwrap()
+            > 0
+    })
+    .await;
+    let mut second = place.spawn(&["worker"], "second.log", &[("RWFW__JOBS__APP_NAME", "blog")]);
+    let code = exit_within(&mut second, Duration::from_secs(20));
+    let log = place.log("second.log");
+    assert!(matches!(code, Some(code) if code != 0), "{code:?}\n{log}");
+    assert!(log.contains("shop"), "{log}");
+    terminate(&first);
+    assert_eq!(exit_within(&mut first, Duration::from_secs(6)), Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_all_role_serves_http_and_says_its_role() {
+    let place = Place::new("health");
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port().to_string()
+    };
+    let mut all = place.spawn(
+        &[],
+        "all.log",
+        &[
+            ("RWFW__SERVER__HOST", "127.0.0.1"),
+            ("RWFW__SERVER__PORT", &port),
+        ],
+    );
+    let url = format!("http://127.0.0.1:{port}/health");
+    let mut body = serde_json::Value::Null;
+    until("the server to answer", async || {
+        match reqwest::get(&url).await {
+            Ok(response) => {
+                body = response.json().await.unwrap();
+                true
+            }
+            Err(_) => false,
+        }
+    })
+    .await;
+    assert_eq!(body["role"], "all", "{body}");
+    assert_eq!(body["jobs"]["worker"], "running", "{body}");
+    terminate(&all);
+    assert_eq!(exit_within(&mut all, Duration::from_secs(6)), Some(0), "{}", place.log("all.log"));
+}
