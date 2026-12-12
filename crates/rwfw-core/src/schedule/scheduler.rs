@@ -433,7 +433,9 @@ impl Scheduler {
         if declarations.list.is_empty() {
             return Ok(());
         }
-        self.jobs.health().set_scheduler(crate::jobs::SchedulerHealth::Running);
+        self.jobs
+            .health()
+            .set_scheduler(crate::jobs::SchedulerHealth::Running);
         tracing::info!(
             target: TARGET,
             "scheduler started: {} schedule{}{}, tzdata {}",
@@ -510,7 +512,9 @@ impl Scheduler {
                 _ = stop.changed() => break,
             }
         }
-        self.jobs.health().set_scheduler(crate::jobs::SchedulerHealth::Off);
+        self.jobs
+            .health()
+            .set_scheduler(crate::jobs::SchedulerHealth::Off);
         Ok(())
     }
 
@@ -630,7 +634,12 @@ impl Scheduler {
     }
 
     /// A round that failed: the row records it, and the schedule backs off.
-    async fn failed(&self, declared: &Declared, due: DateTime<Utc>, error: &QueueError) -> Duration {
+    async fn failed(
+        &self,
+        declared: &Declared,
+        due: DateTime<Utc>,
+        error: &QueueError,
+    ) -> Duration {
         let now = Instant::now();
         let (count, warn) = {
             let mut failing = self.failing.lock().unwrap_or_else(|p| p.into_inner());
@@ -749,11 +758,7 @@ fn log_round(
     let previous = locked.last_outcome.as_deref();
     let grace = chrono::Duration::from_std(GRACE).expect("60s");
     if report.missed > 0 {
-        let count = format!(
-            "{}{}",
-            report.missed,
-            if report.more { "+" } else { "" }
-        );
+        let count = format!("{}{}", report.missed, if report.more { "+" } else { "" });
         let plural = if report.missed == 1 { "" } else { "s" };
         if now - due > grace {
             let then = if report.fired.is_empty() && report.advanced.is_none() {

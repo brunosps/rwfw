@@ -284,7 +284,12 @@ struct Keyed {
     key: String,
 }
 
-#[job(name = "test.keyed", unique = "pending", key = "{key}", unscoped = "no tenant data")]
+#[job(
+    name = "test.keyed",
+    unique = "pending",
+    key = "{key}",
+    unscoped = "no tenant data"
+)]
 impl Job for Keyed {
     async fn run(self, _ctx: JobContext) -> Result<(), JobError> {
         Ok(())
@@ -297,7 +302,12 @@ struct Debounced {
     key: String,
 }
 
-#[job(name = "test.debounced", debounce = "1h", key = "{key}", unscoped = "no tenant data")]
+#[job(
+    name = "test.debounced",
+    debounce = "1h",
+    key = "{key}",
+    unscoped = "no tenant data"
+)]
 impl Job for Debounced {
     async fn run(self, _ctx: JobContext) -> Result<(), JobError> {
         Ok(())
@@ -493,7 +503,11 @@ async fn a_new_row_starts_now_and_its_next_time_fires_once() {
     assert_eq!(hourly.text("on_missed").as_deref(), Some("once"));
     assert_eq!(hourly.text("on_overlap").as_deref(), Some("skip"));
     assert_eq!(
-        row(&app, "test.daily").await.unwrap().text("definition").as_deref(),
+        row(&app, "test.daily")
+            .await
+            .unwrap()
+            .text("definition")
+            .as_deref(),
         Some("cron 0 3 * * * America/Sao_Paulo")
     );
     assert!(row(&app, "test.skip").await.is_some(), "RwfwApp::schedule");
@@ -585,7 +599,10 @@ async fn the_job_knows_its_schedule_and_time() {
         )),
         "{logged:?}"
     );
-    assert!(logged.contains(&("by hand".into(), None, None)), "{logged:?}");
+    assert!(
+        logged.contains(&("by hand".into(), None, None)),
+        "{logged:?}"
+    );
 }
 
 #[rwfw_macros::test]
@@ -638,7 +655,10 @@ async fn missed_times_follow_each_policy() {
     assert!(line.contains("running the one for"), "{line}");
     let line = logs.line("schedule `test.skip` missed 5 runs");
     assert!(line.contains("running none (missed Skip)"), "{line}");
-    assert_eq!(row(&app, "test.hourly").await.unwrap().int("missed"), Some(4));
+    assert_eq!(
+        row(&app, "test.hourly").await.unwrap().int("missed"),
+        Some(4)
+    );
     // Skip fires a time that is on time.
     schedule.travel_to_next("test.skip").await;
     schedule.run_due().await.assert_fired("test.skip");
@@ -665,7 +685,10 @@ async fn a_round_a_few_seconds_late_logs_at_debug() {
     schedule.run_due().await.assert_fired("test.hourly");
     let text = logs.text();
     assert!(!text.contains("INFO rwfw::schedule"), "{text}");
-    assert!(logs.line("schedule fired schedule.name=test.hourly").contains("late_ms=3000"));
+    assert!(
+        logs.line("schedule fired schedule.name=test.hourly")
+            .contains("late_ms=3000")
+    );
 }
 
 // --- overlap ----------------------------------------------------------------------------------
@@ -683,7 +706,9 @@ async fn overlap_skip_waits_for_the_previous_job_in_every_state() {
     // Available: skipped; Allow fires.
     app.travel(hours(1));
     let fired = schedule.run_due().await;
-    fired.assert_skipped("test.hourly").assert_fired("test.allow");
+    fired
+        .assert_skipped("test.hourly")
+        .assert_fired("test.allow");
     assert_eq!(fired.outcome("test.hourly"), Some("overlap"));
     assert!(logs.line("schedule `test.hourly` skipped").contains("INFO"));
     logs.clear();
@@ -716,7 +741,10 @@ async fn overlap_skip_waits_for_the_previous_job_in_every_state() {
         fired.assert_fired("test.hourly");
         previous = fired.jobs("test.hourly")[0].0;
     }
-    assert!(logs.line("schedule `test.hourly` runs again").contains("3 runs were skipped"));
+    assert!(
+        logs.line("schedule `test.hourly` runs again")
+            .contains("3 runs were skipped")
+    );
     assert_eq!(
         row(&app, "test.hourly").await.unwrap().int("streak"),
         Some(0)
@@ -751,13 +779,23 @@ async fn a_retry_waiting_its_backoff_runs_at_the_next_time() {
         assert_eq!(waiting[0].info.scheduled_for(), Some(at));
         jobs.run_due().await.assert_ran(1);
         assert_eq!(
-            jobs.handle().status_in(app.db(), id).await.unwrap().unwrap().attempt(),
+            jobs.handle()
+                .status_in(app.db(), id)
+                .await
+                .unwrap()
+                .unwrap()
+                .attempt(),
             attempt
         );
     }
     // The third attempt was the last: dead. The next time enqueues a new job.
     assert_eq!(
-        jobs.handle().status_in(app.db(), id).await.unwrap().unwrap().state(),
+        jobs.handle()
+            .status_in(app.db(), id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state(),
         JobState::Dead
     );
     schedule.travel_to_next("test.broken").await;
@@ -802,7 +840,10 @@ async fn a_job_a_handler_enqueued_does_not_hold_the_schedule() {
     let fired = schedule.run_due().await;
     assert_eq!(fired.outcome("test.keyed"), Some("duplicate"));
     assert_eq!(fired.jobs("test.keyed"), [handler]);
-    assert_eq!(row(&app, "test.keyed").await.unwrap().int("last_job_id"), None);
+    assert_eq!(
+        row(&app, "test.keyed").await.unwrap().int("last_job_id"),
+        None
+    );
     app.travel(hours(1));
     assert_eq!(
         schedule.run_due().await.outcome("test.keyed"),
@@ -844,7 +885,10 @@ async fn a_merged_job_passes_to_the_schedule() {
     assert_eq!(waiting[0].info.schedule(), Some("test.debounced"));
     assert_eq!(waiting[0].info.scheduled_for(), Some(at));
     assert_eq!(
-        row(&app, "test.debounced").await.unwrap().int("last_job_id"),
+        row(&app, "test.debounced")
+            .await
+            .unwrap()
+            .int("last_job_id"),
         Some(handler.0)
     );
 }
@@ -949,14 +993,21 @@ async fn a_paused_schedule_resumes_without_running_the_paused_times() {
     schedule.run_due().await;
     let out = command(
         &app,
-        &["schedule:pause", "test.hourly", "--reason", "provider migration"],
+        &[
+            "schedule:pause",
+            "test.hourly",
+            "--reason",
+            "provider migration",
+        ],
     )
     .await
     .unwrap();
     assert!(out.contains("Schedule `test.hourly` paused"), "{out}");
     app.travel(hours(3));
     let fired = schedule.run_due().await;
-    fired.assert_not_fired("test.hourly").assert_fired("test.allow");
+    fired
+        .assert_not_fired("test.hourly")
+        .assert_fired("test.allow");
     let list = command(&app, &["schedule:list"]).await.unwrap();
     assert!(list.contains("paused 3h ago: provider migration"), "{list}");
     let out = command(&app, &["schedule:resume", "test.hourly"])
@@ -1056,7 +1107,10 @@ async fn a_clock_that_went_back_past_a_period_starts_again_from_now() {
     app.travel(-hours(2) - minutes(30));
     let now = app.now();
     schedule.run_due().await.assert_not_fired("test.hourly");
-    assert!(logs.line("schedule `test.hourly`: the clock went back").contains("WARN"));
+    assert!(
+        logs.line("schedule `test.hourly`: the clock went back")
+            .contains("WARN")
+    );
     assert_eq!(
         row(&app, "test.hourly").await.unwrap().time("through"),
         Some(now)
@@ -1074,10 +1128,7 @@ async fn upcoming_reads_the_definition_without_the_database() {
     let schedule = app.schedule();
     assert_eq!(
         schedule.upcoming("test.daily", 2),
-        [
-            utc("2026-12-15T06:00:00Z"),
-            utc("2026-12-16T06:00:00Z")
-        ]
+        [utc("2026-12-15T06:00:00Z"), utc("2026-12-16T06:00:00Z")]
     );
     assert_eq!(
         schedule.upcoming("test.hourly", 1),
@@ -1109,7 +1160,13 @@ async fn the_commands_read_the_rows() {
     schedule.travel_to_next("test.hourly").await;
     schedule.run_due().await;
     let list = command(&app, &["schedule:list"]).await.unwrap();
-    for name in ["test.hourly", "test.skip", "test.all", "test.allow", "test.daily"] {
+    for name in [
+        "test.hourly",
+        "test.skip",
+        "test.all",
+        "test.allow",
+        "test.daily",
+    ] {
         assert!(list.contains(name), "{list}");
     }
     assert!(
@@ -1130,8 +1187,13 @@ async fn the_commands_read_the_rows() {
         .unwrap();
     assert!(show.contains("Last jobs:"), "{show}");
     assert!(show.contains("available"), "{show}");
-    let run = command(&app, &["schedule:run", "test.daily"]).await.unwrap();
-    assert!(run.contains("Schedule `test.daily`: enqueued job #"), "{run}");
+    let run = command(&app, &["schedule:run", "test.daily"])
+        .await
+        .unwrap();
+    assert!(
+        run.contains("Schedule `test.daily`: enqueued job #"),
+        "{run}"
+    );
     let error = command(&app, &["schedule:run", "test.nothing"])
         .await
         .unwrap_err();
@@ -1147,7 +1209,10 @@ async fn row_security_refuses_a_scheduled_job_that_is_not_unscoped() {
     // config/test.yaml names a runtime role. The rule reads the config, so it holds on SQLite
     // too: an app that tests on SQLite sees what Postgres would refuse.
     let error = TestApp::builder()
-        .try_boot(async |config| build(config, Kit::Scoped).await, run_migrations)
+        .try_boot(
+            async |config| build(config, Kit::Scoped).await,
+            run_migrations,
+        )
         .await
         .err()
         .expect("a scoped job was scheduled under row-level security");
@@ -1212,7 +1277,9 @@ async fn no_alarm_for_a_paused_disabled_or_changed_schedule() {
     let (logs, _guard) = Logs::capture();
     let jobs = app.jobs();
     app.schedule().run_due().await;
-    command(&app, &["schedule:pause", "test.allow"]).await.unwrap();
+    command(&app, &["schedule:pause", "test.allow"])
+        .await
+        .unwrap();
     let other = instance(&app, Kit::HalfHour).await;
     other.schedule().run_due().await;
     jobs.watch_once().await;
@@ -1227,11 +1294,17 @@ async fn no_alarm_for_a_paused_disabled_or_changed_schedule() {
         );
     }
     // A resume moves the mark: not late.
-    command(&app, &["schedule:resume", "test.allow"]).await.unwrap();
+    command(&app, &["schedule:resume", "test.allow"])
+        .await
+        .unwrap();
     logs.clear();
     app.travel(minutes(1));
     jobs.watch_once().await;
-    assert!(!logs.has("schedule `test.allow` is late"), "{}", logs.text());
+    assert!(
+        !logs.has("schedule `test.allow` is late"),
+        "{}",
+        logs.text()
+    );
 }
 
 #[rwfw_macros::test]
@@ -1295,7 +1368,10 @@ async fn concurrent_instances_fire_each_time_once() {
 #[rwfw_macros::test]
 async fn the_real_loop_fires_each_second_once_across_three_instances() {
     let app = TestApp::builder()
-        .boot(async |config| build(config, Kit::Fast).await, run_migrations)
+        .boot(
+            async |config| build(config, Kit::Fast).await,
+            run_migrations,
+        )
         .await;
     if !on_postgres(&app) {
         return;
@@ -1330,14 +1406,13 @@ async fn the_schedules_table_takes_hot_updates() {
         .await
         .unwrap();
     assert_eq!(indexes.len(), 1);
-    let options: Option<Vec<String>> = sql!(
-        "SELECT reloptions FROM pg_class WHERE oid = 'public.rwfw_schedules'::regclass"
-    )
-    .one(app.db())
-    .await
-    .unwrap()
-    .try_get("", "reloptions")
-    .unwrap();
+    let options: Option<Vec<String>> =
+        sql!("SELECT reloptions FROM pg_class WHERE oid = 'public.rwfw_schedules'::regclass")
+            .one(app.db())
+            .await
+            .unwrap()
+            .try_get("", "reloptions")
+            .unwrap();
     assert_eq!(options, Some(vec!["fillfactor=50".to_string()]));
 }
 
@@ -1350,7 +1425,9 @@ async fn a_locked_row_is_skipped_by_the_round_and_times_out_the_command() {
     let schedule = app.schedule();
     schedule.run_due().await;
     app.travel(hours(1));
-    let holder = sea_orm::Database::connect(app.database_url()).await.unwrap();
+    let holder = sea_orm::Database::connect(app.database_url())
+        .await
+        .unwrap();
     let tx = sea_orm::TransactionTrait::begin(&holder).await.unwrap();
     sql!("SELECT name FROM rwfw_schedules WHERE name = 'test.hourly' FOR UPDATE")
         .execute(&tx)
@@ -1358,7 +1435,9 @@ async fn a_locked_row_is_skipped_by_the_round_and_times_out_the_command() {
         .unwrap();
     let started = std::time::Instant::now();
     let fired = schedule.run_due().await;
-    fired.assert_not_fired("test.hourly").assert_fired("test.allow");
+    fired
+        .assert_not_fired("test.hourly")
+        .assert_fired("test.allow");
     assert!(started.elapsed() < Duration::from_secs(4));
     let started = std::time::Instant::now();
     let error = command(&app, &["schedule:run", "test.hourly"])

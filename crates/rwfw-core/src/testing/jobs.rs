@@ -219,12 +219,12 @@ impl TestJobs {
     fn start(&self, scheduler: bool) -> impl Future<Output = WorkerGuard> + '_ {
         let caller = Location::caller();
         async move {
-            let handle = Worker::start_with(
-                self.state.clone(),
-                crate::jobs::worker::Start { scheduler },
-            )
-            .await
-                .unwrap_or_else(|error| panic!("{caller}: the worker did not start: {error:#}"));
+            let handle =
+                Worker::start_with(self.state.clone(), crate::jobs::worker::Start { scheduler })
+                    .await
+                    .unwrap_or_else(|error| {
+                        panic!("{caller}: the worker did not start: {error:#}")
+                    });
             let mut slot = self
                 .app
                 .inner

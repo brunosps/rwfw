@@ -46,9 +46,9 @@ pub use factory::{Factory, FactoryBuilder, Row, TEST_SEED};
 pub use jobs::{Perform, Performed, Queued, Ran, TestJobs, WorkerGuard};
 pub use request::TestRequest;
 pub use response::{Node, TestResponse};
-pub use schedule::{Fired, TestSchedule};
 /// `#[derive(Factory)]`: see [`Factory`].
 pub use rwfw_macros::Factory;
+pub use schedule::{Fired, TestSchedule};
 pub use sql_guard::assert_sql_is_bound;
 pub use tenant_guard::assert_tenant_tables_protected;
 pub use user::{TestUser, UserFactory, UserFactoryBuilder};

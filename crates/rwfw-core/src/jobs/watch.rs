@@ -34,7 +34,11 @@ pub(crate) struct Watch {
     /// Since when this process is awake, on the app's clock: the schedules' alarms wait 5
     /// minutes. A jump of the wall clock past the monotonic one between two rounds (a laptop
     /// back from sleep) counts as waking again.
-    awake: Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>, Instant)>,
+    awake: Option<(
+        chrono::DateTime<chrono::Utc>,
+        chrono::DateTime<chrono::Utc>,
+        Instant,
+    )>,
 }
 
 impl Watch {

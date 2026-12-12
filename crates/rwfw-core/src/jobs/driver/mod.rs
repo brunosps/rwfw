@@ -291,10 +291,14 @@ pub(crate) fn is_missing_table(text: &str) -> bool {
         || text.contains("rwfw_schedules"))
         && (text.contains("does not exist") || text.contains("no such table"));
     // The columns of R20 on a database migrated up to R19.
-    let column = (text.contains("\"schedule\"") || text.contains("\"scheduled_for\"")
-        || text.contains("column: schedule") || text.contains("column: scheduled_for")
-        || text.contains("column: j.schedule") || text.contains("column: j.scheduled_for"))
-        && (text.contains("does not exist") || text.contains("no such column")
+    let column = (text.contains("\"schedule\"")
+        || text.contains("\"scheduled_for\"")
+        || text.contains("column: schedule")
+        || text.contains("column: scheduled_for")
+        || text.contains("column: j.schedule")
+        || text.contains("column: j.scheduled_for"))
+        && (text.contains("does not exist")
+            || text.contains("no such column")
             || text.contains("has no column"));
     table || column
 }

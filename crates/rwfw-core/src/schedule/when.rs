@@ -71,7 +71,9 @@ pub(crate) fn parse_cron(expression: &str) -> Result<(String, Cron), String> {
         .dom_and_dow(false)
         .fixed_time_rule(FixedTimeRule::NoWildcard)
         .build();
-    let cron = parser.parse(&canonical).map_err(|error| error.to_string())?;
+    let cron = parser
+        .parse(&canonical)
+        .map_err(|error| error.to_string())?;
     Ok((canonical, cron))
 }
 
@@ -223,7 +225,8 @@ impl When {
                         // Too many to walk: the most recent come from a start a few times back.
                         let mut back = zoned(floor_second(until), tz);
                         for _ in 0..keep + 2 {
-                            back = back.and_then(|at| cron.find_previous_occurrence(&at, false).ok());
+                            back =
+                                back.and_then(|at| cron.find_previous_occurrence(&at, false).ok());
                         }
                         let start = back
                             .and_then(|at| from_zoned(&at))

@@ -89,7 +89,12 @@ fn every_counts_the_times_in_an_interval_without_walking_it() {
     assert!(year.more);
     assert_eq!(year.latest(), Some(utc("2026-12-12T00:00:00Z")));
     assert_eq!(
-        every.between(utc("2026-12-01T00:00:00Z"), utc("2026-12-01T00:00:00Z"), 10, 1),
+        every.between(
+            utc("2026-12-01T00:00:00Z"),
+            utc("2026-12-01T00:00:00Z"),
+            10,
+            1
+        ),
         super::when::Occurrences::default()
     );
 }
@@ -150,9 +155,7 @@ fn a_stepped_hour_is_an_interval_and_a_list_of_hours_is_fixed() {
     // 06/09/2026, midnight jumps to 01:00 in Santiago.
     let stepped = cron("0 */6 * * *", "America/Santiago");
     let listed = cron("0 0,6,12,18 * * *", "America/Santiago");
-    let on_day = |when: &When| {
-        all_between(when, "2026-09-06T03:00:00Z", "2026-09-06T05:30:00Z")
-    };
+    let on_day = |when: &When| all_between(when, "2026-09-06T03:00:00Z", "2026-09-06T05:30:00Z");
     assert!(on_day(&stepped).is_empty(), "{:?}", on_day(&stepped));
     assert_eq!(on_day(&listed), vec![utc("2026-09-06T04:00:00Z")]);
 }
@@ -411,11 +414,7 @@ fn a_valid_schedule_gets_its_definition_and_policies() {
         s.job(Unique).cron("*/5 * * * *").overlap(Overlap::Allow);
     })
     .unwrap();
-    let names: Vec<&str> = declarations
-        .list
-        .iter()
-        .map(|d| d.name.as_str())
-        .collect();
+    let names: Vec<&str> = declarations.list.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(names, ["test.purge", "test.purge_monthly", "test.unique"]);
     let monthly = declarations.get("test.purge_monthly").unwrap();
     assert_eq!(monthly.definition, "cron 0 3 1 * * America/Sao_Paulo");
@@ -528,7 +527,9 @@ fn the_boot_refuses_what_would_not_run_as_written() {
     );
     refused(
         |s| {
-            s.job(Purge::default()).name("rwfw.cleanup").every(1.hours());
+            s.job(Purge::default())
+                .name("rwfw.cleanup")
+                .every(1.hours());
         },
         "reserved for rwfw",
     );
@@ -661,8 +662,7 @@ fn the_config_reads_a_list_or_a_comma_separated_string() {
         serde_json::from_value(serde_json::json!({"disabled": "a.b, c.d ,"})).unwrap();
     assert_eq!(config.disabled, ["a.b", "c.d"]);
     let config: ScheduleConfig =
-        serde_json::from_value(serde_json::json!({"disabled": ["a.b"], "enabled": false}))
-            .unwrap();
+        serde_json::from_value(serde_json::json!({"disabled": ["a.b"], "enabled": false})).unwrap();
     assert_eq!(config.disabled, ["a.b"]);
     assert!(!config.enabled);
     let config: ScheduleConfig = serde_json::from_value(serde_json::json!({})).unwrap();
@@ -682,17 +682,35 @@ fn the_start_of_a_round_follows_the_definition_rule() {
     let now = utc("2026-12-12T12:00:00Z");
     // Same definition, changed long ago: from the mark.
     assert_eq!(
-        scheduler::start_of(declared, "every 3600s", utc("2026-11-01T00:00:00Z"), through, now),
+        scheduler::start_of(
+            declared,
+            "every 3600s",
+            utc("2026-11-01T00:00:00Z"),
+            through,
+            now
+        ),
         through
     );
     // Same definition, written at a boot after the mark: a minute before it.
     assert_eq!(
-        scheduler::start_of(declared, "every 3600s", utc("2026-12-10T00:00:00Z"), through, now),
+        scheduler::start_of(
+            declared,
+            "every 3600s",
+            utc("2026-12-10T00:00:00Z"),
+            through,
+            now
+        ),
         utc("2026-12-09T23:59:00Z")
     );
     // Another definition (an old binary): only the last minute.
     assert_eq!(
-        scheduler::start_of(declared, "every 60s", utc("2026-11-01T00:00:00Z"), through, now),
+        scheduler::start_of(
+            declared,
+            "every 60s",
+            utc("2026-11-01T00:00:00Z"),
+            through,
+            now
+        ),
         utc("2026-12-12T11:59:00Z")
     );
 }

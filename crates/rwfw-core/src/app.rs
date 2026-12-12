@@ -143,7 +143,10 @@ impl RwfwApp {
     ///     s.job(PruneSessions).every(1.hours());
     /// })
     /// ```
-    pub fn schedule(mut self, declare: impl FnOnce(&mut crate::schedule::Schedule) + Send + 'static) -> Self {
+    pub fn schedule(
+        mut self,
+        declare: impl FnOnce(&mut crate::schedule::Schedule) + Send + 'static,
+    ) -> Self {
         self.schedules.push(Box::new(declare));
         self
     }

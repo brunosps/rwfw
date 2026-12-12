@@ -237,11 +237,7 @@ impl Jobs {
 
     /// The app's schedules; none before the boot sets them.
     pub(crate) fn schedules(&self) -> Arc<crate::schedule::Declarations> {
-        self.inner
-            .schedules
-            .get()
-            .cloned()
-            .unwrap_or_default()
+        self.inner.schedules.get().cloned().unwrap_or_default()
     }
 
     /// The `$now` of the queue's SQL: the test clock's time, or `None` for the statement's own.

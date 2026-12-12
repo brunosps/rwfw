@@ -5,7 +5,9 @@
 use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DbErr};
 
-use super::{Finish, Locked, ROW_COLUMNS, Register, Row, ViewRow, locked_from, row_from, view_from};
+use super::{
+    Finish, Locked, ROW_COLUMNS, Register, Row, ViewRow, locked_from, row_from, view_from,
+};
 use crate::jobs::JobInfo;
 use crate::jobs::driver::{INFO_COLUMNS, get_int, get_json, info_from};
 use crate::sql::{Sql, sql};

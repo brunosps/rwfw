@@ -595,14 +595,15 @@ impl AppConfig {
             Err(config::ConfigError::NotFound(_)) => return Ok(ScheduleConfig::default()),
             Err(error) => anyhow::bail!("config `schedule` is invalid: {error}"),
         };
-        let schedule: ScheduleConfig = serde_path_to_error::deserialize(value).map_err(|error| {
-            let path = error.path().to_string();
-            if path == "." {
-                anyhow::anyhow!("config `schedule` is invalid: {}", error.inner())
-            } else {
-                anyhow::anyhow!("config `schedule` is invalid: `{path}`: {}", error.inner())
-            }
-        })?;
+        let schedule: ScheduleConfig =
+            serde_path_to_error::deserialize(value).map_err(|error| {
+                let path = error.path().to_string();
+                if path == "." {
+                    anyhow::anyhow!("config `schedule` is invalid: {}", error.inner())
+                } else {
+                    anyhow::anyhow!("config `schedule` is invalid: `{path}`: {}", error.inner())
+                }
+            })?;
         Ok(schedule)
     }
 

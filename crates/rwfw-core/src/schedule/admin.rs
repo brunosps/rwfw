@@ -268,7 +268,10 @@ async fn show(db: &DatabaseConnection, name: &str, out: &mut impl Write) -> anyh
             "paused_reason",
             row.paused_reason.clone().unwrap_or_else(|| "-".to_string()),
         ),
-        ("seen_at", format!("{} ({})", time(Some(row.seen_at)), ago(now, row.seen_at))),
+        (
+            "seen_at",
+            format!("{} ({})", time(Some(row.seen_at)), ago(now, row.seen_at)),
+        ),
         ("created_at", time(Some(row.created_at))),
     ];
     let width = fields.iter().map(|(key, _)| key.len()).max().unwrap_or(0);
@@ -328,9 +331,10 @@ async fn run_by_hand(
             out,
             "Schedule `{name}`: job #{id} of the same key already waits (unique); nothing new."
         )?,
-        Enqueued::Merged(id) => {
-            writeln!(out, "Schedule `{name}`: merged into waiting job #{id} (debounce).")?
-        }
+        Enqueued::Merged(id) => writeln!(
+            out,
+            "Schedule `{name}`: merged into waiting job #{id} (debounce)."
+        )?,
         Enqueued::Throttled { until } => writeln!(
             out,
             "Schedule `{name}`: throttled until {}.",

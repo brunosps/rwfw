@@ -39,11 +39,8 @@ impl TestApp {
                 "{caller}: the app has no schedules: its router did not come from RwfwApp::build"
             );
         };
-        let scheduler = Scheduler::new(
-            state.jobs.clone(),
-            state.db.clone(),
-            state.jobs.schedules(),
-        );
+        let scheduler =
+            Scheduler::new(state.jobs.clone(), state.db.clone(), state.jobs.schedules());
         TestSchedule {
             app: self.clone(),
             state,

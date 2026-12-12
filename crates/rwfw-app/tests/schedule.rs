@@ -20,10 +20,7 @@ async fn prune_sessions_runs_every_hour(app: TestApp) {
     );
     schedule.run_due().await.assert_nothing_fired();
     schedule.travel_to_next("app.prune_sessions").await;
-    schedule
-        .run_due()
-        .await
-        .assert_fired("app.prune_sessions");
+    schedule.run_due().await.assert_fired("app.prune_sessions");
     app.jobs().drain().await.assert_all_completed();
 }
 
@@ -45,10 +42,12 @@ async fn prune_sessions_deletes_only_what_expired(app: TestApp) {
 
     app.jobs().perform(PruneSessions).await.assert_completed();
     app.assert_database_count("auth_sessions", 1).await;
-    app.assert_database_count("auth_oauth_login_states", 1).await;
+    app.assert_database_count("auth_oauth_login_states", 1)
+        .await;
 
     app.travel(Duration::days(400));
     app.jobs().perform(PruneSessions).await.assert_completed();
     app.assert_database_count("auth_sessions", 0).await;
-    app.assert_database_count("auth_oauth_login_states", 0).await;
+    app.assert_database_count("auth_oauth_login_states", 0)
+        .await;
 }

@@ -161,7 +161,6 @@ impl Schedule {
         });
         self.entries.last_mut().expect("just pushed")
     }
-
 }
 
 impl Entry {
@@ -236,7 +235,10 @@ impl Declarations {
 
     /// The schedules this process may fire.
     pub(crate) fn active(&self) -> Vec<&Declared> {
-        self.list.iter().filter(|declared| !declared.disabled).collect()
+        self.list
+            .iter()
+            .filter(|declared| !declared.disabled)
+            .collect()
     }
 
     pub(crate) fn all(&self) -> Vec<&Declared> {
@@ -244,7 +246,10 @@ impl Declarations {
     }
 
     pub(crate) fn names(&self) -> Vec<String> {
-        self.list.iter().map(|declared| declared.name.clone()).collect()
+        self.list
+            .iter()
+            .map(|declared| declared.name.clone())
+            .collect()
     }
 }
 
@@ -322,7 +327,9 @@ pub(crate) fn check(
         };
         let args = match &entry.args {
             Ok(args) => args.clone(),
-            Err(error) => anyhow::bail!("schedule `{name}`: its job args do not serialize: {error}"),
+            Err(error) => {
+                anyhow::bail!("schedule `{name}`: its job args do not serialize: {error}")
+            }
         };
         let size = args.to_string().len();
         if size > jobs.max_args_bytes {
