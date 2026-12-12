@@ -1,6 +1,6 @@
 # R20 — Agendador: `every` e `cron` no código, um disparo por horário pela marca no banco
 
-Status: para aprovação, 12/12/2026. Quatro escolhas foram feitas antes de escrevê-la:
+Status: aprovada em 12/12/2026. Quatro escolhas foram feitas antes de escrevê-la:
 
 - **o disparo único vem de uma marca por schedule, e não de um líder.** A tabela `rwfw_schedules` guarda, por
   schedule, até que instante os horários já foram tratados. O worker que trava a linha enfileira o job e
@@ -19,7 +19,9 @@ A spec passou por uma revisão adversarial antes de ir para aprovação: três l
 código do R19, os casos de falha). Ela achou três pontos que bloqueavam (a definição nova só valia na primeira
 rodada, o que podia perder o ciclo mensal seguinte; a regra do `.name` forçava renomear o schedule que já
 existia, o que dispara duas vezes num deploy rolante; os comandos `schedule:*` não enxergavam o
-`RwfwApp::schedule`) e uns 70 menores. O que ela achou já está no texto.
+`RwfwApp::schedule`) e uns 70 menores. O que ela achou já está no texto. Três escolhas que ela levantou foram
+feitas na aprovação: `every` vai até menos de um dia (para mais, `cron` com fuso); com `database.runtime_role`,
+o boot exige `#[job(unscoped = "..")]` no tipo agendado; e entra `schedule.disabled` na config.
 
 Item R20 do [ROADMAP](../ROADMAP.md), onda 3 (Postgres como infraestrutura). Depende do R19 (a fila, o
 `enqueue_in`, os papéis e o `$now` do relógio de teste). O R29 depende dele; o R21, o R27 e o R30 podem
