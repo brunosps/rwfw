@@ -403,7 +403,7 @@ CREATE INDEX rwfw_jobs_schedule ON public.rwfw_jobs (schedule, id) WHERE schedul
 - **Sem RLS,** como as tabelas da fila: o agendador trata schedules de todo o app, e nenhuma linha tem tenant.
   Os grants e os default privileges do R17 alcançam a tabela nova.
 - **No SQLite:** os horários são o texto do `Sql::time`, os args são texto JSON, e são três `ALTER TABLE ..
-  ADD COLUMN` a mais. O down apaga o índice `rwfw_jobs_schedule` antes dos `DROP COLUMN`, porque o SQLite não
+  ADD COLUMN`. O down apaga o índice `rwfw_jobs_schedule` antes dos `DROP COLUMN`, porque o SQLite não
   apaga uma coluna indexada; o 3.46 embutido tem `DROP COLUMN`.
 
 ### 8. O SQL
