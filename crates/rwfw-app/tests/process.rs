@@ -1,5 +1,6 @@
-//! R19: the app's binary under `rwfw_core::process::run`: its arguments, SIGTERM with a long
-//! job, and the refusal of a second app's worker on the same database. Each test runs the real
+//! R19 and R20: the app's binary under `rwfw_core::process::run`: its arguments, SIGTERM with a
+//! long job, the refusal of a second app's worker on the same database, and the scheduler of
+//! the roles. Each test runs the real
 //! binary on a SQLite file of its own; the test enqueues as a `web` instance would.
 #![cfg(unix)]
 
@@ -260,11 +261,79 @@ async fn the_all_role_serves_http_and_says_its_role() {
     .await;
     assert_eq!(body["role"], "all", "{body}");
     assert_eq!(body["jobs"]["worker"], "running", "{body}");
+    // Its scheduler registers the schedule `build_app` declares.
+    let web = place.web().await;
+    until("the schedule's row", async || {
+        sql!("SELECT name FROM rwfw_schedules WHERE name = 'app.prune_sessions'")
+            .optional(&web.state().db)
+            .await
+            .unwrap()
+            .is_some()
+    })
+    .await;
+    let body: serde_json::Value = reqwest::get(&url).await.unwrap().json().await.unwrap();
+    assert_eq!(body["jobs"]["scheduler"], "running", "{body}");
+    // The command reads the rows: it sees the schedule of `build_app`, which `__rwfw` does not
+    // build.
+    let list = place
+        .command(&["__rwfw", "schedule:list"])
+        .output()
+        .unwrap();
+    assert!(
+        text(&list).contains("app.prune_sessions  (app.prune_sessions)  every 1h"),
+        "{}",
+        text(&list)
+    );
     terminate(&all);
     assert_eq!(
         exit_within(&mut all, Duration::from_secs(6)),
         Some(0),
         "{}",
         place.log("all.log")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_web_role_runs_no_scheduler() {
+    let place = Place::new("web-role");
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port().to_string()
+    };
+    let mut web = place.spawn(
+        &["web"],
+        "web.log",
+        &[
+            ("RWFW__SERVER__HOST", "127.0.0.1"),
+            ("RWFW__SERVER__PORT", &port),
+        ],
+    );
+    let url = format!("http://127.0.0.1:{port}/health");
+    let mut body = serde_json::Value::Null;
+    until("the server to answer", async || {
+        match reqwest::get(&url).await {
+            Ok(response) => {
+                body = response.json().await.unwrap();
+                true
+            }
+            Err(_) => false,
+        }
+    })
+    .await;
+    assert_eq!(body["role"], "web", "{body}");
+    assert_eq!(body["jobs"]["scheduler"], "off", "{body}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let app = place.web().await;
+    let row = sql!("SELECT name FROM rwfw_schedules")
+        .optional(&app.state().db)
+        .await
+        .unwrap();
+    assert!(row.is_none(), "{}", place.log("web.log"));
+    terminate(&web);
+    assert_eq!(
+        exit_within(&mut web, Duration::from_secs(6)),
+        Some(0),
+        "{}",
+        place.log("web.log")
     );
 }

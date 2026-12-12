@@ -229,6 +229,7 @@ pub(crate) struct Declarations {
 }
 
 impl Declarations {
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn get(&self, name: &str) -> Option<&Declared> {
         self.list.iter().find(|declared| declared.name == name)
     }

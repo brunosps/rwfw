@@ -30,6 +30,7 @@ const WARN_EVERY: Duration = Duration::from_secs(300);
 
 /// What one round did.
 #[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "testing"), allow(dead_code))]
 pub(crate) enum Round {
     /// The row moved: jobs went in, or the time was skipped or missed.
     Done(Report),
@@ -41,6 +42,7 @@ pub(crate) enum Round {
 
 /// What a round did, for the logs and the tests.
 #[derive(Debug, Clone, Default)]
+#[cfg_attr(not(feature = "testing"), allow(dead_code))]
 pub(crate) struct Report {
     pub(crate) name: String,
     /// Each time a job was enqueued for, with what the enqueue gave.
@@ -141,6 +143,7 @@ impl Scheduler {
         }
     }
 
+    #[cfg(feature = "testing")]
     pub(crate) fn declarations(&self) -> &Declarations {
         &self.declarations
     }
@@ -381,6 +384,7 @@ impl Scheduler {
     /// Register the schedules, then a round of each one that is due, once: the harness's
     /// `run_due()`. Nothing is skipped for a backoff; a round that fails is recorded as the
     /// loop records it, and its report carries the error.
+    #[cfg(feature = "testing")]
     pub(crate) async fn run_due(&self) -> Result<Vec<Report>, QueueError> {
         let declarations = self.declarations.clone();
         self.register(&declarations.all()).await?;

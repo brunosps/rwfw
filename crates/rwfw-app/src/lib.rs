@@ -2,6 +2,7 @@ use axum::Router;
 use axum::response::Redirect;
 use rwfw_core::config::AppConfig;
 use rwfw_core::module::{Module, ModuleRegistration};
+use rwfw_core::schedule::Units;
 
 // Force linker to include module crates so inventory can discover them.
 extern crate mod_auth;
@@ -11,6 +12,8 @@ extern crate mod_home;
 
 /// The templates and static files compiled into the binary.
 pub mod embed;
+/// The app's own jobs.
+pub mod jobs;
 
 pub fn registered_modules() -> Vec<Box<dyn Module>> {
     inventory::iter::<ModuleRegistration>
@@ -33,6 +36,11 @@ pub async fn build_app(config: AppConfig) -> anyhow::Result<rwfw_core::app::App>
     for module in registered_modules() {
         app_builder = app_builder.module(module);
     }
+
+    // Run by the worker (the `worker` and `all` roles), once an hour across every instance.
+    app_builder = app_builder.schedule(|s| {
+        s.job(jobs::PruneSessions).every(1.hours());
+    });
 
     // `/vendor` and `/assets` are registered by `RwfwApp::build` itself, so
     // generated apps get them too.
