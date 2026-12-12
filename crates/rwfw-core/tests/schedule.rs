@@ -1139,24 +1139,19 @@ async fn the_commands_read_the_rows() {
 
 #[rwfw_macros::test]
 async fn row_security_refuses_a_scheduled_job_that_is_not_unscoped() {
-    // config/test.yaml names a runtime role: row-level security on Postgres, none on SQLite.
-    let booted = TestApp::builder()
+    // config/test.yaml names a runtime role. The rule reads the config, so it holds on SQLite
+    // too: an app that tests on SQLite sees what Postgres would refuse.
+    let error = TestApp::builder()
         .try_boot(async |config| build(config, Kit::Scoped).await, run_migrations)
-        .await;
-    let postgres = std::env::var("RWFW_TEST_DATABASE_URL")
-        .is_ok_and(|url| url.starts_with("postgres"));
-    match booted {
-        Ok(_) => assert!(!postgres, "a scoped job was scheduled under row-level security"),
-        Err(error) => {
-            assert!(postgres, "{error:#}");
-            let error = format!("{error:#}");
-            assert!(
-                error.contains("schedule `test.scoped`: database.runtime_role is set"),
-                "{error}"
-            );
-            assert!(error.contains("#[job(unscoped = \"..\")]"), "{error}");
-        }
-    }
+        .await
+        .err()
+        .expect("a scoped job was scheduled under row-level security");
+    let error = format!("{error:#}");
+    assert!(
+        error.contains("schedule `test.scoped`: database.runtime_role is set"),
+        "{error}"
+    );
+    assert!(error.contains("#[job(unscoped = \"..\")]"), "{error}");
 }
 
 #[rwfw_macros::test]

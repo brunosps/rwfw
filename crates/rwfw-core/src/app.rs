@@ -273,8 +273,13 @@ impl RwfwApp {
         for declare in std::mem::take(&mut self.schedules) {
             declare(&mut schedule);
         }
-        // Row-level security, as the pool applies it: Postgres with `database.runtime_role`.
-        let row_security = crate::scope::role::runtime_role(&self.config)?.is_some();
+        // From the config, on every backend: an app that tests on SQLite and runs on Postgres
+        // with row-level security sees the refusal in its tests.
+        let row_security = self
+            .config
+            .database()?
+            .runtime_role
+            .is_some_and(|role| !role.trim().is_empty());
         let declarations = crate::schedule::check(
             schedule,
             &registry,
