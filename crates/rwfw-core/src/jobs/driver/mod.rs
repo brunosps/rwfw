@@ -144,6 +144,23 @@ pub(crate) struct Back {
     pub decode_failure: bool,
 }
 
+impl Back {
+    /// A failed attempt that waits for its backoff (`retry_wait`): a schedule's next time may
+    /// run it sooner. Not a snooze, a release, an unknown or undecodable job, nor the reaper's
+    /// rescue, whose code may still run somewhere.
+    pub(crate) fn is_retry(&self) -> bool {
+        self.error.is_some()
+            && !self.available
+            && !self.give_back
+            && !self.snooze
+            && !self.release
+            && !self.decode_failure
+            && !self.lost
+            && self.after_lease_secs.is_none()
+            && self.floor_after_lease_secs.is_none()
+    }
+}
+
 /// What a transition back to waiting did.
 #[derive(Debug)]
 pub(crate) enum BackDone {

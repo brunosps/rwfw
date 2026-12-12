@@ -5,7 +5,7 @@ use sea_orm::{ConnectionTrait, DbErr};
 
 use super::{Finish, Locked, ROW_COLUMNS, Register, Row, ViewRow, locked_from, row_from, view_from};
 use crate::jobs::JobInfo;
-use crate::jobs::driver::{INFO_COLUMNS, get_int, get_time_required, info_from};
+use crate::jobs::driver::{INFO_COLUMNS, get_time_required, info_from};
 use crate::sql::{Sql, sql};
 
 /// The time of a statement: the test clock's when set, else the statement's own.
@@ -123,11 +123,12 @@ pub(crate) async fn job_state(
     tx: &impl ConnectionTrait,
     id: i64,
     job: &str,
-) -> Result<Option<(String, i64)>, DbErr> {
-    let row = sql!("SELECT state, runs FROM public.rwfw_jobs WHERE id = {id} AND name = {job}")
-        .optional(tx)
-        .await?;
-    row.map(|row| Ok((row.try_get("", "state")?, get_int(&row, "runs")?)))
+) -> Result<Option<(String, bool)>, DbErr> {
+    let row =
+        sql!("SELECT state, retry_wait FROM public.rwfw_jobs WHERE id = {id} AND name = {job}")
+            .optional(tx)
+            .await?;
+    row.map(|row| Ok((row.try_get("", "state")?, row.try_get("", "retry_wait")?)))
         .transpose()
 }
 
@@ -159,7 +160,7 @@ pub(crate) async fn advance(
                 expires_at = CASE WHEN expire_after_ms IS NULL THEN expires_at
                                   ELSE {now_b} + make_interval(secs => (expire_after_ms / 1000.0)::float8)
                              END
-          WHERE id = {id} AND state = 'scheduled' AND runs > 0
+          WHERE id = {id} AND state = 'scheduled' AND retry_wait
          RETURNING queue"
     )
     .optional(tx)

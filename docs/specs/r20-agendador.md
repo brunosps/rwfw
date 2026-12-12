@@ -309,7 +309,7 @@ com o banco lento, trezentos crons das 03:00 tratados em fila).
 esse job também veio dele. Antes de disparar, a rodada olha o estado desse job em `rwfw_jobs` (`WHERE id =
 $last_job_id AND name = $job`):
 
-| `.overlap(..)` | O anterior espera a vez (`available`, ou `scheduled` sem ter rodado) ou roda (`running`) | O anterior falhou e espera a próxima tentativa (`scheduled`, já rodou) | O anterior terminou, morreu, foi cancelado ou já foi podado |
+| `.overlap(..)` | O anterior espera a vez (`available`, ou `scheduled` sem ser retry) ou roda (`running`) | O anterior falhou e espera o backoff (`scheduled` com `retry_wait`) | O anterior terminou, morreu, foi cancelado ou já foi podado |
 |---|---|---|---|
 | `Overlap::Skip` (padrão) | nenhum disparo; a marca avança; `skipped` + 1, `last_outcome = overlap` | a tentativa é adiantada para agora, com o `scheduled_for` novo; `last_outcome = advanced` | dispara |
 | `Overlap::Allow` | dispara | dispara | dispara |
@@ -320,6 +320,12 @@ $last_job_id AND name = $job`):
   schedule manda: continua um job por schedule, e cada horário é uma tentativa. As tentativas contam;
   esgotadas, o job morre (com o `on_dead`), e o horário seguinte cria outro. Num diário, o backoff é mais curto
   que o intervalo, e nada muda. O guia recomenda `attempts` baixo num schedule de segundos.
+- **Só um retry de falha é adiantado.** A coluna nova `rwfw_jobs.retry_wait` fica verdadeira quando uma
+  tentativa falhou e o job espera o backoff, e falsa em qualquer outra volta para a espera: o snooze (o job
+  pediu para esperar), o job devolvido enquanto o código bloqueante ainda roda, o resgate do reaper (o worker
+  antigo pode estar vivo atrás de uma partição), o job que este binário não conhece e os args que não
+  decodificam. Adiantar um desses rodaria o job duas vezes ao mesmo tempo, ou contra o pedido dele; a rodada o
+  trata como um job que espera a vez.
 - Com `Skip`, uma fila pausada (`jobs:pause`), um worker que não serve a fila ou um job de 2 h num schedule de
   hora em hora seguram um job, e não um por horário. É o `concurrencyPolicy: Forbid` do Kubernetes.
 - **O `unique` do tipo continua valendo,** e é outra coisa: ele compara com qualquer job da chave, venha do
@@ -384,19 +390,20 @@ CREATE TABLE public.rwfw_schedules (
          'missed'))
 ) WITH (fillfactor = 50);
 
-ALTER TABLE public.rwfw_jobs ADD COLUMN schedule TEXT, ADD COLUMN scheduled_for TIMESTAMPTZ;
+ALTER TABLE public.rwfw_jobs ADD COLUMN schedule TEXT, ADD COLUMN scheduled_for TIMESTAMPTZ,
+    ADD COLUMN retry_wait BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX rwfw_jobs_schedule ON public.rwfw_jobs (schedule, id) WHERE schedule IS NOT NULL;
 ```
 
 - Nenhuma coluna da `rwfw_schedules` tem índice além da chave, então os updates da marca são HOT.
-- O `ADD COLUMN` sem default não reescreve a `rwfw_jobs` no Postgres, mas espera o `ACCESS EXCLUSIVE`; o
+- Os `ADD COLUMN` (sem default, ou com um default constante) não reescrevem a `rwfw_jobs` no Postgres 11+, mas esperam o `ACCESS EXCLUSIVE`; o
   `lock_timeout` faz o `migrate` falhar em 5 s atrás de uma transação longa, em vez de parar claims e enqueues
   na fila de locks. A migration roda numa transação, e o `migrate` pode ser repetido.
 - O índice parcial só cobre jobs agendados e serve ao `schedule:show`.
 - **Sem RLS,** como as tabelas da fila: o agendador trata schedules de todo o app, e nenhuma linha tem tenant.
   Os grants e os default privileges do R17 alcançam a tabela nova.
-- **No SQLite:** os horários são o texto do `Sql::time`, os args são texto JSON, e são dois `ALTER TABLE ..
-  ADD COLUMN`. O down apaga o índice `rwfw_jobs_schedule` antes dos dois `DROP COLUMN`, porque o SQLite não
+- **No SQLite:** os horários são o texto do `Sql::time`, os args são texto JSON, e são três `ALTER TABLE ..
+  ADD COLUMN` a mais. O down apaga o índice `rwfw_jobs_schedule` antes dos `DROP COLUMN`, porque o SQLite não
   apaga uma coluna indexada; o 3.46 embutido tem `DROP COLUMN`.
 
 ### 8. O SQL
@@ -435,10 +442,10 @@ SELECT definition, defined_at, through, last_job_id, COALESCE($now::timestamptz,
   FROM public.rwfw_schedules
  WHERE name = $name AND paused_at IS NULL AND through < $due
    FOR UPDATE SKIP LOCKED;                                   -- nenhuma linha: desfaz e acaba
-SELECT state, runs FROM public.rwfw_jobs WHERE id = $last_job_id AND name = $job;   -- só com Overlap::Skip
+SELECT state, retry_wait FROM public.rwfw_jobs WHERE id = $last_job_id AND name = $job;   -- só com Overlap::Skip
 -- o anterior espera a próxima tentativa: adiantada, em vez de um job novo
 UPDATE public.rwfw_jobs SET state = 'available', run_at = $round_now, scheduled_for = $at
- WHERE id = $last_job_id AND state = 'scheduled' AND runs > 0;
+ WHERE id = $last_job_id AND state = 'scheduled' AND retry_wait;
 -- os enqueue_in(&tx, ..) do R19, com schedule e scheduled_for
 UPDATE public.rwfw_schedules
    SET through = GREATEST(through, $round_now), next_at = $next,

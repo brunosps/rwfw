@@ -40,5 +40,8 @@ CREATE TABLE public.rwfw_schedules (
          'missed'))
 ) WITH (fillfactor = 50);
 
-ALTER TABLE public.rwfw_jobs ADD COLUMN schedule TEXT, ADD COLUMN scheduled_for TIMESTAMPTZ;
+-- retry_wait: the job failed an attempt and waits for its backoff, so a schedule's next time
+-- may run it sooner. Never a snooze, nor a job given back while its code may still run.
+ALTER TABLE public.rwfw_jobs ADD COLUMN schedule TEXT, ADD COLUMN scheduled_for TIMESTAMPTZ,
+    ADD COLUMN retry_wait BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX rwfw_jobs_schedule ON public.rwfw_jobs (schedule, id) WHERE schedule IS NOT NULL;

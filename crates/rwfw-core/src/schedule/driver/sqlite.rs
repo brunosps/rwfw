@@ -104,11 +104,11 @@ pub(crate) async fn job_state(
     tx: &impl ConnectionTrait,
     id: i64,
     job: &str,
-) -> Result<Option<(String, i64)>, DbErr> {
-    let row = sql!("SELECT state, runs FROM rwfw_jobs WHERE id = {id} AND name = {job}")
+) -> Result<Option<(String, bool)>, DbErr> {
+    let row = sql!("SELECT state, retry_wait FROM rwfw_jobs WHERE id = {id} AND name = {job}")
         .optional(tx)
         .await?;
-    row.map(|row| Ok((row.try_get("", "state")?, get_int(&row, "runs")?)))
+    row.map(|row| Ok((row.try_get("", "state")?, get_int(&row, "retry_wait")? != 0)))
         .transpose()
 }
 
@@ -130,7 +130,7 @@ pub(crate) async fn advance(
 ) -> Result<Option<String>, DbErr> {
     let row = sql!(
         "SELECT expire_after_ms FROM rwfw_jobs
-          WHERE id = {id} AND state = 'scheduled' AND runs > 0"
+          WHERE id = {id} AND state = 'scheduled' AND retry_wait = 1"
     )
     .optional(tx)
     .await?;
@@ -148,7 +148,7 @@ pub(crate) async fn advance(
         "UPDATE rwfw_jobs
             SET state = 'available', run_at = {run_at}, scheduled_for = {scheduled_for},
                 expires_at = {expires_at}
-          WHERE id = {id} AND state = 'scheduled' AND runs > 0
+          WHERE id = {id} AND state = 'scheduled' AND retry_wait = 1
          RETURNING queue"
     )
     .optional(tx)

@@ -226,11 +226,13 @@ impl Scheduler {
         if fire
             && declared.overlap == Overlap::Skip
             && let Some(previous) = locked.last_job_id
-            && let Some((state, runs)) = dispatch!(&tx, job_state(&tx, previous, declared.job))?
+            && let Some((state, retry_wait)) =
+                dispatch!(&tx, job_state(&tx, previous, declared.job))?
         {
             match state.as_str() {
-                // It failed and waits for its next attempt: the schedule's time runs it now.
-                "scheduled" if runs > 0 => {
+                // It failed and waits for its next attempt: the schedule's time runs it now. A
+                // snooze or a job whose code may still run is waited for, as one that runs.
+                "scheduled" if retry_wait => {
                     if let Some(queue) = dispatch!(&tx, advance(&tx, previous, latest, now))? {
                         self.jobs.wake(&tx, [queue.as_str()]).await?;
                         outcome = "advanced";

@@ -687,6 +687,7 @@ pub(crate) async fn back(
     let release = i32::from(back.release);
     let decode = i32::from(back.decode_failure);
     let lost = i32::from(back.lost);
+    let retry = i32::from(back.is_retry());
     let row = sql!(
         "UPDATE rwfw_jobs SET
             state = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE {target} END,
@@ -697,7 +698,8 @@ pub(crate) async fn back(
             args = CASE WHEN cancel_requested_at IS NOT NULL AND sensitive THEN NULL ELSE args END,
             attempt = attempt - {give_back}, snoozes = snoozes + {snooze},
             releases = releases + {release}, decode_failures = decode_failures + {decode},
-            losses = losses + {lost}, worker_id = NULL, lease_until = NULL
+            losses = losses + {lost}, worker_id = NULL, lease_until = NULL,
+            retry_wait = {retry}
           WHERE {fence}
          RETURNING state"
     )
