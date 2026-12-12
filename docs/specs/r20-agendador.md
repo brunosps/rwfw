@@ -308,12 +308,17 @@ com o banco lento, trezentos crons das 03:00 tratados em fila).
 esse job também veio dele. Antes de disparar, a rodada olha o estado desse job em `rwfw_jobs` (`WHERE id =
 $last_job_id AND name = $job`):
 
-| `.overlap(..)` | O job anterior espera (`scheduled`, `available`) ou roda (`running`) | O anterior terminou, morreu, foi cancelado ou já foi podado |
-|---|---|---|
-| `Overlap::Skip` (padrão) | nenhum disparo; a marca avança; `skipped` + 1, `last_outcome = overlap` | dispara |
-| `Overlap::Allow` | dispara | dispara |
+| `.overlap(..)` | O anterior espera a vez (`available`, ou `scheduled` sem ter rodado) ou roda (`running`) | O anterior falhou e espera a próxima tentativa (`scheduled`, já rodou) | O anterior terminou, morreu, foi cancelado ou já foi podado |
+|---|---|---|---|
+| `Overlap::Skip` (padrão) | nenhum disparo; a marca avança; `skipped` + 1, `last_outcome = overlap` | a tentativa é adiantada para agora, com o `scheduled_for` novo; `last_outcome = advanced` | dispara |
+| `Overlap::Allow` | dispara | dispara | dispara |
 
-- Um job anterior que espera um retry conta como esperando: ele ainda não terminou.
+- **O schedule não para por causa de um retry.** O backoff do R19 vai de 15 s a 1 h em 10 tentativas, mais
+  de 2 h até o job desistir; um schedule de 10 s que chama um provedor fora do ar ficaria esse tempo sem
+  disparar, e a volta do provedor esperaria a tentativa seguinte. Com a tentativa adiantada, o ritmo do
+  schedule manda: continua um job por schedule, e cada horário é uma tentativa. As tentativas contam;
+  esgotadas, o job morre (com o `on_dead`), e o horário seguinte cria outro. Num diário, o backoff é mais curto
+  que o intervalo, e nada muda. O guia recomenda `attempts` baixo num schedule de segundos.
 - Com `Skip`, uma fila pausada (`jobs:pause`), um worker que não serve a fila ou um job de 2 h num schedule de
   hora em hora seguram um job, e não um por horário. É o `concurrencyPolicy: Forbid` do Kubernetes.
 - **O `unique` do tipo continua valendo,** e é outra coisa: ele compara com qualquer job da chave, venha do
@@ -374,7 +379,8 @@ CREATE TABLE public.rwfw_schedules (
     seen_at       TIMESTAMPTZ NOT NULL,   -- a última vez que um worker a declarou
     created_at    TIMESTAMPTZ NOT NULL,
     CONSTRAINT rwfw_schedules_outcome CHECK (last_outcome IN
-        ('enqueued', 'duplicate', 'merged', 'throttled', 'held_by_dead', 'overlap', 'missed'))
+        ('enqueued', 'duplicate', 'merged', 'throttled', 'held_by_dead', 'overlap', 'advanced',
+         'missed'))
 ) WITH (fillfactor = 50);
 
 ALTER TABLE public.rwfw_jobs ADD COLUMN schedule TEXT, ADD COLUMN scheduled_for TIMESTAMPTZ;
@@ -428,7 +434,10 @@ SELECT definition, defined_at, through, last_job_id, COALESCE($now::timestamptz,
   FROM public.rwfw_schedules
  WHERE name = $name AND paused_at IS NULL AND through < $due
    FOR UPDATE SKIP LOCKED;                                   -- nenhuma linha: desfaz e acaba
-SELECT state FROM public.rwfw_jobs WHERE id = $last_job_id AND name = $job;   -- só com Overlap::Skip
+SELECT state, runs FROM public.rwfw_jobs WHERE id = $last_job_id AND name = $job;   -- só com Overlap::Skip
+-- o anterior espera a próxima tentativa: adiantada, em vez de um job novo
+UPDATE public.rwfw_jobs SET state = 'available', run_at = $round_now, scheduled_for = $at
+ WHERE id = $last_job_id AND state = 'scheduled' AND runs > 0;
 -- os enqueue_in(&tx, ..) do R19, com schedule e scheduled_for
 UPDATE public.rwfw_schedules
    SET through = GREATEST(through, $round_now), next_at = $next,
@@ -557,7 +566,8 @@ teste. A cada volta, para os schedules que o binário declara, que não estão p
 - **Parado (`warn`):** o schedule não cria um job há mais de `max(3 intervalos, 1 h)` (o intervalo é a
   distância entre dois horários da definição), contando de `last_new_at` ou do `created_at`. Pega o que o
   alarme de atraso não vê, porque a marca avança: a sobreposição presa num job que não anda, um `HeldByDead`
-  ou um `Duplicate` em toda rodada. A mensagem diz o último desfecho e o job que segura.
+  ou um `Duplicate` em toda rodada, e a tentativa adiantada de um job que não para de falhar. A mensagem diz
+  o último desfecho e o job que segura.
 - Os dois repetem a cada 5 min e só valem com o processo acordado há 5 min. O vigia guarda quando acordou e a
   hora da última volta no relógio do app: um salto de mais de 2 min entre duas voltas (o desktop que volta da
   suspensão) conta como acordar de novo, e o `travel` do teste os move. Eles pegam o caso do Solid Queue #763,
@@ -706,6 +716,8 @@ No log (alvo `rwfw::schedule`):
   running the one for 11/12 03:00";
 - `info`: "schedule `accounts.reconcile` skipped 14:30: job #1832 is still running; the next run waits for it";
 - `info`: "schedule `accounts.reconcile` runs again: job #1832 finished; 3 runs were skipped";
+- `info`: "schedule `accounts.reconcile`: job #1832 failed and waited for attempt 3; running it now for
+  14:30" (a primeira de uma sequência; as seguintes no `debug`);
 - `info`: "schedule `accounts.purge_tokens` changed: cron 0 3 * * * America/Sao_Paulo → cron 0 4 * * *
   America/Sao_Paulo";
 - `info`: "schedule `accounts.reconcile`: job is held by dead job #1790 until 15:30 (after_dead)";
@@ -898,8 +910,9 @@ No log (alvo `rwfw::schedule`):
   com o seu pool, rodando a rodada do mesmo horário; um job por horário em 200 horários;
 - perdidos: `Once`, `Skip` (dentro e fora dos 60 s) e `All { max }` depois de um `travel`, com a contagem e o
   nível do log;
-- sobreposição: `Skip` com o anterior em `scheduled`, `available`, `running`, esperando retry, concluído,
-  morto, cancelado e podado; `Allow`; o `streak` e os dois `info`; um `Duplicate` com um job de handler não
+- sobreposição: `Skip` com o anterior em `scheduled`, `available`, `running`, concluído, morto, cancelado e
+  podado; o anterior esperando retry é adiantado (um job só, `scheduled_for` novo, as tentativas contam, e
+  depois da última o horário seguinte cria outro); `Allow`; o `streak` e os dois `info`; um `Duplicate` com um job de handler não
   vira `last_job_id`; um `Merged` passa o job ao schedule;
 - o freio de backlog: com `Overlap::Skip` o agendador passa; com `Allow` a rodada volta atrás e o `Once`
   dispara quando o freio solta;
