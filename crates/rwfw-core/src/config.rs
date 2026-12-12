@@ -910,6 +910,41 @@ mod tests {
     }
 
     #[test]
+    fn the_schedule_section_is_optional_and_reads_its_keys() {
+        for yaml in ["server:\n  port: 1\n", "schedule:\n", "schedule: ~\n"] {
+            let schedule = from_yaml(yaml).schedule().unwrap();
+            assert!(schedule.enabled, "{yaml:?}");
+            assert!(schedule.timezone.is_none());
+            assert!(schedule.disabled.is_empty());
+        }
+        let schedule = from_yaml(
+            "schedule:\n  enabled: false\n  timezone: America/Sao_Paulo\n  disabled:\n    - \
+             accounts.purge\n",
+        )
+        .schedule()
+        .unwrap();
+        assert!(!schedule.enabled);
+        assert_eq!(schedule.timezone.as_deref(), Some("America/Sao_Paulo"));
+        assert_eq!(schedule.disabled, ["accounts.purge"]);
+        // An environment variable gives one string.
+        let schedule = from_yaml("schedule:\n  disabled: 'a.b, c.d'\n")
+            .schedule()
+            .unwrap();
+        assert_eq!(schedule.disabled, ["a.b", "c.d"]);
+        let error = from_yaml("schedule:\n  timezon: UTC\n")
+            .schedule()
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("config `schedule` is invalid"), "{error}");
+        assert!(error.contains("timezon"), "{error}");
+        let error = from_yaml("schedule:\n  enabled: sometimes\n")
+            .schedule()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("`enabled`"), "{error}");
+    }
+
+    #[test]
     fn the_jobs_section_reads_its_keys() {
         let jobs = from_yaml(
             "jobs:\n  app_name: shop\n  concurrency: 2\n  queues:\n    mail: 1\n    bulk: 0\n  \

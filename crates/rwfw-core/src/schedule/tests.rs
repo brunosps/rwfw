@@ -158,6 +158,34 @@ fn a_stepped_hour_is_an_interval_and_a_list_of_hours_is_fixed() {
 }
 
 #[test]
+fn an_interval_cron_keeps_its_pace_across_the_spring_gap() {
+    // 08/03/2026 in New York: 01:45 EST is followed by 03:00 EDT, 15 minutes later.
+    let when = cron("*/15 * * * *", "America/New_York");
+    let times = all_between(&when, "2026-03-08T05:59:00Z", "2026-03-08T08:00:00Z");
+    assert_eq!(times.len(), 9);
+    assert!(
+        times
+            .windows(2)
+            .all(|pair| pair[1] - pair[0] == chrono::Duration::minutes(15)),
+        "{times:?}"
+    );
+}
+
+#[test]
+fn a_fixed_time_whose_gap_ends_the_next_day_is_skipped_that_month() {
+    // 30/03/2024 in Nuuk: 23:00 jumped to midnight, so 23:30 on the 30th never happened, and
+    // the end of the gap is on the 31st, which `30` does not name (croner #74). The guide says.
+    let when = cron("30 23 30 * *", "America/Nuuk");
+    assert!(
+        all_between(&when, "2024-03-29T00:00:00Z", "2024-04-01T00:00:00Z").is_empty(),
+        "{:?}",
+        all_between(&when, "2024-03-29T00:00:00Z", "2024-04-01T00:00:00Z")
+    );
+    let next = when.next_after(utc("2024-03-29T00:00:00Z")).unwrap();
+    assert_eq!(next, utc("2024-05-01T00:30:00Z"));
+}
+
+#[test]
 fn day_of_month_and_day_of_week_go_with_or() {
     let when = cron("0 0 1 * 1", "UTC");
     let times = all_between(&when, "2026-05-31T23:59:00Z", "2026-06-30T23:59:00Z");
@@ -215,6 +243,53 @@ fn the_zone_comes_from_the_built_in_database_with_its_spelling() {
     assert_eq!(name, "America/Sao_Paulo");
     assert!(zone("America/Sao_Pualo").is_none());
     assert!(!super::when::tzdata_version().is_empty());
+}
+
+#[test]
+fn the_rounds_that_fail_wait_longer_each_time() {
+    let waits: Vec<u64> = (1..=8).map(|n| scheduler::backoff(n).as_secs()).collect();
+    assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60]);
+}
+
+#[test]
+fn a_macro_and_its_expression_give_the_same_definition() {
+    let declarations = checked(|s| {
+        s.job(Purge::default())
+            .name("test.a")
+            .cron("@daily")
+            .tz("UTC");
+        s.job(Purge::default())
+            .name("test.b")
+            .cron("0 0 * * *")
+            .tz("UTC");
+    })
+    .unwrap();
+    assert_eq!(
+        declarations.get("test.a").unwrap().definition,
+        declarations.get("test.b").unwrap().definition
+    );
+    // The policies and the args are not part of it: a change of either is not a new
+    // definition, and does not move `defined_at`.
+    let other = checked(|s| {
+        s.job(Purge { days: 9 })
+            .name("test.a")
+            .cron("@daily")
+            .tz("UTC")
+            .missed(Missed::Skip);
+    })
+    .unwrap();
+    assert_eq!(
+        other.get("test.a").unwrap().definition,
+        "cron 0 0 * * * UTC"
+    );
+}
+
+#[test]
+fn the_tz_database_is_built_in() {
+    // No /usr/share/zoneinfo is read: a container without tzdata and Windows resolve the zone.
+    assert_eq!(super::when::tzdata_version(), jiff_tzdb::VERSION);
+    assert!(zone("America/Sao_Paulo").is_some());
+    assert!(zone("Asia/Kolkata").is_some());
 }
 
 #[test]

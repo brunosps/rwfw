@@ -714,7 +714,7 @@ pub(crate) async fn run_now(
 }
 
 /// 1, 2, 4… up to 60s.
-fn backoff(failures: u32) -> Duration {
+pub(crate) fn backoff(failures: u32) -> Duration {
     let seconds = 1u64 << failures.saturating_sub(1).min(6);
     Duration::from_secs(seconds).min(MAX_BACKOFF)
 }
