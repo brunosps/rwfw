@@ -413,21 +413,22 @@ No Postgres. O SQLite tem a mesma estrutura no dialeto dele: listas com `IN (..)
 trava pelo `UPDATE .. RETURNING` do [item 3](#3-um-disparo-por-horário).
 
 ```sql
--- o registro, ao subir: primeiro o horário, depois o upsert ($nexts calculados em Rust sobre ele)
+-- o registro, ao subir: primeiro o horário, depois, por schedule, o update que pula a linha travada e o
+-- insert que não espera ($next calculado em Rust sobre o horário). Uma linha que uma rodada segura fica
+-- para a volta seguinte do laço: o registro nunca espera uma trava.
 SELECT COALESCE($now::timestamptz, statement_timestamp()) AS now;
+UPDATE public.rwfw_schedules s
+   SET seen_at = $at, job = $job, args = $args, on_missed = $on_missed, on_overlap = $on_overlap,
+       defined_at = CASE WHEN s.definition = $definition THEN s.defined_at ELSE $at END,
+       next_at    = CASE WHEN s.definition = $definition THEN s.next_at ELSE $next END,
+       definition = $definition
+ WHERE s.name = (SELECT name FROM public.rwfw_schedules WHERE name = $name FOR UPDATE SKIP LOCKED);
+-- nenhuma linha atualizada:
 INSERT INTO public.rwfw_schedules (name, job, args, definition, defined_at, on_missed, on_overlap,
                                    through, next_at, seen_at, created_at)
-SELECT u.name, u.job, u.args, u.definition, $at, u.on_missed, u.on_overlap, $at, u.next_at, $at, $at
-  FROM unnest($names, $jobs, $args, $definitions, $on_missed, $on_overlap, $nexts)
-       AS u(name, job, args, definition, on_missed, on_overlap, next_at)
-ON CONFLICT (name) DO UPDATE
-   SET seen_at = EXCLUDED.seen_at, job = EXCLUDED.job, args = EXCLUDED.args,
-       on_missed = EXCLUDED.on_missed, on_overlap = EXCLUDED.on_overlap,
-       defined_at = CASE WHEN rwfw_schedules.definition = EXCLUDED.definition
-                         THEN rwfw_schedules.defined_at ELSE EXCLUDED.defined_at END,
-       next_at    = CASE WHEN rwfw_schedules.definition = EXCLUDED.definition
-                         THEN rwfw_schedules.next_at ELSE EXCLUDED.next_at END,
-       definition = EXCLUDED.definition;
+VALUES ($name, $job, $args, $definition, $at, $on_missed, $on_overlap, $at, $next, $at, $at)
+ON CONFLICT (name) DO NOTHING;
+-- nada inserido: a linha existe e está travada; o nome volta na lista do laço
 
 -- a vista da instância, a cada volta do laço
 SELECT name, definition, defined_at, through, paused_at IS NOT NULL AS paused,
@@ -463,7 +464,9 @@ UPDATE public.rwfw_schedules SET last_job_id = $id, last_at = $round_now, manual
 ```
 
 A rodada nunca grava `definition`: quem a troca é o registro. Uma rodada que falha volta atrás e grava
-`failed_at` e `last_error` num comando à parte, em autocommit.
+`failed_at` e `last_error` num comando à parte, em autocommit, que pula a linha se outra instância a trava (o
+`SKIP LOCKED` numa subconsulta, como a poda das linhas sem dono). Os comandos `schedule:*` que escrevem rodam
+numa transação com `lock_timeout = '5s'`.
 
 ### 9. Definição que muda, pausa, config, linhas sem dono e relógio
 
@@ -948,7 +951,8 @@ No log (alvo `rwfw::schedule`):
   `start_worker_with_scheduler()` (uma no app, duas no `another_instance`) por ~3,5 s; um job por segundo, sem
   duplicata;
 - o `$now` do relógio de teste chega a todo comando do agendador;
-- os updates da `rwfw_schedules` são HOT (`pg_stat_user_tables`);
+- a `rwfw_schedules` pode ter updates HOT: só a chave tem índice, e o `fillfactor = 50` está na tabela (pela
+  estrutura, no catálogo, porque o `pg_stat_user_tables` chega atrasado e deixaria o teste instável);
 - o `lock_timeout` da rodada: com a linha travada por outra transação por 10 s, o `schedule:run` falha em 5 s
   com a mensagem, e a rodada não espera (pula a linha).
 
