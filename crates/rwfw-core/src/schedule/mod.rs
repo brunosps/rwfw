@@ -380,7 +380,7 @@ pub(crate) fn check(
                  #[job(unscoped = \"..\")] and fan out to the tenants"
             );
         }
-        let disabled = config.disabled.iter().any(|disabled| *disabled == name);
+        let disabled = config.disabled.contains(&name);
         list.push(Declared {
             definition: when.definition(),
             name,

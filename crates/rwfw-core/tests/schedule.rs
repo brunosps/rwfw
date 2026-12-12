@@ -1214,8 +1214,7 @@ async fn row_security_refuses_a_scheduled_job_that_is_not_unscoped() {
             run_migrations,
         )
         .await
-        .err()
-        .expect("a scoped job was scheduled under row-level security");
+        .expect_err("a scoped job was scheduled under row-level security");
     let error = format!("{error:#}");
     assert!(
         error.contains("schedule `test.scoped`: database.runtime_role is set"),
