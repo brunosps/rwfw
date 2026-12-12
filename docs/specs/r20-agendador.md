@@ -592,7 +592,7 @@ linhas, que guardam o job, os args, a definição e as políticas que o último 
 
 | Comando | O que faz |
 |---|---|
-| `rwfw schedule list` | por linha: o nome, o job, quando ("every 15m", ou o `describe()` do `croner` com o fuso: "At 03:00. (America/Sao_Paulo)"), o próximo horário no fuso e em UTC, o último (horário, desfecho, job e estado dele), as políticas, `missed`, `skipped`, a pausa, a última falha, e há quanto tempo um worker a viu |
+| `rwfw schedule list` | por linha: o nome, o job, quando ("every 15m", ou a expressão e o fuso com o `describe()` do `croner`: "0 3 * * * America/Sao_Paulo (At 03:00)"), o próximo horário no fuso e em UTC, o último (horário, desfecho, job e estado dele), as políticas, `missed`, `skipped`, a pausa, a última falha, e há quanto tempo um worker a viu |
 | `rwfw schedule show <nome>` | a linha inteira, os próximos 10 horários no fuso e em UTC (para conferir a mudança de horário de verão) e os últimos 5 jobs do schedule |
 | `rwfw schedule run <nome>` | enfileira agora, com `scheduled_for` = agora; grava `last_job_id` e `manual_at`, sem mexer na marca nem no `last_outcome`; ignora a sobreposição, mas não o `unique` do tipo; vale num schedule pausado. Depois de uma queda, um `run` e o `Once` da volta rodam os dois; o guia diz |
 | `rwfw schedule pause <nome> [--reason ..]`, `rwfw schedule resume <nome>` | o [item 9](#9-definição-que-muda-pausa-config-linhas-sem-dono-e-relógio) |

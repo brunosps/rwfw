@@ -31,11 +31,12 @@ pub(crate) async fn definition_of(
     row.map(|row| row.try_get("", "definition")).transpose()
 }
 
+/// Register a schedule. SQLite writes one transaction at a time: it never skips a row.
 pub(crate) async fn upsert(
     db: &impl ConnectionTrait,
     schedule: &Register,
     at: DateTime<Utc>,
-) -> Result<(), DbErr> {
+) -> Result<bool, DbErr> {
     let Register {
         name,
         job,
@@ -64,7 +65,7 @@ pub(crate) async fn upsert(
     )
     .execute(db)
     .await?;
-    Ok(())
+    Ok(true)
 }
 
 pub(crate) async fn view(
@@ -172,11 +173,14 @@ pub(crate) async fn finish(tx: &impl ConnectionTrait, finish: &Finish) -> Result
         streak,
     } = finish.clone();
     let read_through = Sql::time(read_through);
-    let through = if reset {
-        Sql::time(now)
+    // A clock that went back starts again from now: the mark, and a definition time the
+    // wrong clock put in the future.
+    let (through, defined_at) = if reset {
+        let now_b = Sql::time(now);
+        (Sql::time(now), sql!("min(defined_at, {now_b})"))
     } else {
         let now = Sql::time(now);
-        sql!("max(through, {now})")
+        (sql!("max(through, {now})"), sql!("defined_at"))
     };
     let handled = Sql::time(now);
     let next_at = Sql::time(next_at);
@@ -191,8 +195,9 @@ pub(crate) async fn finish(tx: &impl ConnectionTrait, finish: &Finish) -> Result
     let outcome = outcome.map(str::to_string);
     sql!(
         "UPDATE rwfw_schedules
-            SET through = {through}, next_at = {next_at}, last_at = {last_at},
-                last_job_id = COALESCE({last_job_id}, last_job_id), last_outcome = COALESCE({outcome}, last_outcome),
+            SET through = {through}, defined_at = {defined_at}, next_at = {next_at},
+                last_at = {last_at}, last_job_id = COALESCE({last_job_id}, last_job_id),
+                last_outcome = COALESCE({outcome}, last_outcome),
                 last_new_at = {new_at}, handled_at = {handled}, missed = missed + {missed},
                 skipped = skipped + {skipped}, streak = {streak}, failed_at = NULL,
                 last_error = NULL
@@ -333,6 +338,11 @@ pub(crate) async fn resume(
     )
     .execute(db)
     .await
+}
+
+/// SQLite has no row locks: the busy timeout of the pool bounds the wait.
+pub(crate) async fn command_timeout(_tx: &impl ConnectionTrait) -> Result<(), DbErr> {
+    Ok(())
 }
 
 pub(crate) async fn forget(

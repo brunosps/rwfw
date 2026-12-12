@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use sea_orm::DatabaseConnection;
+use sea_orm::{DatabaseConnection, TransactionTrait};
 
 use super::driver::{Row, dispatch};
 use super::when::{When, from_definition};
@@ -105,8 +105,11 @@ async fn dispatch_exists(db: &DatabaseConnection) -> anyhow::Result<bool> {
     Ok(crate::jobs::driver::dispatch!(db, schedules_exist(db))?)
 }
 
+/// The database's time, or the test's clock when one is in scope.
 async fn now(db: &DatabaseConnection) -> anyhow::Result<DateTime<Utc>> {
-    Ok(dispatch!(db, now(db, None))?)
+    let clock = crate::clock::Clock::current();
+    let at = clock.is_controlled().then(|| clock.now());
+    Ok(dispatch!(db, now(db, at))?)
 }
 
 async fn row(db: &DatabaseConnection, name: &str) -> anyhow::Result<Row> {
@@ -130,6 +133,9 @@ fn both(when: Option<&When>, at: DateTime<Utc>) -> String {
 
 fn ago(now: DateTime<Utc>, at: DateTime<Utc>) -> String {
     let elapsed = (now - at).to_std().unwrap_or_default();
+    if elapsed < Duration::from_secs(1) {
+        return "just now".to_string();
+    }
     format!("{} ago", human(Duration::from_secs(elapsed.as_secs())))
 }
 
@@ -179,7 +185,7 @@ async fn list(db: &DatabaseConnection, out: &mut impl Write) -> anyhow::Result<(
         }
         writeln!(
             out,
-            "    missed {} · skipped {} · missed {} · overlap {}",
+            "    {} missed · {} skipped · on missed: {} · on overlap: {}",
             row.missed, row.skipped, row.on_missed, row.on_overlap
         )?;
         if let (Some(failed), Some(error)) = (row.failed_at, &row.last_error) {
@@ -338,7 +344,11 @@ async fn pause(
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
     let at = now(db).await?;
-    if dispatch!(db, pause(db, name, reason, at))? == 0 {
+    let tx = db.begin().await?;
+    dispatch!(&tx, command_timeout(&tx))?;
+    let changed = dispatch!(&tx, pause(&tx, name, reason, at))?;
+    tx.commit().await?;
+    if changed == 0 {
         anyhow::bail!("no schedule `{name}`; `rwfw schedule list` shows them");
     }
     tracing::info!(target: super::TARGET, schedule = %name, "schedule `{name}` paused");
@@ -355,7 +365,10 @@ async fn resume(db: &DatabaseConnection, name: &str, out: &mut impl Write) -> an
     let next_at = from_definition(&row.definition)
         .and_then(|when| when.next_after(at.max(row.through)))
         .unwrap_or(row.next_at);
-    dispatch!(db, resume(db, name, at, next_at))?;
+    let tx = db.begin().await?;
+    dispatch!(&tx, command_timeout(&tx))?;
+    dispatch!(&tx, resume(&tx, name, at, next_at))?;
+    tx.commit().await?;
     tracing::info!(target: super::TARGET, schedule = %name, "schedule `{name}` resumed");
     writeln!(
         out,
@@ -376,7 +389,10 @@ async fn forget(db: &DatabaseConnection, name: &str, out: &mut impl Write) -> an
             ago(at, row.seen_at)
         );
     }
-    dispatch!(db, forget(db, name, cutoff))?;
+    let tx = db.begin().await?;
+    dispatch!(&tx, command_timeout(&tx))?;
+    dispatch!(&tx, forget(&tx, name, cutoff))?;
+    tx.commit().await?;
     tracing::info!(target: super::TARGET, schedule = %name, "schedule `{name}` forgotten");
     writeln!(out, "Schedule `{name}` forgotten.")?;
     Ok(())

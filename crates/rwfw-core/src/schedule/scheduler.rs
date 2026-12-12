@@ -12,7 +12,7 @@ use sea_orm::{DatabaseConnection, DbErr, TransactionTrait};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::driver::{Finish, Locked, Register, dispatch};
+use super::driver::{Finish, Locked, Register, ViewRow, dispatch};
 use super::{Declarations, Declared, GRACE, MAX_COUNT, Missed, Overlap, TARGET};
 use crate::jobs::{Enqueue, Enqueued, JobId, Jobs, QueueError};
 
@@ -55,6 +55,43 @@ pub(crate) struct Report {
     pub(crate) advanced: Option<JobId>,
     /// The mark was ahead of the clock by more than a period, and went back to now.
     pub(crate) clock_back: bool,
+    /// The round failed and was rolled back (the harness's `run_due`; the loop backs off).
+    pub(crate) error: Option<String>,
+}
+
+/// When a schedule's next round is.
+enum Next {
+    /// Now, for this time.
+    Now(DateTime<Utc>),
+    /// Not before this time.
+    At(DateTime<Utc>),
+    /// Never: the definition has no time left.
+    Never,
+}
+
+/// How far the mark may be ahead of the clock before the clock counts as gone back: a period,
+/// and at least 5 minutes. Less than that, the instance waits for the clock to reach it.
+fn clock_back_margin(declared: &Declared, now: DateTime<Utc>) -> chrono::Duration {
+    let period = declared
+        .when
+        .interval_after(now)
+        .unwrap_or_default()
+        .max(Duration::from_secs(300));
+    chrono::Duration::from_std(period).unwrap_or(chrono::Duration::MAX)
+}
+
+/// The next round of `declared` by its row: the time after the start, or at once when the
+/// clock went back past the mark (the round then moves the mark back to now).
+fn next_round(declared: &Declared, row: &ViewRow, now: DateTime<Utc>) -> Next {
+    if row.through - now > clock_back_margin(declared, now) {
+        return Next::Now(row.through + chrono::Duration::milliseconds(1));
+    }
+    let start = start_of(declared, &row.definition, row.defined_at, row.through, now);
+    match declared.when.next_after(start) {
+        Some(due) if due <= now => Next::Now(due),
+        Some(due) => Next::At(due),
+        None => Next::Never,
+    }
 }
 
 /// A schedule whose rounds fail, and when it tries again.
@@ -70,6 +107,8 @@ pub(crate) struct Scheduler {
     db: DatabaseConnection,
     declarations: Arc<Declarations>,
     failing: Mutex<HashMap<String, Failing>>,
+    /// The schedules whose registration found the row held: the next turn tries again.
+    unregistered: Mutex<Vec<String>>,
 }
 
 /// Where a round starts: the mark, or later. With the row's definition, a definition written at
@@ -98,6 +137,7 @@ impl Scheduler {
             db,
             declarations,
             failing: Mutex::new(HashMap::new()),
+            unregistered: Mutex::new(Vec::new()),
         }
     }
 
@@ -106,10 +146,12 @@ impl Scheduler {
     }
 
     /// Register `list` at the database's time: a new row starts from now, a row there gets the
-    /// binary's args, policies and definition.
-    pub(crate) async fn register(&self, list: &[&Declared]) -> Result<(), DbErr> {
+    /// binary's args, policies and definition. The names whose row another transaction held,
+    /// which were not waited for.
+    pub(crate) async fn register(&self, list: &[&Declared]) -> Result<Vec<String>, DbErr> {
         let db = &self.db;
         let now = dispatch!(db, now(db, self.jobs.now()))?;
+        let mut held = Vec::new();
         for declared in list.iter().copied() {
             let before = dispatch!(db, definition_of(db, &declared.name))?;
             let register = Register {
@@ -121,7 +163,10 @@ impl Scheduler {
                 on_overlap: declared.overlap.as_text().to_string(),
                 next_at: declared.when.next_after(now).unwrap_or(now),
             };
-            dispatch!(db, upsert(db, &register, now))?;
+            if !dispatch!(db, upsert(db, &register, now))? {
+                held.push(declared.name.clone());
+                continue;
+            }
             if let Some(before) = before
                 && before != declared.definition
             {
@@ -134,6 +179,15 @@ impl Scheduler {
                 );
             }
         }
+        Ok(held)
+    }
+
+    /// Register `list`, and keep the held ones for the next turn.
+    async fn register_or_later(&self, list: &[&Declared]) -> Result<(), DbErr> {
+        let held = self.register(list).await?;
+        let mut unregistered = self.unregistered.lock().unwrap_or_else(|p| p.into_inner());
+        unregistered.retain(|name| !list.iter().any(|declared| &declared.name == name));
+        unregistered.extend(held);
         Ok(())
     }
 
@@ -157,12 +211,7 @@ impl Scheduler {
         let next_at = declared.when.next_after(now).unwrap_or(now);
 
         // The clock went back: the times between now and the mark have not happened.
-        let period = declared
-            .when
-            .interval_after(now)
-            .unwrap_or_default()
-            .max(Duration::from_secs(300));
-        if locked.through > now + chrono::Duration::from_std(period).unwrap_or_default() {
+        if locked.through - now > clock_back_margin(declared, now) {
             let ahead = (locked.through - now).to_std().unwrap_or_default();
             tracing::warn!(
                 target: TARGET,
@@ -330,7 +379,8 @@ impl Scheduler {
     }
 
     /// Register the schedules, then a round of each one that is due, once: the harness's
-    /// `run_due()`. Nothing is skipped for a backoff.
+    /// `run_due()`. Nothing is skipped for a backoff; a round that fails is recorded as the
+    /// loop records it, and its report carries the error.
     pub(crate) async fn run_due(&self) -> Result<Vec<Report>, QueueError> {
         let declarations = self.declarations.clone();
         self.register(&declarations.all()).await?;
@@ -347,15 +397,23 @@ impl Scheduler {
             if row.paused {
                 continue;
             }
-            let start = start_of(declared, &row.definition, row.defined_at, row.through, now);
-            let Some(due) = declared.when.next_after(start) else {
+            let Next::Now(due) = next_round(declared, row, now) else {
                 continue;
             };
-            if due > now {
-                continue;
-            }
-            if let Round::Done(report) = self.round(declared, due).await? {
-                reports.push(report);
+            match self.round(declared, due).await {
+                Ok(Round::Done(report)) => {
+                    self.succeeded(&declared.name);
+                    reports.push(report);
+                }
+                Ok(Round::Taken | Round::Early) => {}
+                Err(error) => {
+                    self.failed(declared, due, &error).await;
+                    reports.push(Report {
+                        name: declared.name.clone(),
+                        error: Some(error.to_string()),
+                        ..Report::default()
+                    });
+                }
             }
         }
         Ok(reports)
@@ -383,7 +441,7 @@ impl Scheduler {
         );
         let mut failures = 0u32;
         loop {
-            match self.register(&declarations.all()).await {
+            match self.register_or_later(&declarations.all()).await {
                 Ok(()) => break,
                 Err(error) if is_fatal(&error) => return Err(error),
                 Err(error) => {
@@ -433,7 +491,7 @@ impl Scheduler {
                 }
             };
             if seen.elapsed() >= SEEN_EVERY {
-                match self.register(&declarations.all()).await {
+                match self.register_or_later(&declarations.all()).await {
                     Ok(()) => seen = Instant::now(),
                     Err(error) if is_fatal(&error) => return Err(error),
                     Err(error) => {
@@ -459,6 +517,19 @@ impl Scheduler {
         if names.is_empty() {
             return Ok(MAX_WAIT);
         }
+        let retry = self
+            .unregistered
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if !retry.is_empty() {
+            let list: Vec<&Declared> = declarations
+                .all()
+                .into_iter()
+                .filter(|declared| retry.contains(&declared.name))
+                .collect();
+            self.register_or_later(&list).await?;
+        }
         let view = dispatch!(db, view(db, &names))?;
         let mut now = dispatch!(db, now(db, self.jobs.now()))?;
         let mut wait = MAX_WAIT;
@@ -469,7 +540,7 @@ impl Scheduler {
             .copied()
             .collect();
         if !missing.is_empty() {
-            self.register(&missing).await?;
+            self.register_or_later(&missing).await?;
             for declared in &missing {
                 tracing::info!(
                     target: TARGET,
@@ -494,14 +565,14 @@ impl Scheduler {
                 wait = wait.min(retry_in);
                 continue;
             }
-            let start = start_of(declared, &row.definition, row.defined_at, row.through, now);
-            let Some(due) = declared.when.next_after(start) else {
-                continue;
+            let due = match next_round(declared, row, now) {
+                Next::Now(due) => due,
+                Next::At(due) => {
+                    wait = wait.min((due - now).to_std().unwrap_or_default());
+                    continue;
+                }
+                Next::Never => continue,
             };
-            if due > now {
-                wait = wait.min((due - now).to_std().unwrap_or_default());
-                continue;
-            }
             match self.round(declared, due).await {
                 Ok(Round::Done(_)) => {
                     self.succeeded(&declared.name);

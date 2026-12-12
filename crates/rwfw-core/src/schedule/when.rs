@@ -144,7 +144,15 @@ impl When {
     pub(crate) fn describe(&self) -> String {
         match self {
             Self::Every { millis } => format!("every {}", short(*millis / 1000)),
-            Self::Cron { cron, zone, .. } => format!("{} ({zone})", cron.describe()),
+            Self::Cron {
+                cron,
+                expression,
+                zone,
+                ..
+            } => format!(
+                "{expression} {zone} ({})",
+                cron.describe().trim_end_matches('.')
+            ),
         }
     }
 
@@ -267,10 +275,10 @@ impl When {
     /// The time at `at` in the schedule's zone, for messages: `11/12 03:00`.
     pub(crate) fn local(&self, at: DateTime<Utc>) -> String {
         match self {
-            Self::Every { .. } => at.format("%d/%m %H:%M:%S UTC").to_string(),
+            Self::Every { .. } => at.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
             Self::Cron { tz, .. } => match zoned(at, tz) {
-                Some(local) => local.strftime("%d/%m %H:%M").to_string(),
-                None => at.format("%d/%m %H:%M UTC").to_string(),
+                Some(local) => local.strftime("%Y-%m-%d %H:%M").to_string(),
+                None => at.format("%Y-%m-%d %H:%M UTC").to_string(),
             },
         }
     }

@@ -79,7 +79,8 @@ impl TestSchedule {
             let Some(declared) = declarations.get(name) else {
                 panic!("{caller}: no schedule `{name}` in this app");
             };
-            self.scheduler
+            let _held = self
+                .scheduler
                 .register(&declarations.all())
                 .await
                 .unwrap_or_else(|error| panic!("{caller}: travel_to_next: {error}"));
@@ -107,7 +108,8 @@ impl TestSchedule {
     pub fn fire<'a>(&'a self, name: &'a str) -> impl Future<Output = Enqueued> + 'a {
         let caller = Location::caller();
         async move {
-            self.scheduler
+            let _held = self
+                .scheduler
                 .register(&self.scheduler.declarations().all())
                 .await
                 .unwrap_or_else(|error| panic!("{caller}: fire: {error}"));
@@ -150,12 +152,9 @@ impl Fired {
         }
         self.reports
             .iter()
-            .map(|report| {
-                format!(
-                    "{}: {}",
-                    report.name,
-                    report.outcome.unwrap_or("nothing")
-                )
+            .map(|report| match &report.error {
+                Some(error) => format!("{}: failed: {error}", report.name),
+                None => format!("{}: {}", report.name, report.outcome.unwrap_or("nothing")),
             })
             .collect::<Vec<_>>()
             .join(", ")
@@ -176,6 +175,7 @@ impl Fired {
         self
     }
 
+    /// `name` enqueued nothing: not due, skipped, missed, or failed.
     #[track_caller]
     pub fn assert_not_fired(&self, name: &str) -> &Self {
         let fired = self
@@ -220,6 +220,7 @@ impl Fired {
         self
     }
 
+    /// No schedule enqueued a job (none was due, or each was skipped or missed).
     #[track_caller]
     pub fn assert_nothing_fired(&self) -> &Self {
         let fired: Vec<&str> = self
@@ -260,6 +261,20 @@ impl Fired {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// `name`'s round failed and was rolled back: the job and the mark, as the worker's loop
+    /// would, which then tries again after a backoff. The error.
+    #[track_caller]
+    pub fn assert_failed(&self, name: &str) -> String {
+        match self.report(name).and_then(|report| report.error.clone()) {
+            Some(error) => error,
+            None => panic!(
+                "{}: schedule `{name}`'s round did not fail ({})",
+                Location::caller(),
+                self.summary()
+            ),
+        }
     }
 
     /// What `name`'s round gave: `enqueued`, `duplicate`, `overlap`, `advanced`, `missed`…

@@ -37,11 +37,14 @@ pub(crate) async fn definition_of(
 /// Register a schedule at `at`: a new row starts from `at`; a row there gets `seen_at`, the
 /// args and the policies, and the definition with `defined_at` when it changed. The mark never
 /// moves here.
+/// Register a schedule: a new row from now, or the binary's job, args, policies and definition
+/// on the row there. A row another transaction holds (a round, a command) is not waited for:
+/// false, and the caller tries again later.
 pub(crate) async fn upsert(
     db: &impl ConnectionTrait,
     schedule: &Register,
     at: DateTime<Utc>,
-) -> Result<(), DbErr> {
+) -> Result<bool, DbErr> {
     let Register {
         name,
         job,
@@ -51,25 +54,34 @@ pub(crate) async fn upsert(
         on_overlap,
         next_at,
     } = schedule.clone();
-    let at = Sql::time(at);
-    let next_at = Sql::time(next_at);
-    sql!(
-        "INSERT INTO public.rwfw_schedules (name, job, args, definition, defined_at, on_missed,
-                                            on_overlap, through, next_at, seen_at, created_at)
-         VALUES ({name}, {job}, {args}, {definition}, {at}, {on_missed}, {on_overlap}, {at},
-                 {next_at}, {at}, {at})
-         ON CONFLICT (name) DO UPDATE SET
-            seen_at = EXCLUDED.seen_at, job = EXCLUDED.job, args = EXCLUDED.args,
-            on_missed = EXCLUDED.on_missed, on_overlap = EXCLUDED.on_overlap,
-            defined_at = CASE WHEN rwfw_schedules.definition = EXCLUDED.definition
-                              THEN rwfw_schedules.defined_at ELSE EXCLUDED.defined_at END,
-            next_at = CASE WHEN rwfw_schedules.definition = EXCLUDED.definition
-                           THEN rwfw_schedules.next_at ELSE EXCLUDED.next_at END,
-            definition = EXCLUDED.definition"
+    let time = Sql::time(at);
+    let next = Sql::time(next_at);
+    let updated = sql!(
+        "UPDATE public.rwfw_schedules s
+            SET seen_at = {time}, job = {job}, args = {args}, on_missed = {on_missed},
+                on_overlap = {on_overlap},
+                defined_at = CASE WHEN s.definition = {definition} THEN s.defined_at ELSE {time} END,
+                next_at = CASE WHEN s.definition = {definition} THEN s.next_at ELSE {next} END,
+                definition = {definition}
+          WHERE s.name = (SELECT name FROM public.rwfw_schedules WHERE name = {name}
+                             FOR UPDATE SKIP LOCKED)"
     )
     .execute(db)
     .await?;
-    Ok(())
+    if updated > 0 {
+        return Ok(true);
+    }
+    // No row, or one held: an insert that does not wait for the held one.
+    let inserted = sql!(
+        "INSERT INTO public.rwfw_schedules (name, job, args, definition, defined_at, on_missed,
+                                            on_overlap, through, next_at, seen_at, created_at)
+         VALUES ({name}, {job}, {args}, {definition}, {time}, {on_missed}, {on_overlap}, {time},
+                 {next}, {time}, {time})
+         ON CONFLICT (name) DO NOTHING"
+    )
+    .execute(db)
+    .await?;
+    Ok(inserted > 0)
 }
 
 /// The rows of `names`, for a turn of the loop.
@@ -185,11 +197,14 @@ pub(crate) async fn finish(tx: &impl ConnectionTrait, finish: &Finish) -> Result
         streak,
     } = finish.clone();
     let read_through = Sql::time(read_through);
-    let through = if reset {
-        Sql::time(now)
+    // A clock that went back starts again from now: the mark, and a definition time the
+    // wrong clock put in the future.
+    let (through, defined_at) = if reset {
+        let now_b = Sql::time(now);
+        (Sql::time(now), sql!("LEAST(defined_at, {now_b})"))
     } else {
         let now = Sql::time(now);
-        sql!("GREATEST(through, {now})")
+        (sql!("GREATEST(through, {now})"), sql!("defined_at"))
     };
     let handled = Sql::time(now);
     let next_at = Sql::time(next_at);
@@ -198,7 +213,7 @@ pub(crate) async fn finish(tx: &impl ConnectionTrait, finish: &Finish) -> Result
     let outcome = outcome.map(str::to_string);
     sql!(
         "UPDATE public.rwfw_schedules
-            SET through = {through}, next_at = {next_at},
+            SET through = {through}, defined_at = {defined_at}, next_at = {next_at},
                 last_at = COALESCE({last_at}::timestamptz, last_at),
                 last_job_id = COALESCE({last_job_id}::bigint, last_job_id),
                 last_outcome = COALESCE({outcome}, last_outcome),
@@ -221,7 +236,8 @@ pub(crate) async fn fail(
     let at = Sql::time(at);
     sql!(
         "UPDATE public.rwfw_schedules SET failed_at = {at}, last_error = {error}
-          WHERE name = {name}"
+          WHERE name = (SELECT name FROM public.rwfw_schedules WHERE name = {name}
+                           FOR UPDATE SKIP LOCKED)"
     )
     .execute(db)
     .await?;
@@ -241,7 +257,10 @@ pub(crate) async fn prune(
         sql!(" AND name NOT IN ({keep:list})")
     };
     let rows = sql!(
-        "DELETE FROM public.rwfw_schedules WHERE seen_at < {cutoff}{kept} RETURNING name"
+        "DELETE FROM public.rwfw_schedules
+          WHERE name IN (SELECT name FROM public.rwfw_schedules WHERE seen_at < {cutoff}{kept}
+                            FOR UPDATE SKIP LOCKED)
+         RETURNING name"
     )
     .all(db)
     .await?;
@@ -356,6 +375,14 @@ pub(crate) async fn resume(
     )
     .execute(db)
     .await
+}
+
+/// A command's transaction waits 5 s at most for a row a round or another command holds.
+pub(crate) async fn command_timeout(tx: &impl ConnectionTrait) -> Result<(), DbErr> {
+    sql!("SELECT set_config('lock_timeout', '5s', true)")
+        .execute(tx)
+        .await?;
+    Ok(())
 }
 
 /// Forget a row no worker saw since `cutoff`.
