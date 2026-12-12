@@ -22,6 +22,12 @@ use crate::bus::{Delivery, Message};
 /// Starts the worker of this process.
 pub struct Worker;
 
+/// What `Worker::start_with` starts besides the queues.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Start {
+    pub(crate) scheduler: bool,
+}
+
 /// A running worker. Dropping it stops the worker without giving its jobs back: their leases
 /// lapse and the reaper takes them. [`shutdown`](Self::shutdown) gives them back.
 #[must_use = "dropping the WorkerHandle stops the worker"]
@@ -52,6 +58,12 @@ impl Worker {
     /// their own, and serves every queue a registered job names (and those of `jobs.queues`),
     /// less the ones at 0. It does not read the role: the caller decides.
     pub async fn start(state: AppState) -> anyhow::Result<WorkerHandle> {
+        Self::start_with(state, Start { scheduler: true }).await
+    }
+
+    /// `start`, with the choice of the scheduler: the harness's `start_worker()` runs without
+    /// it, since the test's clock does not move tokio's timers.
+    pub(crate) async fn start_with(state: AppState, start: Start) -> anyhow::Result<WorkerHandle> {
         let jobs = state.jobs.clone();
         let registry = jobs.registry().clone();
         if registry.is_empty() {
@@ -83,11 +95,20 @@ impl Worker {
         );
         let worker_id = worker_id();
         let backend = db.get_database_backend();
+        // The scheduler: never in the web role, off with `schedule.enabled: false`, and only
+        // with schedules declared.
+        let declarations = jobs.schedules();
+        let scheduler = start.scheduler
+            && state.role() != crate::config::Role::Web
+            && declarations.config.enabled
+            && !declarations.list.is_empty();
         let (control, jobs_pool, heartbeat_options) = match backend {
             #[cfg(feature = "postgres")]
             DatabaseBackend::Postgres => {
                 let slots: u32 = queues.values().sum();
-                let control = pools::make(&db, "rwfw_jobs", 2, Duration::from_secs(8));
+                // A third connection for the scheduler, so a round does not hold up a claim.
+                let size = if scheduler { 3 } else { 2 };
+                let control = pools::make(&db, "rwfw_jobs", size, Duration::from_secs(8));
                 let jobs_pool =
                     pools::make(&db, "rwfw_jobs_run", slots.max(1), Duration::from_secs(30));
                 (
@@ -139,6 +160,25 @@ impl Worker {
             heartbeat: Mutex::new(None),
         });
         supervisor.start(heartbeat_options);
+        if scheduler {
+            let scheduler = Arc::new(crate::schedule::scheduler::Scheduler::new(
+                jobs.clone(),
+                supervisor.control.clone(),
+                declarations,
+            ));
+            let stop = supervisor.stop.subscribe();
+            let watcher = supervisor.clone();
+            let task = supervisor.spawn(async move {
+                if let Err(error) = scheduler.run(stop).await {
+                    watcher.stop_on(&error);
+                }
+            });
+            supervisor
+                .tasks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(task);
+        }
         jobs.health().set(WorkerHealth::RUNNING);
         let listed: Vec<String> = supervisor
             .queues

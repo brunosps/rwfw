@@ -346,6 +346,54 @@ impl Default for JobsConfig {
     }
 }
 
+/// The `schedule:` section (`docs/SCHEDULE.md`). Every key has a default, and the whole
+/// section is optional; a section that does not read is an error, not the defaults.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ScheduleConfig {
+    /// The time zone of the crons without `.tz(..)`, an IANA name; none by default, so a cron
+    /// that names an hour, a day or a month asks for one.
+    pub timezone: Option<String>,
+    /// `false`: the worker of this process does not run the scheduler.
+    pub enabled: bool,
+    /// Schedules this environment registers but never fires: a list, or a comma-separated
+    /// string (`RWFW__SCHEDULE__DISABLED`).
+    #[serde(deserialize_with = "names_list")]
+    pub disabled: Vec<String>,
+}
+
+impl Default for ScheduleConfig {
+    fn default() -> Self {
+        Self {
+            timezone: None,
+            enabled: true,
+            disabled: Vec::new(),
+        }
+    }
+}
+
+/// A list of names, or one string of names separated by commas.
+fn names_list<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Names {
+        List(Vec<String>),
+        Text(String),
+        Nothing(()),
+    }
+    let names = match Names::deserialize(deserializer)? {
+        Names::List(list) => list,
+        Names::Text(text) => text.split(',').map(str::to_string).collect(),
+        Names::Nothing(()) => Vec::new(),
+    };
+    Ok(names
+        .into_iter()
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .collect())
+}
+
 /// A queue's name: `[a-z0-9_.-]`, 1 to 64 bytes.
 pub(crate) fn valid_queue_name(name: &str) -> bool {
     !name.is_empty()
@@ -534,6 +582,28 @@ impl AppConfig {
         })?;
         jobs.check()?;
         Ok(jobs)
+    }
+
+    /// The `schedule:` section: the defaults when it is absent or null, an error naming the key
+    /// when it does not read.
+    pub fn schedule(&self) -> anyhow::Result<ScheduleConfig> {
+        let value = match self.inner.get::<config::Value>("schedule") {
+            Ok(value) if matches!(value.kind, config::ValueKind::Nil) => {
+                return Ok(ScheduleConfig::default());
+            }
+            Ok(value) => value,
+            Err(config::ConfigError::NotFound(_)) => return Ok(ScheduleConfig::default()),
+            Err(error) => anyhow::bail!("config `schedule` is invalid: {error}"),
+        };
+        let schedule: ScheduleConfig = serde_path_to_error::deserialize(value).map_err(|error| {
+            let path = error.path().to_string();
+            if path == "." {
+                anyhow::anyhow!("config `schedule` is invalid: {}", error.inner())
+            } else {
+                anyhow::anyhow!("config `schedule` is invalid: `{path}`: {}", error.inner())
+            }
+        })?;
+        Ok(schedule)
     }
 
     /// The `role` key at the top: `web`, `worker` or `all`, which it is when absent. The

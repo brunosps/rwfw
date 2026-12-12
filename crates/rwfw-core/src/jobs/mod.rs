@@ -44,6 +44,7 @@ use crate::scope::Scope;
 
 pub use context::{CancelFlag, CancelReason, JobContext};
 pub use enqueue::{JobConnection, Jobs};
+pub(crate) use enqueue::SchedulerHealth;
 #[doc(hidden)]
 pub use registry::JobRegistration;
 /// `#[job(name = "..", ..)]` on an `impl Job for T` block: see [`Job`].

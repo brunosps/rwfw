@@ -28,6 +28,7 @@ pub mod rate_limit;
 pub mod reactive;
 pub mod repository;
 pub mod routes;
+pub mod schedule;
 pub mod scope;
 pub mod security;
 pub mod sql;

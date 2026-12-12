@@ -117,6 +117,16 @@ pub(crate) struct Inner {
     pub(crate) quiet: AtomicBool,
     /// The worker of this process, for `/health`.
     pub(crate) health: WorkerHealth,
+    /// The app's schedules, checked at the boot (R20); none until then.
+    pub(crate) schedules: std::sync::OnceLock<Arc<crate::schedule::Declarations>>,
+}
+
+/// What `/health` says of the scheduler of this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SchedulerHealth {
+    Off = 0,
+    Running = 1,
+    Failing = 2,
 }
 
 /// What `/health` says of the worker: its state, and how many jobs it runs.
@@ -124,6 +134,7 @@ pub(crate) struct Inner {
 pub(crate) struct WorkerHealth {
     state: std::sync::atomic::AtomicU8,
     running: std::sync::atomic::AtomicUsize,
+    scheduler: std::sync::atomic::AtomicU8,
 }
 
 impl WorkerHealth {
@@ -155,6 +166,19 @@ impl WorkerHealth {
 
     pub(crate) fn running(&self) -> usize {
         self.running.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_scheduler(&self, state: SchedulerHealth) {
+        self.scheduler.store(state as u8, Ordering::Relaxed);
+    }
+
+    /// `running`, `failing` (a schedule's last round failed here) or `off`.
+    pub(crate) fn scheduler(&self) -> &'static str {
+        match self.scheduler.load(Ordering::Relaxed) {
+            1 => "running",
+            2 => "failing",
+            _ => "off",
+        }
     }
 }
 
@@ -201,8 +225,23 @@ impl Jobs {
                 waiting: Mutex::new(HashMap::new()),
                 quiet: AtomicBool::new(false),
                 health: WorkerHealth::default(),
+                schedules: std::sync::OnceLock::new(),
             }),
         }
+    }
+
+    /// The app's schedules, checked at the boot: set once, by the boot.
+    pub(crate) fn set_schedules(&self, declarations: crate::schedule::Declarations) {
+        let _ = self.inner.schedules.set(Arc::new(declarations));
+    }
+
+    /// The app's schedules; none before the boot sets them.
+    pub(crate) fn schedules(&self) -> Arc<crate::schedule::Declarations> {
+        self.inner
+            .schedules
+            .get()
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The `$now` of the queue's SQL: the test clock's time, or `None` for the statement's own.

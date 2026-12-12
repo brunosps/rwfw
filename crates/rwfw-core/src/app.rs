@@ -113,7 +113,10 @@ pub struct RwfwApp {
     resolver: Option<Arc<dyn crate::scope::resolver::ErasedResolver>>,
     services: std::collections::HashMap<std::any::TypeId, Arc<dyn std::any::Any + Send + Sync>>,
     on_worker: Vec<WorkerHook>,
+    schedules: Vec<ScheduleHook>,
 }
+
+type ScheduleHook = Box<dyn FnOnce(&mut crate::schedule::Schedule) + Send>;
 
 impl RwfwApp {
     pub fn new(config: AppConfig) -> Self {
@@ -128,12 +131,26 @@ impl RwfwApp {
             resolver: None,
             services: std::collections::HashMap::new(),
             on_worker: Vec::new(),
+            schedules: Vec::new(),
         }
+    }
+
+    /// Declare schedules that depend on the config or belong to no module: the worker fires
+    /// them (docs/SCHEDULE.md). May be called more than once.
+    ///
+    /// ```ignore
+    /// RwfwApp::new(config).schedule(|s| {
+    ///     s.job(PruneSessions).every(1.hours());
+    /// })
+    /// ```
+    pub fn schedule(mut self, declare: impl FnOnce(&mut crate::schedule::Schedule) + Send + 'static) -> Self {
+        self.schedules.push(Box::new(declare));
+        self
     }
 
     /// Run `hook` once when this process's worker starts (roles `worker` and `all`, and the
     /// harness's `start_worker()`), in a task of its own: the claim does not wait for it, and an
-    /// error goes to the log. The place to seed self-rescheduling jobs until R20.
+    /// error goes to the log. Periodic work goes in a schedule (`RwfwApp::schedule`).
     pub fn on_worker<F, Fut>(mut self, hook: F) -> Self
     where
         F: Fn(AppState) -> Fut + Send + Sync + 'static,
@@ -247,6 +264,24 @@ impl RwfwApp {
         let bus = crate::bus::Bus::start(&self.config, &db).await?;
         let jobs_config = self.config.jobs()?;
         let registry = Arc::new(crate::jobs::registry::Registry::load(&jobs_config)?);
+        // The schedules of the modules and of the app, checked before anything runs.
+        let schedule_config = self.config.schedule()?;
+        let mut schedule = crate::schedule::Schedule::new();
+        for module in &self.modules {
+            module.schedule(&mut schedule);
+        }
+        for declare in std::mem::take(&mut self.schedules) {
+            declare(&mut schedule);
+        }
+        let row_security = self.config.database()?.runtime_role.is_some();
+        let declarations = crate::schedule::check(
+            schedule,
+            &registry,
+            &jobs_config,
+            &schedule_config,
+            row_security,
+            chrono::Utc::now(),
+        )?;
         let jobs = crate::jobs::Jobs::new(
             db.clone(),
             bus.clone(),
@@ -254,6 +289,7 @@ impl RwfwApp {
             jobs_config,
             registry,
         );
+        jobs.set_schedules(declarations);
         if !crate::flash::table_ready(&db).await {
             tracing::error!(
                 "The rwfw_flash table is missing: run the app's `migrate` command. Until then \
@@ -634,7 +670,11 @@ async fn health_handler(
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
         "role": state.role().as_str(),
-        "jobs": { "worker": health.state(), "running": health.running() },
+        "jobs": {
+            "worker": health.state(),
+            "running": health.running(),
+            "scheduler": health.scheduler(),
+        },
     }))
 }
 
