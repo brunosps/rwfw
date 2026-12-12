@@ -16,6 +16,7 @@ crates/modules/blog/
 │   │   ├── posts/index.rs      # /blog/posts
 │   │   ├── posts/[slug].rs     # /blog/posts/{slug}
 │   │   └── admin/posts/[id]/edit.rs
+│   ├── schedule.rs             # the module's schedules (SCHEDULE.md)
 │   ├── migrations/
 │   │   ├── mod.rs              # the ordered list of migrations
 │   │   ├── 20260101000000_create_posts_table.sql
@@ -54,6 +55,10 @@ impl Module for BlogModule {
 
     fn migrations(&self) -> Vec<rwfw_core::migration::Migration> {
         migrations::migrations()
+    }
+
+    fn schedule(&self, s: &mut rwfw_core::schedule::Schedule) {
+        schedule::declare(s)
     }
 
     fn permissions(&self) -> Vec<Permission> {
@@ -296,6 +301,18 @@ A module declares its jobs next to the code that enqueues them, with `#[job(name
 after the module: the name is stored in every row and outlives a move of the type. A module's jobs share
 the app's queues and worker; a queue of its own is `queue = "<module>"` on the job.
 
+A job on a timer is declared in the module's `src/schedule.rs`, which `Module::schedule` calls
+(`rwfw docs schedule`):
+
+```rust
+use rwfw_core::schedule::{Schedule, Units};
+
+pub fn declare(s: &mut Schedule) {
+    s.job(crate::jobs::PurgeDrafts).every(1.hours());
+    s.job(crate::jobs::Digest).cron("0 7 * * 1-5").tz("America/Sao_Paulo");
+}
+```
+
 ## Permissions
 
 A module declares its permissions in `permissions()`:
@@ -354,6 +371,7 @@ It creates `crates/modules/billing/` with:
   app;
 - `src/lib.rs` with the `Module` impl, an empty `permissions()`, one nav item and the registration;
 - an empty `src/migrations/mod.rs`;
+- `src/schedule.rs` with an empty `declare`, called by `Module::schedule`;
 - `src/routes/index.rs` and `web/templates/index.html.j2`, the page at `/billing`.
 
 It also adds the crate to the workspace members, to the app's `Cargo.toml` and to the `extern crate` list in

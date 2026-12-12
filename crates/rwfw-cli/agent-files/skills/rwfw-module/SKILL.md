@@ -30,6 +30,7 @@ description: "Create or change an RWFW module: its routes (src/routes), migratio
    - declare permissions in `permissions()`; a form checks one with `#[rwfw_macros::input(authorize =
      can(..))]` on its input, another route with `user.can(..)`;
    - work after the request is a job of the module, `#[job(name = "<module>.<job>")]`: use the
-     `rwfw-jobs` skill.
+     `rwfw-jobs` skill. Work on a timer is declared in the module's `src/schedule.rs`: use the
+     `rwfw-schedule` skill.
 4. Verify: `cargo check --workspace`, `cargo test --workspace`, `rwfw migrate`, `rwfw migrate status`,
    then open the pages under `rwfw dev`.

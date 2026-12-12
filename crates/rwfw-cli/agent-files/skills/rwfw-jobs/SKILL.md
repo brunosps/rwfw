@@ -1,6 +1,6 @@
 ---
 name: rwfw-jobs
-description: "Add or change background work in an RWFW app: a job (#[job]), an enqueue, retries, uniqueness, debounce or throttle, periodic work, the worker's roles and deploy, or `rwfw jobs` to look at the queue. Use before writing code that should run after the request, on a timer, or outside the request's time."
+description: "Add or change background work in an RWFW app: a job (#[job]), an enqueue, retries, uniqueness, debounce or throttle, the worker's roles and deploy, or `rwfw jobs` to look at the queue. Use before writing code that should run after the request or outside the request's time."
 ---
 <!-- rwfw:generated -->
 
@@ -19,8 +19,8 @@ description: "Add or change background work in an RWFW app: a job (#[job]), an e
      `key` and `after_dead`, so a broken record does not loop;
    - blocking or CPU work goes in `ctx.spawn_blocking(|flag| ..)`, never a bare
      `tokio::task::spawn_blocking`;
-   - periodic work is a job that enqueues its next run, seeded in `RwfwApp::on_worker`; never a
-     `tokio::spawn` loop in `build_app`;
+   - work on a timer is a schedule (the `rwfw-schedule` skill); a job that enqueues its own next run is
+     only for an interval that depends on the data. Never a `tokio::spawn` loop in `build_app`;
    - `main.rs` calls `rwfw_core::process::run`; the roles are `web`, `worker` and `all`;
    - a test uses `let jobs = app.jobs();` with `jobs.run_due()`, `jobs.perform(job)` and the
      `assert_enqueued*` asserts; a fake service goes in with `TestApp::builder().provide(..)`.

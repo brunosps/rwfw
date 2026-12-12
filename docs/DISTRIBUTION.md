@@ -114,6 +114,9 @@ services:
   environment in the queues it serves, and refuses a database another app's worker uses.
 - A `HEALTHCHECK` on the image would mark the worker unhealthy, and Coolify then fails the deploy: turn it
   off on the worker service.
+- The scheduler runs in the `worker` and `all` roles, never in `web`. Any number of workers may run it; each
+  time runs once across them ([SCHEDULE.md](SCHEDULE.md)). A `web`-only deploy runs no schedule, and the
+  watcher's alarm says so.
 
 ## Releasing
 
@@ -131,7 +134,8 @@ templates and migrations, and, when not skipped, a running server that renders H
 npm/Node build step.
 
 1. `scripts/set-version.sh X.Y.Z`: the workspace version, the `=X.Y.Z` pins between the crates and the
-   version in the install commands of the docs.
+   version in the install commands of the docs. `cargo update -p jiff-tzdb` takes the latest tz database
+   for the schedules' time zones; the CHANGELOG says when it changed.
 2. `CHANGELOG.md`: rename `Unreleased` to `X.Y.Z (YYYY-MM-DD)`. `UPGRADING.md`: the section for this
    version.
 3. Merge into `main`, tag `vX.Y.Z` and push `main` and the tag.

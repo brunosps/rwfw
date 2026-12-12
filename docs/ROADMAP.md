@@ -243,7 +243,7 @@ Postgres; o guia é `rwfw docs tenancy`.
 |---|---|---|---|---|
 | R18 | Barramento: driver memória + Postgres LISTEN/NOTIFY | R14 | ✅ | [r18-barramento](specs/r18-barramento.md) |
 | R19 | Fila própria (`#[job]`, papéis `web`/`worker`/`all`, unicidade/throttle, enqueue na transação) | R14, R18 | ✅ | [r19-fila](specs/r19-fila.md) |
-| R20 | Agendador: cron no código + lease no Postgres | R19 | ⬜ | — |
+| R20 | Agendador: cron no código + lease no Postgres | R19 | ✅ | [r20-agendador](specs/r20-agendador.md) |
 | R21 | Cache memória + Postgres; rate limit sobre Postgres; orçamento de chamadas de saída | R14 | ⬜ | — |
 | R22 | E-mail: `#[derive(Mailable)]`, SMTP/SES/log com failover, sempre pela fila, Mailpit + `/dev/mail` | R19 | ⬜ | — |
 
@@ -268,6 +268,18 @@ toda transição pela execução. O `main.rs` passa ao `rwfw_core::process::run`
 `all` e o desligamento gracioso no SIGTERM, que devolve os jobs em andamento sem gastar tentativa. Um vigia
 freia a fila que cresce sem fim. Os comandos `rwfw jobs ..` operam a fila, e nos testes o `app.jobs()` roda os
 jobs na tabela real, no relógio do teste. O `broadcaster` saiu. O guia é `rwfw docs jobs`.
+
+O R20 ficou pronto para a 0.1.0-alpha.21. Um schedule se declara no código, no `schedule.rs` do módulo ou no
+`RwfwApp::schedule`, com `every(15.minutes())` ou `cron("0 3 * * *").tz("America/Sao_Paulo")`, e o worker
+enfileira o job uma vez por horário em todas as instâncias: a marca de cada schedule na `rwfw_schedules` é
+travada com `SKIP LOCKED` e avançada na transação do enqueue. O `every` conta da época e vai de 1 s a menos de
+um dia; o `cron` é o de cinco campos do Unix, num fuso da tzdata embutida no binário, com o horário de verão.
+`Missed::Once`, `Skip` e `All` decidem os horários perdidos, e `Overlap::Skip` segura um job por schedule, com
+a tentativa de um job que falhou adiantada para o horário seguinte. O boot confere tudo e, com
+`runtime_role`, exige o tipo `unscoped`. O vigia dá alarme de schedule atrasado e de schedule parado, e o
+`/health` diz o estado do agendador. Os comandos `rwfw schedule ..` operam as linhas, e nos testes o
+`app.schedule()` roda as rodadas no relógio do teste. O app de dogfood apaga as sessões vencidas de hora em
+hora. O guia é `rwfw docs schedule`.
 
 ### Onda 4 — tempo real
 
@@ -371,8 +383,8 @@ jobs na tabela real, no relógio do teste. O `broadcaster` saiu. O guia é `rwfw
 - **Worker (R19):** mesmo binário, papel por flag ou env (`web`, `worker`, `all`). Dev e apps pequenos rodam
   tudo num processo; produção escala o worker à parte com a mesma imagem.
 - **Agendador (R20):** `schedule.rs` por módulo (`every(5.minutes())`, `cron("0 3 * * *")`), no papel worker,
-  com lease no Postgres para só uma instância disparar. Sem schedule persistido: execução perdida não é
-  reposta, salvo `catch_up` explícito.
+  com uma marca por schedule no banco para cada horário disparar uma vez. O horário perdido roda uma vez na
+  volta (`Missed::Once`), ou nenhuma (`Skip`), ou todos até um teto (`All`).
 - **Recursos de jobs:** unicidade/throttle (R19), chains e batches (R28), workflows duráveis (R29) e painel em
   `/admin/queues` protegido por RBAC (R30).
 

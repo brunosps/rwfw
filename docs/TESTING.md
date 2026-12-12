@@ -583,7 +583,8 @@ async fn a_failing_receipt_retries_then_dies(app: TestApp) {
   `waiting::<J>()` returns the waiting jobs with their rows.
 - **`maintain()`** is one round of the maintenance: the due jobs staged, lapsed leases rescued, expiry
   and retention. With `app.travel(..)` it tests both.
-- **`watch_once()`** is one round of the watcher: the backlog sample, the brake and the alarms. The growth
+- **`watch_once()`** is one round of the watcher: the backlog sample, the brake and the alarms, the
+  schedules' included. The growth
   alarm wants five rounds a minute apart (`app.travel(Duration::minutes(1))` between them).
 - **`start_worker()`** starts a real worker in the background, with the app's `on_worker` hooks, for a
   test of two instances; it stops when the guard it returns goes, or as SIGTERM stops it with
@@ -595,6 +596,49 @@ async fn a_failing_receipt_retries_then_dies(app: TestApp) {
   the exact type the app gets, such as `Arc<dyn MailBackend>`.
 - On Postgres a request that rolls back leaves no job. On SQLite the request's connection commits each
   command, and the job stays, as the data does.
+
+## Schedules
+
+The scheduler never runs by itself in a test either. `app.schedule()` registers the app's schedules and runs
+the rounds that are due on the app's clock, by the code of the worker's loop (`docs/SCHEDULE.md`).
+
+```rust
+#[rwfw_macros::test]
+async fn reconcile_runs_every_fifteen_minutes(app: TestApp) {
+    app.freeze();
+    let schedule = app.schedule();
+    schedule.run_due().await.assert_nothing_fired();       // registers: counts from now
+    schedule.travel_to_next("accounts.reconcile").await;
+    schedule.run_due().await.assert_fired("accounts.reconcile");
+    app.jobs().drain().await.assert_all_completed();
+}
+
+#[rwfw_macros::test]
+async fn a_failing_reconcile_is_retried_at_the_next_time(app: TestApp) {
+    app.freeze();
+    let schedule = app.schedule();
+    schedule.run_due().await;
+    schedule.travel_to_next("accounts.reconcile").await;
+    schedule.run_due().await.assert_fired("accounts.reconcile");
+    assert_eq!(app.jobs().run_due().await.retrying(), 1);  // the provider is down
+    schedule.travel_to_next("accounts.reconcile").await;
+    schedule.run_due().await.assert_advanced("accounts.reconcile");
+}
+```
+
+- **`run_due()`** registers the rows (a new row starts at the clock's time, so nothing is due yet) and runs a
+  round of every schedule due by the app's clock. A round enqueues; `app.jobs()` runs what it enqueued.
+- **`travel_to_next(name)`** moves the clock to the next time of `name` after its mark, exactly, and returns
+  it: `Missed::Skip` and the schedules of seconds stay deterministic. Freeze the clock first.
+- **`fire(name)`** enqueues the job now, as `rwfw schedule run`.
+- **`upcoming(name, n)`** gives the next `n` times after the clock from the definition alone, to check a cron
+  and its time zone across a change of daylight saving time.
+- **The report** of `run_due()`: `assert_fired(name)`, `assert_not_fired(name)`, `assert_skipped(name)` (the
+  previous job still waited or ran), `assert_advanced(name)` (the previous job's retry runs now),
+  `assert_failed(name)` (the round rolled back; returns the error) and `assert_nothing_fired()`, and
+  `missed(name)`, `times(name)`, `jobs(name)` and `outcome(name)`.
+- `app.travel(..)` past several times then `run_due()` tests the missed policy; `start_worker()` does not
+  start the scheduler.
 
 ## Without the attribute
 

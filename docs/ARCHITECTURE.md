@@ -71,6 +71,9 @@ For `0.1.0-alpha.3`, RWFW should be treated as a local-framework alpha:
 - Background work is a job: a row of `rwfw_jobs` in the app's database, enqueued in the request's
   transaction and run with its scope by the worker. The bus (`rwfw.jobs`) wakes the workers; a poll is the
   fallback. No other service.
+- Work on a timer is a schedule, declared in code (`Module::schedule`, `RwfwApp::schedule`). The worker
+  enqueues each time once across every instance, from a mark per schedule in `rwfw_schedules` that each
+  round locks and moves in the transaction of its enqueue ([SCHEDULE.md](SCHEDULE.md)).
 - Auth identities remain local. OIDC providers link to local `auth.users` through provider+subject identity records and RWFW still issues its own session cookie. The database keeps only the SHA-256 of that cookie ([AUTH.md](AUTH.md)).
 
 ## Rendering / View Layer

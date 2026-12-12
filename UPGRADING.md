@@ -3,6 +3,43 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.20 → 0.1.0-alpha.21
+
+Schedules arrive ([docs/SCHEDULE.md](docs/SCHEDULE.md)). Nothing breaks.
+
+1. **Run `migrate`.** The core migration `202612120001_create_rwfw_schedules` makes `rwfw_schedules` and
+   adds three columns to `rwfw_jobs`, with defaults: on Postgres it does not rewrite the table. A worker
+   of this version refuses to start without it, so with `RWFW_RUN_MIGRATIONS: "0"` on the worker, let the
+   service that migrates go first. A worker of 0.1.0-alpha.20 still runs against the new tables.
+2. **Move periodic work to schedules** (recommended). A job that enqueues its next run, seeded in
+   `on_worker`, becomes one line in the module's `schedule.rs`, and its `on_worker` seed goes:
+
+   ```rust
+   // crates/modules/accounts/src/schedule.rs
+   use rwfw_core::schedule::{Schedule, Units};
+
+   pub fn declare(s: &mut Schedule) {
+       s.job(crate::jobs::Reconcile::default()).every(1.minutes());
+   }
+
+   // crates/modules/accounts/src/lib.rs, in `impl Module`
+   fn schedule(&self, s: &mut rwfw_core::schedule::Schedule) {
+       schedule::declare(s)
+   }
+   ```
+
+   The tick job goes away: the scheduler enqueues the work directly, and `Overlap::Skip` does what the
+   tick's `unique` did. Deploy the change in one step; for one deploy, the last tick and the first
+   schedule may each enqueue the work once. A `tokio::spawn` loop in `build_app` moves the same way.
+3. **With `database.runtime_role`** (row-level security), each scheduled type needs
+   `#[job(unscoped = "why")]`: a scheduled job runs without a tenant. Work per tenant fans out from it.
+4. **A cron with an hour, a day or a month needs a time zone:** `.tz("America/Sao_Paulo")` on the entry,
+   or `schedule.timezone` in the config.
+5. **Connections:** on Postgres, a worker with schedules opens one more control connection (3 instead of
+   2). Count it against `max_connections`.
+6. **Staging:** `schedule.disabled: [names]` in its config keeps what belongs to production from running
+   there.
+
 ## 0.1.0-alpha.19 → 0.1.0-alpha.20
 
 The job queue arrives ([docs/JOBS.md](docs/JOBS.md)). Nothing breaks for an app that registers no job,
