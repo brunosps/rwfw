@@ -152,8 +152,9 @@ impl Module for Accounts {
 }
 ```
 
-- **`Schedule::job(job)`** recebe um valor de um tipo `#[job]` que seja `Clone`; cada disparo enfileira um
-  clone. O valor é fixo: o que muda a cada disparo, o job lê do banco ou do `ctx.scheduled_for()`.
+- **`Schedule::job(job)`** recebe um valor de um tipo `#[job]`, serializado na declaração; cada disparo
+  enfileira esses args (o tipo não precisa ser `Clone`). O valor é fixo: o que muda a cada disparo, o job lê
+  do banco ou do `ctx.scheduled_for()`.
 - **O nome** é o do tipo (`J::NAME`) por padrão. Um tipo agendado mais de uma vez pede `.name(..)` em todas as
   entradas menos uma, que fica com o nome do tipo. Assim acrescentar uma entrada nunca renomeia a que já
   existe. O nome segue a regra dos jobs (`[a-z0-9_.:-]`, 1 a 100 bytes), e `rwfw.` é do core.

@@ -62,6 +62,9 @@ pub(crate) struct NewJob {
     pub guard_free: bool,
     /// With `after_dead`: a dead job of the key inside this window holds it.
     pub after_dead_secs: Option<f64>,
+    /// The schedule that enqueued the job, and the time it was for (R20).
+    pub schedule: Option<String>,
+    pub scheduled_for: Option<DateTime<Utc>>,
 }
 
 /// What an insert of the plain or unique form gave.
@@ -107,6 +110,8 @@ pub(crate) struct Claimed {
     pub decode_failures: i32,
     pub run_at: DateTime<Utc>,
     pub attempted_at: DateTime<Utc>,
+    pub schedule: Option<String>,
+    pub scheduled_for: Option<DateTime<Utc>>,
 }
 
 /// The fence of every transition after the claim: the run that owns the row. The reaper fences
@@ -195,7 +200,7 @@ pub(crate) struct RetryTarget {
 }
 
 /// The columns `jobs:show` prints, in order.
-pub(crate) const SHOW_COLUMNS: [&str; 32] = [
+pub(crate) const SHOW_COLUMNS: [&str; 34] = [
     "id",
     "name",
     "queue",
@@ -226,6 +231,8 @@ pub(crate) const SHOW_COLUMNS: [&str; 32] = [
     "cancel_requested_at",
     "dead_reason",
     "last_error",
+    "schedule",
+    "scheduled_for",
     "sensitive",
     "args",
 ];
@@ -261,10 +268,18 @@ pub(crate) fn is_unique_violation(error: &DbErr) -> bool {
 
 /// The text of an error about the queue's table not being there.
 pub(crate) fn is_missing_table(text: &str) -> bool {
-    (text.contains("rwfw_jobs")
+    let table = (text.contains("rwfw_jobs")
         || text.contains("rwfw_job_queues")
-        || text.contains("rwfw_job_throttles"))
-        && (text.contains("does not exist") || text.contains("no such table"))
+        || text.contains("rwfw_job_throttles")
+        || text.contains("rwfw_schedules"))
+        && (text.contains("does not exist") || text.contains("no such table"));
+    // The columns of R20 on a database migrated up to R19.
+    let column = (text.contains("\"schedule\"") || text.contains("\"scheduled_for\"")
+        || text.contains("column: schedule") || text.contains("column: scheduled_for")
+        || text.contains("column: j.schedule") || text.contains("column: j.scheduled_for"))
+        && (text.contains("does not exist") || text.contains("no such column")
+            || text.contains("has no column"));
+    table || column
 }
 
 /// The database is gone (3D000): the worker stops.
@@ -380,6 +395,8 @@ pub(crate) fn claimed_from(row: &QueryResult) -> Result<Claimed, DbErr> {
         decode_failures: get_int(row, "decode_failures")? as i32,
         run_at: get_time_required(row, "run_at")?,
         attempted_at: get_time_required(row, "attempted_at")?,
+        schedule: row.try_get("", "schedule")?,
+        scheduled_for: get_time(row, "scheduled_for")?,
     })
 }
 
@@ -401,12 +418,14 @@ pub(crate) fn info_from(row: &QueryResult) -> Result<super::JobInfo, DbErr> {
         last_error: row.try_get("", "last_error")?,
         dead_reason: row.try_get("", "dead_reason")?,
         priority: get_int(row, "priority")? as i16,
+        schedule: row.try_get("", "schedule")?,
+        scheduled_for: get_time(row, "scheduled_for")?,
     })
 }
 
 /// The columns `info_from` reads.
 pub(crate) const INFO_COLUMNS: &str = "id, name, queue, state, attempt, run_at, created_at, \
-     finished_at, tenant_id, user_id, last_error, dead_reason, priority";
+     finished_at, tenant_id, user_id, last_error, dead_reason, priority, schedule, scheduled_for";
 
 /// What the throttle that drops did.
 #[derive(Debug)]

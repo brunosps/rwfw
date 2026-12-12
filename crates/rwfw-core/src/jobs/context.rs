@@ -140,6 +140,8 @@ struct Inner {
     attempt: u32,
     max_attempts: u32,
     enqueued_at: DateTime<Utc>,
+    schedule: Option<String>,
+    scheduled_for: Option<DateTime<Utc>>,
     stop: Stop,
     blocking: Arc<Blocking>,
 }
@@ -154,6 +156,8 @@ pub(crate) struct ContextParts {
     pub(crate) attempt: u32,
     pub(crate) max_attempts: u32,
     pub(crate) enqueued_at: DateTime<Utc>,
+    pub(crate) schedule: Option<String>,
+    pub(crate) scheduled_for: Option<DateTime<Utc>>,
     pub(crate) stop: Stop,
     pub(crate) blocking: Arc<Blocking>,
 }
@@ -170,6 +174,8 @@ impl JobContext {
                 attempt: parts.attempt,
                 max_attempts: parts.max_attempts,
                 enqueued_at: parts.enqueued_at,
+                schedule: parts.schedule,
+                scheduled_for: parts.scheduled_for,
                 stop: parts.stop,
                 blocking: parts.blocking,
             }),
@@ -221,6 +227,19 @@ impl JobContext {
 
     pub fn enqueued_at(&self) -> DateTime<Utc> {
         self.inner.enqueued_at
+    }
+
+    /// The schedule that enqueued this job (docs/SCHEDULE.md), `None` for a job enqueued by
+    /// hand.
+    pub fn schedule(&self) -> Option<&str> {
+        self.inner.schedule.as_deref()
+    }
+
+    /// The time of the schedule this job is for: the nominal time, not the enqueue's or the
+    /// claim's. After an outage it can be well in the past; the job decides whether it still
+    /// matters. `None` for a job enqueued by hand.
+    pub fn scheduled_for(&self) -> Option<DateTime<Utc>> {
+        self.inner.scheduled_for
     }
 
     /// `{name}:{id}`, the same in every attempt: the key for an outside API that dedupes.

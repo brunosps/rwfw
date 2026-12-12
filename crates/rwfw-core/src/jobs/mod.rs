@@ -370,10 +370,15 @@ pub struct Enqueue<J> {
     pub(crate) key: Option<String>,
     pub(crate) scope: Option<Scope>,
     pub(crate) expire_after: Option<Duration>,
+    /// The scheduler's (R20): the schedule, its time, and whether the backlog brake applies.
+    pub(crate) schedule: Option<String>,
+    pub(crate) scheduled_for: Option<DateTime<Utc>>,
+    pub(crate) brake: bool,
 }
 
-impl<J: Job> Enqueue<J> {
-    pub fn new(job: J) -> Self {
+impl<J> Enqueue<J> {
+    /// The options without the job, for an enqueue by name and args.
+    pub(crate) fn with(job: J) -> Self {
         Self {
             job,
             delay: None,
@@ -385,7 +390,16 @@ impl<J: Job> Enqueue<J> {
             key: None,
             scope: None,
             expire_after: None,
+            schedule: None,
+            scheduled_for: None,
+            brake: true,
         }
+    }
+}
+
+impl<J: Job> Enqueue<J> {
+    pub fn new(job: J) -> Self {
+        Self::with(job)
     }
 
     /// Run no sooner than `delay` from now (the database's clock).
@@ -541,6 +555,8 @@ pub struct JobInfo {
     pub(crate) last_error: Option<String>,
     pub(crate) dead_reason: Option<String>,
     pub(crate) priority: i16,
+    pub(crate) schedule: Option<String>,
+    pub(crate) scheduled_for: Option<DateTime<Utc>>,
 }
 
 impl JobInfo {
@@ -582,6 +598,14 @@ impl JobInfo {
     /// `exhausted`, `fatal`, `expired`, `lost_too_often`, `undecodable` or `unknown_kind`.
     pub fn dead_reason(&self) -> Option<&str> {
         self.dead_reason.as_deref()
+    }
+    /// The schedule that enqueued the job (R20), `None` for a job enqueued by hand.
+    pub fn schedule(&self) -> Option<&str> {
+        self.schedule.as_deref()
+    }
+    /// The time of its schedule the job was for, `None` for a job enqueued by hand.
+    pub fn scheduled_for(&self) -> Option<DateTime<Utc>> {
+        self.scheduled_for
     }
     pub fn priority(&self) -> i16 {
         self.priority
@@ -798,6 +822,8 @@ pub enum QueueError {
          crate the binary links"
     )]
     NotRegistered(&'static str),
+    #[error("job `{0}` is not registered in this binary")]
+    UnknownJob(String),
     #[error("job args do not serialize: {0}")]
     Encode(#[source] serde_json::Error),
     #[error(transparent)]

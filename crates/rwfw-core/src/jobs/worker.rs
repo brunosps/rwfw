@@ -63,6 +63,12 @@ impl Worker {
         if !present {
             anyhow::bail!("the rwfw_jobs table is missing: run the app's `migrate` command");
         }
+        if !dispatch!(&db, schedules_exist(&db)).map_err(anyhow::Error::from)? {
+            anyhow::bail!(
+                "the rwfw_schedules table is missing (rwfw_jobs is older than this rwfw): run \
+                 the app's `migrate` command"
+            );
+        }
         let queues = registry.worked_queues(&config);
         for queue in registry.unused_listed_queues(&config) {
             tracing::warn!(
