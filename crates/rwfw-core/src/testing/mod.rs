@@ -19,6 +19,7 @@ mod jar;
 mod jobs;
 mod request;
 mod response;
+mod schedule;
 mod sql_guard;
 mod tenant_guard;
 mod user;
@@ -45,6 +46,7 @@ pub use factory::{Factory, FactoryBuilder, Row, TEST_SEED};
 pub use jobs::{Perform, Performed, Queued, Ran, TestJobs, WorkerGuard};
 pub use request::TestRequest;
 pub use response::{Node, TestResponse};
+pub use schedule::{Fired, TestSchedule};
 /// `#[derive(Factory)]`: see [`Factory`].
 pub use rwfw_macros::Factory;
 pub use sql_guard::assert_sql_is_bound;

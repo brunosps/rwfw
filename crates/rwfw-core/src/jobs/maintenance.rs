@@ -165,6 +165,7 @@ pub(crate) async fn maintain(jobs: &Jobs, db: &DatabaseConnection) -> Result<(),
     let now = jobs.now();
     dispatch!(db, prune_throttles(db, now))?;
     orphans(jobs, db).await?;
+    crate::schedule::prune_rows(jobs, db).await?;
     Ok(())
 }
 

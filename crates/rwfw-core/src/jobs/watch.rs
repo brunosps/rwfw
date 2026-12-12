@@ -2,7 +2,8 @@
 //! config. Once a minute per queue, the first process to take the turn counts the waiting jobs
 //! and writes the number; every process reads the numbers back (the brake of the enqueue), and
 //! gives the alarms: backlog, growth, a queue no worker serves, another app in the database,
-//! dead tuples. It also reads the notification queue for the breaker.
+//! dead tuples. It also reads the notification queue for the breaker, and gives the alarms of
+//! the schedules this binary declares: late, and stopped.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -30,6 +31,10 @@ pub(crate) struct Watch {
     /// When each alarm last went out.
     reported: HashMap<(String, &'static str), Instant>,
     breaker_open: bool,
+    /// Since when this process is awake, on the app's clock: the schedules' alarms wait 5
+    /// minutes. A jump of the wall clock past the monotonic one between two rounds (a laptop
+    /// back from sleep) counts as waking again.
+    awake: Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>, Instant)>,
 }
 
 impl Watch {
@@ -170,6 +175,133 @@ pub(crate) async fn once(
     if db.get_database_backend() == DatabaseBackend::Postgres {
         breaker(jobs, db, watch).await;
         tuples(jobs, db, watch).await;
+    }
+    schedules(jobs, db, watch).await?;
+    Ok(())
+}
+
+/// How long a process is awake before the schedules' alarms, and how late a time may be.
+const SCHEDULE_LATE: Duration = Duration::from_secs(300);
+/// A wall-clock jump past this between two rounds counts as waking again.
+const WAKE_JUMP: Duration = Duration::from_secs(120);
+
+/// The schedules' alarms, for the ones this binary declares that are not paused nor disabled
+/// here. Late (`error`): the time this binary expects, by its own definition over the mark, is
+/// more than 5 minutes past. Stopped (`warn`): no new job for 3 intervals, and at least an hour,
+/// which the mark cannot show (the overlap held by a job that does not move, a dead job that
+/// holds the key, a retry that keeps failing).
+async fn schedules(jobs: &Jobs, db: &DatabaseConnection, watch: &mut Watch) -> Result<(), DbErr> {
+    use crate::schedule::driver::dispatch as schedule_dispatch;
+    let declarations = jobs.schedules();
+    let active = declarations.active();
+    if active.is_empty() {
+        return Ok(());
+    }
+    let clock_now = jobs.clock().now();
+    let instant = Instant::now();
+    let awake_since = match watch.awake {
+        Some((since, last, last_instant)) => {
+            let wall = (clock_now - last).to_std().unwrap_or_default();
+            let mono = instant.duration_since(last_instant);
+            if !jobs.clock().is_controlled() && wall > mono + WAKE_JUMP {
+                clock_now
+            } else {
+                since
+            }
+        }
+        None => clock_now,
+    };
+    watch.awake = Some((awake_since, clock_now, instant));
+    let late = chrono::Duration::from_std(SCHEDULE_LATE).expect("5 min");
+    if clock_now - awake_since < late {
+        return Ok(());
+    }
+    let names: Vec<String> = active.iter().map(|d| d.name.clone()).collect();
+    let now = schedule_dispatch!(db, now(db, jobs.now()))?;
+    let rows = match schedule_dispatch!(db, rows(db, Some(&names[..]))) {
+        Ok(rows) => rows,
+        Err(error) if crate::schedule::driver::is_missing_table(&error.to_string()) => {
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    for declared in active {
+        let name = declared.name.as_str();
+        let row = rows.iter().find(|row| row.name == name);
+        if row.is_some_and(|row| row.paused_at.is_some()) {
+            continue;
+        }
+        let due = match row {
+            Some(row) => {
+                let start = crate::schedule::scheduler::start_of(
+                    declared,
+                    &row.definition,
+                    row.defined_at,
+                    row.through,
+                    now,
+                );
+                declared.when.next_after(start)
+            }
+            None => declared.when.next_after(awake_since),
+        };
+        if let Some(due) = due
+            && now - due > late
+            && watch.due(name, "schedule late")
+        {
+            let why = match row {
+                None => "it has no row in rwfw_schedules: no process runs the scheduler (a worker \
+                         or all role with schedule.enabled)"
+                    .to_string(),
+                Some(row) => match (&row.failed_at, &row.last_error, row.handled_at) {
+                    (Some(failed), Some(error), handled)
+                        if handled.is_none_or(|handled| *failed >= handled) =>
+                    {
+                        format!("its rounds fail: {error}")
+                    }
+                    (_, _, Some(handled)) => format!(
+                        "no round has handled it since {}: is a process with the worker or all \
+                         role and schedule.enabled running?",
+                        declared.when.local(handled)
+                    ),
+                    _ => "no process runs the scheduler (a worker or all role with \
+                          schedule.enabled)"
+                        .to_string(),
+                },
+            };
+            tracing::error!(
+                target: crate::schedule::TARGET,
+                schedule = %name,
+                "schedule `{name}` is late: its run for {} has not happened for {}; {why}",
+                declared.when.local(due),
+                human((now - due).to_std().unwrap_or_default())
+            );
+        }
+        let Some(row) = row else {
+            continue;
+        };
+        let interval = declared
+            .when
+            .interval_after(now)
+            .unwrap_or_default()
+            .saturating_mul(3)
+            .max(Duration::from_secs(3600));
+        let since = row.last_new_at.unwrap_or(row.created_at);
+        let quiet = (now - since).to_std().unwrap_or_default();
+        if row.streak > 0 && quiet > interval && watch.due(name, "schedule stopped") {
+            let holder = match (row.last_job_id, &row.last_state) {
+                (Some(id), Some(state)) => format!(", job #{id} is {state}"),
+                _ => String::new(),
+            };
+            tracing::warn!(
+                target: crate::schedule::TARGET,
+                schedule = %name,
+                "schedule `{name}` has not enqueued a job for {}: the last {} run{} gave `{}`{holder}",
+                human(Duration::from_secs(quiet.as_secs())),
+                row.streak,
+                if row.streak == 1 { "" } else { "s" },
+                row.last_outcome.as_deref().unwrap_or("nothing")
+            );
+        }
     }
     Ok(())
 }

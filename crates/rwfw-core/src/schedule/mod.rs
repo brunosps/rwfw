@@ -162,9 +162,6 @@ impl Schedule {
         self.entries.last_mut().expect("just pushed")
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
 }
 
 impl Entry {
@@ -248,6 +245,31 @@ impl Declarations {
     pub(crate) fn names(&self) -> Vec<String> {
         self.list.iter().map(|declared| declared.name.clone()).collect()
     }
+}
+
+/// How long a row nobody declares stays after a worker last saw it.
+const ORPHAN_DAYS: i64 = 7;
+
+/// The maintenance's step: delete the rows this binary does not declare that no worker saw for
+/// 7 days. A desktop app closed for a month keeps its rows: only a worker that does not declare
+/// them deletes them.
+pub(crate) async fn prune_rows(
+    jobs: &crate::jobs::Jobs,
+    db: &sea_orm::DatabaseConnection,
+) -> Result<(), sea_orm::DbErr> {
+    let names = jobs.schedules().names();
+    let now = driver::dispatch!(db, now(db, jobs.now()))?;
+    let cutoff = now - chrono::Duration::days(ORPHAN_DAYS);
+    let gone = driver::dispatch!(db, prune(db, &names, cutoff))?;
+    for name in gone {
+        tracing::info!(
+            target: TARGET,
+            schedule = %name,
+            "schedule `{name}` was deleted: no code here declares it, and no worker saw it for \
+             {ORPHAN_DAYS} days"
+        );
+    }
+    Ok(())
 }
 
 /// The boot's checks: every refusal names the schedule and says what to change.
