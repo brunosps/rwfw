@@ -263,9 +263,10 @@ pub(crate) async fn prune_rows(
     let cutoff = now - chrono::Duration::days(ORPHAN_DAYS);
     let gone = driver::dispatch!(db, prune(db, &names, cutoff))?;
     for name in gone {
-        tracing::info!(
+        tracing::event!(
             target: TARGET,
-            schedule = %name,
+            tracing::Level::INFO,
+            schedule.name = %name,
             "schedule `{name}` was deleted: no code here declares it, and no worker saw it for \
              {ORPHAN_DAYS} days"
         );

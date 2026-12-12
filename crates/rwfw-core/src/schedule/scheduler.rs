@@ -173,9 +173,10 @@ impl Scheduler {
             if let Some(before) = before
                 && before != declared.definition
             {
-                tracing::info!(
+                tracing::event!(
                     target: TARGET,
-                    schedule = %declared.name,
+                    tracing::Level::INFO,
+                    schedule.name = %declared.name,
                     "schedule `{}` changed: {before} → {}",
                     declared.name,
                     declared.definition
@@ -216,9 +217,10 @@ impl Scheduler {
         // The clock went back: the times between now and the mark have not happened.
         if locked.through - now > clock_back_margin(declared, now) {
             let ahead = (locked.through - now).to_std().unwrap_or_default();
-            tracing::warn!(
+            tracing::event!(
                 target: TARGET,
-                schedule = %declared.name,
+                tracing::Level::WARN,
+                schedule.name = %declared.name,
                 "schedule `{}`: the clock went back {} (rwfw_schedules is ahead of now); \
                  starting again from now",
                 declared.name,
@@ -546,9 +548,10 @@ impl Scheduler {
         if !missing.is_empty() {
             self.register_or_later(&missing).await?;
             for declared in &missing {
-                tracing::info!(
+                tracing::event!(
                     target: TARGET,
-                    schedule = %declared.name,
+                    tracing::Level::INFO,
+                    schedule.name = %declared.name,
                     "schedule `{}` was missing from rwfw_schedules; registered again from now",
                     declared.name
                 );
@@ -610,9 +613,10 @@ impl Scheduler {
     fn succeeded(&self, name: &str) {
         let mut failing = self.failing.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(entry) = failing.remove(name) {
-            tracing::info!(
+            tracing::event!(
                 target: TARGET,
-                schedule = %name,
+                tracing::Level::INFO,
+                schedule.name = %name,
                 "schedule `{name}` runs again after {} failed round{}",
                 entry.count,
                 if entry.count == 1 { "" } else { "s" }
@@ -649,17 +653,19 @@ impl Scheduler {
         let wait = backoff(count);
         if warn {
             match error {
-                QueueError::Backlog { .. } => tracing::warn!(
+                QueueError::Backlog { .. } => tracing::event!(
                     target: TARGET,
-                    schedule = %declared.name,
+                    tracing::Level::WARN,
+                    schedule.name = %declared.name,
                     "schedule `{}` could not enqueue for {}: {error}; trying again in {}",
                     declared.name,
                     declared.when.local(due),
                     crate::jobs::human(wait)
                 ),
-                _ => tracing::warn!(
+                _ => tracing::event!(
                     target: TARGET,
-                    schedule = %declared.name,
+                    tracing::Level::WARN,
+                    schedule.name = %declared.name,
                     "schedule `{}` round failed: {error}; trying again in {}",
                     declared.name,
                     crate::jobs::human(wait)
@@ -713,7 +719,7 @@ pub(crate) async fn run_now(
     };
     dispatch!(&tx, mark_run(&tx, name, id, now))?;
     tx.commit().await?;
-    tracing::info!(target: TARGET, schedule = %name, "schedule `{name}` ran by hand: {enqueued:?}");
+    tracing::event!(target: TARGET, tracing::Level::INFO, schedule.name = %name, "schedule `{name}` ran by hand: {enqueued:?}");
     Ok(enqueued)
 }
 
@@ -755,9 +761,10 @@ fn log_round(
             } else {
                 format!("running the one for {}", declared.when.local(latest))
             };
-            tracing::info!(
+            tracing::event!(
                 target: TARGET,
-                schedule = %name,
+                tracing::Level::INFO,
+                schedule.name = %name,
                 schedule.at = %latest,
                 schedule.outcome = outcome,
                 schedule.missed = report.missed,
@@ -770,9 +777,10 @@ fn log_round(
                     .unwrap_or_default(),
             );
         } else {
-            tracing::debug!(
+            tracing::event!(
                 target: TARGET,
-                schedule = %name,
+                tracing::Level::DEBUG,
+                schedule.name = %name,
                 schedule.missed = report.missed,
                 "schedule `{name}` was {late_ms}ms late and joined {count} run{plural}"
             );
@@ -782,9 +790,10 @@ fn log_round(
         "overlap" => {
             let job = report.skipped.map(|id| id.0).unwrap_or_default();
             if previous != Some("overlap") {
-                tracing::info!(
+                tracing::event!(
                     target: TARGET,
-                    schedule = %name,
+                    tracing::Level::INFO,
+                    schedule.name = %name,
                     schedule.at = %latest,
                     schedule.outcome = outcome,
                     "schedule `{name}` skipped {}: job #{job} still waits or runs; the next run \
@@ -792,15 +801,16 @@ fn log_round(
                     declared.when.local(latest)
                 );
             } else {
-                tracing::debug!(target: TARGET, schedule = %name, "schedule `{name}` skipped again: job #{job}");
+                tracing::event!(target: TARGET, tracing::Level::DEBUG, schedule.name = %name, "schedule `{name}` skipped again: job #{job}");
             }
         }
         "advanced" => {
             let job = report.advanced.map(|id| id.0).unwrap_or_default();
             if previous != Some("advanced") {
-                tracing::info!(
+                tracing::event!(
                     target: TARGET,
-                    schedule = %name,
+                    tracing::Level::INFO,
+                    schedule.name = %name,
                     schedule.at = %latest,
                     schedule.outcome = outcome,
                     "schedule `{name}`: job #{job} failed and waited for its next attempt; \
@@ -808,16 +818,17 @@ fn log_round(
                     declared.when.local(latest)
                 );
             } else {
-                tracing::debug!(target: TARGET, schedule = %name, "schedule `{name}` ran job #{job} again");
+                tracing::event!(target: TARGET, tracing::Level::DEBUG, schedule.name = %name, "schedule `{name}` ran job #{job} again");
             }
         }
         "held_by_dead" => {
             if previous != Some("held_by_dead")
                 && let Some((_, Enqueued::HeldByDead { dead, until })) = report.fired.last()
             {
-                tracing::info!(
+                tracing::event!(
                     target: TARGET,
-                    schedule = %name,
+                    tracing::Level::INFO,
+                    schedule.name = %name,
                     schedule.outcome = outcome,
                     "schedule `{name}`: its job is held by dead job #{dead} until {} (after_dead)",
                     declared.when.local(*until)
@@ -826,9 +837,10 @@ fn log_round(
         }
         _ => {
             if matches!(previous, Some("overlap") | Some("advanced")) && outcome == "enqueued" {
-                tracing::info!(
+                tracing::event!(
                     target: TARGET,
-                    schedule = %name,
+                    tracing::Level::INFO,
+                    schedule.name = %name,
                     schedule.outcome = outcome,
                     "schedule `{name}` runs again: its previous job finished; {} run{} were \
                      skipped",
@@ -836,9 +848,10 @@ fn log_round(
                     if locked.streak == 1 { "" } else { "s" }
                 );
             }
-            tracing::debug!(
+            tracing::event!(
                 target: TARGET,
-                schedule = %name,
+                tracing::Level::DEBUG,
+                schedule.name = %name,
                 schedule.at = %latest,
                 schedule.outcome = outcome,
                 schedule.late_ms = late_ms,

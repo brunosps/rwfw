@@ -665,7 +665,7 @@ async fn a_round_a_few_seconds_late_logs_at_debug() {
     schedule.run_due().await.assert_fired("test.hourly");
     let text = logs.text();
     assert!(!text.contains("INFO rwfw::schedule"), "{text}");
-    assert!(logs.line("schedule fired schedule=test.hourly").contains("late_ms=3000"));
+    assert!(logs.line("schedule fired schedule.name=test.hourly").contains("late_ms=3000"));
 }
 
 // --- overlap ----------------------------------------------------------------------------------
@@ -988,6 +988,11 @@ async fn a_disabled_schedule_never_fires_here() {
         .await
         .assert_not_fired("test.hourly")
         .assert_fired("test.allow");
+    let list = command(&app, &["schedule:list"]).await.unwrap();
+    assert!(
+        list.contains("test.hourly  (test.tick)  every 1h\n    disabled by config here"),
+        "{list}"
+    );
 }
 
 #[rwfw_macros::test]

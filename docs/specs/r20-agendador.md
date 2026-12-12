@@ -551,8 +551,9 @@ A rodada nunca grava `definition`: quem a troca é o registro. Uma rodada que fa
 
 ### 11. Observabilidade, alarmes e health
 
-**Logs com alvo `rwfw::schedule`,** um span por rodada: `schedule{schedule.name, schedule.at}`, com os campos
-estáveis para o R32: `schedule.outcome`, `schedule.late_ms` (do horário ao enqueue) e `schedule.missed`.
+**Logs com alvo `rwfw::schedule`,** todo evento de um schedule com o campo `schedule.name`, e os da rodada com
+`schedule.at` e os campos estáveis para o R32: `schedule.outcome`, `schedule.late_ms` (do horário ao enqueue) e
+`schedule.missed`.
 
 | Nível | Eventos |
 |---|---|
@@ -619,7 +620,7 @@ async fn reconcile_runs_every_fifteen_minutes(app: TestApp) {
     app.freeze();
     let schedule = app.schedule();
     schedule.run_due().await.assert_nothing_fired();   // registra: conta a partir de agora
-    schedule.travel_to_next("accounts.reconcile");
+    schedule.travel_to_next("accounts.reconcile").await;
     schedule.run_due().await.assert_fired("accounts.reconcile");
     app.jobs().drain().await.assert_all_completed();
 }
@@ -636,7 +637,8 @@ async fn purge_runs_at_three_in_sao_paulo(app: TestApp) {
   mesmo código do laço, depois de registrar as linhas (sempre: o registro não muda nada numa linha que já
   existe). Uma linha nova começa no horário do relógio, e um `travel` depois faz os horários vencerem. Devolve
   o `Fired`: `assert_fired(nome)`, `assert_not_fired(nome)`, `assert_skipped(nome)` (sobreposição),
-  `assert_nothing_fired()`, `missed(nome)` e os ids dos jobs.
+  `assert_advanced(nome)` (o retry adiantado), `assert_failed(nome)` (a rodada que voltou atrás, com o erro),
+  `assert_nothing_fired()`, `missed(nome)`, `times(nome)`, `outcome(nome)` e os ids dos jobs.
 - **`travel_to_next(nome)`** leva o relógio exatamente ao próximo horário do schedule depois da marca: o
   `Skip` de 60 s e os de 1 s ficam determinísticos.
 - **`fire(nome)`** é o `schedule run`; **`upcoming(nome, n)`** dá os próximos `n` horários da definição depois

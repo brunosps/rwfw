@@ -268,9 +268,10 @@ async fn schedules(jobs: &Jobs, db: &DatabaseConnection, watch: &mut Watch) -> R
                         .to_string(),
                 },
             };
-            tracing::error!(
+            tracing::event!(
                 target: crate::schedule::TARGET,
-                schedule = %name,
+                tracing::Level::ERROR,
+                schedule.name = %name,
                 "schedule `{name}` is late: its run for {} has not happened for {}; {why}",
                 declared.when.local(due),
                 human((now - due).to_std().unwrap_or_default())
@@ -292,9 +293,10 @@ async fn schedules(jobs: &Jobs, db: &DatabaseConnection, watch: &mut Watch) -> R
                 (Some(id), Some(state)) => format!(", job #{id} is {state}"),
                 _ => String::new(),
             };
-            tracing::warn!(
+            tracing::event!(
                 target: crate::schedule::TARGET,
-                schedule = %name,
+                tracing::Level::WARN,
+                schedule.name = %name,
                 "schedule `{name}` has not enqueued a job for {}: the last {} run{} gave `{}`{holder}",
                 human(Duration::from_secs(quiet.as_secs())),
                 row.streak,

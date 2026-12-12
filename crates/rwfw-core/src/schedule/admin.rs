@@ -65,7 +65,8 @@ async fn run_on(
             if !positional.is_empty() {
                 anyhow::bail!("`schedule:list` takes no argument");
             }
-            list(db, out).await
+            let disabled = config.schedule()?.disabled;
+            list(db, &disabled, out).await
         }
         "schedule:show" => show(db, name()?, out).await,
         "schedule:run" => run_by_hand(db, config, name()?, out).await,
@@ -139,7 +140,11 @@ fn ago(now: DateTime<Utc>, at: DateTime<Utc>) -> String {
     format!("{} ago", human(Duration::from_secs(elapsed.as_secs())))
 }
 
-async fn list(db: &DatabaseConnection, out: &mut impl Write) -> anyhow::Result<()> {
+async fn list(
+    db: &DatabaseConnection,
+    disabled: &[String],
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
     let rows = dispatch!(db, rows(db, None))?;
     let now = now(db).await?;
     if rows.is_empty() {
@@ -156,6 +161,9 @@ async fn list(db: &DatabaseConnection, out: &mut impl Write) -> anyhow::Result<(
             .map(When::describe)
             .unwrap_or_else(|| row.definition.clone());
         writeln!(out, "{}  ({})  {described}", row.name, row.job)?;
+        if disabled.contains(&row.name) {
+            writeln!(out, "    disabled by config here (schedule.disabled)")?;
+        }
         if let Some(paused) = row.paused_at {
             writeln!(
                 out,
@@ -351,7 +359,7 @@ async fn pause(
     if changed == 0 {
         anyhow::bail!("no schedule `{name}`; `rwfw schedule list` shows them");
     }
-    tracing::info!(target: super::TARGET, schedule = %name, "schedule `{name}` paused");
+    tracing::event!(target: super::TARGET, tracing::Level::INFO, schedule.name = %name, "schedule `{name}` paused");
     writeln!(
         out,
         "Schedule `{name}` paused: its times are not run until `rwfw schedule resume {name}`."
@@ -369,7 +377,7 @@ async fn resume(db: &DatabaseConnection, name: &str, out: &mut impl Write) -> an
     dispatch!(&tx, command_timeout(&tx))?;
     dispatch!(&tx, resume(&tx, name, at, next_at))?;
     tx.commit().await?;
-    tracing::info!(target: super::TARGET, schedule = %name, "schedule `{name}` resumed");
+    tracing::event!(target: super::TARGET, tracing::Level::INFO, schedule.name = %name, "schedule `{name}` resumed");
     writeln!(
         out,
         "Schedule `{name}` resumed: the paused times are not run; next {}.",
@@ -393,7 +401,7 @@ async fn forget(db: &DatabaseConnection, name: &str, out: &mut impl Write) -> an
     dispatch!(&tx, command_timeout(&tx))?;
     dispatch!(&tx, forget(&tx, name, cutoff))?;
     tx.commit().await?;
-    tracing::info!(target: super::TARGET, schedule = %name, "schedule `{name}` forgotten");
+    tracing::event!(target: super::TARGET, tracing::Level::INFO, schedule.name = %name, "schedule `{name}` forgotten");
     writeln!(out, "Schedule `{name}` forgotten.")?;
     Ok(())
 }
