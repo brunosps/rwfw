@@ -269,7 +269,7 @@ toda transição pela execução. O `main.rs` passa ao `rwfw_core::process::run`
 freia a fila que cresce sem fim. Os comandos `rwfw jobs ..` operam a fila, e nos testes o `app.jobs()` roda os
 jobs na tabela real, no relógio do teste. O `broadcaster` saiu. O guia é `rwfw docs jobs`.
 
-O R20 ficou pronto para a 0.1.0-alpha.21. Um schedule se declara no código, no `schedule.rs` do módulo ou no
+O R20 ficou pronto e saiu na 0.1.0-alpha.21 em 13/12/2026. Um schedule se declara no código, no `schedule.rs` do módulo ou no
 `RwfwApp::schedule`, com `every(15.minutes())` ou `cron("0 3 * * *").tz("America/Sao_Paulo")`, e o worker
 enfileira o job uma vez por horário em todas as instâncias: a marca de cada schedule na `rwfw_schedules` é
 travada com `SKIP LOCKED` e avançada na transação do enqueue. O `every` conta da época e vai de 1 s a menos de

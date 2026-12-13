@@ -1,6 +1,10 @@
 # R20 — Agendador: `every` e `cron` no código, um disparo por horário pela marca no banco
 
-Status: aprovada em 12/12/2026. Quatro escolhas foram feitas antes de escrevê-la:
+Status: pronta em 13/12/2026, saiu na 0.1.0-alpha.21. Os testes da implementação acharam e corrigiram três
+erros: o registro que esperava uma linha travada por uma rodada (agora pula com `SKIP LOCKED` e tenta de novo
+na volta seguinte), o relógio que volta, que o laço nunca alcançava, e os comandos que liam o relógio do
+sistema no lugar do relógio do teste. Na revisão, o adiantamento passou a valer só para o retry de uma falha
+(`retry_wait`). Quatro escolhas foram feitas antes de escrevê-la:
 
 - **o disparo único vem de uma marca por schedule, e não de um líder.** A tabela `rwfw_schedules` guarda, por
   schedule, até que instante os horários já foram tratados. O worker que trava a linha enfileira o job e
