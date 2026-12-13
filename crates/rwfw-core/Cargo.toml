@@ -64,7 +64,7 @@ minijinja-autoreload = "2"
 notify = "8"
 tokio-stream = { version = "0.1", features = ["sync"] }
 validator = { version = "0.20", features = ["derive"] }
-rwfw-shared = { path = "../rwfw-shared", version = "=0.1.0-alpha.20" }
+rwfw-shared = { path = "../rwfw-shared", version = "=0.1.0-alpha.21" }
 hyper = "1"
 http = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
@@ -81,7 +81,7 @@ jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-bun
 # The version of the built-in tzdata, for the scheduler's log.
 jiff-tzdb = "1"
 # `sql!` (R16), which the core uses too, and the macros of `testing`.
-rwfw-macros = { path = "../rwfw-macros", version = "=0.1.0-alpha.20" }
+rwfw-macros = { path = "../rwfw-macros", version = "=0.1.0-alpha.21" }
 
 [[test]]
 name = "testing"
