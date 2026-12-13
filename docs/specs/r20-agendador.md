@@ -850,9 +850,13 @@ No log (alvo `rwfw::schedule`):
 
 ## Release
 
-0.1.0-alpha.21. **Nada quebra:**
+0.1.0-alpha.21. **Nada quebra no código do app, mas a migration vem antes do binário novo:**
 
-- a migration nova cria a `rwfw_schedules` e duas colunas na `rwfw_jobs` no próximo `migrate`;
+- a migration nova cria a `rwfw_schedules` e três colunas na `rwfw_jobs` no próximo `migrate`. Todo enqueue
+  desta versão grava `schedule` e `scheduled_for`: até o `migrate`, todo enqueue falha (500 no request que
+  enfileira) e o worker não sobe. O entrypoint do `rwfw new` migra no boot; quem roda com
+  `RWFW_RUN_MIGRATIONS=0` ou migra num passo separado migra antes. (Corrigido em 13/12/2026, depois do
+  release: a primeira versão deste texto dizia só "nada quebra".);
 - `Module::schedule` tem corpo padrão; `RwfwApp::schedule`, `ctx.schedule()`, `ctx.scheduled_for()` e os
   campos novos do `JobInfo` são adições (os campos do `JobInfo` são `pub(crate)`, com getters);
 - sem schedule declarado, nada sobe, e o `/health` só ganha um campo;

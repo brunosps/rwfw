@@ -34,7 +34,9 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 ### Changed
 
 - The core migration `202612120001_create_rwfw_schedules` makes `rwfw_schedules` and adds `schedule`,
-  `scheduled_for` and `retry_wait` to `rwfw_jobs`. A worker refuses to start without it. (R20)
+  `scheduled_for` and `retry_wait` to `rwfw_jobs`. Every enqueue writes `schedule` and `scheduled_for`, so
+  until the migration runs every enqueue fails and a worker refuses to start: migrate before this version
+  serves (UPGRADING, corrected on 2026-12-13). (R20)
 - The worker's control pool has 3 connections on Postgres when the app declares schedules. (R20)
 - `rwfw new module` writes `src/schedule.rs` and wires it in `Module::schedule`. (R20)
 - The dogfood app deletes expired sign-in sessions and OAuth states every hour, with a schedule. (R20)

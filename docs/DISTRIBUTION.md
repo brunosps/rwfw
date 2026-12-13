@@ -110,6 +110,10 @@ services:
 
 - The image's entrypoint runs `exec rwfw-app "$@"`, so the app is PID 1 and gets the SIGTERM, and the
   argument reaches it.
+- **Migrate before a new version serves.** A version can write columns that only its own migrations add
+  (0.1.0-alpha.21 does, on every enqueue), so the new binary fails on the old schema, while the old binary
+  keeps working on the new one. The generated entrypoint migrates when the container starts; when every
+  service has `RWFW_RUN_MIGRATIONS: "0"`, or migrations run in a separate step, that step goes first.
 - The Dockerfile sets `RWFW__JOBS__APP_NAME` to the app's package: the worker records the app and the
   environment in the queues it serves, and refuses a database another app's worker uses.
 - A `HEALTHCHECK` on the image would mark the worker unhealthy, and Coolify then fails the deploy: turn it

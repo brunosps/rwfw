@@ -5,12 +5,22 @@ compatibility shim for one alpha when that is cheap; the section says when the s
 
 ## 0.1.0-alpha.20 → 0.1.0-alpha.21
 
-Schedules arrive ([docs/SCHEDULE.md](docs/SCHEDULE.md)). Nothing breaks.
+Schedules arrive ([docs/SCHEDULE.md](docs/SCHEDULE.md)). No app code breaks, but the migration has to run
+before this version serves: until it does, every enqueue fails.
 
-1. **Run `migrate`.** The core migration `202612120001_create_rwfw_schedules` makes `rwfw_schedules` and
-   adds three columns to `rwfw_jobs`, with defaults: on Postgres it does not rewrite the table. A worker
-   of this version refuses to start without it, so with `RWFW_RUN_MIGRATIONS: "0"` on the worker, let the
-   service that migrates go first. A worker of 0.1.0-alpha.20 still runs against the new tables.
+1. **Run `migrate` before this version serves.** The core migration `202612120001_create_rwfw_schedules`
+   makes `rwfw_schedules` and adds three columns to `rwfw_jobs`, with defaults: on Postgres it does not
+   rewrite the table. This version writes two of those columns on every enqueue, so until the migration
+   runs:
+   - every enqueue fails, and a request that enqueues answers 500 (`column "schedule" of relation
+     "rwfw_jobs" does not exist`);
+   - a worker of this version refuses to start.
+
+   The entrypoint that `rwfw new` generates migrates when the container starts (`RWFW_RUN_MIGRATIONS=1`),
+   so a deploy where the new app container starts first is safe. With `RWFW_RUN_MIGRATIONS: "0"` on the
+   service that serves, or with migrations run by a separate step after the deploy, run `migrate` before
+   the new binary starts. The other order is safe: a binary of 0.1.0-alpha.20 runs against the migrated
+   tables.
 2. **Move periodic work to schedules** (recommended). A job that enqueues its next run, seeded in
    `on_worker`, becomes one line in the module's `schedule.rs`, and its `on_worker` seed goes:
 
