@@ -469,6 +469,7 @@ mod tests {
                 "jobs",
                 "modules",
                 "reactive",
+                "schedule",
                 "sql",
                 "sso",
                 "template-contract",

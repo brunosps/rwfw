@@ -73,6 +73,11 @@ pub trait Module: Send + Sync {
     fn web_root(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// The module's schedules, which the worker fires: by convention the module's
+    /// `schedule.rs` (docs/SCHEDULE.md). None by default.
+    fn schedule(&self, schedule: &mut crate::schedule::Schedule) {
+        let _ = schedule;
+    }
 }
 
 pub struct ModuleRegistration {

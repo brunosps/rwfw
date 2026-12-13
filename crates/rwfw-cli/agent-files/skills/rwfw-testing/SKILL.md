@@ -1,6 +1,6 @@
 ---
 name: rwfw-testing
-description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, turbo-streams, the database, the bus and SSE streams, two instances of the app, or anything that depends on the time. Use before adding a test or changing code that reads the current time."
+description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, turbo-streams, the database, the bus and SSE streams, jobs and schedules, two instances of the app, or anything that depends on the time. Use before adding a test or changing code that reads the current time."
 ---
 <!-- rwfw:generated -->
 
@@ -36,6 +36,9 @@ description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, 
      Postgres: an app that also tests on SQLite returns early from them there;
    - a test of jobs takes `let jobs = app.jobs();` and runs them with `jobs.run_due()`, `jobs.drain()` or
      `jobs.perform(job)`; never a worker of its own. A fake service goes in with
-     `TestApp::builder().provide(..)` (the `rwfw-jobs` skill).
+     `TestApp::builder().provide(..)` (the `rwfw-jobs` skill);
+   - a test of a schedule takes `let schedule = app.schedule();` after `app.freeze()`, then
+     `schedule.run_due()` and `schedule.travel_to_next(name).await`; never a sleep (the `rwfw-schedule`
+     skill).
 3. Verify: `cargo test --workspace`. To look at the database of a failed test, run it again with
    `RWFW_TEST_KEEP_DB=1`; to get the same sample data, with the `RWFW_TEST_SEED` its output printed.

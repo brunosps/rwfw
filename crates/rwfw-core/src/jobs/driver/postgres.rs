@@ -103,6 +103,8 @@ pub(crate) async fn insert(
         ..
     } = job.clone();
     let mode = job.mode.map(str::to_string);
+    let schedule = job.schedule.clone();
+    let scheduled_for = job.scheduled_for;
     let row = sql!(
         "WITH t AS (SELECT {ts} AS ts),
               c AS (SELECT ts, COALESCE({run_at}::timestamptz,
@@ -111,11 +113,11 @@ pub(crate) async fn insert(
          INSERT INTO public.rwfw_jobs (name, queue, state, priority, args, tenant_id, user_id,
                                        scope_values, unique_key, unique_mode, run_at, expires_at,
                                        expire_after_ms, max_attempts, timeout_ms, sensitive,
-                                       created_at)
+                                       created_at, schedule, scheduled_for)
          SELECT {name}, {queue}, CASE WHEN c.run_at <= c.ts THEN 'available' ELSE 'scheduled' END,
                 {priority}, {args}, {tenant}, {user}, {values}, {key}, {mode}, c.run_at,
                 c.run_at + make_interval(secs => {expire}), {expire_after_ms}, {max_attempts},
-                {timeout_ms}, {sensitive}, c.ts
+                {timeout_ms}, {sensitive}, c.ts, {schedule}, {scheduled_for}::timestamptz
            FROM c
           WHERE {guard}{dead}
          ON CONFLICT DO NOTHING
@@ -290,6 +292,8 @@ pub(crate) async fn debounce(
         max_attempts,
         timeout_ms,
         sensitive,
+        schedule,
+        scheduled_for,
         ..
     } = job.clone();
     let row = sql!(
@@ -297,18 +301,21 @@ pub(crate) async fn debounce(
          INSERT INTO public.rwfw_jobs (name, queue, state, priority, args, tenant_id, user_id,
                                        scope_values, unique_key, unique_mode, run_at, run_by,
                                        expires_at, expire_after_ms, max_attempts, timeout_ms,
-                                       sensitive, created_at)
+                                       sensitive, created_at, schedule, scheduled_for)
          SELECT {name}, {queue}, 'scheduled', {priority}, {args}, {tenant}, {user}, {values},
                 {key}, 'pending', c.ts + make_interval(secs => {wait_secs}::float8),
                 c.ts + make_interval(secs => {max_wait_secs}::float8),
                 c.ts + make_interval(secs => {wait_secs}::float8) + make_interval(secs => {expire}),
-                {expire_after_ms}, {max_attempts}, {timeout_ms}, {sensitive}, c.ts
+                {expire_after_ms}, {max_attempts}, {timeout_ms}, {sensitive}, c.ts, {schedule},
+                {scheduled_for}::timestamptz
            FROM c
           WHERE {guard}{dead}
          ON CONFLICT (name, tenant_id, unique_key)
             WHERE unique_mode IS NOT NULL AND state IN ('scheduled', 'available')
          DO UPDATE SET
             args = EXCLUDED.args,
+            schedule = EXCLUDED.schedule,
+            scheduled_for = EXCLUDED.scheduled_for,
             run_at = CASE WHEN rwfw_jobs.state = 'scheduled' AND rwfw_jobs.runs = 0
                           THEN LEAST(EXCLUDED.run_at, rwfw_jobs.run_by) ELSE rwfw_jobs.run_at END,
             expire_after_ms = EXCLUDED.expire_after_ms,
@@ -356,6 +363,8 @@ pub(crate) async fn throttle_merge(
         max_attempts,
         timeout_ms,
         sensitive,
+        schedule,
+        scheduled_for,
         ..
     } = job.clone();
     let row = sql!(
@@ -364,15 +373,16 @@ pub(crate) async fn throttle_merge(
          INSERT INTO public.rwfw_jobs (name, queue, state, priority, args, tenant_id, user_id,
                                        scope_values, unique_key, unique_mode, run_at, expires_at,
                                        expire_after_ms, max_attempts, timeout_ms, sensitive,
-                                       created_at)
+                                       created_at, schedule, scheduled_for)
          SELECT {name}, {queue}, CASE WHEN s.run_at <= s.ts THEN 'available' ELSE 'scheduled' END,
                 {priority}, {args}, {tenant}, {user}, {values}, {key}, 'pending', s.run_at,
                 s.run_at + make_interval(secs => {expire}), {expire_after_ms}, {max_attempts},
-                {timeout_ms}, {sensitive}, s.ts
+                {timeout_ms}, {sensitive}, s.ts, {schedule}, {scheduled_for}::timestamptz
            FROM s
          ON CONFLICT (name, tenant_id, unique_key)
             WHERE unique_mode IS NOT NULL AND state IN ('scheduled', 'available')
-         DO UPDATE SET args = EXCLUDED.args
+         DO UPDATE SET args = EXCLUDED.args, schedule = EXCLUDED.schedule,
+                       scheduled_for = EXCLUDED.scheduled_for
          RETURNING id, (xmax = 0) AS inserted, run_at, state"
     )
     .one(conn)
@@ -516,7 +526,8 @@ pub(crate) async fn claim(
            FROM next WHERE j.id = next.id
          RETURNING j.id, j.name, j.queue, j.args, j.tenant_id, j.user_id, j.scope_values,
                    j.attempt, j.runs, j.max_attempts, j.timeout_ms, j.expires_at, j.created_at,
-                   j.snoozes, j.releases, j.decode_failures, j.run_at, j.attempted_at"
+                   j.snoozes, j.releases, j.decode_failures, j.run_at, j.attempted_at,
+                   j.schedule, j.scheduled_for"
     )
     .all(db)
     .await?;
@@ -543,7 +554,8 @@ pub(crate) async fn claim_one(
           WHERE j.id = {id} AND j.state IN ('scheduled', 'available')
          RETURNING j.id, j.name, j.queue, j.args, j.tenant_id, j.user_id, j.scope_values,
                    j.attempt, j.runs, j.max_attempts, j.timeout_ms, j.expires_at, j.created_at,
-                   j.snoozes, j.releases, j.decode_failures, j.run_at, j.attempted_at"
+                   j.snoozes, j.releases, j.decode_failures, j.run_at, j.attempted_at,
+                   j.schedule, j.scheduled_for"
     )
     .optional(db)
     .await?;
@@ -731,6 +743,7 @@ pub(crate) async fn back(
     let release = i32::from(back.release);
     let decode = i32::from(back.decode_failure);
     let lost = i32::from(back.lost);
+    let retry = back.is_retry();
     let row = sql!(
         "UPDATE public.rwfw_jobs SET
             state = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE {target:raw} END,
@@ -741,7 +754,8 @@ pub(crate) async fn back(
             args = CASE WHEN cancel_requested_at IS NOT NULL AND sensitive THEN NULL ELSE args END,
             attempt = attempt - {give_back}, snoozes = snoozes + {snooze},
             releases = releases + {release}, decode_failures = decode_failures + {decode},
-            losses = losses + {lost}, worker_id = NULL, lease_until = NULL
+            losses = losses + {lost}, worker_id = NULL, lease_until = NULL,
+            retry_wait = {retry}
           WHERE {fence}
          RETURNING state"
     )
@@ -1314,6 +1328,14 @@ pub(crate) async fn clear_dead_args(
 /// Whether the queue's table is there.
 pub(crate) async fn table_exists(db: &impl ConnectionTrait) -> Result<bool, DbErr> {
     let row = sql!("SELECT to_regclass('public.rwfw_jobs') IS NOT NULL AS present")
+        .one(db)
+        .await?;
+    get_bool(&row, "present")
+}
+
+/// Whether R20's migration ran: `rwfw_schedules` comes with the columns of `rwfw_jobs`.
+pub(crate) async fn schedules_exist(db: &impl ConnectionTrait) -> Result<bool, DbErr> {
+    let row = sql!("SELECT to_regclass('public.rwfw_schedules') IS NOT NULL AS present")
         .one(db)
         .await?;
     get_bool(&row, "present")

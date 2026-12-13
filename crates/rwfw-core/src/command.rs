@@ -17,6 +17,8 @@
 //!   With `env: production` it only lists them, unless `--force`.
 //! - `jobs:status`, `jobs:list`, `jobs:show`, `jobs:retry`, `jobs:cancel`, `jobs:pause`,
 //!   `jobs:resume` and `jobs:purge` look at and fix the job queue (`docs/JOBS.md`).
+//! - `schedule:list`, `schedule:show`, `schedule:run`, `schedule:pause`, `schedule:resume` and
+//!   `schedule:forget` look at and steer the schedules, from their rows (`docs/SCHEDULE.md`).
 //!
 //! The names carry a colon on purpose: a `main.rs` from before them reads only the first word,
 //! and would run `migrate` if `rwfw migrate rollback` sent `migrate rollback`.
@@ -92,6 +94,9 @@ where
         }
         command if crate::jobs::admin::COMMANDS.contains(&command) => {
             crate::jobs::admin::run(command, rest, config, out).await
+        }
+        command if crate::schedule::admin::COMMANDS.contains(&command) => {
+            crate::schedule::admin::run(command, rest, config, out).await
         }
         other => anyhow::bail!("Unknown RWFW app command: {other}"),
     }

@@ -518,6 +518,8 @@ impl Runner {
             attempt: claimed.attempt.max(1) as u32,
             max_attempts,
             enqueued_at: claimed.created_at,
+            schedule: claimed.schedule.clone(),
+            scheduled_for: claimed.scheduled_for,
             stop: stop.clone(),
             blocking: blocking.clone(),
         });

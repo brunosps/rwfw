@@ -261,34 +261,28 @@ app served its queues in the last 2 minutes.
 
 `/health` says the role and the worker: `{"role": "all", "jobs": {"worker": "running", "running": 2}}`.
 
-## Periodic work, until the scheduler
+## Periodic work
 
-A job that schedules its own next run, seeded in `on_worker`:
+A job on a timer is a schedule: `s.job(Reconcile::default()).every(15.minutes())` in the module's
+`schedule.rs`, or `.cron("0 3 * * *").tz("America/Sao_Paulo")`. The worker enqueues it once per time across
+every instance: `docs/SCHEDULE.md`.
+
+A job that enqueues its own next run is for an interval that depends on the data, such as the next send of a
+report whose time a user picked:
 
 ```rust
-#[job(name = "accounts.tick", queue = "ticks", unique = "pending", key = "tick")]
-impl Job for Tick {
+#[job(name = "reports.send", unique = "pending", key = "{report_id}")]
+impl Job for SendReport {
     async fn run(self, ctx: JobContext) -> Result<(), JobError> {
-        let jobs = &ctx.state().jobs;
-        jobs.enqueue_in(ctx.db(), Reconcile { since: ctx.enqueued_at() }).await?;     // the work
-        jobs.enqueue_in(ctx.db(), Enqueue::new(Tick).delay(Duration::from_secs(60))).await?; // the next tick
+        let next = send_and_compute_next(ctx.db(), self.report_id).await?;
+        let again = SendReport { report_id: self.report_id };
+        ctx.state().jobs.enqueue_in(ctx.db(), Enqueue::new(again).run_at(next)).await?; // commits with this run
         Ok(())
     }
 }
-
-RwfwApp::new(config).on_worker(|state| async move {
-    state.jobs.enqueue(Tick).await?;   // a Duplicate when one already waits
-    Ok(())
-})
 ```
 
-- The tick only enqueues, in a queue of its own, and calls nothing outside: a provider that fails cannot kill
-  it, and the work's backlog cannot brake it. The work has `unique` and `after_dead`.
-- The next tick commits with the tick's completion. With `unique = "active"` the chain breaks: the next tick
-  finds the running one with its key.
-- A tick that dies comes back at the next boot.
-- Not a `tokio::spawn` loop in `build_app`: it would run in the `web` role and in every test, on every
-  replica.
+Not a `tokio::spawn` loop in `build_app`: it would run in the `web` role and in every test, on every replica.
 
 ## Operating
 
@@ -341,9 +335,9 @@ give the bus `bus.listen_url` (a direct connection); without it the workers poll
 
 ### Connections
 
-A process that runs the worker opens, on Postgres, its control pool (2), the heartbeat's connection (1) and a
-pool for the jobs (the sum of the queues' concurrency), besides the app's pool, the scope pool and the bus's
-listener. Count them for every replica against the server's `max_connections`.
+A process that runs the worker opens, on Postgres, its control pool (2, or 3 when the app declares schedules,
+so a round does not delay a claim), the heartbeat's connection (1) and a pool for the jobs (the sum of the
+queues' concurrency), besides the app's pool, the scope pool and the bus's listener. Count them for every replica against the server's `max_connections`.
 
 ## SQLite and desktop
 

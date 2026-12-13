@@ -10,6 +10,7 @@ use crate::config::JobsConfig;
 pub(crate) type JobFuture = Pin<Box<dyn Future<Output = Result<(), JobError>> + Send>>;
 type RunFn = fn(serde_json::Value, JobContext) -> Result<JobFuture, serde_json::Error>;
 type OnDeadFn = fn(serde_json::Value, JobContext, Failure) -> Result<JobFuture, serde_json::Error>;
+type KeyFn = fn(serde_json::Value) -> Result<Option<String>, serde_json::Error>;
 
 /// One job type in the binary. `#[job]` and `register!` make it; it is not for other use.
 #[doc(hidden)]
@@ -21,6 +22,8 @@ pub struct JobRegistration {
     pub(crate) options: fn() -> JobOptions,
     pub(crate) run: RunFn,
     pub(crate) on_dead: OnDeadFn,
+    /// [`Job::key`] of the args: the enqueue by name (the scheduler, `schedule:run`).
+    pub(crate) key: KeyFn,
 }
 
 impl JobRegistration {
@@ -33,6 +36,7 @@ impl JobRegistration {
             options: J::options,
             run: run_erased::<J>,
             on_dead: on_dead_erased::<J>,
+            key: key_erased::<J>,
         }
     }
 }
@@ -45,6 +49,11 @@ fn run_erased<J: Job>(
 ) -> Result<JobFuture, serde_json::Error> {
     let job: J = serde_json::from_value(args)?;
     Ok(Box::pin(job.run(ctx)))
+}
+
+fn key_erased<J: Job>(args: serde_json::Value) -> Result<Option<String>, serde_json::Error> {
+    let job: J = serde_json::from_value(args)?;
+    Ok(job.key())
 }
 
 fn on_dead_erased<J: Job>(

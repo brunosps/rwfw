@@ -117,6 +117,16 @@ pub(crate) struct Inner {
     pub(crate) quiet: AtomicBool,
     /// The worker of this process, for `/health`.
     pub(crate) health: WorkerHealth,
+    /// The app's schedules, checked at the boot (R20); none until then.
+    pub(crate) schedules: std::sync::OnceLock<Arc<crate::schedule::Declarations>>,
+}
+
+/// What `/health` says of the scheduler of this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SchedulerHealth {
+    Off = 0,
+    Running = 1,
+    Failing = 2,
 }
 
 /// What `/health` says of the worker: its state, and how many jobs it runs.
@@ -124,6 +134,7 @@ pub(crate) struct Inner {
 pub(crate) struct WorkerHealth {
     state: std::sync::atomic::AtomicU8,
     running: std::sync::atomic::AtomicUsize,
+    scheduler: std::sync::atomic::AtomicU8,
 }
 
 impl WorkerHealth {
@@ -156,6 +167,19 @@ impl WorkerHealth {
     pub(crate) fn running(&self) -> usize {
         self.running.load(Ordering::Relaxed)
     }
+
+    pub(crate) fn set_scheduler(&self, state: SchedulerHealth) {
+        self.scheduler.store(state as u8, Ordering::Relaxed);
+    }
+
+    /// `running`, `failing` (a schedule's last round failed here) or `off`.
+    pub(crate) fn scheduler(&self) -> &'static str {
+        match self.scheduler.load(Ordering::Relaxed) {
+            1 => "running",
+            2 => "failing",
+            _ => "off",
+        }
+    }
 }
 
 impl std::fmt::Debug for Jobs {
@@ -168,7 +192,7 @@ impl std::fmt::Debug for Jobs {
 }
 
 /// An enqueue checked and ready for its SQL.
-struct Prepared {
+pub(crate) struct Prepared {
     name: &'static str,
     dedupe: Dedupe,
     job: NewJob,
@@ -201,8 +225,19 @@ impl Jobs {
                 waiting: Mutex::new(HashMap::new()),
                 quiet: AtomicBool::new(false),
                 health: WorkerHealth::default(),
+                schedules: std::sync::OnceLock::new(),
             }),
         }
+    }
+
+    /// The app's schedules, checked at the boot: set once, by the boot.
+    pub(crate) fn set_schedules(&self, declarations: crate::schedule::Declarations) {
+        let _ = self.inner.schedules.set(Arc::new(declarations));
+    }
+
+    /// The app's schedules; none before the boot sets them.
+    pub(crate) fn schedules(&self) -> Arc<crate::schedule::Declarations> {
+        self.inner.schedules.get().cloned().unwrap_or_default()
     }
 
     /// The `$now` of the queue's SQL: the test clock's time, or `None` for the statement's own.
@@ -247,9 +282,17 @@ impl Jobs {
         job: impl Into<Enqueue<J>>,
     ) -> Result<Enqueued, QueueError> {
         let prepared = self.prepare(conn.__scope(), job.into())?;
-        let connection = conn.__connection();
+        self.enqueue_prepared(conn.__connection(), &prepared).await
+    }
+
+    /// Insert a prepared job in `connection` and wake its queue at the commit.
+    pub(crate) async fn enqueue_prepared<C: ConnectionTrait + TransactionTrait>(
+        &self,
+        connection: &C,
+        prepared: &Prepared,
+    ) -> Result<Enqueued, QueueError> {
         let now = self.now();
-        let outcome = self.insert(connection, &prepared, now).await?;
+        let outcome = self.insert(connection, prepared, now).await?;
         tracing::debug!(
             target: TARGET,
             outcome = ?outcome.enqueued,
@@ -486,12 +529,40 @@ impl Jobs {
         source: Option<&Scope>,
         enqueue: Enqueue<J>,
     ) -> Result<Prepared, QueueError> {
+        let args = serde_json::to_value(&enqueue.job).map_err(QueueError::Encode)?;
+        self.prepare_value(source, J::NAME, args, || enqueue.job.key(), &enqueue)
+    }
+
+    /// An enqueue by the job's name and args (the scheduler, `schedule:run`): the type's `key`
+    /// comes from the args, through the registry.
+    pub(crate) fn prepare_named(
+        &self,
+        source: Option<&Scope>,
+        name: &str,
+        args: serde_json::Value,
+        enqueue: &Enqueue<()>,
+    ) -> Result<Prepared, QueueError> {
+        let Some(job_type) = self.inner.registry.get(name) else {
+            return Err(QueueError::UnknownJob(name.to_string()));
+        };
+        let registration = job_type.registration;
+        let key = (registration.key)(args.clone()).map_err(QueueError::Encode)?;
+        self.prepare_value(source, registration.name, args, || key, enqueue)
+    }
+
+    fn prepare_value<X>(
+        &self,
+        source: Option<&Scope>,
+        name: &'static str,
+        args: serde_json::Value,
+        job_key: impl FnOnce() -> Option<String>,
+        enqueue: &Enqueue<X>,
+    ) -> Result<Prepared, QueueError> {
         let registry = &self.inner.registry;
-        let Some(job_type) = registry.get(J::NAME) else {
-            return Err(QueueError::NotRegistered(J::NAME));
+        let Some(job_type) = registry.get(name) else {
+            return Err(QueueError::NotRegistered(name));
         };
         let options = &job_type.options;
-        let args = serde_json::to_value(&enqueue.job).map_err(QueueError::Encode)?;
         let size = args.to_string().len();
         let limit = self.inner.config.max_args_bytes;
         if size > limit {
@@ -510,7 +581,7 @@ impl Jobs {
                 enqueue
                     .key
                     .clone()
-                    .or_else(|| enqueue.job.key())
+                    .or_else(job_key)
                     .unwrap_or_else(|| hash_args(&args)),
             ),
         };
@@ -545,7 +616,9 @@ impl Jobs {
                 .collect();
             (!map.is_empty()).then_some(serde_json::Value::Object(map))
         });
-        self.check_backlog(&queue)?;
+        if enqueue.brake {
+            self.check_backlog(&queue)?;
+        }
         let (mode, after_dead) = match options.dedupe {
             Dedupe::None => (None, None),
             Dedupe::Unique(mode) => (Some(mode.as_str()), options.after_dead),
@@ -554,10 +627,10 @@ impl Jobs {
         };
         let expire_after = enqueue.expire_after.or(options.expire_after);
         Ok(Prepared {
-            name: J::NAME,
+            name,
             dedupe: options.dedupe,
             job: NewJob {
-                name: J::NAME.to_string(),
+                name: name.to_string(),
                 queue,
                 priority: enqueue.priority.unwrap_or(options.priority),
                 args,
@@ -579,6 +652,8 @@ impl Jobs {
                 sensitive: options.sensitive,
                 guard_free,
                 after_dead_secs: after_dead.map(|after| after.as_secs_f64()),
+                schedule: enqueue.schedule.clone(),
+                scheduled_for: enqueue.scheduled_for,
             },
         })
     }

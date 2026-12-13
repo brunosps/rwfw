@@ -30,6 +30,15 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Look at the schedules and act on one: list, show, run, pause, resume, forget
+    /// (`rwfw docs schedule`). They run inside the app's binary, as `__rwfw schedule:<what>`
+    Schedule {
+        /// list, show, run, pause, resume or forget
+        what: String,
+        /// The command's own arguments: a schedule name, and `--reason ..` for pause
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Run database seeds
     Seed {
         #[command(subcommand)]
@@ -330,6 +339,18 @@ async fn main() -> anyhow::Result<()> {
                 );
             }
             let mut forwarded = vec![format!("jobs:{what}")];
+            forwarded.extend(args);
+            commands::migrate::run(&forwarded).await?
+        }
+        Commands::Schedule { what, args } => {
+            const WHAT: [&str; 6] = ["list", "show", "run", "pause", "resume", "forget"];
+            if !WHAT.contains(&what.as_str()) {
+                anyhow::bail!(
+                    "`rwfw schedule {what}` is not a command; use {}",
+                    WHAT.join(", ")
+                );
+            }
+            let mut forwarded = vec![format!("schedule:{what}")];
             forwarded.extend(args);
             commands::migrate::run(&forwarded).await?
         }

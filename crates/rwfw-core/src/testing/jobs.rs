@@ -199,14 +199,32 @@ impl TestJobs {
     }
 
     /// A real worker in the background, with the app's `on_worker` hooks, for the tests of
-    /// two instances at once. It stops when the guard goes.
+    /// two instances at once. It stops when the guard goes. The scheduler does not run in it,
+    /// since the test's clock does not move tokio's timers: the test moves the clock and calls
+    /// `app.schedule().run_due()`.
     #[track_caller]
     pub fn start_worker(&self) -> impl Future<Output = WorkerGuard> + '_ {
+        self.start(false)
+    }
+
+    /// `start_worker` with the scheduler's real loop, on the system's clock: rwfw's own tests of
+    /// the loop. Not for an app's tests.
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn start_worker_with_scheduler(&self) -> impl Future<Output = WorkerGuard> + '_ {
+        self.start(true)
+    }
+
+    #[track_caller]
+    fn start(&self, scheduler: bool) -> impl Future<Output = WorkerGuard> + '_ {
         let caller = Location::caller();
         async move {
-            let handle = Worker::start(self.state.clone())
-                .await
-                .unwrap_or_else(|error| panic!("{caller}: the worker did not start: {error:#}"));
+            let handle =
+                Worker::start_with(self.state.clone(), crate::jobs::worker::Start { scheduler })
+                    .await
+                    .unwrap_or_else(|error| {
+                        panic!("{caller}: the worker did not start: {error:#}")
+                    });
             let mut slot = self
                 .app
                 .inner

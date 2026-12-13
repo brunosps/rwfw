@@ -21,6 +21,7 @@ tracing = { workspace = true }
 inventory = { workspace = true }
 axum = { workspace = true }
 anyhow = { workspace = true }
+serde = { workspace = true }
 rust-embed = { version = "8", features = ["interpolate-folder-path", "debug-embed"] }
 
 [dev-dependencies]

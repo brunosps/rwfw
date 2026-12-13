@@ -33,6 +33,7 @@ pub async fn run(name: &str) -> anyhow::Result<()> {
         module_dir.join("src/migrations/mod.rs"),
         migrations_mod_rs(),
     )?;
+    fs::write(module_dir.join("src/schedule.rs"), schedule_rs())?;
     fs::write(
         module_dir.join("src/routes/index.rs"),
         index_route_rs(&module, &title),
@@ -172,6 +173,7 @@ tracing = {{ workspace = true }}
 fn lib_rs(module: &str, pascal: &str, title: &str) -> String {
     format!(
         r#"pub mod migrations;
+pub mod schedule;
 
 use axum::Router;
 use rwfw_core::app::AppState;
@@ -218,6 +220,10 @@ impl Module for {pascal}Module {{
     fn web_root(&self) -> Option<std::path::PathBuf> {{
         Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web"))
     }}
+
+    fn schedule(&self, s: &mut rwfw_core::schedule::Schedule) {{
+        schedule::declare(s)
+    }}
 }}
 
 inventory::submit! {{
@@ -225,6 +231,26 @@ inventory::submit! {{
 }}
 "#
     )
+}
+
+fn schedule_rs() -> String {
+    r#"//! What this module runs on a schedule. The worker runs each time once, across every
+//! instance (`rwfw docs schedule`):
+//!
+//! ```ignore
+//! use rwfw_core::schedule::Units;
+//!
+//! pub fn declare(s: &mut Schedule) {
+//!     s.job(crate::jobs::PurgeExpired).every(15.minutes());
+//!     s.job(crate::jobs::MonthlyReport).cron("0 3 1 * *").tz("America/Sao_Paulo");
+//! }
+//! ```
+
+use rwfw_core::schedule::Schedule;
+
+pub fn declare(_s: &mut Schedule) {}
+"#
+    .to_string()
 }
 
 fn migrations_mod_rs() -> String {

@@ -4,6 +4,41 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## Unreleased
+
+### Added
+
+- Schedules, `rwfw_core::schedule` ([docs/SCHEDULE.md](docs/SCHEDULE.md)). Declared in code with
+  `s.job(value).every(15.minutes())` or `.cron("0 3 * * *").tz("America/Sao_Paulo")`, in
+  `Module::schedule` (a new method, empty by default) or `RwfwApp::schedule(|s| ..)`. The worker enqueues
+  each time once across every instance: a mark per schedule in `rwfw_schedules`, locked and moved in the
+  transaction of the enqueue. `every` counts from the epoch, from 1 s to under a day; `cron` is the
+  five-field Unix cron (`croner`), in a time zone of the tz database built into the binary (`jiff`), with
+  its daylight saving time. (R20)
+- `Missed::Once` (default), `Skip` and `All { max }` for the times missed while no worker ran;
+  `Overlap::Skip` (default) and `Allow` for a time that comes while the last job waits or runs. Under
+  `Skip`, a job waiting for the retry of a failure runs at the schedule's next time instead. (R20)
+- The boot checks every schedule (the definition, the zone, the args, the policies) and, with
+  `database.runtime_role` in the config, requires a scheduled type declared `unscoped`. (R20)
+- `ctx.schedule()` and `ctx.scheduled_for()` in a job, and in `JobInfo`. (R20)
+- `rwfw schedule list|show|run|pause|resume|forget`, run in the app's binary as `__rwfw schedule:*`.
+  (R20)
+- The `schedule` config section: `timezone`, `enabled` and `disabled` (names an environment registers but
+  never runs). (R20)
+- The watcher's alarms for a schedule that is late (`error`) or enqueues nothing (`warn`), and
+  `"scheduler": "running" | "failing" | "off"` in `/health`. (R20)
+- Tests: `app.schedule()` with `run_due()`, `travel_to_next(name)`, `fire(name)`, `upcoming(name, n)` and
+  the asserts of what fired. (R20)
+- The `rwfw-schedule` skill and `rwfw docs schedule`. (R20)
+
+### Changed
+
+- The core migration `202612120001_create_rwfw_schedules` makes `rwfw_schedules` and adds `schedule`,
+  `scheduled_for` and `retry_wait` to `rwfw_jobs`. A worker refuses to start without it. (R20)
+- The worker's control pool has 3 connections on Postgres when the app declares schedules. (R20)
+- `rwfw new module` writes `src/schedule.rs` and wires it in `Module::schedule`. (R20)
+- The dogfood app deletes expired sign-in sessions and OAuth states every hour, with a schedule. (R20)
+
 ## 0.1.0-alpha.20 (2026-12-11)
 
 ### Added

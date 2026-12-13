@@ -94,13 +94,16 @@ fn insert_sql(
     let values = job.values.as_ref().map(json_text);
     let mode = job.mode.map(str::to_string);
     let priority = i32::from(priority);
+    let schedule = job.schedule.clone();
+    let scheduled_for = time_opt(job.scheduled_for);
     sql!(
         "INSERT INTO rwfw_jobs (name, queue, state, priority, args, tenant_id, user_id,
                                scope_values, unique_key, unique_mode, run_at, run_by, expires_at,
-                               expire_after_ms, max_attempts, timeout_ms, sensitive, created_at)
+                               expire_after_ms, max_attempts, timeout_ms, sensitive, created_at,
+                               schedule, scheduled_for)
          SELECT {name}, {queue}, {state}, {priority}, {args}, {tenant}, {user}, {values}, {key},
                 {mode}, {run_at}, {run_by}, {expires_at}, {expire_after_ms}, {max_attempts},
-                {timeout_ms}, {sensitive}, {created_at}
+                {timeout_ms}, {sensitive}, {created_at}, {schedule}, {scheduled_for}
           WHERE true{condition}
          ON CONFLICT DO NOTHING
          RETURNING id, state"
@@ -275,9 +278,12 @@ pub(crate) async fn debounce<C: ConnectionTrait + TransactionTrait>(
                 let new_run_at = Sql::time(new_run_at);
                 let args = json_text(&job.args);
                 let ms = job.expire_after_ms;
+                let schedule = job.schedule.clone();
+                let scheduled_for = time_opt(job.scheduled_for);
                 sql!(
                     "UPDATE rwfw_jobs SET args = {args}, run_at = {new_run_at},
-                            expire_after_ms = {ms}, expires_at = {expires_at}
+                            expire_after_ms = {ms}, expires_at = {expires_at},
+                            schedule = {schedule}, scheduled_for = {scheduled_for}
                       WHERE id = {id}"
                 )
                 .execute(&tx)
@@ -342,8 +348,11 @@ pub(crate) async fn throttle_merge<C: ConnectionTrait + TransactionTrait>(
         }
         None => {
             let args = json_text(&job.args);
+            let schedule = job.schedule.clone();
+            let scheduled_for = time_opt(job.scheduled_for);
             let row = sql!(
-                "UPDATE rwfw_jobs SET args = {args}
+                "UPDATE rwfw_jobs SET args = {args}, schedule = {schedule},
+                                      scheduled_for = {scheduled_for}
                   WHERE name = {name} AND tenant_id = {tenant} AND unique_key = {key}
                     AND unique_mode IS NOT NULL AND state IN ('scheduled', 'available')
                  RETURNING id"
@@ -447,7 +456,7 @@ pub(crate) async fn next_due(
 
 const RETURNING_CLAIM: &str = "RETURNING id, name, queue, args, tenant_id, user_id, scope_values, \
      attempt, runs, max_attempts, timeout_ms, expires_at, created_at, snoozes, releases, \
-     decode_failures, run_at, attempted_at";
+     decode_failures, run_at, attempted_at, schedule, scheduled_for";
 
 pub(crate) async fn claim(
     db: &impl ConnectionTrait,
@@ -678,6 +687,7 @@ pub(crate) async fn back(
     let release = i32::from(back.release);
     let decode = i32::from(back.decode_failure);
     let lost = i32::from(back.lost);
+    let retry = i32::from(back.is_retry());
     let row = sql!(
         "UPDATE rwfw_jobs SET
             state = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE {target} END,
@@ -688,7 +698,8 @@ pub(crate) async fn back(
             args = CASE WHEN cancel_requested_at IS NOT NULL AND sensitive THEN NULL ELSE args END,
             attempt = attempt - {give_back}, snoozes = snoozes + {snooze},
             releases = releases + {release}, decode_failures = decode_failures + {decode},
-            losses = losses + {lost}, worker_id = NULL, lease_until = NULL
+            losses = losses + {lost}, worker_id = NULL, lease_until = NULL,
+            retry_wait = {retry}
           WHERE {fence}
          RETURNING state"
     )
@@ -1193,6 +1204,16 @@ pub(crate) async fn table_exists(db: &impl ConnectionTrait) -> Result<bool, DbEr
         sql!("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'rwfw_jobs'")
             .one(db)
             .await?;
+    Ok(get_int(&row, "n")? > 0)
+}
+
+/// Whether R20's migration ran: `rwfw_schedules` comes with the columns of `rwfw_jobs`.
+pub(crate) async fn schedules_exist(db: &impl ConnectionTrait) -> Result<bool, DbErr> {
+    let row = sql!(
+        "SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'rwfw_schedules'"
+    )
+    .one(db)
+    .await?;
     Ok(get_int(&row, "n")? > 0)
 }
 
