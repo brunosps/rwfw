@@ -18,9 +18,11 @@ pub(crate) fn base(url: &str) -> Option<String> {
     let host = rest.split('/').next().unwrap_or_default();
     let clean = url.len() <= 2048
         && !host.is_empty()
-        && !url
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '<' | '>' | '\\' | '`' | '&' | '?' | '#'));
+        && !url.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '"' | '\'' | '<' | '>' | '\\' | '`' | '&' | '?' | '#')
+        });
     clean.then(|| url.to_string())
 }
 
@@ -69,9 +71,18 @@ mod tests {
 
     #[test]
     fn a_base_is_an_http_url_without_the_trailing_slash() {
-        assert_eq!(base("https://app.example.com/").as_deref(), Some("https://app.example.com"));
-        assert_eq!(base(" http://localhost:3000 ").as_deref(), Some("http://localhost:3000"));
-        assert_eq!(base("https://a.example.com/x/").as_deref(), Some("https://a.example.com/x"));
+        assert_eq!(
+            base("https://app.example.com/").as_deref(),
+            Some("https://app.example.com")
+        );
+        assert_eq!(
+            base(" http://localhost:3000 ").as_deref(),
+            Some("http://localhost:3000")
+        );
+        assert_eq!(
+            base("https://a.example.com/x/").as_deref(),
+            Some("https://a.example.com/x")
+        );
         assert_eq!(base("javascript:alert(1)"), None);
         assert_eq!(base("https://"), None);
         assert_eq!(base("https://a.example.com/\"onload"), None);
@@ -79,8 +90,17 @@ mod tests {
 
     #[test]
     fn joins_a_path() {
-        assert_eq!(join("https://a.example.com", "/orders/1"), "https://a.example.com/orders/1");
-        assert_eq!(join("https://a.example.com", "orders"), "https://a.example.com/orders");
-        assert_eq!(join("https://a.example.com", "https://b.example.com/x"), "https://b.example.com/x");
+        assert_eq!(
+            join("https://a.example.com", "/orders/1"),
+            "https://a.example.com/orders/1"
+        );
+        assert_eq!(
+            join("https://a.example.com", "orders"),
+            "https://a.example.com/orders"
+        );
+        assert_eq!(
+            join("https://a.example.com", "https://b.example.com/x"),
+            "https://b.example.com/x"
+        );
     }
 }

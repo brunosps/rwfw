@@ -461,12 +461,13 @@ async fn the_commands_say_the_memory_driver_is_out_of_reach() {
 /// its limit without a word; off, the app boots and nothing limits `/auth/*`.
 #[rwfw_macros::test]
 async fn the_removed_rate_limit_stops_the_boot_when_on() {
-    let refused = TestApp::builder()
+    let Err(refused) = TestApp::builder()
         .config("security.rate_limit.enabled", true)
         .try_boot(build, run_migrations)
         .await
-        .err()
-        .expect("the boot refuses security.rate_limit");
+    else {
+        panic!("the boot took security.rate_limit");
+    };
     assert!(
         format!("{refused:#}").contains("security.rate_limit was removed in 0.1.0-alpha.23"),
         "{refused:#}"

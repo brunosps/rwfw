@@ -99,7 +99,10 @@ pub(crate) async fn on_dead<M: Mailable>(
         locale: job.data.locale(),
         attachments: Vec::new(),
     };
-    match IN_FAILED.scope((), job.data.failed(&mctx, mail_failure)).await {
+    match IN_FAILED
+        .scope((), job.data.failed(&mctx, mail_failure))
+        .await
+    {
         Ok(()) => Ok(()),
         Err(error) => match error.kind {
             MailErrorKind::Skip(_) => Ok(()),

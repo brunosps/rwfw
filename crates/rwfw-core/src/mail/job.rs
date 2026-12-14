@@ -96,8 +96,9 @@ inventory::collect!(MailableRegistration);
 
 /// The Mailables of the binary, by name.
 pub(crate) fn registered() -> Vec<&'static MailableRegistration> {
-    let mut all: Vec<&'static MailableRegistration> =
-        inventory::iter::<MailableRegistration>.into_iter().collect();
+    let mut all: Vec<&'static MailableRegistration> = inventory::iter::<MailableRegistration>
+        .into_iter()
+        .collect();
     all.sort_by_key(|registration| registration.name);
     all
 }

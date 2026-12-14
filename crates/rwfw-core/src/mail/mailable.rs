@@ -453,7 +453,10 @@ mod tests {
             template_of("billing.invoice.overdue"),
             "billing/mail/invoice/overdue"
         );
-        assert_eq!(template_of("user-billing.receipt"), "user-billing/mail/receipt");
+        assert_eq!(
+            template_of("user-billing.receipt"),
+            "user-billing/mail/receipt"
+        );
         assert_eq!(template_of("app.welcome"), "app/mail/welcome");
     }
 }

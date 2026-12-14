@@ -33,7 +33,7 @@ impl Phase {
 
 /// The enhanced status code at the start of a reply's text: `5.1.1 ..` → `(5, 1, 1)`.
 pub(crate) fn enhanced(text: &str) -> Option<(u16, u16, u16)> {
-    let word = text.trim_start().split_whitespace().next()?;
+    let word = text.split_whitespace().next()?;
     let mut parts = word.split('.');
     let class: u16 = parts.next()?.parse().ok()?;
     let subject: u16 = parts.next()?.parse().ok()?;
@@ -114,8 +114,7 @@ pub(crate) fn smtp_reply(phase: Phase, code: u16, text: &str) -> Refusal {
         Phase::Data => Refusal::not_taken(error, false),
         Phase::Final => {
             let size = code == 552 || extended == Some((5, 3, 4));
-            let content =
-                code == 554 || matches!(extended, Some((5, 6, _)) | Some((5, 7, _)));
+            let content = code == 554 || matches!(extended, Some((5, 6, _)) | Some((5, 7, _)));
             if permanent && size {
                 Refusal::MessageRefused {
                     error,
@@ -240,7 +239,10 @@ mod tests {
 
     #[test]
     fn the_enhanced_code_starts_the_text() {
-        assert_eq!(enhanced("5.1.1 <ana@example.com>: user unknown"), Some((5, 1, 1)));
+        assert_eq!(
+            enhanced("5.1.1 <ana@example.com>: user unknown"),
+            Some((5, 1, 1))
+        );
         assert_eq!(enhanced("4.7.28 rate limited"), Some((4, 7, 28)));
         assert_eq!(enhanced("user unknown 5.1.1"), None);
         assert_eq!(enhanced("Ok"), None);
@@ -250,19 +252,34 @@ mod tests {
     fn the_smtp_table_by_phase() {
         use Phase::*;
         for (phase, code, text, expected) in [
-            (Session, 535, "5.7.8 authentication failed", "not taken (sick)"),
+            (
+                Session,
+                535,
+                "5.7.8 authentication failed",
+                "not taken (sick)",
+            ),
             (Session, 421, "4.7.0 too many connections", "asked to wait"),
             (Mail, 550, "5.7.1 sender not verified", "not taken (sick)"),
             (Mail, 451, "4.3.0 try later", "not taken"),
             (Mail, 450, "4.7.1 rate limit exceeded, slow down", "quota"),
-            (Rcpt, 550, "5.1.1 <ana@example.com>: user unknown", "recipient refused"),
+            (
+                Rcpt,
+                550,
+                "5.1.1 <ana@example.com>: user unknown",
+                "recipient refused",
+            ),
             (Rcpt, 550, "mailbox unavailable", "recipient refused"),
             (Rcpt, 553, "no such user", "recipient refused"),
             (Rcpt, 452, "4.2.2 mailbox full", "deferred"),
             (Rcpt, 450, "4.2.0 greylisted", "deferred"),
             (Rcpt, 552, "5.2.2 mailbox full", "deferred"),
             (Rcpt, 554, "5.7.1 relay access denied", "not taken"),
-            (Rcpt, 451, "4.7.1 too many recipients, rate", "asked to wait"),
+            (
+                Rcpt,
+                451,
+                "4.7.1 too many recipients, rate",
+                "asked to wait",
+            ),
             (Data, 554, "5.5.1 no valid recipients", "not taken"),
             (Final, 552, "5.3.4 message too big", "too large"),
             (Final, 550, "5.3.4 message size exceeds limit", "too large"),
@@ -270,7 +287,11 @@ mod tests {
             (Final, 550, "5.6.0 bad content", "message refused"),
             (Final, 451, "4.3.0 local error", "not taken"),
         ] {
-            assert_eq!(class(&smtp_reply(phase, code, text)), expected, "{phase:?} {code} {text}");
+            assert_eq!(
+                class(&smtp_reply(phase, code, text)),
+                expected,
+                "{phase:?} {code} {text}"
+            );
         }
     }
 
@@ -299,27 +320,71 @@ mod tests {
     #[test]
     fn the_ses_table() {
         for (status, kind, message, expected) in [
-            (400, Some("MessageRejected"), "Daily message quota exceeded.", "asked to wait"),
-            (429, Some("TooManyRequestsException"), "Too many requests", "asked to wait"),
-            (400, Some("ThrottlingException"), "Maximum sending rate exceeded.", "asked to wait"),
+            (
+                400,
+                Some("MessageRejected"),
+                "Daily message quota exceeded.",
+                "asked to wait",
+            ),
+            (
+                429,
+                Some("TooManyRequestsException"),
+                "Too many requests",
+                "asked to wait",
+            ),
+            (
+                400,
+                Some("ThrottlingException"),
+                "Maximum sending rate exceeded.",
+                "asked to wait",
+            ),
             (
                 400,
                 Some("MessageRejected"),
                 "Email address is not verified. The following identities failed",
                 "not taken (sick)",
             ),
-            (400, Some("MessageRejected"), "Illegal header", "message refused"),
-            (413, Some("RequestEntityTooLargeException"), "too large", "too large"),
-            (400, Some("AccountSuspendedException"), "suspended", "not taken (sick)"),
-            (403, None, "The security token included in the request is invalid", "not taken (sick)"),
+            (
+                400,
+                Some("MessageRejected"),
+                "Illegal header",
+                "message refused",
+            ),
+            (
+                413,
+                Some("RequestEntityTooLargeException"),
+                "too large",
+                "too large",
+            ),
+            (
+                400,
+                Some("AccountSuspendedException"),
+                "suspended",
+                "not taken (sick)",
+            ),
+            (
+                403,
+                None,
+                "The security token included in the request is invalid",
+                "not taken (sick)",
+            ),
             (400, Some("BadRequestException"), "bad", "not taken (sick)"),
             (503, None, "unavailable", "not taken (sick)"),
             (500, None, "internal", "uncertain"),
             (504, None, "gateway timeout", "uncertain"),
         ] {
-            assert_eq!(class(&ses(status, kind, message, None)), expected, "{status} {message}");
+            assert_eq!(
+                class(&ses(status, kind, message, None)),
+                expected,
+                "{status} {message}"
+            );
         }
-        let daily = ses(400, Some("LimitExceededException"), "Daily message quota exceeded", None);
+        let daily = ses(
+            400,
+            Some("LimitExceededException"),
+            "Daily message quota exceeded",
+            None,
+        );
         assert_eq!(
             daily.outcome(Duration::from_secs(900)),
             crate::budget::Outcome::RetryAfter(Duration::from_secs(600))

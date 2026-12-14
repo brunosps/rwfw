@@ -50,7 +50,29 @@ fn replace_ignoring_case(text: &str, needle: &str) -> String {
 /// Each word with an `@` between other characters: `ana@example.com`, `<ana@x>`.
 fn mask_lookalikes(text: &str) -> String {
     let is_part = |c: char| {
-        c.is_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-' | '\'' | '!' | '#' | '$' | '&' | '*' | '/' | '=' | '?' | '^' | '`' | '{' | '|' | '}' | '~')
+        c.is_alphanumeric()
+            || matches!(
+                c,
+                '.' | '_'
+                    | '%'
+                    | '+'
+                    | '-'
+                    | '\''
+                    | '!'
+                    | '#'
+                    | '$'
+                    | '&'
+                    | '*'
+                    | '/'
+                    | '='
+                    | '?'
+                    | '^'
+                    | '`'
+                    | '{'
+                    | '|'
+                    | '}'
+                    | '~'
+            )
     };
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
@@ -62,7 +84,9 @@ fn mask_lookalikes(text: &str) -> String {
                 start -= 1;
             }
             let mut end = i + 1;
-            while end < chars.len() && (chars[end].is_alphanumeric() || matches!(chars[end], '.' | '-' | '_')) {
+            while end < chars.len()
+                && (chars[end].is_alphanumeric() || matches!(chars[end], '.' | '-' | '_'))
+            {
                 end += 1;
             }
             if start < i && end > i + 1 {
@@ -97,7 +121,10 @@ mod tests {
 
     #[test]
     fn keeps_what_is_not_an_address() {
-        assert_eq!(scrub("connect to smtp.example.com:587: refused", []), "connect to smtp.example.com:587: refused");
+        assert_eq!(
+            scrub("connect to smtp.example.com:587: refused", []),
+            "connect to smtp.example.com:587: refused"
+        );
         assert_eq!(scrub("a @ b", []), "a @ b");
     }
 }

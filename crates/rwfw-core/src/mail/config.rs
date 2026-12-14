@@ -271,7 +271,11 @@ pub(crate) fn read(value: config::Value) -> anyhow::Result<MailConfig> {
         anyhow::bail!("mail.max_attachments_mb must be from 1 to 1024");
     }
     let address = |text: Option<String>, key: &str| -> anyhow::Result<Option<Address>> {
-        match text.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
+        match text
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
             None => Ok(None),
             Some(text) => Address::parse(text)
                 .map(Some)
@@ -323,7 +327,9 @@ pub(crate) fn read(value: config::Value) -> anyhow::Result<MailConfig> {
 fn read_transport(value: config::Value, at: &str) -> anyhow::Result<TransportConfig> {
     let mut entries = table(value, at)?;
     let Some(driver) = entries.remove("driver") else {
-        anyhow::bail!("config `{at}` is invalid: it has no `driver` (smtp, ses, log, memory or app)");
+        anyhow::bail!(
+            "config `{at}` is invalid: it has no `driver` (smtp, ses, log, memory or app)"
+        );
     };
     let driver = driver
         .into_string()
@@ -516,8 +522,14 @@ mod tests {
                 "mail:\n  transports:\n    relay: { driver: carrier }\n",
                 "not one of smtp, ses, log, memory, app",
             ),
-            ("mail:\n  transports:\n    relay: { host: h }\n", "has no `driver`"),
-            ("mail:\n  form: x@example.com\n", "`mail` is invalid: `form`: unknown field"),
+            (
+                "mail:\n  transports:\n    relay: { host: h }\n",
+                "has no `driver`",
+            ),
+            (
+                "mail:\n  form: x@example.com\n",
+                "`mail` is invalid: `form`: unknown field",
+            ),
             (
                 "mail:\n  transports:\n    a: { driver: log }\n    b: { driver: log }\n",
                 "mail.send_by is required",
@@ -534,8 +546,14 @@ mod tests {
                 "mail:\n  transports:\n    re-lay: { driver: log }\n",
                 "has an invalid name",
             ),
-            ("mail:\n  from: joão@example.com\n", "`mail.from` is invalid"),
-            ("mail:\n  allow_domains: [localhost]\n", "which is not a domain"),
+            (
+                "mail:\n  from: joão@example.com\n",
+                "`mail.from` is invalid",
+            ),
+            (
+                "mail:\n  allow_domains: [localhost]\n",
+                "which is not a domain",
+            ),
             (
                 "mail:\n  transports:\n    out: { driver: log, host: h }\n",
                 "unknown field `host`",
@@ -567,7 +585,14 @@ mod tests {
 
     #[test]
     fn the_loopback_hosts() {
-        for host in ["localhost", "127.0.0.1", "127.1.2.3", "::1", "[::1]", "LocalHost"] {
+        for host in [
+            "localhost",
+            "127.0.0.1",
+            "127.1.2.3",
+            "::1",
+            "[::1]",
+            "LocalHost",
+        ] {
             assert!(is_loopback(host), "{host}");
         }
         for host in ["smtp.example.com", "10.0.0.1", "localhost.example.com"] {

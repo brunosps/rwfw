@@ -16,8 +16,7 @@ pub(crate) type PreviewFn =
     fn(AppState, Option<String>) -> BoxFuture<'static, anyhow::Result<OutgoingMessage>>;
 
 /// The enqueue of a Mailable's preview, with its type erased: the button of `/__rwfw/mail`.
-pub(crate) type SendFn =
-    fn(AppState) -> BoxFuture<'static, Result<MailId, super::MailSendError>>;
+pub(crate) type SendFn = fn(AppState) -> BoxFuture<'static, Result<MailId, super::MailSendError>>;
 
 /// `M::preview()`, enqueued through `state.mail`.
 pub(crate) fn send_erased<M: Mailable>(
@@ -89,7 +88,10 @@ pub(crate) async fn render_value<M: Mailable>(
     let templates = render::templates(&state.view, template, locale.as_deref());
     if templates.is_empty() {
         let [html, text] = render::base_paths(template);
-        anyhow::bail!("mail `{}` has no template: neither {html} nor {text}", M::NAME);
+        anyhow::bail!(
+            "mail `{}` has no template: neither {html} nor {text}",
+            M::NAME
+        );
     }
     let context = render::template_context(
         ContextValues {
@@ -105,7 +107,12 @@ pub(crate) async fn render_value<M: Mailable>(
     let (html, text) = render::render_templates(&state.view, &templates, &context)?;
     let reply_to = routed
         .keep_reply_to
-        .then(|| envelope.reply_to_address().or(config.reply_to.as_ref()).cloned())
+        .then(|| {
+            envelope
+                .reply_to_address()
+                .or(config.reply_to.as_ref())
+                .cloned()
+        })
         .flatten();
     let draft = Draft {
         name: M::NAME,

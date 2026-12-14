@@ -42,8 +42,7 @@ fn allowed(state: &AppState, client: &ClientIp, headers: &HeaderMap) -> bool {
             // The loopback is a trusted proxy by default: a browser on this machine sends no
             // header and reads as a proxy without one.
             Source::Unknown => {
-                !forwarded
-                    && client.unknown == Some(crate::client_ip::Unknown::ProxyWithoutHeader)
+                !forwarded && client.unknown == Some(crate::client_ip::Unknown::ProxyWithoutHeader)
             }
         }
 }
@@ -95,11 +94,7 @@ fn locales(state: &AppState, base: &str) -> Vec<String> {
     found
 }
 
-async fn index(
-    State(state): State<AppState>,
-    client: ClientIp,
-    headers: HeaderMap,
-) -> Response {
+async fn index(State(state): State<AppState>, client: ClientIp, headers: HeaderMap) -> Response {
     if !allowed(&state, &client, &headers) {
         return not_found();
     }
@@ -195,7 +190,9 @@ async fn html(
     let locale = query.locale.as_deref().and_then(render::locale_tag);
     let body = match (registration.preview)(state.clone(), locale).await {
         Ok(message) => message.rendered.html.clone().unwrap_or_default(),
-        Err(error) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")).into_response(),
+        Err(error) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")).into_response();
+        }
     };
     let mut response = Html(body).into_response();
     // The mail's HTML runs no script and reaches nothing but its images, even opened by itself.
@@ -221,8 +218,9 @@ async fn send(
         return not_found();
     };
     match (registration.send_preview)(state.clone()).await {
-        Ok(id) => Redirect::to(&format!("/__rwfw/mail/{}?sent={id}", registration.name))
-            .into_response(),
+        Ok(id) => {
+            Redirect::to(&format!("/__rwfw/mail/{}?sent={id}", registration.name)).into_response()
+        }
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("the preview of mail `{name}` was not queued: {error}"),

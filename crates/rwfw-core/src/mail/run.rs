@@ -53,7 +53,10 @@ pub(crate) async fn run<M: Mailable>(job: MailJob<M>, ctx: JobContext) -> Result
                     "mail already sent by an earlier attempt; the job completes");
                 return Ok(());
             }
-            MailState::Skipped | MailState::Uncertain | MailState::Failed | MailState::Cancelled => {
+            MailState::Skipped
+            | MailState::Uncertain
+            | MailState::Failed
+            | MailState::Cancelled => {
                 tracing::warn!(target: TARGET, mail = M::NAME, mail_id = %id,
                     state = %found.state, "mail is already final; the job completes without sending");
                 return Ok(());
@@ -102,7 +105,10 @@ pub(crate) async fn run<M: Mailable>(job: MailJob<M>, ctx: JobContext) -> Result
     let from = envelope.from_address().or(config.from.as_ref()).cloned();
     let routed = envelope.route(config);
     if row.is_none() {
-        let sender = from.as_ref().map(|from| from.email().to_string()).unwrap_or_default();
+        let sender = from
+            .as_ref()
+            .map(|from| from.email().to_string())
+            .unwrap_or_default();
         let subject = ledger_subject(&options, envelope.subject_line());
         let tenant = ctx.scope().tenant_id().unwrap_or_default().to_string();
         ledger::insert(
@@ -134,19 +140,31 @@ pub(crate) async fn run<M: Mailable>(job: MailJob<M>, ctx: JobContext) -> Result
         }
     };
     if let Err(reason) = envelope.check() {
-        return fatal("fatal", format!("the envelope of mail `{}`: {reason}", M::NAME)).await;
+        return fatal(
+            "fatal",
+            format!("the envelope of mail `{}`: {reason}", M::NAME),
+        )
+        .await;
     }
     let Some(from) = from else {
         return fatal(
             "fatal",
-            format!("mail `{}` has no sender: set mail.from, or .from(..) in its envelope", M::NAME),
+            format!(
+                "mail `{}` has no sender: set mail.from, or .from(..) in its envelope",
+                M::NAME
+            ),
         )
         .await;
     };
     if routed.is_empty() {
-        ledger::to_skipped(&control, id, "every recipient is outside mail.allow_domains", now())
-            .await
-            .map_err(retry_db)?;
+        ledger::to_skipped(
+            &control,
+            id,
+            "every recipient is outside mail.allow_domains",
+            now(),
+        )
+        .await
+        .map_err(retry_db)?;
         tracing::info!(target: TARGET, mail = M::NAME, mail_id = %id,
             "mail skipped: every recipient is outside mail.allow_domains");
         return Ok(());
@@ -163,14 +181,17 @@ pub(crate) async fn run<M: Mailable>(job: MailJob<M>, ctx: JobContext) -> Result
     }
 
     // 4. The context, the render and the message.
-    let locale = job.data.locale().and_then(|tag| match render::locale_tag(&tag) {
-        Some(tag) => Some(tag),
-        None => {
-            tracing::warn!(target: TARGET, mail = M::NAME, locale = %tag,
+    let locale = job
+        .data
+        .locale()
+        .and_then(|tag| match render::locale_tag(&tag) {
+            Some(tag) => Some(tag),
+            None => {
+                tracing::warn!(target: TARGET, mail = M::NAME, locale = %tag,
                 "the locale is not a BCP 47 tag; the mail goes without one");
-            None
-        }
-    });
+                None
+            }
+        });
     let mut mctx = MailContext {
         state: state.clone(),
         db: ctx.db().clone(),
@@ -243,7 +264,12 @@ pub(crate) async fn run<M: Mailable>(job: MailJob<M>, ctx: JobContext) -> Result
     };
     let reply_to = routed
         .keep_reply_to
-        .then(|| envelope.reply_to_address().or(config.reply_to.as_ref()).cloned())
+        .then(|| {
+            envelope
+                .reply_to_address()
+                .or(config.reply_to.as_ref())
+                .cloned()
+        })
         .flatten();
     let draft = Draft {
         name: M::NAME,
@@ -379,7 +405,10 @@ impl<F: Fn(&str) -> String> Attempt<'_, F> {
 
             // The time left in the attempt has to fit the transport's worst case.
             let need = driver.worst_case(self.message.raw.len());
-            let left = self.ctx.deadline().saturating_duration_since(Instant::now());
+            let left = self
+                .ctx
+                .deadline()
+                .saturating_duration_since(Instant::now());
             if need > left {
                 tally.errors.push(format!(
                     "{transport}: the attempt has {}s left, less than the {}s the transport may \
@@ -452,9 +481,13 @@ impl<F: Fn(&str) -> String> Attempt<'_, F> {
                             self.back(opened, None, &text).await;
                             tally.errors.push(text);
                         }
-                        Refusal::Throttled { retry_after, quota, .. } => {
+                        Refusal::Throttled {
+                            retry_after, quota, ..
+                        } => {
                             self.back(opened, None, &text).await;
-                            tally.waits.push(self.pause_end(transport, retry_after, quota).await);
+                            tally
+                                .waits
+                                .push(self.pause_end(transport, retry_after, quota).await);
                             tally.errors.push(text);
                         }
                         Refusal::Deferred { .. } => {
@@ -462,7 +495,9 @@ impl<F: Fn(&str) -> String> Attempt<'_, F> {
                             tally.errors.push(text);
                             return Err(self.fail(&tally).await);
                         }
-                        Refusal::Uncertain { .. } => return self.uncertain(transport, opened, &text).await,
+                        Refusal::Uncertain { .. } => {
+                            return self.uncertain(transport, opened, &text).await;
+                        }
                         Refusal::RecipientsRefused { .. } => {
                             self.back(opened, None, &text).await;
                             return self.die("rejected", text).await;
@@ -481,7 +516,11 @@ impl<F: Fn(&str) -> String> Attempt<'_, F> {
 
         // No transport took the mail.
         if !order.is_empty() && tally.refused_message == order.len() {
-            let reason = if tally.all_too_large { "too_large" } else { "rejected" };
+            let reason = if tally.all_too_large {
+                "too_large"
+            } else {
+                "rejected"
+            };
             return self.die(reason, tally.errors.join("; ")).await;
         }
         if !order.is_empty()
@@ -543,7 +582,12 @@ impl<F: Fn(&str) -> String> Attempt<'_, F> {
     ) -> DateTime<Utc> {
         let now = self.now();
         if self.mail.transports.budgeted.contains(transport)
-            && let Ok(show) = self.ctx.state().budgets.show(&budget_name(transport), "").await
+            && let Ok(show) = self
+                .ctx
+                .state()
+                .budgets
+                .show(&budget_name(transport), "")
+                .await
             && let Some(until) = show.paused_until
         {
             return until;
@@ -558,13 +602,21 @@ impl<F: Fn(&str) -> String> Attempt<'_, F> {
 
     /// The accept: `sent`, written until it takes, and the job completes.
     async fn sent(&self, transport: &str, delivered: Delivered) -> Result<(), JobError> {
-        let refused: Vec<&str> = delivered.refused.iter().map(|(email, _)| email.as_str()).collect();
+        let refused: Vec<&str> = delivered
+            .refused
+            .iter()
+            .map(|(email, _)| email.as_str())
+            .collect();
         let sent_to: Vec<&str> = self
             .message
             .recipients
             .iter()
             .map(String::as_str)
-            .filter(|email| !refused.iter().any(|refused| refused.eq_ignore_ascii_case(email)))
+            .filter(|email| {
+                !refused
+                    .iter()
+                    .any(|refused| refused.eq_ignore_ascii_case(email))
+            })
             .collect();
         let sent_to = serde_json::json!(sent_to);
         let last_error = (!delivered.refused.is_empty()).then(|| {
@@ -601,7 +653,10 @@ impl<F: Fn(&str) -> String> Attempt<'_, F> {
                     break;
                 }
                 Err(error) => {
-                    let left = self.ctx.deadline().saturating_duration_since(Instant::now());
+                    let left = self
+                        .ctx
+                        .deadline()
+                        .saturating_duration_since(Instant::now());
                     if left <= pause + Duration::from_secs(2) {
                         tracing::error!(target: TARGET, mail = self.name, mail_id = %self.id,
                             transport = %transport,
@@ -646,7 +701,15 @@ impl<F: Fn(&str) -> String> Attempt<'_, F> {
     /// After the point of no return, the row goes back to `queued` (with `uncertain_on`).
     async fn back(&self, opened: bool, uncertain_on: Option<&str>, text: &str) {
         let result = if opened {
-            ledger::sending_back(self.control, self.id, self.run, uncertain_on, text, self.now()).await
+            ledger::sending_back(
+                self.control,
+                self.id,
+                self.run,
+                uncertain_on,
+                text,
+                self.now(),
+            )
+            .await
         } else {
             ledger::note_error(self.control, self.id, None, text, self.now()).await
         };

@@ -31,9 +31,6 @@ pub use config::{MailConfig, SesConfig, SmtpConfig, Tls, TransportConfig};
 pub use envelope::Envelope;
 pub use job::{MailJob, MailableRegistration};
 pub use ledger::{MailRecord, MailState};
-pub use send::{Delivery, Mail, MailSendError};
-pub use transport::memory::{MailFault, SentMail};
-pub use transport::{Accepted, OutgoingMessage, Transport, TransportError};
 pub use mailable::{
     Attachment, FailReason, MailContext, MailError, MailFailure, MailOptions, Mailable,
     OnUncertain, template_of,
@@ -41,6 +38,9 @@ pub use mailable::{
 /// The template context's value and the macro that builds one, as the views use them: a
 /// module's crate needs no `minijinja` of its own.
 pub use minijinja::{Value, context};
+pub use send::{Delivery, Mail, MailSendError};
+pub use transport::memory::{MailFault, SentMail};
+pub use transport::{Accepted, OutgoingMessage, Transport, TransportError};
 /// The names of the Mailables the binary registers: what `rwfw_tauri::desktop::attach_app`
 /// refuses.
 #[doc(hidden)]

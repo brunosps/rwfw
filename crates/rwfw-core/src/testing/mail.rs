@@ -75,10 +75,7 @@ impl TestMail {
         let sent = self.sent();
         match sent.iter().rev().find(|mail| mail.is_to(email)) {
             Some(mail) => mail.clone(),
-            None => panic!(
-                "no mail was sent to {email}; sent: {}",
-                describe(&sent)
-            ),
+            None => panic!("no mail was sent to {email}; sent: {}", describe(&sent)),
         }
     }
 
@@ -101,7 +98,10 @@ impl TestMail {
                 match serde_json::from_value::<T>(data.clone()) {
                     Ok(value) if matches(&value) => return,
                     Ok(_) => {}
-                    Err(error) => panic!("{caller}: the data of a mail `{}` do not read: {error}", T::NAME),
+                    Err(error) => panic!(
+                        "{caller}: the data of a mail `{}` do not read: {error}",
+                        T::NAME
+                    ),
                 }
             }
             if without_data > 0 {
@@ -169,7 +169,10 @@ impl TestMail {
     #[track_caller]
     pub fn assert_not_sent<T: Mailable>(&self) {
         let sent = self.sent();
-        let count = sent.iter().filter(|mail| mail.mailable() == T::NAME).count();
+        let count = sent
+            .iter()
+            .filter(|mail| mail.mailable() == T::NAME)
+            .count();
         if count > 0 {
             panic!("{count} mail `{}` were sent", T::NAME);
         }
@@ -255,7 +258,13 @@ fn describe(sent: &[SentMail]) -> String {
         return "none".to_string();
     }
     sent.iter()
-        .map(|mail| format!("{} to {}", mail.mailable(), mail.envelope_recipients().join(", ")))
+        .map(|mail| {
+            format!(
+                "{} to {}",
+                mail.mailable(),
+                mail.envelope_recipients().join(", ")
+            )
+        })
         .collect::<Vec<_>>()
         .join("; ")
 }

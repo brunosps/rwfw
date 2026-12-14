@@ -201,10 +201,7 @@ impl Ses {
             SignableBody::Bytes(body),
         )?;
         let (instructions, _signature) = sign(request, &params)?.into_parts();
-        let mut signed = http::Request::builder()
-            .method("POST")
-            .uri(url)
-            .body(())?;
+        let mut signed = http::Request::builder().method("POST").uri(url).body(())?;
         instructions.apply_to_request_http1x(&mut signed);
         Ok(signed
             .headers()

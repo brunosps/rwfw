@@ -273,7 +273,10 @@ pub(crate) fn finish(draft: Draft) -> anyhow::Result<OutgoingMessage> {
         (None, None) => anyhow::bail!("mail `{}` has no part to send", draft.name),
     };
     let routed = &draft.routed;
-    let recipients: Vec<String> = routed.all().map(|address| address.email().to_string()).collect();
+    let recipients: Vec<String> = routed
+        .all()
+        .map(|address| address.email().to_string())
+        .collect();
     if recipients.is_empty() {
         anyhow::bail!("mail `{}` has no recipient", draft.name);
     }
@@ -337,16 +340,15 @@ pub(crate) fn finish(draft: Draft) -> anyhow::Result<OutgoingMessage> {
     let text_part = SinglePart::builder()
         .header(ContentType::TEXT_PLAIN)
         .body(text.clone());
-    let body = match &html {
-        Some(html) => Some(
-            MultiPart::alternative().singlepart(text_part.clone()).singlepart(
+    let body = html.as_ref().map(|html| {
+        MultiPart::alternative()
+            .singlepart(text_part.clone())
+            .singlepart(
                 SinglePart::builder()
                     .header(ContentType::TEXT_HTML)
                     .body(html.clone()),
-            ),
-        ),
-        None => None,
-    };
+            )
+    });
     let message = if draft.attachments.is_empty() {
         match body {
             Some(alternative) => builder.multipart(alternative),
@@ -399,7 +401,10 @@ pub(crate) fn message_id(id: MailId, from: &Address) -> String {
 
 /// The attachments' sum over `max_mb`: the text of the `too_large` death.
 pub(crate) fn attachments_too_large(attachments: &[Attachment], max_mb: u32) -> Option<String> {
-    let total: usize = attachments.iter().map(|attachment| attachment.bytes.len()).sum();
+    let total: usize = attachments
+        .iter()
+        .map(|attachment| attachment.bytes.len())
+        .sum();
     let limit = (max_mb as usize) << 20;
     (total > limit).then(|| {
         format!(
@@ -474,19 +479,28 @@ mod tests {
             subject: "Your receipt",
         };
         let ctx = template_context(values(), context! { app_title => "Tenant shop" }).unwrap();
-        assert_eq!(ctx.get_attr("app_title").unwrap().as_str(), Some("Tenant shop"));
+        assert_eq!(
+            ctx.get_attr("app_title").unwrap().as_str(),
+            Some("Tenant shop")
+        );
         assert_eq!(
             ctx.get_attr("__rwfw_base_url").unwrap().as_str(),
             Some("https://shop.example.com")
         );
-        let tenant =
-            template_context(values(), context! { app_url => "https://acme.example.com/" }).unwrap();
+        let tenant = template_context(
+            values(),
+            context! { app_url => "https://acme.example.com/" },
+        )
+        .unwrap();
         assert_eq!(
             tenant.get_attr("__rwfw_base_url").unwrap().as_str(),
             Some("https://acme.example.com")
         );
         let error = template_context(values(), context! { app_url => "javascript:x" }).unwrap_err();
-        assert!(error.to_string().contains("not an http or https URL"), "{error}");
+        assert!(
+            error.to_string().contains("not an http or https URL"),
+            "{error}"
+        );
         let error = template_context(values(), Value::from(3)).unwrap_err();
         assert!(error.to_string().contains("is not a map"), "{error}");
     }

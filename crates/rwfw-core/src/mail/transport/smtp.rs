@@ -106,7 +106,9 @@ impl Smtp {
                     true,
                 ));
             }
-            Ok(Err(error)) => return Err(session_error(&format!("connect to {host}:{port}"), &error)),
+            Ok(Err(error)) => {
+                return Err(session_error(&format!("connect to {host}:{port}"), &error));
+            }
             Ok(Ok(conn)) => conn,
         };
 
@@ -136,7 +138,10 @@ impl Smtp {
                     format!(
                         "the password of mail transport `{}` is not set ({})",
                         self.name,
-                        self.config.password_env.as_deref().unwrap_or("password_env")
+                        self.config
+                            .password_env
+                            .as_deref()
+                            .unwrap_or("password_env")
                     ),
                     true,
                 ));
@@ -163,8 +168,11 @@ impl Smtp {
                 false,
             ));
         };
-        match tokio::time::timeout_at(envelope_deadline, conn.command(Mail::new(Some(from), vec![])))
-            .await
+        match tokio::time::timeout_at(
+            envelope_deadline,
+            conn.command(Mail::new(Some(from), vec![])),
+        )
+        .await
         {
             Err(_) => return Err(late()),
             Ok(Err(error)) => {

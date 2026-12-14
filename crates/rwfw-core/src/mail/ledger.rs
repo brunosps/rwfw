@@ -255,7 +255,12 @@ pub(crate) async fn read(
 }
 
 /// An update with its guard; `true` when it matched the row.
-async fn update(db: &impl ConnectionTrait, set: Sql, id: MailId, guard: Sql) -> Result<bool, DbErr> {
+async fn update(
+    db: &impl ConnectionTrait,
+    set: Sql,
+    id: MailId,
+    guard: Sql,
+) -> Result<bool, DbErr> {
     let backend = db.get_database_backend();
     let table = table(backend);
     let id = id_sql(backend, id);
@@ -529,7 +534,8 @@ pub(crate) async fn reconcile(
     let rows = match backend {
         DatabaseBackend::Sqlite => rows,
         _ => {
-            let mut text = sql!("SELECT id::text AS id, mail_state, uncertain_on, job_state FROM (");
+            let mut text =
+                sql!("SELECT id::text AS id, mail_state, uncertain_on, job_state FROM (");
             text.push(rows).push(sql!(") AS open"));
             text
         }
@@ -553,12 +559,12 @@ pub(crate) async fn reconcile(
             Some("completed") if sending => (
                 MailState::Sent,
                 "",
-                Some("the job completed after the transport took the mail; the ledger did not \
-                      record it then"),
+                Some(
+                    "the job completed after the transport took the mail; the ledger did not \
+                      record it then",
+                ),
             ),
-            _ if sending || uncertain_on.is_some() => {
-                (MailState::Uncertain, "abandoned", None)
-            }
+            _ if sending || uncertain_on.is_some() => (MailState::Uncertain, "abandoned", None),
             _ => (MailState::Failed, "abandoned", None),
         };
         let at = Sql::time(now);

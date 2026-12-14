@@ -29,7 +29,11 @@ pub(crate) async fn run(
         return send_test(args, config, out).await;
     }
     let force = args.iter().any(|arg| arg == "--force");
-    let args: Vec<String> = args.iter().filter(|arg| *arg != "--force").cloned().collect();
+    let args: Vec<String> = args
+        .iter()
+        .filter(|arg| *arg != "--force")
+        .cloned()
+        .collect();
     if force && command != "mail:retry" {
         anyhow::bail!("`{command}` does not take --force");
     }
@@ -100,8 +104,8 @@ async fn list(db: &DatabaseConnection, args: &Args, out: &mut impl Write) -> any
     }
     writeln!(
         out,
-        "{:36}  {:19}  {:9}  {:24}  {:28}  {}",
-        "ID", "CREATED", "STATE", "MAILABLE", "TO", "SUBJECT"
+        "{:36}  {:19}  {:9}  {:24}  {:28}  SUBJECT",
+        "ID", "CREATED", "STATE", "MAILABLE", "TO"
     )?;
     for row in &rows {
         writeln!(
@@ -156,12 +160,22 @@ async fn show(db: &DatabaseConnection, args: &Args, out: &mut impl Write) -> any
         ("mailable", row.mailable.clone()),
         ("state", row.state.as_str().to_string()),
         ("reason", optional(row.reason.clone())),
-        ("tenant", if row.tenant_id.is_empty() { "-".into() } else { row.tenant_id.clone() }),
+        (
+            "tenant",
+            if row.tenant_id.is_empty() {
+                "-".into()
+            } else {
+                row.tenant_id.clone()
+            },
+        ),
         ("job", optional(row.job_id.map(|id| format!("#{id}")))),
         ("message_id", row.message_id.clone()),
         ("sender", row.sender.clone()),
         ("recipients", row.recipients.to_string()),
-        ("sent_to", optional(row.sent_to.as_ref().map(ToString::to_string))),
+        (
+            "sent_to",
+            optional(row.sent_to.as_ref().map(ToString::to_string)),
+        ),
         ("subject", row.subject.clone()),
         ("transport", optional(row.transport.clone())),
         ("uncertain_on", optional(row.uncertain_on.clone())),
@@ -213,7 +227,11 @@ async fn retry(
 
 /// A fixed message straight through a transport, without the queue, the ledger or the budget:
 /// host, port, TLS and credentials, checked before the first real mail.
-async fn send_test(args: &[String], config: &AppConfig, out: &mut impl Write) -> anyhow::Result<()> {
+async fn send_test(
+    args: &[String],
+    config: &AppConfig,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
     let args = Args::parse("mail:send-test", args, &["to", "transport"])?;
     args.at_most("mail:send-test", 0, "--to E [--transport T]")?;
     let Some(to) = args.option("to") else {
@@ -234,7 +252,11 @@ async fn send_test(args: &[String], config: &AppConfig, out: &mut impl Write) ->
         let known: Vec<&str> = mail.transports.keys().map(String::as_str).collect();
         anyhow::bail!(
             "mail transport `{name}` does not exist (the app has: {})",
-            if known.is_empty() { "none".to_string() } else { known.join(", ") }
+            if known.is_empty() {
+                "none".to_string()
+            } else {
+                known.join(", ")
+            }
         );
     };
     match transport {
@@ -282,7 +304,11 @@ async fn send_test(args: &[String], config: &AppConfig, out: &mut impl Write) ->
         date: SystemTime::now(),
     };
     let message = tokio::task::spawn_blocking(move || render::finish(draft)).await??;
-    writeln!(out, "Sending a test message to {} through `{name}`...", to.email())?;
+    writeln!(
+        out,
+        "Sending a test message to {} through `{name}`...",
+        to.email()
+    )?;
     match driver.deliver(&message, &Open).await {
         Ok(delivered) => {
             match delivered.provider_id {
@@ -294,10 +320,6 @@ async fn send_test(args: &[String], config: &AppConfig, out: &mut impl Write) ->
             }
             Ok(())
         }
-        Err(refusal) => anyhow::bail!(
-            "not sent ({}): {}",
-            refusal.class(),
-            refusal.error()
-        ),
+        Err(refusal) => anyhow::bail!("not sent ({}): {}", refusal.class(), refusal.error()),
     }
 }

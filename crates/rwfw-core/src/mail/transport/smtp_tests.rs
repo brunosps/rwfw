@@ -156,7 +156,9 @@ async fn serve(
             let mut kept = body.lock().unwrap();
             kept.extend_from_slice(&line);
             if limit.is_some_and(|limit| kept.len() >= limit) {
-                log.lock().unwrap().push("<dropped during the body>".to_string());
+                log.lock()
+                    .unwrap()
+                    .push("<dropped during the body>".to_string());
                 return;
             }
         }
@@ -170,7 +172,10 @@ async fn serve(
 /// Do `act`; `false` when the connection ends.
 async fn answer(write: &mut OwnedWriteHalf, act: Act) -> bool {
     match act {
-        Act::Reply(text) => write.write_all(format!("{text}\r\n").as_bytes()).await.is_ok(),
+        Act::Reply(text) => write
+            .write_all(format!("{text}\r\n").as_bytes())
+            .await
+            .is_ok(),
         Act::ReplyClose(text) => {
             let _ = write.write_all(format!("{text}\r\n").as_bytes()).await;
             false
@@ -222,7 +227,10 @@ async fn a_message_goes_through_the_whole_conversation() {
         .deliver(&message, &Open)
         .await
         .expect("the server took it");
-    assert_eq!(delivered.provider_id.as_deref(), Some("2.0.0 Ok: queued as 4FX9"));
+    assert_eq!(
+        delivered.provider_id.as_deref(),
+        Some("2.0.0 Ok: queued as 4FX9")
+    );
     assert!(delivered.refused.is_empty());
     let (log, body) = server.finished().await;
     assert_eq!(
@@ -240,7 +248,10 @@ async fn a_message_goes_through_the_whole_conversation() {
     let raw = String::from_utf8(message.raw.to_vec()).unwrap();
     let body = String::from_utf8(body).unwrap();
     assert!(raw.contains("\r\n.\r\n"), "{raw}");
-    assert_eq!(body.replace("\r\n..\r\n", "\r\n.\r\n").trim_end(), raw.trim_end());
+    assert_eq!(
+        body.replace("\r\n..\r\n", "\r\n.\r\n").trim_end(),
+        raw.trim_end()
+    );
 }
 
 #[tokio::test]
@@ -257,32 +268,106 @@ async fn the_ehlo_says_the_hello_name() {
 
 #[tokio::test]
 async fn each_reply_goes_by_the_table_of_its_phase() {
-    let rows: [(&'static str, fn() -> Act, &str); 21] = [
+    /// The phase, what the server does there, and the class.
+    type Row = (&'static str, fn() -> Act, &'static str);
+    let rows: [Row; 21] = [
         // The session: the greeting, EHLO and AUTH.
-        ("CONNECT", || reply("421 4.7.0 mx.test Too many connections, slow down"), "asked to wait"),
-        ("CONNECT", || reply("554 5.7.1 mx.test No SMTP service here"), "not taken (sick)"),
-        ("EHLO", || reply("550 5.7.1 Access denied"), "not taken (sick)"),
-        ("AUTH", || reply("535 5.7.8 Error: authentication failed"), "not taken (sick)"),
-        ("AUTH", || reply("454 4.7.0 Too many login attempts, rate limited"), "asked to wait"),
+        (
+            "CONNECT",
+            || reply("421 4.7.0 mx.test Too many connections, slow down"),
+            "asked to wait",
+        ),
+        (
+            "CONNECT",
+            || reply("554 5.7.1 mx.test No SMTP service here"),
+            "not taken (sick)",
+        ),
+        (
+            "EHLO",
+            || reply("550 5.7.1 Access denied"),
+            "not taken (sick)",
+        ),
+        (
+            "AUTH",
+            || reply("535 5.7.8 Error: authentication failed"),
+            "not taken (sick)",
+        ),
+        (
+            "AUTH",
+            || reply("454 4.7.0 Too many login attempts, rate limited"),
+            "asked to wait",
+        ),
         // MAIL FROM.
-        ("MAIL", || reply("451 4.7.1 Rate limited, too many messages"), "asked to wait"),
-        ("MAIL", || reply("550 5.7.1 Sender address rejected: not verified"), "not taken (alarm)"),
-        ("MAIL", || reply("550 5.4.5 Daily user sending limit exceeded"), "quota"),
+        (
+            "MAIL",
+            || reply("451 4.7.1 Rate limited, too many messages"),
+            "asked to wait",
+        ),
+        (
+            "MAIL",
+            || reply("550 5.7.1 Sender address rejected: not verified"),
+            "not taken (alarm)",
+        ),
+        (
+            "MAIL",
+            || reply("550 5.4.5 Daily user sending limit exceeded"),
+            "quota",
+        ),
         ("MAIL", || reply("451 4.3.0 Try again later"), "not taken"),
         // RCPT TO, with one recipient.
-        ("RCPT", || reply("550 5.1.1 <ana@example.com>: User unknown"), "recipient refused"),
-        ("RCPT", || reply("550 Mailbox unavailable"), "recipient refused"),
+        (
+            "RCPT",
+            || reply("550 5.1.1 <ana@example.com>: User unknown"),
+            "recipient refused",
+        ),
+        (
+            "RCPT",
+            || reply("550 Mailbox unavailable"),
+            "recipient refused",
+        ),
         ("RCPT", || reply("452 4.2.2 Mailbox full"), "deferred"),
-        ("RCPT", || reply("554 5.7.1 Relay access denied"), "not taken"),
-        ("RCPT", || reply("450 4.7.1 Too many recipients, rate exceeded"), "asked to wait"),
+        (
+            "RCPT",
+            || reply("554 5.7.1 Relay access denied"),
+            "not taken",
+        ),
+        (
+            "RCPT",
+            || reply("450 4.7.1 Too many recipients, rate exceeded"),
+            "asked to wait",
+        ),
         // DATA, before the 354.
-        ("DATA", || reply("451 4.7.1 Throttled: too many messages"), "asked to wait"),
-        ("DATA", || reply("554 5.5.1 No valid recipients"), "not taken"),
+        (
+            "DATA",
+            || reply("451 4.7.1 Throttled: too many messages"),
+            "asked to wait",
+        ),
+        (
+            "DATA",
+            || reply("554 5.5.1 No valid recipients"),
+            "not taken",
+        ),
         // The reply to the end of data.
-        (".", || reply("451 4.7.1 Throttled, try later"), "asked to wait"),
-        (".", || reply("552 5.3.4 Message size exceeds fixed limit"), "too large"),
-        (".", || reply("554 5.7.1 Message rejected as spam"), "message refused"),
-        (".", || reply("451 4.3.0 Local error in processing"), "not taken"),
+        (
+            ".",
+            || reply("451 4.7.1 Throttled, try later"),
+            "asked to wait",
+        ),
+        (
+            ".",
+            || reply("552 5.3.4 Message size exceeds fixed limit"),
+            "too large",
+        ),
+        (
+            ".",
+            || reply("554 5.7.1 Message rejected as spam"),
+            "message refused",
+        ),
+        (
+            ".",
+            || reply("451 4.3.0 Local error in processing"),
+            "not taken",
+        ),
         (
             ".",
             || reply("554 5.2.0 STOREDRV.Submission.Exception:SubmissionQuotaExceededException"),
@@ -299,7 +384,11 @@ async fn each_reply_goes_by_the_table_of_its_phase() {
         let (log, body) = server.finished().await;
         let verbs = verbs(&log);
         if matches!(step, "MAIL" | "RCPT" | "DATA" | ".") {
-            assert_eq!(verbs.last().map(String::as_str), Some("QUIT"), "{step}: {log:?}");
+            assert_eq!(
+                verbs.last().map(String::as_str),
+                Some("QUIT"),
+                "{step}: {log:?}"
+            );
         }
         if step != "." {
             // Refused before the 354: nothing of the body went.
@@ -321,8 +410,16 @@ async fn a_server_without_a_greeting_is_not_taken_in_time() {
         .await
         .expect_err("no greeting");
     assert_eq!(class(&refusal), "not taken (sick)", "{}", refusal.error());
-    assert!(refusal.error().contains("no greeting"), "{}", refusal.error());
-    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(
+        refusal.error().contains("no greeting"),
+        "{}",
+        refusal.error()
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
     assert!(server.log().is_empty());
 }
 
@@ -416,10 +513,15 @@ async fn auth_sends_the_password_and_a_missing_one_sends_nothing() {
         password_env: Some("RWFW_TEST_SMTP_PASSWORD_THAT_IS_NOT_SET".to_string()),
         ..config(server.addr)
     });
-    let refusal = driver.deliver(&message(), &Open).await.expect_err("no password");
+    let refusal = driver
+        .deliver(&message(), &Open)
+        .await
+        .expect_err("no password");
     assert_eq!(class(&refusal), "not taken (sick)");
     assert!(
-        refusal.error().contains("RWFW_TEST_SMTP_PASSWORD_THAT_IS_NOT_SET"),
+        refusal
+            .error()
+            .contains("RWFW_TEST_SMTP_PASSWORD_THAT_IS_NOT_SET"),
         "{}",
         refusal.error()
     );
@@ -442,16 +544,26 @@ async fn a_refused_recipient_leaves_the_others() {
     })
     .await;
     let mut message = message();
-    to(&mut message, &["ana@example.com", "gone@example.com", "bia@example.com"]);
+    to(
+        &mut message,
+        &["ana@example.com", "gone@example.com", "bia@example.com"],
+    );
     let delivered = smtp(config(server.addr))
         .deliver(&message, &Open)
         .await
         .expect("two recipients took it");
     assert_eq!(delivered.refused.len(), 1);
     assert_eq!(delivered.refused[0].0, "gone@example.com");
-    assert!(delivered.refused[0].1.contains("5.1.1"), "{:?}", delivered.refused);
+    assert!(
+        delivered.refused[0].1.contains("5.1.1"),
+        "{:?}",
+        delivered.refused
+    );
     let (log, _) = server.finished().await;
-    assert_eq!(verbs(&log), ["EHLO", "MAIL", "RCPT", "RCPT", "RCPT", "DATA", ".", "QUIT"]);
+    assert_eq!(
+        verbs(&log),
+        ["EHLO", "MAIL", "RCPT", "RCPT", "RCPT", "DATA", ".", "QUIT"]
+    );
 }
 
 #[tokio::test]
@@ -481,12 +593,21 @@ async fn the_recipients_classes_go_by_precedence() {
             "asked to wait",
         ),
         (
-            &[("ana", "452 4.2.2 Mailbox full"), ("bia", "554 5.7.1 Relay access denied")],
+            &[
+                ("ana", "452 4.2.2 Mailbox full"),
+                ("bia", "554 5.7.1 Relay access denied"),
+            ],
             "not taken",
         ),
-        (&[("ana", "250 2.1.5 Ok"), ("bia", "450 4.2.0 Greylisted")], "deferred"),
         (
-            &[("ana", "550 5.1.1 User unknown"), ("bia", "452 4.2.2 Mailbox full")],
+            &[("ana", "250 2.1.5 Ok"), ("bia", "450 4.2.0 Greylisted")],
+            "deferred",
+        ),
+        (
+            &[
+                ("ana", "550 5.1.1 User unknown"),
+                ("bia", "452 4.2.2 Mailbox full"),
+            ],
             "deferred",
         ),
     ];
@@ -503,14 +624,22 @@ async fn the_recipients_classes_go_by_precedence() {
         })
         .await;
         let mut message = message();
-        let names: Vec<String> = replies.iter().map(|(name, _)| format!("{name}@example.com")).collect();
+        let names: Vec<String> = replies
+            .iter()
+            .map(|(name, _)| format!("{name}@example.com"))
+            .collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         to(&mut message, &names);
         let refusal = smtp(config(server.addr))
             .deliver(&message, &Open)
             .await
             .expect_err("refused");
-        assert_eq!(class(&refusal), expected, "{replies:?}: {}", refusal.error());
+        assert_eq!(
+            class(&refusal),
+            expected,
+            "{replies:?}: {}",
+            refusal.error()
+        );
         let (log, _) = server.finished().await;
         let verbs = verbs(&log);
         assert_eq!(&verbs[verbs.len() - 2..], ["RSET", "QUIT"], "{log:?}");
@@ -547,7 +676,11 @@ async fn a_closed_gate_sends_no_body() {
     assert_eq!(refusal, Refusal::Fenced);
     let (log, body) = server.finished().await;
     assert_eq!(verbs(&log), ["EHLO", "MAIL", "RCPT", "DATA"]);
-    assert!(body.is_empty(), "the server has no message: {} bytes", body.len());
+    assert!(
+        body.is_empty(),
+        "the server has no message: {} bytes",
+        body.len()
+    );
 }
 
 #[tokio::test]
@@ -559,9 +692,17 @@ async fn no_reply_after_the_end_of_data_is_uncertain() {
         .await
         .expect_err("no reply");
     assert_eq!(class(&refusal), "uncertain", "{}", refusal.error());
-    assert!(refusal.error().contains("end of data"), "{}", refusal.error());
+    assert!(
+        refusal.error().contains("end of data"),
+        "{}",
+        refusal.error()
+    );
     // The deadline: the timeout, 1 s per MB and final_timeout_secs.
-    assert!(started.elapsed() < Duration::from_secs(6), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(6),
+        "{:?}",
+        started.elapsed()
+    );
     assert_eq!(verbs(&server.log()), ["EHLO", "MAIL", "RCPT", "DATA", "."]);
 }
 
@@ -585,9 +726,16 @@ async fn a_connection_dropped_during_the_body_is_not_taken() {
         .await
         .expect_err("dropped");
     assert_eq!(class(&refusal), "not taken (sick)", "{}", refusal.error());
-    assert!(refusal.error().contains("during the body"), "{}", refusal.error());
+    assert!(
+        refusal.error().contains("during the body"),
+        "{}",
+        refusal.error()
+    );
     let (log, _) = server.finished().await;
-    assert_eq!(log.last().map(String::as_str), Some("<dropped during the body>"));
+    assert_eq!(
+        log.last().map(String::as_str),
+        Some("<dropped during the body>")
+    );
 }
 
 #[tokio::test]

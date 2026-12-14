@@ -152,7 +152,11 @@ impl SentMail {
 fn links<'a>(text: &'a str, prefix: &'static str) -> impl Iterator<Item = String> + 'a {
     let marker = if prefix.is_empty() { "http" } else { prefix };
     text.match_indices(marker).filter_map(move |(at, _)| {
-        let start = if prefix.is_empty() { at } else { at + prefix.len() };
+        let start = if prefix.is_empty() {
+            at
+        } else {
+            at + prefix.len()
+        };
         let rest = &text[start..];
         let end = rest
             .find(|c: char| c == '"' || c.is_whitespace() || c == '<' || c == ']' || c == ')')
@@ -180,7 +184,10 @@ impl Memory {
 
     #[cfg(feature = "testing")]
     pub(crate) fn fail_next(&self, fault: MailFault) {
-        self.faults.lock().unwrap_or_else(|e| e.into_inner()).push_back(fault);
+        self.faults
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(fault);
     }
 
     #[cfg(feature = "testing")]

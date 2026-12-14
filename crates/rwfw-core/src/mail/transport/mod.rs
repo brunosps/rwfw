@@ -389,7 +389,9 @@ impl Transports {
                     Driver::Smtp(Arc::new(smtp::Smtp::new(name, smtp.clone(), config)?))
                 }
                 #[cfg(feature = "ses")]
-                TransportConfig::Ses(ses) => Driver::Ses(Arc::new(ses::Ses::new(name, ses.clone())?)),
+                TransportConfig::Ses(ses) => {
+                    Driver::Ses(Arc::new(ses::Ses::new(name, ses.clone())?))
+                }
                 #[cfg(not(feature = "ses"))]
                 TransportConfig::Ses(_) => {
                     anyhow::bail!("the `ses` driver needs the feature `ses` of rwfw-core")

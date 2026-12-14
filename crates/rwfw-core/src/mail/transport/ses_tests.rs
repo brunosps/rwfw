@@ -75,7 +75,11 @@ impl Api {
 
     fn only_request(&self) -> Request {
         let requests = self.requests();
-        assert_eq!(requests.len(), 1, "one request, never a retry: {requests:?}");
+        assert_eq!(
+            requests.len(),
+            1,
+            "one request, never a retry: {requests:?}"
+        );
         requests.into_iter().next().unwrap()
     }
 }
@@ -156,7 +160,10 @@ fn config(addr: SocketAddr) -> SesConfig {
 /// The driver with its credentials, which `new` reads from the variables.
 fn ses(config: SesConfig) -> Ses {
     let mut ses = Ses::new("ses", config).expect("the driver");
-    assert!(ses.credentials.is_none(), "the test's variables are not set");
+    assert!(
+        ses.credentials.is_none(),
+        "the test's variables are not set"
+    );
     ses.credentials = Some((KEY_ID.to_string(), SECRET.to_string()));
     ses
 }
@@ -188,7 +195,10 @@ fn check_signature(request: &Request) -> (String, String) {
     assert_eq!(key_id, KEY_ID);
     let signed = fields["SignedHeaders"];
     for name in ["content-type", "host", "x-amz-date"] {
-        assert!(signed.split(';').any(|signed| signed == name), "{name} is signed: {signed}");
+        assert!(
+            signed.split(';').any(|signed| signed == name),
+            "{name} is signed: {signed}"
+        );
     }
     let amz_date = request.header("x-amz-date");
     let headers: String = signed
@@ -209,7 +219,11 @@ fn check_signature(request: &Request) -> (String, String) {
     for part in parts {
         key = hmac(&key, part);
     }
-    assert_eq!(hex(&hmac(&key, &to_sign)), fields["Signature"], "the signature");
+    assert_eq!(
+        hex(&hmac(&key, &to_sign)),
+        fields["Signature"],
+        "the signature"
+    );
     (scope.to_string(), amz_date.to_string())
 }
 
@@ -240,18 +254,31 @@ async fn the_request_is_signed_with_the_system_time_and_carries_the_raw_message(
     assert_eq!(request.header("content-type"), "application/json");
     let (scope, amz_date) = check_signature(&request);
     let now = chrono::Utc::now();
-    assert_eq!(scope, format!("{}/us-east-1/ses/aws4_request", now.format("%Y%m%d")));
+    assert_eq!(
+        scope,
+        format!("{}/us-east-1/ses/aws4_request", now.format("%Y%m%d"))
+    );
     let signed_at = chrono::NaiveDateTime::parse_from_str(&amz_date, "%Y%m%dT%H%M%SZ")
         .expect("x-amz-date")
         .and_utc();
-    assert!((now - signed_at).num_seconds().abs() < 300, "{amz_date} vs {now}");
+    assert!(
+        (now - signed_at).num_seconds().abs() < 300,
+        "{amz_date} vs {now}"
+    );
 
     let body: serde_json::Value = serde_json::from_slice(&request.body).expect("JSON");
     assert_eq!(body["FromEmailAddress"], "noreply@example.com");
-    assert_eq!(body["Destination"]["ToAddresses"], serde_json::json!(["ana@example.com"]));
+    assert_eq!(
+        body["Destination"]["ToAddresses"],
+        serde_json::json!(["ana@example.com"])
+    );
     assert_eq!(body["ConfigurationSetName"], "transactional");
     let raw = base64::engine::general_purpose::STANDARD
-        .decode(body["Content"]["Raw"]["Data"].as_str().expect("the raw data"))
+        .decode(
+            body["Content"]["Raw"]["Data"]
+                .as_str()
+                .expect("the raw data"),
+        )
         .expect("base64");
     assert_eq!(raw, message.raw.as_slice());
 }
@@ -299,7 +326,11 @@ async fn the_error_type_comes_from_the_header_or_the_body() {
             .expect_err("refused");
         assert_eq!(class(&refusal), expected, "{body}: {}", refusal.error());
         assert!(refusal.error().contains(kind), "{}", refusal.error());
-        assert!(!refusal.error().contains('{'), "the message, not the JSON: {}", refusal.error());
+        assert!(
+            !refusal.error().contains('{'),
+            "the message, not the JSON: {}",
+            refusal.error()
+        );
     }
 }
 
@@ -307,14 +338,65 @@ async fn the_error_type_comes_from_the_header_or_the_body() {
 async fn each_answer_goes_by_the_ses_table() {
     let wait = |seconds| Outcome::RetryAfter(Duration::from_secs(seconds));
     let retry_after = |seconds: &str| vec![("retry-after", seconds.to_string())];
-    let rows: Vec<(u16, Option<&str>, &str, Vec<(&'static str, String)>, &str, Outcome)> = vec![
+    /// The status, the header's type, the body, the other headers, the class and the outcome.
+    type Row = (
+        u16,
+        Option<&'static str>,
+        &'static str,
+        Vec<(&'static str, String)>,
+        &'static str,
+        Outcome,
+    );
+    let rows: Vec<Row> = vec![
         // The daily quota before the rate: its text matches both.
-        (400, Some("LimitExceededException"), "Daily message quota exceeded.", Vec::new(), "asked to wait", wait(600)),
-        (429, Some("TooManyRequestsException"), "Daily message quota exceeded.", retry_after("7"), "asked to wait", wait(600)),
-        (429, Some("TooManyRequestsException"), "Maximum sending rate exceeded.", retry_after("7"), "asked to wait", wait(7)),
-        (429, None, "Too Many Requests", Vec::new(), "asked to wait", Outcome::Throttled),
-        (400, Some("ThrottlingException"), "Rate exceeded", Vec::new(), "asked to wait", Outcome::Throttled),
-        (400, Some("LimitExceededException"), "Maximum sending rate exceeded.", Vec::new(), "asked to wait", Outcome::Throttled),
+        (
+            400,
+            Some("LimitExceededException"),
+            "Daily message quota exceeded.",
+            Vec::new(),
+            "asked to wait",
+            wait(600),
+        ),
+        (
+            429,
+            Some("TooManyRequestsException"),
+            "Daily message quota exceeded.",
+            retry_after("7"),
+            "asked to wait",
+            wait(600),
+        ),
+        (
+            429,
+            Some("TooManyRequestsException"),
+            "Maximum sending rate exceeded.",
+            retry_after("7"),
+            "asked to wait",
+            wait(7),
+        ),
+        (
+            429,
+            None,
+            "Too Many Requests",
+            Vec::new(),
+            "asked to wait",
+            Outcome::Throttled,
+        ),
+        (
+            400,
+            Some("ThrottlingException"),
+            "Rate exceeded",
+            Vec::new(),
+            "asked to wait",
+            Outcome::Throttled,
+        ),
+        (
+            400,
+            Some("LimitExceededException"),
+            "Maximum sending rate exceeded.",
+            Vec::new(),
+            "asked to wait",
+            Outcome::Throttled,
+        ),
         (
             400,
             Some("MessageRejected"),
@@ -323,34 +405,151 @@ async fn each_answer_goes_by_the_ses_table() {
             "not taken (sick)",
             Outcome::Failed,
         ),
-        (400, Some("MessageRejected"), "Illegal address", Vec::new(), "message refused", Outcome::Ok),
-        (413, Some("RequestEntityTooLargeException"), "Request too large", Vec::new(), "too large", Outcome::Ok),
-        (413, None, "Request Entity Too Large", Vec::new(), "too large", Outcome::Ok),
-        (400, Some("SendingPausedException"), "Sending is paused", Vec::new(), "not taken (sick)", Outcome::Failed),
-        (400, Some("AccountSuspendedException"), "Account suspended", Vec::new(), "not taken (sick)", Outcome::Failed),
-        (400, Some("MailFromDomainNotVerifiedException"), "Not verified", Vec::new(), "not taken (sick)", Outcome::Failed),
-        (404, Some("NotFoundException"), "Configuration set does not exist", Vec::new(), "not taken (sick)", Outcome::Failed),
-        (401, None, "Unauthorized", Vec::new(), "not taken (sick)", Outcome::Failed),
-        (403, Some("UnrecognizedClientException"), "The security token included in the request is invalid.", Vec::new(), "not taken (sick)", Outcome::Failed),
-        (400, Some("BadRequestException"), "Invalid input", Vec::new(), "not taken (alarm)", Outcome::Failed),
-        (408, None, "Request Timeout", Vec::new(), "not taken (alarm)", Outcome::Failed),
-        (503, None, "Service Unavailable", Vec::new(), "not taken (sick)", Outcome::Failed),
-        (500, Some("InternalFailure"), "Internal failure", Vec::new(), "uncertain", Outcome::Failed),
-        (502, None, "Bad Gateway", Vec::new(), "uncertain", Outcome::Failed),
+        (
+            400,
+            Some("MessageRejected"),
+            "Illegal address",
+            Vec::new(),
+            "message refused",
+            Outcome::Ok,
+        ),
+        (
+            413,
+            Some("RequestEntityTooLargeException"),
+            "Request too large",
+            Vec::new(),
+            "too large",
+            Outcome::Ok,
+        ),
+        (
+            413,
+            None,
+            "Request Entity Too Large",
+            Vec::new(),
+            "too large",
+            Outcome::Ok,
+        ),
+        (
+            400,
+            Some("SendingPausedException"),
+            "Sending is paused",
+            Vec::new(),
+            "not taken (sick)",
+            Outcome::Failed,
+        ),
+        (
+            400,
+            Some("AccountSuspendedException"),
+            "Account suspended",
+            Vec::new(),
+            "not taken (sick)",
+            Outcome::Failed,
+        ),
+        (
+            400,
+            Some("MailFromDomainNotVerifiedException"),
+            "Not verified",
+            Vec::new(),
+            "not taken (sick)",
+            Outcome::Failed,
+        ),
+        (
+            404,
+            Some("NotFoundException"),
+            "Configuration set does not exist",
+            Vec::new(),
+            "not taken (sick)",
+            Outcome::Failed,
+        ),
+        (
+            401,
+            None,
+            "Unauthorized",
+            Vec::new(),
+            "not taken (sick)",
+            Outcome::Failed,
+        ),
+        (
+            403,
+            Some("UnrecognizedClientException"),
+            "The security token included in the request is invalid.",
+            Vec::new(),
+            "not taken (sick)",
+            Outcome::Failed,
+        ),
+        (
+            400,
+            Some("BadRequestException"),
+            "Invalid input",
+            Vec::new(),
+            "not taken (alarm)",
+            Outcome::Failed,
+        ),
+        (
+            408,
+            None,
+            "Request Timeout",
+            Vec::new(),
+            "not taken (alarm)",
+            Outcome::Failed,
+        ),
+        (
+            503,
+            None,
+            "Service Unavailable",
+            Vec::new(),
+            "not taken (sick)",
+            Outcome::Failed,
+        ),
+        (
+            500,
+            Some("InternalFailure"),
+            "Internal failure",
+            Vec::new(),
+            "uncertain",
+            Outcome::Failed,
+        ),
+        (
+            502,
+            None,
+            "Bad Gateway",
+            Vec::new(),
+            "uncertain",
+            Outcome::Failed,
+        ),
         // A gateway that ran out of time may have handed the request on.
-        (504, None, "Gateway Timeout", Vec::new(), "uncertain", Outcome::Failed),
+        (
+            504,
+            None,
+            "Gateway Timeout",
+            Vec::new(),
+            "uncertain",
+            Outcome::Failed,
+        ),
     ];
     for (status, kind, text, mut headers, expected, outcome) in rows {
         if let Some(kind) = kind {
-            headers.push(("x-amzn-ErrorType", format!("{kind}:http://internal.amazon.com/coral/")));
+            headers.push((
+                "x-amzn-ErrorType",
+                format!("{kind}:http://internal.amazon.com/coral/"),
+            ));
         }
         let api = Api::start(Answer::Respond(status, headers, json(text))).await;
         let refusal = ses(config(api.addr))
             .deliver(&message(), &Open)
             .await
             .expect_err("refused");
-        assert_eq!(class(&refusal), expected, "{status} {kind:?} {text}: {}", refusal.error());
-        assert_eq!(refusal.outcome(Duration::from_secs(900)), outcome, "{status} {kind:?} {text}");
+        assert_eq!(
+            class(&refusal),
+            expected,
+            "{status} {kind:?} {text}: {}",
+            refusal.error()
+        );
+        assert_eq!(
+            refusal.outcome(Duration::from_secs(900)),
+            outcome,
+            "{status} {kind:?} {text}"
+        );
         api.only_request();
     }
 }
@@ -379,7 +578,10 @@ async fn an_error_whose_body_does_not_read_goes_by_its_status_and_type() {
         (403, Vec::new(), "not taken (sick)"),
         (
             400,
-            vec![("x-amzn-ErrorType", "MessageRejected:http://internal".to_string())],
+            vec![(
+                "x-amzn-ErrorType",
+                "MessageRejected:http://internal".to_string(),
+            )],
             "message refused",
         ),
         (500, Vec::new(), "uncertain"),
@@ -403,7 +605,11 @@ async fn no_answer_after_the_request_is_uncertain() {
             .await
             .expect_err("no answer");
         assert_eq!(class(&refusal), "uncertain", "{}", refusal.error());
-        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
         api.only_request();
     }
 }
@@ -439,10 +645,15 @@ async fn without_credentials_nothing_goes() {
     let api = Api::start(Answer::Respond(200, Vec::new(), "{}".to_string())).await;
     let mut driver = ses(config(api.addr));
     driver.credentials = None;
-    let refusal = driver.deliver(&message(), &Open).await.expect_err("no credentials");
+    let refusal = driver
+        .deliver(&message(), &Open)
+        .await
+        .expect_err("no credentials");
     assert_eq!(class(&refusal), "not taken (sick)");
     assert!(
-        refusal.error().contains("RWFW_TEST_SES_KEY_THAT_IS_NOT_SET"),
+        refusal
+            .error()
+            .contains("RWFW_TEST_SES_KEY_THAT_IS_NOT_SET"),
         "{}",
         refusal.error()
     );

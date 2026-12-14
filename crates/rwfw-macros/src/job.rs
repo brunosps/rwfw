@@ -8,7 +8,8 @@ use syn::spanned::Spanned;
 use syn::{ImplItem, ItemImpl, LitBool, LitInt, LitStr, parse_macro_input};
 
 /// The crates whose jobs may use the `rwfw.` prefix (as the boot's check).
-pub(crate) const FRAMEWORK_CRATES: [&str; 4] = ["rwfw_core", "rwfw_tauri", "rwfw_cli", "rwfw_shared"];
+pub(crate) const FRAMEWORK_CRATES: [&str; 4] =
+    ["rwfw_core", "rwfw_tauri", "rwfw_cli", "rwfw_shared"];
 
 const KEYS: &str = "name, queue, priority, attempts, backoff, backoff_max, timeout, unique, \
                     debounce, max_wait, throttle, throttle_drop, after_dead, key, expire_after, \

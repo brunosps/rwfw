@@ -3,7 +3,7 @@
 
 use mod_demo::export::ExportDemo;
 use mod_demo::mail::ExportReady;
-use rwfw_core::mail::{Address, Mailable, MailState};
+use rwfw_core::mail::{Address, MailState, Mailable};
 use rwfw_core::testing::TestApp;
 
 #[rwfw_macros::test]
@@ -25,7 +25,10 @@ async fn an_export_that_ends_sends_its_mail(app: TestApp) {
     assert_eq!(sent.mailable(), "demo.export_ready");
     assert_eq!(sent.subject(), format!("Export #{export_id} is ready"));
     let link = format!("http://localhost/demo/poll?export={export_id}");
-    assert_eq!(sent.link_containing("/demo/poll").as_deref(), Some(link.as_str()));
+    assert_eq!(
+        sent.link_containing("/demo/poll").as_deref(),
+        Some(link.as_str())
+    );
     assert!(sent.text().contains(&link), "{}", sent.text());
     assert_eq!(sent.from().email(), "noreply@example.com");
     assert_eq!(mail.ledger(sent.mail_id()).await.state, MailState::Sent);

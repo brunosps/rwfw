@@ -313,7 +313,12 @@ mod tests {
     fn the_checks_of_the_enqueue() {
         let base = || Envelope::to(address("a@example.com")).subject("Hi");
         assert!(base().check().is_ok());
-        assert!(base().header("Feedback-ID", "receipt:billing").check().is_ok());
+        assert!(
+            base()
+                .header("Feedback-ID", "receipt:billing")
+                .check()
+                .is_ok()
+        );
         let mut many = base();
         for n in 0..MAX_RECIPIENTS {
             many = many.bcc(address(&format!("b{n}@example.com")));
@@ -330,7 +335,12 @@ mod tests {
                 .unwrap_err()
                 .contains("line break")
         );
-        assert!(Envelope::default().check().unwrap_err().contains("no recipient"));
+        assert!(
+            Envelope::default()
+                .check()
+                .unwrap_err()
+                .contains("no recipient")
+        );
     }
 
     #[test]
