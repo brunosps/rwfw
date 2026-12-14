@@ -120,8 +120,7 @@ fn check(app: &AppConfig, config: &MailConfig, role: Role, tests: bool) -> anyho
                 }
                 if role.runs_jobs() {
                     for variable in [&ses.access_key_id_env, &ses.secret_access_key_env] {
-                        if std::env::var(variable).map_or(true, |value| value.trim().is_empty())
-                        {
+                        if std::env::var(variable).map_or(true, |value| value.trim().is_empty()) {
                             anyhow::bail!(
                                 "mail transport `{name}`: the variable `{variable}` is not set"
                             );
@@ -310,7 +309,11 @@ mod tests {
     #[test]
     fn without_a_transport() {
         // A binary without a Mailable needs no mail.
-        assert!(setup_with(&config(&[]), false, Role::All, false).unwrap().is_none());
+        assert!(
+            setup_with(&config(&[]), false, Role::All, false)
+                .unwrap()
+                .is_none()
+        );
         // With one, outside the declared development and the tests, the boot stops; the
         // development by lack of config (no `env`, no `RWFW_ENV`) included.
         let error = setup_error(&[("env", "staging")], Role::All);
@@ -324,9 +327,17 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(dev.implicit);
-        assert!(matches!(dev.transports.get(IMPLICIT_LOG), Some(TransportConfig::Log)));
-        let tests = setup_with(&config(&[]), true, Role::All, true).unwrap().unwrap();
-        assert!(matches!(tests.transports.get(IMPLICIT_MEMORY), Some(TransportConfig::Memory)));
+        assert!(matches!(
+            dev.transports.get(IMPLICIT_LOG),
+            Some(TransportConfig::Log)
+        ));
+        let tests = setup_with(&config(&[]), true, Role::All, true)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            tests.transports.get(IMPLICIT_MEMORY),
+            Some(TransportConfig::Memory)
+        ));
     }
 
     #[test]
@@ -350,10 +361,16 @@ mod tests {
         entries.extend([
             ("env", "production"),
             ("mail.transports.relay.username", "apikey"),
-            ("mail.transports.relay.password_env", "RWFW_TEST_MAIL_PASSWORD_NEVER_SET"),
+            (
+                "mail.transports.relay.password_env",
+                "RWFW_TEST_MAIL_PASSWORD_NEVER_SET",
+            ),
         ]);
         let error = setup_error(&entries, Role::Worker);
-        assert!(error.contains("RWFW_TEST_MAIL_PASSWORD_NEVER_SET"), "{error}");
+        assert!(
+            error.contains("RWFW_TEST_MAIL_PASSWORD_NEVER_SET"),
+            "{error}"
+        );
         // The web role sends nothing, and the secret need not be there.
         assert!(setup_with(&config(&entries), true, Role::Web, false).is_ok());
     }
@@ -382,7 +399,10 @@ mod tests {
         let mut entries = RELAY.to_vec();
         entries.push(("env", "staging"));
         let error = setup_error(&entries, Role::Web);
-        assert!(error.contains("sends through relay to real mailboxes"), "{error}");
+        assert!(
+            error.contains("sends through relay to real mailboxes"),
+            "{error}"
+        );
         for guard in [
             ("mail.redirect_to", "qa@example.com"),
             ("mail.deliver", "true"),
@@ -414,21 +434,32 @@ mod tests {
             ("mail.transports.relay.driver", "smtp"),
             ("mail.transports.relay.host", "smtp.example.com"),
             ("mail.transports.relay.username", "apikey"),
-            ("mail.transports.relay.password_env", "RWFW_TEST_MAIL_PASSWORD_NEVER_SET"),
+            (
+                "mail.transports.relay.password_env",
+                "RWFW_TEST_MAIL_PASSWORD_NEVER_SET",
+            ),
         ];
         let mut harness = AppConfig::for_test("sqlite::memory:").unwrap();
         for (key, value) in entries {
             harness = harness.with_override(key, value).unwrap();
         }
-        let config = setup_with(&harness, true, Role::Worker, true).unwrap().unwrap();
-        assert!(matches!(config.transports.get("relay"), Some(TransportConfig::Memory)));
+        let config = setup_with(&harness, true, Role::Worker, true)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            config.transports.get("relay"),
+            Some(TransportConfig::Memory)
+        ));
     }
 
     #[test]
     fn the_app_url() {
         let staging = config(&[("env", "staging")]);
         let error = app_url_with(&staging, true, false).unwrap_err().to_string();
-        assert!(error.contains("app.url is required with a Mailable"), "{error}");
+        assert!(
+            error.contains("app.url is required with a Mailable"),
+            "{error}"
+        );
         assert_eq!(app_url_with(&staging, false, false).unwrap(), None);
         assert_eq!(
             app_url_with(&staging, true, true).unwrap().as_deref(),
@@ -451,7 +482,11 @@ mod tests {
 
     #[test]
     fn finds_a_stylesheet_link() {
-        assert!(has_stylesheet_link("<head><LINK rel=\"stylesheet\" href=\"x.css\"></head>"));
-        assert!(!has_stylesheet_link("<link rel=\"icon\" href=\"x.ico\"><style>a{}</style>"));
+        assert!(has_stylesheet_link(
+            "<head><LINK rel=\"stylesheet\" href=\"x.css\"></head>"
+        ));
+        assert!(!has_stylesheet_link(
+            "<link rel=\"icon\" href=\"x.ico\"><style>a{}</style>"
+        ));
     }
 }

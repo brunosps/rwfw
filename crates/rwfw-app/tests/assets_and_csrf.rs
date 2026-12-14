@@ -126,9 +126,16 @@ async fn rate_limited_responses_carry_security_headers(app: rwfw_core::testing::
         app.post("/auth/login")
             .from_ip("203.0.113.5")
             .accept_json()
-            .form(&[("email", "ana@example.com"), ("password", "not-the-password")])
+            .form(&[
+                ("email", "ana@example.com"),
+                ("password", "not-the-password"),
+            ])
     };
-    assert_ne!(sign_in().await.status(), 429, "the first sign-in passes the limit");
+    assert_ne!(
+        sign_in().await.status(),
+        429,
+        "the first sign-in passes the limit"
+    );
     let refused = sign_in().await.assert_status(429);
     let header = |name: &str| refused.header(name).unwrap_or_default().to_string();
     assert_eq!(header("x-content-type-options"), "nosniff");
