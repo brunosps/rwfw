@@ -3,18 +3,20 @@
 //! ledger `rwfw_mails`. The guide is `docs/MAIL.md` (`rwfw docs mail`).
 
 mod address;
+pub(crate) mod boot;
 pub(crate) mod classify;
 pub(crate) mod config;
 mod envelope;
 mod hook;
-mod job;
+pub(crate) mod job;
 pub(crate) mod ledger;
 mod mailable;
+pub(crate) mod maintain;
 pub(crate) mod preview;
 pub(crate) mod render;
 pub(crate) mod run;
 pub(crate) mod scrub;
-mod send;
+pub(crate) mod send;
 pub(crate) mod transport;
 
 use std::fmt;
@@ -37,6 +39,8 @@ pub use mailable::{
 /// The template context's value and the macro that builds one, as the views use them: a
 /// module's crate needs no `minijinja` of its own.
 pub use minijinja::{Value, context};
+/// `#[mailable(name = "..")]` on `impl Mailable for T`: see [`Mailable`].
+pub use rwfw_macros::mailable;
 
 /// The id of one mail: the ledger row's id, in the job's args and in the `Message-ID`. A UUIDv7,
 /// so ids sort by when the mail was sent.

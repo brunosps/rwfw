@@ -703,6 +703,7 @@ impl Supervisor {
                 Err(error) => tracing::warn!(target: TARGET, "the maintenance failed: {error}"),
             }
             crate::services::maintain(&self.state).await;
+            crate::mail::maintain::maintain(&self.state, &self.control).await;
         }
     }
 

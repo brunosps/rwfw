@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use sea_orm::DatabaseConnection;
+use sea_orm::{DatabaseConnection, TransactionTrait};
 
 use super::driver::{self, Filter, dispatch};
 use super::registry::Registry;
@@ -380,7 +380,23 @@ impl Admin {
             }));
         }
         let now = self.jobs.now();
-        match dispatch!(db, retry(db, id, no_expire, now)) {
+        // A mail's row goes back to `queued` with its job, in one transaction: a worker that
+        // ran the job before would find the row final and send nothing.
+        let mail = target.name.starts_with(crate::jobs::registry::MAIL_PREFIX);
+        let tx = db.begin().await?;
+        let retried = dispatch!(&tx, retry(&tx, id, no_expire, now));
+        if mail && matches!(retried, Ok(true)) {
+            let at = self.jobs.clock().now();
+            if let Some(row) = crate::mail::ledger::by_job(&tx, id).await? {
+                crate::mail::ledger::requeue(&tx, row.id, at).await?;
+            }
+        }
+        if matches!(retried, Ok(true)) {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
+        match retried {
             Ok(true) => Ok(Ok(target.queue)),
             Ok(false) => Ok(Err(format!(
                 "job #{id} changed meanwhile; look at it again"

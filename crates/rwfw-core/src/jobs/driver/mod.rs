@@ -213,6 +213,7 @@ pub(crate) struct QueueRow {
 #[derive(Debug, Clone)]
 pub(crate) struct RetryTarget {
     pub state: String,
+    pub name: String,
     pub has_args: bool,
     pub sensitive: bool,
     pub queue: String,

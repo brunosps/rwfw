@@ -1,6 +1,7 @@
 //! What each failure of a transport means for the failover: the tables of
 //! `docs/specs/r22-email.md`, section 6.
 
+#[cfg(any(feature = "ses", test))]
 use std::time::Duration;
 
 use super::transport::Refusal;
@@ -145,6 +146,7 @@ pub(crate) fn rcpt_precedence(refusal: &Refusal) -> u8 {
 
 /// The class of an answer of SES's API that is not a 200: `status`, the error's type (from
 /// `x-amzn-ErrorType` or the body), its message and the `Retry-After`.
+#[cfg(any(feature = "ses", test))]
 pub(crate) fn ses(
     status: u16,
     error_type: Option<&str>,

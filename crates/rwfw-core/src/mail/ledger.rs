@@ -671,6 +671,43 @@ pub(crate) async fn list(
     Ok(records)
 }
 
+/// The rows of `mailable` in `state`, with the args of their job (`None` once the job lost
+/// them): `app.mail().assert_queued`.
+pub(crate) async fn with_args(
+    db: &impl ConnectionTrait,
+    mailable: &str,
+    state: Option<MailState>,
+) -> Result<Vec<(MailRecord, Option<serde_json::Value>)>, DbErr> {
+    let backend = db.get_database_backend();
+    let mails = table(backend);
+    let jobs = jobs_table(backend);
+    let columns = columns(backend);
+    let args = match backend {
+        DatabaseBackend::Sqlite => sql!("(SELECT j.args FROM {jobs} j WHERE j.id = m.job_id)"),
+        _ => sql!("(SELECT j.args::text FROM {jobs} j WHERE j.id = m.job_id)"),
+    };
+    let state = match state {
+        Some(state) => {
+            let state = state.as_str();
+            sql!("AND m.state = {state}")
+        }
+        None => sql!(""),
+    };
+    let rows = sql!(
+        "SELECT {columns:raw}, {args} AS job_args FROM {mails} m
+          WHERE m.mailable = {mailable} {state}
+          ORDER BY m.created_at, m.id"
+    )
+    .all(db)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            let args = crate::jobs::driver::get_json(row, "job_args")?;
+            Ok((record(row)?, args))
+        })
+        .collect()
+}
+
 /// Whether the table exists: the boot's check, and the enqueue's until it appears.
 pub(crate) async fn table_exists(db: &impl ConnectionTrait) -> Result<bool, DbErr> {
     let backend = db.get_database_backend();

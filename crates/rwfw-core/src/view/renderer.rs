@@ -276,9 +276,9 @@ impl ViewRenderer {
         matches!(load_template_layered(&self.layers, name), Ok(Some(_)))
     }
 
-    /// The layers the templates come from.
-    pub(crate) fn layers(&self) -> &Layers {
-        &self.layers
+    /// The source of the template file `name`, from the layer that wins.
+    pub(crate) fn template_source(&self, name: &str) -> Option<String> {
+        load_template_layered(&self.layers, name).ok().flatten()
     }
 
     /// The route table `route()` checks against, when there is one.

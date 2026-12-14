@@ -125,6 +125,7 @@ pub struct RwfwApp {
     on_worker: Vec<WorkerHook>,
     schedules: Vec<ScheduleHook>,
     limits: Vec<LimitsHook>,
+    mail_transports: std::collections::HashMap<String, Arc<dyn crate::mail::Transport>>,
 }
 
 type ScheduleHook = Box<dyn FnOnce(&mut crate::schedule::Schedule) + Send>;
@@ -145,7 +146,19 @@ impl RwfwApp {
             on_worker: Vec::new(),
             schedules: Vec::new(),
             limits: Vec::new(),
+            mail_transports: std::collections::HashMap::new(),
         }
+    }
+
+    /// A mail transport of the app's own, named in `mail.transports` with `driver: app`
+    /// (docs/MAIL.md): `.mail_transport("stalwart", Arc::new(StalwartJmap::new(..)))`.
+    pub fn mail_transport(
+        mut self,
+        name: impl Into<String>,
+        transport: Arc<dyn crate::mail::Transport>,
+    ) -> Self {
+        self.mail_transports.insert(name.into(), transport);
+        self
     }
 
     /// Declare rate limits and outbound budgets that depend on the config or belong to no
@@ -277,6 +290,10 @@ impl RwfwApp {
         // and the boot refuses what would switch the policies off for them.
         crate::scope::role::prepare(&self.config).await?;
         let role = self.config.role()?;
+        // Mail: the transports and the app's URL, checked before anything connects.
+        let mailables = crate::mail::job::registered();
+        let mail_config = crate::mail::boot::setup(&self.config, &mailables, role)?;
+        let app_url = crate::mail::boot::app_url(&self.config, !mailables.is_empty())?;
         let db = crate::db::connect_runtime(&self.config).await?;
         crate::scope::check::check(&db).await?;
         // A worker answers no request, so it has no pool for the requests' transactions.
@@ -343,6 +360,9 @@ impl RwfwApp {
         limits.module = "app".to_string();
         for declare in std::mem::take(&mut self.limits) {
             declare(&mut limits);
+        }
+        if let Some(mail) = &mail_config {
+            crate::mail::boot::declare_budgets(&mut limits, mail);
         }
         // The deprecated `security.rate_limit`: the limit `rwfw.security.auth` on `/auth/*`.
         let legacy_rate_limit = self.config.security().rate_limit;
@@ -508,6 +528,28 @@ impl RwfwApp {
             crate::assets::importmap::check(&assets)?;
         }
         let view = ViewRenderer::layered_for_app(layers, Arc::new(routes), assets.clone());
+        view.set_app_url(app_url.clone());
+        crate::mail::boot::check_templates(&view, &mailables)?;
+        let mail = match mail_config {
+            Some(config) => {
+                let transports = crate::mail::transport::Transports::build(
+                    &config,
+                    &self.mail_transports,
+                    self.config.is_development_declared(),
+                )?;
+                crate::mail::boot::check_table(&db, &mailables).await;
+                crate::mail::Mail::new(crate::mail::send::Inner {
+                    config,
+                    transports,
+                    jobs: jobs.clone(),
+                    db: db.clone(),
+                    app_title: self.config.app_title(),
+                    app_url,
+                    table_seen: std::sync::atomic::AtomicBool::new(false),
+                })
+            }
+            None => crate::mail::Mail::default(),
+        };
 
         let shared_data = Arc::new(SharedData::default());
         let (dev_reload, _dev_rx) = tokio::sync::broadcast::channel::<String>(16);
@@ -546,7 +588,7 @@ impl RwfwApp {
             limits: limiter,
             budgets,
             client_ip,
-            mail: crate::mail::Mail::default(),
+            mail,
         };
 
         // Dev-only: watch the app + module `web/` dirs and push reload signals to
@@ -783,6 +825,7 @@ async fn health_handler(
         "cache": state.cache.health(),
         "limits": state.limits.health(),
         "budgets": state.budgets.health(),
+        "mail": crate::mail::maintain::health(&state).await,
     }))
 }
 

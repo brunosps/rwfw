@@ -1352,7 +1352,7 @@ pub(crate) async fn retry_target(
     id: i64,
 ) -> Result<Option<super::RetryTarget>, DbErr> {
     let row = sql!(
-        "SELECT j.state, j.args IS NOT NULL AS has_args, j.sensitive, j.queue,
+        "SELECT j.state, j.name, j.args IS NOT NULL AS has_args, j.sensitive, j.queue,
                 {HOOK_PENDING:raw} AS hook_pending
            FROM rwfw_jobs j WHERE j.id = {id}"
     )
@@ -1361,6 +1361,7 @@ pub(crate) async fn retry_target(
     row.map(|row| {
         Ok(super::RetryTarget {
             state: row.try_get("", "state")?,
+            name: row.try_get("", "name")?,
             has_args: super::get_bool(&row, "has_args")?,
             sensitive: super::get_bool(&row, "sensitive")?,
             queue: row.try_get("", "queue")?,

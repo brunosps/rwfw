@@ -3,7 +3,11 @@
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+
+/// The order of the messages across the `memory` transports of the process.
+static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 use super::{Delivered, OutgoingMessage, Refusal};
 use crate::mail::{Address, Attachment, MailId};
@@ -35,9 +39,19 @@ pub enum MailFault {
 pub struct SentMail {
     pub(crate) transport: String,
     pub(crate) message: OutgoingMessage,
+    pub(crate) sequence: u64,
 }
 
 impl SentMail {
+    /// A message rendered without a transport: `app.mail().render(..)`.
+    pub(crate) fn rendered(message: OutgoingMessage) -> Self {
+        Self {
+            transport: String::new(),
+            message,
+            sequence: SEQUENCE.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
     /// The transport that took it.
     pub fn transport(&self) -> &str {
         &self.transport
@@ -190,6 +204,7 @@ impl Memory {
                 .push(SentMail {
                     transport: self.name.clone(),
                     message: message.clone(),
+                    sequence: SEQUENCE.fetch_add(1, Ordering::Relaxed),
                 });
         };
         let error = |text: &str| format!("{text} (memory transport `{}`)", self.name);
