@@ -1,7 +1,11 @@
 # R21 — Cache, limites de taxa e orçamento de chamadas de saída, no Postgres
 
-Status: aprovada em 13/12/2026, depois da revisão adversarial; em implementação. Dez escolhas foram feitas
-antes de escrevê-la:
+Status: pronta em 14/12/2026, saiu na 0.1.0-alpha.22. A revisão independente do orçamento achou e corrigiu,
+antes do merge, a vaga presa quando a tarefa caía no meio do `finish`, o circuito que encurtava a pausa do
+provedor, a devolução tardia de uma sonda vencida que encerrava a próxima e o `settle` que esperava a linha
+travada sem prazo. A revisão dos guias achou mais dois: o probe do `/health` contava como cliente sem endereço
+e avisava a cada deploy (agora não conta nem avisa), e um `RWFW__SECRET_KEY` vazio escondia o
+`RWFW_SECRET_KEY` (agora para o boot). Dez escolhas foram feitas antes de escrevê-la:
 
 - **as tabelas são LOGGED, e o commit assíncrono vale só nas gravações quentes** (o cache, os limites, a taxa e
   as vagas dos orçamentos). O ROADMAP previa `UNLOGGED`, mas uma tabela assim é esvaziada num crash, num

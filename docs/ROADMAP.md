@@ -292,7 +292,7 @@ a tentativa de um job que falhou adiantada para o horário seguinte. O boot conf
 `app.schedule()` roda as rodadas no relógio do teste. O app de dogfood apaga as sessões vencidas de hora em
 hora. O guia é `rwfw docs schedule`.
 
-O R21 ficou pronto para a 0.1.0-alpha.22. O `state.cache` guarda valores com prazo, numa tabela que todas as
+O R21 ficou pronto e saiu na 0.1.0-alpha.22 em 14/12/2026. O `state.cache` guarda valores com prazo, numa tabela que todas as
 instâncias leem (`rwfw_cache`) ou na memória: o `remember` carrega uma vez por chave em cada instância, o
 `.stale` serve o valor velho enquanto um recarrega e enquanto a fonte está fora, e o `forget` deixa uma lápide
 contra a carga que começou antes dele. Os limites de taxa se declaram no `limits.rs` do módulo e contam pelo

@@ -20,7 +20,7 @@ framework crate carries the same version, and the crates pin each other exactly 
 Cargo skips pre-releases unless you name one:
 
 ```bash
-cargo install rwfw-cli --version 0.1.0-alpha.21
+cargo install rwfw-cli --version 0.1.0-alpha.22
 rwfw new app demo --example blog
 ```
 
@@ -28,23 +28,23 @@ Outside a RWFW checkout, `rwfw new app` depends on the crates.io release of the 
 exactly, because alphas break each other:
 
 ```toml
-rwfw-core = { version = "=0.1.0-alpha.21", default-features = false, features = ["postgres"] }
-rwfw-shared = "=0.1.0-alpha.21"
-rwfw-macros = "=0.1.0-alpha.21"
-mod-auth = { version = "=0.1.0-alpha.21", default-features = false, features = ["postgres", "oidc"] }
+rwfw-core = { version = "=0.1.0-alpha.22", default-features = false, features = ["postgres"] }
+rwfw-shared = "=0.1.0-alpha.22"
+rwfw-macros = "=0.1.0-alpha.22"
+mod-auth = { version = "=0.1.0-alpha.22", default-features = false, features = ["postgres", "oidc"] }
 ```
 
 ### Git tag
 
 ```bash
-cargo install --git https://github.com/brunosps/rwfw --tag v0.1.0-alpha.21 rwfw-cli
+cargo install --git https://github.com/brunosps/rwfw --tag v0.1.0-alpha.22 rwfw-cli
 rwfw new app demo --example blog \
   --rwfw-git https://github.com/brunosps/rwfw \
-  --rwfw-tag v0.1.0-alpha.21
+  --rwfw-tag v0.1.0-alpha.22
 ```
 
 Release scripts can set `RWFW_FRAMEWORK_GIT` and `RWFW_FRAMEWORK_TAG` instead of the flags. The generated
-dependencies then read `{ git = "https://github.com/brunosps/rwfw", tag = "v0.1.0-alpha.21", ... }`.
+dependencies then read `{ git = "https://github.com/brunosps/rwfw", tag = "v0.1.0-alpha.22", ... }`.
 
 ### Local checkout
 
@@ -111,7 +111,7 @@ services:
 - The image's entrypoint runs `exec rwfw-app "$@"`, so the app is PID 1 and gets the SIGTERM, and the
   argument reaches it.
 - **Migrate before a new version serves.** A version can write columns that only its own migrations add
-  (0.1.0-alpha.21 does, on every enqueue), so the new binary fails on the old schema, while the old binary
+  (alpha.21 does, on every enqueue), so the new binary fails on the old schema, while the old binary
   keeps working on the new one. The generated entrypoint migrates when the container starts; when every
   service has `RWFW_RUN_MIGRATIONS: "0"`, or migrations run in a separate step, that step goes first.
 - The Dockerfile sets `RWFW__JOBS__APP_NAME` to the app's package: the worker records the app and the
