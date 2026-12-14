@@ -261,7 +261,8 @@ Postgres; o guia é `rwfw docs tenancy`.
 | R19 | Fila própria (`#[job]`, papéis `web`/`worker`/`all`, unicidade/throttle, enqueue na transação) | R14, R18 | ✅ | [r19-fila](specs/r19-fila.md) |
 | R20 | Agendador: cron no código + lease no Postgres | R19 | ✅ | [r20-agendador](specs/r20-agendador.md) |
 | R21 | Cache memória + Postgres; rate limit sobre Postgres; orçamento de chamadas de saída | R14 | ✅ | [r21-cache-limites](specs/r21-cache-limites.md) |
-| R22 | E-mail: `#[derive(Mailable)]`, SMTP/SES/log com failover, sempre pela fila, Mailpit + `/dev/mail` | R19 | ⬜ | — |
+| R22 | E-mail: Mailables (`#[mailable]`), SMTP/SES/log com failover, sempre pela fila, livro de envios, Mailpit + `/dev/mail` | R19, R21 | 🚧 | [r22-email](specs/r22-email.md) |
+| R22a | Redefinição de senha e confirmação de e-mail no mod-auth: token de uso único em hash, prazo, limites do R21 por e-mail e IP, a mesma resposta com e sem conta | R21, R22 | ⬜ | — |
 
 O R18 ficou pronto e saiu na 0.1.0-alpha.19 em 10/12/2026. O `state.bus` leva um canal e um id entre as
 instâncias do app: no Postgres por LISTEN/NOTIFY, num canal fixo por app (`bus.channel`), e no SQLite em
