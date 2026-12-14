@@ -26,6 +26,10 @@ pub struct DatabaseConfig {
     /// when absent. Postgres only.
     #[serde(default)]
     pub scope_connections: Option<u32>,
+    /// Connections in the pool of the cache, the rate limits and the budgets, which the app's
+    /// code never gets; 4 when absent. Postgres only (`docs/LIMITS.md`).
+    #[serde(default)]
+    pub service_connections: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -317,6 +321,9 @@ pub struct JobsConfig {
     pub maintenance_secs: u64,
     pub unknown_warn_mins: u64,
     pub unknown_dead_hours: u64,
+    /// How many times a job may wait for a budget or a rate limit (`JobError::wait_until`),
+    /// which spends no attempt and no snooze, before it dies.
+    pub max_waits: u32,
     pub defaults: JobDefaults,
     pub retention: JobRetention,
 }
@@ -340,6 +347,7 @@ impl Default for JobsConfig {
             maintenance_secs: 30,
             unknown_warn_mins: 10,
             unknown_dead_hours: 24,
+            max_waits: 10_000,
             defaults: JobDefaults::default(),
             retention: JobRetention::default(),
         }
@@ -370,6 +378,81 @@ impl Default for ScheduleConfig {
             enabled: true,
             disabled: Vec::new(),
         }
+    }
+}
+
+/// Where the cache or the rate limits keep their state (`cache.driver`, `limits.driver`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StoreDriver {
+    /// `database` on Postgres, `memory` on SQLite, where a write per request would contend for
+    /// the file's single lock.
+    #[default]
+    Auto,
+    /// In this process only.
+    Memory,
+    /// The app's database, shared by every instance.
+    Database,
+}
+
+impl StoreDriver {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StoreDriver::Auto => "auto",
+            StoreDriver::Memory => "memory",
+            StoreDriver::Database => "database",
+        }
+    }
+}
+
+/// The `cache:` section (`docs/CACHE.md`). Every key has a default, and the whole section is
+/// optional; a section that does not read is an error, not the defaults.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CacheConfig {
+    pub driver: StoreDriver,
+    /// The most the `memory` driver holds, in MB.
+    pub memory_mb: u64,
+    /// The most `cache.local()` holds, in MB.
+    pub local_mb: u64,
+    /// The longest a value lives; a longer ttl is cut to it.
+    pub max_ttl_secs: u64,
+    /// The largest value stored, in KB: a larger one is returned and not stored.
+    pub max_value_kb: u64,
+}
+
+impl Default for CacheConfig {
+    fn default() -> Self {
+        Self {
+            driver: StoreDriver::Auto,
+            memory_mb: 64,
+            local_mb: 64,
+            max_ttl_secs: 30 * 24 * 3600,
+            max_value_kb: 1024,
+        }
+    }
+}
+
+impl CacheConfig {
+    fn check(&self) -> anyhow::Result<()> {
+        for (key, value) in [
+            ("cache.memory_mb", self.memory_mb),
+            ("cache.local_mb", self.local_mb),
+            ("cache.max_ttl_secs", self.max_ttl_secs),
+            ("cache.max_value_kb", self.max_value_kb),
+        ] {
+            if value < 1 {
+                anyhow::bail!("{key} must be at least 1");
+            }
+        }
+        if self.memory_mb > 1 << 20 || self.local_mb > 1 << 20 {
+            anyhow::bail!("cache.memory_mb and cache.local_mb must be at most 1048576 (1 TB)");
+        }
+        if self.max_value_kb > 1 << 20 {
+            anyhow::bail!("cache.max_value_kb must be at most 1048576 (1 GB)");
+        }
+        Ok(())
     }
 }
 
@@ -437,6 +520,7 @@ impl JobsConfig {
             ("jobs.maintenance_secs", self.maintenance_secs),
             ("jobs.unknown_warn_mins", self.unknown_warn_mins),
             ("jobs.unknown_dead_hours", self.unknown_dead_hours),
+            ("jobs.max_waits", u64::from(self.max_waits)),
             ("jobs.defaults.attempts", u64::from(self.defaults.attempts)),
             ("jobs.defaults.backoff_secs", self.defaults.backoff_secs),
             ("jobs.retention.dead_days", self.retention.dead_days),
@@ -465,6 +549,44 @@ impl JobsConfig {
     }
 }
 
+/// `RWFW_SECRET_KEY`, which the docs always named: the `RWFW__` variables only reach the config
+/// with two underscores, so this one goes in as `secret_key` on its own, over the files and
+/// under `RWFW__SECRET_KEY`. Both set to different values is an error.
+#[derive(Debug, Clone)]
+struct SecretKeyVariable(Option<String>);
+
+impl SecretKeyVariable {
+    fn read() -> anyhow::Result<Self> {
+        let variable = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+        let single = variable("RWFW_SECRET_KEY");
+        if let (Some(single), Some(double)) = (&single, variable("RWFW__SECRET_KEY"))
+            && *single != double
+        {
+            anyhow::bail!(
+                "RWFW_SECRET_KEY and RWFW__SECRET_KEY are both set, with different values"
+            );
+        }
+        Ok(Self(single))
+    }
+}
+
+impl config::Source for SecretKeyVariable {
+    fn clone_into_box(&self) -> Box<dyn config::Source + Send + Sync> {
+        Box::new(self.clone())
+    }
+
+    fn collect(&self) -> Result<config::Map<String, config::Value>, config::ConfigError> {
+        let mut map = config::Map::new();
+        if let Some(secret) = &self.0 {
+            map.insert(
+                "secret_key".to_string(),
+                config::Value::new(Some(&"env RWFW_SECRET_KEY".to_string()), secret.clone()),
+            );
+        }
+        Ok(map)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     inner: Config,
@@ -485,6 +607,7 @@ impl AppConfig {
         let config = Config::builder()
             .add_source(File::with_name("config/default").required(false))
             .add_source(File::with_name(&format!("config/{env}")).required(false))
+            .add_source(SecretKeyVariable::read()?)
             .add_source(config::Environment::with_prefix("RWFW").separator("__"))
             .build()?;
 
@@ -605,6 +728,73 @@ impl AppConfig {
                 }
             })?;
         Ok(schedule)
+    }
+
+    /// The `cache:` section: the defaults when it is absent or null, an error naming the key when
+    /// it does not read.
+    pub fn cache(&self) -> anyhow::Result<CacheConfig> {
+        let value = match self.inner.get::<config::Value>("cache") {
+            Ok(value) if matches!(value.kind, config::ValueKind::Nil) => {
+                return Ok(CacheConfig::default());
+            }
+            Ok(value) => value,
+            Err(config::ConfigError::NotFound(_)) => return Ok(CacheConfig::default()),
+            Err(error) => anyhow::bail!("config `cache` is invalid: {error}"),
+        };
+        let cache: CacheConfig = serde_path_to_error::deserialize(value).map_err(|error| {
+            let path = error.path().to_string();
+            if path == "." {
+                anyhow::anyhow!("config `cache` is invalid: {}", error.inner())
+            } else {
+                anyhow::anyhow!("config `cache` is invalid: `{path}`: {}", error.inner())
+            }
+        })?;
+        cache.check()?;
+        Ok(cache)
+    }
+
+    /// The `limits:` section, with the rate limits and budgets of `rates` and `budgets` by name
+    /// (see [`crate::limits::config`]): the defaults when it is absent or null.
+    pub fn limits(&self) -> anyhow::Result<crate::limits::LimitsConfig> {
+        match self.inner.get::<config::Value>("limits") {
+            Ok(value) if matches!(value.kind, config::ValueKind::Nil) => {
+                Ok(crate::limits::LimitsConfig::default())
+            }
+            Ok(value) => crate::limits::config::read(value),
+            Err(config::ConfigError::NotFound(_)) => Ok(crate::limits::LimitsConfig::default()),
+            Err(error) => anyhow::bail!("config `limits` is invalid: {error}"),
+        }
+    }
+
+    /// `server.trusted_proxies`, read on its own so a mistake in it never reaches `server()`:
+    /// `None` when absent (the default list), else the items of a list or of a comma-separated
+    /// text, where an empty text or `[]` trusts no one. Parsed by [`crate::client_ip`].
+    pub fn trusted_proxies(&self) -> anyhow::Result<Option<Vec<String>>> {
+        #[derive(Deserialize)]
+        struct Items(#[serde(deserialize_with = "names_list")] Vec<String>);
+        match self.inner.get::<config::Value>("server.trusted_proxies") {
+            Ok(value) => {
+                let Items(items) = serde_path_to_error::deserialize(value).map_err(|error| {
+                    anyhow::anyhow!(
+                        "config `server.trusted_proxies` is invalid: {}",
+                        error.inner()
+                    )
+                })?;
+                Ok(Some(items))
+            }
+            Err(config::ConfigError::NotFound(_)) => Ok(None),
+            Err(error) => anyhow::bail!("config `server.trusted_proxies` is invalid: {error}"),
+        }
+    }
+
+    /// The app's secret (`secret_key`, `RWFW__SECRET_KEY` or `RWFW_SECRET_KEY`), as set: no
+    /// derivation in development, unlike [`reactive_secret_key`](Self::reactive_secret_key).
+    pub fn secret_key(&self) -> Option<Vec<u8>> {
+        self.inner
+            .get::<String>("secret_key")
+            .ok()
+            .filter(|secret| !secret.is_empty())
+            .map(String::into_bytes)
     }
 
     /// The `role` key at the top: `web`, `worker` or `all`, which it is when absent. The
@@ -733,6 +923,7 @@ impl AppConfig {
         let config = Config::builder()
             .add_source(file("default"))
             .add_source(file("test"))
+            .add_source(SecretKeyVariable::read()?)
             .add_source(config::Environment::with_prefix("RWFW").separator("__"))
             .build()?;
         Ok(Self {

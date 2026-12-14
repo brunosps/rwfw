@@ -478,7 +478,7 @@ impl TestApp {
     /// any client that needs TCP. The server stops when the app goes. Requests to it do not
     /// use the jar.
     pub async fn serve(&self) -> String {
-        let server = serve(self.inner.router.clone()).await;
+        let server = serve(crate::client_ip::direct(self.inner.router.clone())).await;
         let url = server.url().to_string();
         self.inner
             .servers
@@ -620,7 +620,11 @@ pub async fn serve_with(build: impl FnOnce(&str) -> Router) -> TestServer {
     let url = format!("http://{address}");
     let router = build(&url);
     let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
     });
     TestServer {
         url,

@@ -78,6 +78,11 @@ pub trait Module: Send + Sync {
     fn schedule(&self, schedule: &mut crate::schedule::Schedule) {
         let _ = schedule;
     }
+    /// The module's rate limits and outbound budgets: by convention the module's `limits.rs`
+    /// (docs/LIMITS.md). None by default.
+    fn limits(&self, limits: &mut crate::limits::Limits) {
+        let _ = limits;
+    }
 }
 
 pub struct ModuleRegistration {

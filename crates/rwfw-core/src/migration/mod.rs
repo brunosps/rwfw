@@ -204,6 +204,18 @@ pub fn core_migrations() -> Vec<Migration> {
         .down_sqlite(include_str!(
             "../migrations/202612120001_create_rwfw_schedules.down.sqlite.sql"
         )),
+        Migration::with_sqlite(
+            "202612140001",
+            "create_rwfw_cache_and_limits",
+            include_str!("../migrations/202612140001_create_rwfw_cache_and_limits.sql"),
+            include_str!("../migrations/202612140001_create_rwfw_cache_and_limits.sqlite.sql"),
+        )
+        .down(include_str!(
+            "../migrations/202612140001_create_rwfw_cache_and_limits.down.sql"
+        ))
+        .down_sqlite(include_str!(
+            "../migrations/202612140001_create_rwfw_cache_and_limits.down.sqlite.sql"
+        )),
     ]
 }
 

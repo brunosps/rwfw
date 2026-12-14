@@ -1,0 +1,318 @@
+//! The database side of the cache, the rate limits and the budgets: a pool of their own, a
+//! deadline on every operation, and a local breaker.
+//!
+//! - **The pool.** On Postgres, `database.service_connections` connections (4 by default),
+//!   opened at their first use, that the app's code never gets: a `BEGIN` or a `SET` the app
+//!   leaves on a connection of its own pool never reaches the cache, and a hot key empties this
+//!   pool, not the app's. On SQLite the file has one writer, so the three use the app's
+//!   connection, under the same deadline.
+//! - **The deadline.** An operation that takes longer than its deadline is a failure of the
+//!   database: "an error is a miss" only helps when the error comes fast. The statements also
+//!   carry `lock_timeout` (see [`Store::async_commit`]).
+//! - **The breaker.** After a failure, the service leaves the database alone for 5 s: the cache
+//!   misses, the limits follow their `on_error`, the budgets refuse. `/health` shows it.
+
+use std::future::Future;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr};
+
+use crate::clock::Clock;
+use crate::sql::{Sql, sql};
+
+/// How long a service leaves the database alone after a failure.
+const BREAK: Duration = Duration::from_secs(5);
+/// The most often a service logs that the database fails.
+const WARN_EVERY: Duration = Duration::from_secs(60);
+
+/// What an operation of a service failed with.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StoreError {
+    /// The breaker is open: the database failed less than 5 s ago.
+    #[error("the database failed a moment ago; not trying it for a few seconds")]
+    Skipped,
+    #[error("the database did not answer within {0:?}")]
+    Timeout(Duration),
+    #[error(transparent)]
+    Database(#[from] DbErr),
+}
+
+/// One service's side of the database: the pool, the clock, and its breaker.
+pub(crate) struct Store {
+    db: DatabaseConnection,
+    clock: Clock,
+    /// `cache`, `rate limits` or `budgets`, for the log.
+    service: &'static str,
+    /// What the service does while the database fails, for the log.
+    consequence: &'static str,
+    state: Mutex<BreakerState>,
+}
+
+#[derive(Default)]
+struct BreakerState {
+    open_until: Option<Instant>,
+    warned_at: Option<Instant>,
+    missing_warned: bool,
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Store")
+            .field("service", &self.service)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The pool the three services share: its own on Postgres, the app's on SQLite.
+pub(crate) fn service_pool(db: &DatabaseConnection, size: Option<u32>) -> DatabaseConnection {
+    match db.get_database_backend() {
+        #[cfg(feature = "postgres")]
+        DatabaseBackend::Postgres => crate::jobs::worker::pools::make(
+            db,
+            "rwfw_services",
+            size.unwrap_or(4).max(1),
+            Duration::from_secs(1),
+        ),
+        _ => {
+            let _ = size;
+            db.clone()
+        }
+    }
+}
+
+impl Store {
+    pub(crate) fn new(
+        db: DatabaseConnection,
+        clock: Clock,
+        service: &'static str,
+        consequence: &'static str,
+    ) -> Self {
+        Self {
+            db,
+            clock,
+            service,
+            consequence,
+            state: Mutex::new(BreakerState::default()),
+        }
+    }
+
+    pub(crate) fn db(&self) -> &DatabaseConnection {
+        &self.db
+    }
+
+    pub(crate) fn backend(&self) -> DatabaseBackend {
+        self.db.get_database_backend()
+    }
+
+    pub(crate) fn clock(&self) -> &Clock {
+        &self.clock
+    }
+
+    /// The time on the app's clock.
+    pub(crate) fn now(&self) -> DateTime<Utc> {
+        self.clock.now()
+    }
+
+    /// `{now}` of a statement: on Postgres the test clock's time when it is controlled, else the
+    /// statement's own (`statement_timestamp()`, one clock for every instance); on SQLite, one
+    /// file on one machine, the app's clock.
+    pub(crate) fn now_sql(&self) -> Sql {
+        match self.backend() {
+            DatabaseBackend::Sqlite => {
+                let micros = micros(self.clock.now());
+                sql!("{micros}")
+            }
+            _ => {
+                let at = self.clock.is_controlled().then(|| self.clock.now());
+                sql!("COALESCE({at}::timestamptz, statement_timestamp())")
+            }
+        }
+    }
+
+    /// The `FROM` that turns synchronous commit off for this statement alone, with a
+    /// `lock_timeout`: a CTE nobody reads would not run, a subselect in `FROM` does. On SQLite,
+    /// a one-row `FROM`.
+    pub(crate) fn async_commit(&self, lock_ms: u32) -> Sql {
+        self.commit_settings("off", lock_ms)
+    }
+
+    /// The same with synchronous commit on, whatever the database's default: the durable writes
+    /// of the budgets.
+    pub(crate) fn sync_commit(&self, lock_ms: u32) -> Sql {
+        self.commit_settings("on", lock_ms)
+    }
+
+    fn commit_settings(&self, commit: &'static str, lock_ms: u32) -> Sql {
+        match self.backend() {
+            DatabaseBackend::Sqlite => sql!(" FROM (SELECT 1) AS rwfw_settings"),
+            _ => {
+                let lock = format!("{lock_ms}ms");
+                sql!(
+                    " FROM (SELECT set_config('synchronous_commit', {commit}, true),
+                                   set_config('lock_timeout', {lock}, true)) AS rwfw_settings"
+                )
+            }
+        }
+    }
+
+    /// Whether the breaker is open: the database failed less than 5 s ago.
+    pub(crate) fn failing(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.open_until.is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Run `operation` within `deadline`. A failure opens the breaker for 5 s and is logged at
+    /// most once a minute; a missing table once per process, with the way out.
+    pub(crate) async fn run<T, F>(&self, deadline: Duration, operation: F) -> Result<T, StoreError>
+    where
+        F: Future<Output = Result<T, DbErr>>,
+    {
+        if self.failing() {
+            return Err(StoreError::Skipped);
+        }
+        let result = match tokio::time::timeout(deadline, operation).await {
+            Ok(Ok(value)) => return Ok(value),
+            Ok(Err(error)) => StoreError::Database(error),
+            Err(_) => StoreError::Timeout(deadline),
+        };
+        self.failed(&result);
+        Err(result)
+    }
+
+    fn failed(&self, error: &StoreError) {
+        let now = Instant::now();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.open_until = Some(now + BREAK);
+        if let StoreError::Database(error) = error
+            && let Some(table) = missing_table(&error.to_string())
+        {
+            if !state.missing_warned {
+                state.missing_warned = true;
+                tracing::warn!(
+                    target: "rwfw::limits",
+                    "the table {table} is missing: run `migrate`; until then the {} {}",
+                    self.service,
+                    self.consequence
+                );
+            }
+            return;
+        }
+        if state
+            .warned_at
+            .is_none_or(|at| now.duration_since(at) >= WARN_EVERY)
+        {
+            state.warned_at = Some(now);
+            tracing::warn!(
+                target: "rwfw::limits",
+                "{}: the database failed ({error}); the {} {} until it answers",
+                self.service,
+                self.service,
+                self.consequence
+            );
+        }
+    }
+}
+
+/// The table of a "does not exist" / "no such table" error, when it is one of the R21 tables.
+pub(crate) fn missing_table(message: &str) -> Option<&'static str> {
+    const TABLES: [&str; 6] = [
+        "rwfw_budget_reservations",
+        "rwfw_budget_spend",
+        "rwfw_budget_slots",
+        "rwfw_budgets",
+        "rwfw_rate_limits",
+        "rwfw_cache",
+    ];
+    if !(message.contains("does not exist") || message.contains("no such table")) {
+        return None;
+    }
+    TABLES.into_iter().find(|table| message.contains(table))
+}
+
+/// Microseconds since 1970: the instants of the SQLite tables and of the memory stores.
+pub(crate) fn micros(at: DateTime<Utc>) -> i64 {
+    at.timestamp_micros()
+}
+
+/// The instant of `micros`, saturating at the ends.
+pub(crate) fn from_micros(micros: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp_micros(micros).unwrap_or(if micros < 0 {
+        DateTime::<Utc>::MIN_UTC
+    } else {
+        DateTime::<Utc>::MAX_UTC
+    })
+}
+
+/// A `Duration` in microseconds, saturating.
+pub(crate) fn duration_micros(duration: Duration) -> i64 {
+    i64::try_from(duration.as_micros()).unwrap_or(i64::MAX)
+}
+
+/// A time column read as microseconds: `timestamptz` on Postgres, `INTEGER` on SQLite.
+pub(crate) fn get_micros(row: &sea_orm::QueryResult, column: &str) -> Result<Option<i64>, DbErr> {
+    if let Ok(value) = row.try_get::<Option<i64>>("", column) {
+        return Ok(value);
+    }
+    let value: Option<DateTime<Utc>> = row.try_get("", column)?;
+    Ok(value.map(micros))
+}
+
+/// `get_micros` of a column that is never NULL.
+pub(crate) fn get_micros_required(row: &sea_orm::QueryResult, column: &str) -> Result<i64, DbErr> {
+    get_micros(row, column)?.ok_or_else(|| DbErr::Custom(format!("{column} is NULL")))
+}
+
+/// A time for a statement: `timestamptz` on Postgres, microseconds on SQLite.
+pub(crate) fn time_sql(backend: DatabaseBackend, at_micros: i64) -> Sql {
+    match backend {
+        DatabaseBackend::Sqlite => sql!("{at_micros}"),
+        _ => {
+            let at = from_micros(at_micros);
+            sql!("{at}::timestamptz")
+        }
+    }
+}
+
+/// `duration` added to a time of a statement: `+ make_interval(..)` on Postgres, `+ µs` on
+/// SQLite.
+pub(crate) fn plus(backend: DatabaseBackend, duration_us: i64) -> Sql {
+    match backend {
+        DatabaseBackend::Sqlite => sql!(" + {duration_us}"),
+        _ => {
+            let secs = duration_us as f64 / 1_000_000.0;
+            sql!(" + make_interval(secs => {secs}::float8)")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_table_is_recognised_on_both_backends() {
+        assert_eq!(
+            missing_table(
+                "error returned from database: relation \"public.rwfw_cache\" does not exist"
+            ),
+            Some("rwfw_cache")
+        );
+        assert_eq!(
+            missing_table("error returned from database: no such table: rwfw_budget_spend"),
+            Some("rwfw_budget_spend")
+        );
+        assert_eq!(missing_table("relation \"things\" does not exist"), None);
+        assert_eq!(missing_table("rwfw_cache: deadlock detected"), None);
+    }
+
+    #[test]
+    fn micros_round_trip_and_saturate() {
+        let at = DateTime::parse_from_rfc3339("2026-12-13T10:00:00.123456Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(from_micros(micros(at)), at);
+        assert_eq!(from_micros(i64::MIN), DateTime::<Utc>::MIN_UTC);
+    }
+}

@@ -859,7 +859,7 @@ type HeartbeatOptions = ();
 
 /// The worker's own pools on Postgres, which never serve requests.
 #[cfg(feature = "postgres")]
-mod pools {
+pub(crate) mod pools {
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -869,14 +869,14 @@ mod pools {
     use super::{Supervisor, TARGET};
 
     /// The app pool's options (its role included), with another `application_name`.
-    pub(super) fn options(db: &DatabaseConnection, name: &str) -> PgConnectOptions {
+    pub(crate) fn options(db: &DatabaseConnection, name: &str) -> PgConnectOptions {
         (*db.get_postgres_connection_pool().connect_options())
             .clone()
             .application_name(name)
     }
 
     /// A pool that opens its connections at their first use.
-    pub(super) fn make(
+    pub(crate) fn make(
         db: &DatabaseConnection,
         name: &str,
         size: u32,

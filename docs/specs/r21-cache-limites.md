@@ -1,7 +1,7 @@
 # R21 — Cache, limites de taxa e orçamento de chamadas de saída, no Postgres
 
-Status: revista em 13/12/2026 depois da revisão adversarial, para a aprovação. Dez escolhas foram feitas antes
-de escrevê-la:
+Status: aprovada em 13/12/2026, depois da revisão adversarial; em implementação. Dez escolhas foram feitas
+antes de escrevê-la:
 
 - **as tabelas são LOGGED, e o commit assíncrono vale só nas gravações quentes** (o cache, os limites, a taxa e
   as vagas dos orçamentos). O ROADMAP previa `UNLOGGED`, mas uma tabela assim é esvaziada num crash, num
@@ -267,8 +267,9 @@ async fn handler(ip: ClientIp) -> String {
 **56**). Um /64 costuma ser de um aparelho, mas um cliente costuma receber um /56 ou um /48 (o túnel do Hurricane
 Electric dá um /48 de graça, uma VPC da AWS dá um /56). O express-rate-limit agrupa por /56 pelo mesmo motivo.
 
-**Onde o extrator acha a lista.** O `build_app` põe nas extensões de cada pedido um handle barato, com a lista
-de proxies já lida e o `Limiter`. O extrator e o `limits::layer` leem dali. Isso funciona também no
+**Onde o extrator acha o cliente.** Um middleware do `build_app` lê o cliente uma vez por pedido e o põe nas
+extensões, junto com o `Limiter`. O extrator e o `limits::layer` leem dali, e as contagens do `/health` são por
+pedido. Isso funciona também no
 `route_layer` de um módulo, cujo `Router<AppState>` não tem estado antes do `build_app`. Um router de fora do
 `RwfwApp`, sem a extensão, responde 500 com a mensagem.
 
@@ -276,7 +277,8 @@ de proxies já lida e o `Limiter`. O extrator e o `limits::layer` leem dali. Iss
 assim que o passo 2 do UPGRADING se confere.
 
 **Sem proxy por perto.** O `rwfw-tauri` passa a servir com `into_make_service_with_connect_info`, e o
-`TestApp::serve` também. Os dois usam a lista vazia quando a config não diz outra, porque o webview ou o
+`TestApp::serve` também, os dois por `client_ip::direct(router)`, que marca o pedido. Os dois usam a lista
+vazia quando a config não diz outra, porque o webview ou o
 navegador em `127.0.0.1` é o próprio cliente. O `TestRequest` ganha `.from_ip(..)`, com `192.0.2.10`
 (TEST-NET-1, não confiável) por padrão.
 
@@ -802,8 +804,9 @@ pela config de cada instância: num deploy rolante, uma pode usar `slot < 2` e a
   - os orçamentos dão `Unavailable`.
 
   O `/health` mostra esse estado.
-- **SQLite.** Os serviços usam uma conexão própria, com `busy_timeout` de 1 s. A trava de escrita é do
-  arquivo, então uma segunda conexão não resolve tudo:
+- **SQLite.** Os serviços usam o pool do app (uma conexão), como o worker, sob o mesmo prazo de 1 s. Uma
+  conexão própria seria outro banco no `sqlite::memory:` dos testes, e a trava de escrita é do arquivo, então
+  ela não resolveria tudo:
   - um orçamento (sempre no banco), ou um cache ou limite com `driver: database`, chamado dentro de uma
     transação que já gravou, espera 1 s e falha;
   - a doc e a skill dizem: no SQLite, nunca dentro de uma transação de escrita;
@@ -846,7 +849,7 @@ CREATE TABLE public.rwfw_rate_limits (
 CREATE TABLE public.rwfw_budgets (
     name         TEXT COLLATE "C" NOT NULL,
     partition    TEXT COLLATE "C" NOT NULL DEFAULT '',
-    tat          TIMESTAMPTZ NOT NULL DEFAULT '-infinity',
+    tat          TIMESTAMPTZ NOT NULL DEFAULT 'epoch',
     allowed      BOOLEAN NOT NULL DEFAULT TRUE,
     paused_until TIMESTAMPTZ,
     pause_reason TEXT,                      -- 'retry_after' ou 'circuit'
@@ -861,7 +864,7 @@ CREATE TABLE public.rwfw_budget_slots (
     partition   TEXT COLLATE "C" NOT NULL DEFAULT '',
     slot        INTEGER NOT NULL,
     holder      UUID,
-    lease_until TIMESTAMPTZ NOT NULL DEFAULT '-infinity',
+    lease_until TIMESTAMPTZ NOT NULL DEFAULT 'epoch',
     PRIMARY KEY (name, partition, slot)
 ) WITH (fillfactor = 70);
 
@@ -890,6 +893,8 @@ ALTER TABLE public.rwfw_jobs ADD COLUMN waits INTEGER NOT NULL DEFAULT 0;
 
 - Só as chaves primárias têm índice nas quatro tabelas quentes, e nenhuma coluna indexada muda num update: os
   updates podem ser HOT.
+- "Há muito tempo" é `'epoch'` (1970), e `0` no SQLite: o `'-infinity'` não vira `DateTime` no sqlx, e o
+  menor `i64` estouraria a conta do GCRA.
 - O `COLLATE "C"` põe as chaves em ordem de bytes, que é a ordem da faixa do `forget_prefix` (seção 9).
 - As `CHECK` do gasto tornam visível um erro de programação no acerto, como uma devolução em dobro.
 - **A coluna `waits`** só é gravada pelo caminho da espera do worker; o enqueue não a escreve. É a lição da
@@ -897,7 +902,7 @@ ALTER TABLE public.rwfw_jobs ADD COLUMN waits INTEGER NOT NULL DEFAULT 0;
 - **No SQLite**, as mesmas tabelas, com três diferenças:
   - os instantes em `INTEGER` de **microssegundos** desde 1970, para que a conta do GCRA fique em inteiros
     sem arredondar o `T` a zero (com 1.000.000 por segundo, `T` é 1 µs);
-  - o `'-infinity'` vira o menor `i64`, e o `DATE` é texto `AAAA-MM-DD`;
+  - o `DATE` é texto `AAAA-MM-DD`;
   - sem `COLLATE "C"` nem `fillfactor`. O `BINARY` do SQLite já compara bytes.
 
   É uma exceção à convenção do `Sql::time` (texto RFC 3339 com ms, `sql/mod.rs:60-65`), que a spec registra pelo
@@ -1290,14 +1295,15 @@ A lição da alpha.21: um app que serve a versão nova antes do `migrate` deve s
   - `mod.rs`: a declaração `Limits`, o `Limiter` de `state.limits`, o `Rate`, o `Hit`, o `Limited` e a config
     com o achatamento;
   - `gcra.rs`: a conta em Rust;
-  - `memory.rs`, `postgres.rs`, `sqlite.rs`;
+  - `memory.rs` e `database.rs` (o mesmo SQL nos dois bancos, com os desvios por backend);
   - `layer.rs`: o `limits::layer` e a camada do `security.rate_limit`;
   - `admin.rs`.
 - `crates/rwfw-core/src/budget/`: `mod.rs` (`Budgets`, `Budget`, `Permit`, `Permits`, `Outcome`, `Refused`, o
   guarda do `acquire`), `postgres.rs`, `sqlite.rs`, `admin.rs`.
 - `crates/rwfw-core/src/cache/`: `mod.rs` (`Cache`, `Remember`, as chaves, a config), `flight.rs` (a carga
   única e o `.stale`), `memory.rs`, `postgres.rs`, `sqlite.rs`, `sweep.rs`, `admin.rs`.
-- `crates/rwfw-core/src/services.rs`: o pool próprio, os prazos e o disjuntor local dos três serviços.
+- `crates/rwfw-core/src/services.rs`: o pool próprio, os prazos, o disjuntor local dos três serviços e o
+  `{now}`, os instantes e os intervalos nos dois bancos.
 - **No core:**
   - o `AppState` ganha `pub cache`, `pub limits` e `pub budgets`, montados no `build_app` logo depois do `Bus`;
     o `Jobs` recebe os três para o `maintain`;
