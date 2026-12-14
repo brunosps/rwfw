@@ -118,6 +118,89 @@ services:
   time runs once across them ([SCHEDULE.md](SCHEDULE.md)). A `web`-only deploy runs no schedule, and the
   watcher's alarm says so.
 
+## Behind a proxy
+
+The rate limits count by the client's address, and mod-auth limits sign-in by it from the start
+([AUTH.md](AUTH.md)). The app has to see the address of the person, not the proxy's. How it reads it is in
+[LIMITS.md](LIMITS.md) (`rwfw docs limits`); in short:
+
+- It starts from the socket's address. A socket that is not a trusted proxy is the client, and its
+  headers are ignored.
+- Behind a trusted proxy it reads `X-Forwarded-For`, every line of it, from the right, and skips the
+  trusted proxies; the first address that is not one is the client. `X-Real-IP` and `Forwarded` are not
+  read.
+- The trusted proxies are, by default, loopback and the private ranges: `127.0.0.0/8`, `::1`,
+  `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `fc00::/7` and `fe80::/10`.
+  Traefik in the app's Docker network (Coolify) needs nothing more; nginx on the same host needs the
+  line below.
+
+`server.trusted_proxies` replaces that list. It takes a list, or a text separated by commas, which is
+the form an environment variable gives; `[]` or an empty text trusts no one, and the boot refuses an item
+that is not an address or a CIDR range.
+
+```yaml
+server:
+  trusted_proxies: ["10.0.0.0/8", "203.0.113.0/24"]
+```
+
+```bash
+RWFW__SERVER__TRUSTED_PROXIES=10.0.0.0/8,203.0.113.0/24
+```
+
+- **A proxy with a public address** in front (a CDN, a cloud load balancer) goes in the list, with the
+  private ranges that still stand in front of the app, since the list replaces the default. Without it
+  the app takes that proxy for the client, every person shares its key, and the log says once
+  `X-Forwarded-For from {peer} ignored: the peer is not a trusted proxy (server.trusted_proxies)`.
+- **No proxy at all,** and clients that reach the app over a private network: set `[]`. A client in a
+  trusted range could otherwise write the header itself.
+- **The process passes the socket.** `rwfw_core::process::run` serves with the socket's address. A
+  router served another way has none, and every client is unknown.
+
+**nginx** sends the header only when told to:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+`$proxy_add_x_forwarded_for` appends the address nginx sees to what the client sent. The app reads from
+the right, so what a client writes on the left is never taken. A proxy that sends only `X-Real-IP`
+has to send `X-Forwarded-For` too.
+
+**A NAT that looks like a proxy.** Rootless Docker, Docker's `docker-proxy` reached over IPv6, and
+Kubernetes with `externalTrafficPolicy: Cluster` rewrite the source to a private address and add no
+header. The app then sees a trusted proxy without `X-Forwarded-For`: every client is unknown and shares
+one key with 30 times the limit, and the log says once `the peer {peer} is a trusted proxy but sent no
+X-Forwarded-For; if it is a NAT, every client shares one key: set server.trusted_proxies`. The address
+has to reach the app another way: Kubernetes keeps it with `externalTrafficPolicy: Local`, or a proxy
+that adds the header where it still sees the client. Then list in `server.trusted_proxies` the proxies
+the requests go through.
+
+**Checking it.** `/health` counts where each request's address came from since the boot:
+
+```json
+"client_ip": {"socket": 3, "forwarded": 1520, "unknown": 0}
+```
+
+Behind a proxy, `forwarded` grows. `socket` growing there means the proxy is not trusted; `unknown`
+growing, a proxy that sends no header or a NAT. The requests to `/health` itself (the container's
+`HEALTHCHECK`, a load balancer's probe, the kubelet) are not counted and log nothing: they come from a
+trusted address without the header, and are not people.
+
+## Logical replication and CDC
+
+The cache, the rate limits and the outbound budgets keep their state in six tables of the app's
+database: `rwfw_cache`, `rwfw_rate_limits`, `rwfw_budgets`, `rwfw_budget_slots`, `rwfw_budget_spend` and
+`rwfw_budget_reservations` ([CACHE.md](CACHE.md), [LIMITS.md](LIMITS.md)). A rate limit on a public route,
+and mod-auth's on every sign-in, write a row per request. The tables are ordinary logged tables: they
+reach a streaming replica, the WAL archive and point-in-time recovery, and add WAL at that pace.
+
+A publication `FOR ALL TABLES` (logical replication, a CDC pipeline) ships one change per request from
+them. Leave the six out: name the app's tables in the publication (`CREATE PUBLICATION app FOR TABLE
+..`), or exclude them in the CDC tool.
+
 ## Releasing
 
 Run from the release branch, with the gate green:

@@ -70,15 +70,14 @@ async fn a_post_without_a_title_goes_back_with_the_error(app: TestApp) {
 `async fn() -> TestApp`. Use it for settings a test needs:
 
 ```rust
-async fn with_rate_limit() -> TestApp {
+async fn with_three_sign_ins() -> TestApp {
     TestApp::builder()
-        .config("security.rate_limit.enabled", true)
-        .config("security.rate_limit.max_requests", 3)
+        .config("limits.rates.auth.login.ip.limit", 3)
         .boot(myapp::build_router, myapp::run_migrations)
         .await
 }
 
-#[rwfw_macros::test(app = with_rate_limit)]
+#[rwfw_macros::test(app = with_three_sign_ins)]
 async fn the_fourth_sign_in_is_refused(app: TestApp) {
     // …
 }
@@ -153,8 +152,8 @@ tenancy`, with `assert_tenant_tables_protected`, the test that a tenant's table 
 ## Requests
 
 `app.get(path)`, `post`, `put`, `patch` and `delete` start a request; `.await` sends it through
-every layer of the app (CSRF, rate limit, live validation, shared props) and the router, as a server
-would, and gives a `TestResponse`.
+every layer of the app (the client's address, CSRF, live validation, shared props) and the router, as a
+server would, and gives a `TestResponse`.
 
 | Method | What it does |
 |---|---|
@@ -166,6 +165,7 @@ would, and gives a `TestResponse`.
 | `.accept_turbo_stream()` | the `Accept` Turbo sends with a form |
 | `.accept_json()` | `Accept: application/json` |
 | `.without_csrf()` | no CSRF token: a form post gets 403 |
+| `.from_ip("203.0.113.7")` | the address the request comes from, as the socket the server sees |
 
 - **Cookies.** The app keeps a cookie jar across its requests: what a response sets, the next request
   sends; a cookie past its `Max-Age` or `Expires`, on the app's clock, is dropped. `app.cookie(name)`,
@@ -174,6 +174,11 @@ would, and gives a `TestResponse`.
   the page to read it. To post the `_csrf` field as a browser without Turbo does, open the page,
   take `app.cookie("rwfw_csrf")` and send it with `.without_csrf()`.
 - **Host.** Requests go to `localhost`.
+- **Address.** Every request comes from `192.0.2.10` (TEST-NET-1, not a trusted proxy) unless
+  `.from_ip(..)` says otherwise, so the limits by address count all of a test's requests in one key.
+  `.from_ip("10.0.0.1")`, a trusted proxy by default, with an `X-Forwarded-For` header goes through the
+  proxy path ([LIMITS.md](LIMITS.md)). A request to `app.serve()` comes from `127.0.0.1`, which there
+  counts as the client, not as a proxy, unless the config sets `server.trusted_proxies`.
 
 ### Signing in
 
@@ -252,8 +257,9 @@ async fn the_session_expires_after_a_day(app: TestApp) {
   then `app.travel_to(instant)`.
 - Each test app has its own clock: a `travel` in one test never moves another. Every request of the
   app runs inside it, and so does the body of a `#[rwfw_macros::test]`.
-- Sessions, the flash and the `created_at` of the generated code read this clock. A session created
-  before a `travel_to` far ahead has expired there: travel first, then sign in.
+- Sessions, the flash, the cache, the rate limits, the outbound budgets and the `created_at` of the
+  generated code read this clock. A session created before a `travel_to` far ahead has expired there:
+  travel first, then sign in.
 
 **What the clock does not reach:**
 
@@ -267,7 +273,7 @@ async fn the_session_expires_after_a_day(app: TestApp) {
   ```
 
 - `NOW()` and `CURRENT_TIMESTAMP` in SQL, and column defaults that use them: pass the time from Rust.
-- Code that measures with `Instant`, such as the rate limit.
+- Code that measures with `Instant`.
 - A task spawned without the clock. A task the app spawns from a request carries it:
   `tokio::spawn(state.clock.clone().scope(work))`.
 
@@ -575,6 +581,7 @@ async fn a_failing_receipt_retries_then_dies(app: TestApp) {
   another. A retry waits for its backoff, so `app.travel(..)` moves to it.
 - **`perform(job)`** puts in a real row and runs it at once; `.attempt(n)` runs it as attempt `n`, to
   test the last attempt. The result has `assert_completed()`, `assert_retrying()`, `assert_snoozed()`,
+  `assert_waiting()` (a budget or a rate limit refused it, and it waits without spending an attempt),
   `assert_cancelled()`, `assert_dead()` and `assert_dead_with("fatal")`. A dead job's `on_dead` runs as
   a job of its own: `drain()` after it.
 - **The asserts** look at rows in any state and decode their args as the type, so they also check that
@@ -582,7 +589,8 @@ async fn a_failing_receipt_retries_then_dies(app: TestApp) {
   `assert_enqueued_times::<J>(n)`, `assert_not_enqueued::<J>()` and `assert_nothing_enqueued()`.
   `waiting::<J>()` returns the waiting jobs with their rows.
 - **`maintain()`** is one round of the maintenance: the due jobs staged, lapsed leases rescued, expiry
-  and retention. With `app.travel(..)` it tests both.
+  and retention, and the sweeps of the cache, the rate limits and the budgets. With `app.travel(..)` it
+  tests them.
 - **`watch_once()`** is one round of the watcher: the backlog sample, the brake and the alarms, the
   schedules' included. The growth
   alarm wants five rounds a minute apart (`app.travel(Duration::minutes(1))` between them).
@@ -639,6 +647,63 @@ async fn a_failing_reconcile_is_retried_at_the_next_time(app: TestApp) {
   `missed(name)`, `times(name)`, `jobs(name)` and `outcome(name)`.
 - `app.travel(..)` past several times then `run_due()` tests the missed policy; `start_worker()` does not
   start the scheduler.
+
+## The cache, rate limits and budgets
+
+The cache, the rate limits and the outbound budgets ([CACHE.md](CACHE.md), [LIMITS.md](LIMITS.md)) run as
+they do in production, on the test's database and the app's clock: `app.travel(..)` moves their
+deadlines, windows and pauses. Each test has a database of its own, and the `memory` driver, which
+`auto` picks on SQLite, belongs to the app, so what one test counts never reaches another.
+
+```rust
+#[rwfw_macros::test]
+async fn the_price_is_cached_for_an_hour(app: TestApp) {
+    app.get("/plans").await.assert_ok();
+    app.cache().assert_cached("stripe:price:pro").await;
+    app.travel(chrono::Duration::minutes(61));
+    app.cache().assert_not_cached("stripe:price:pro").await;
+}
+
+#[rwfw_macros::test]
+async fn five_wrong_passwords_lock_the_email_from_that_address(app: TestApp) {
+    app.freeze();
+    let user = UserFactory::new().create(&app).await;
+    let wrong = [("email", user.email.as_str()), ("password", "not-the-password")];
+    for _ in 0..5 {
+        app.post("/auth/login").from_ip("203.0.113.7").from("/auth/login").form(&wrong).await;
+    }
+    app.limits()
+        .assert_limited("auth.login.email_ip", &format!("{}|203.0.113.7", user.email))
+        .await;
+    // the owner, from another address, signs in
+    let right = [("email", user.email.as_str()), ("password", user.password.as_str())];
+    app.post("/auth/login").from_ip("198.51.100.4").from("/auth/login").form(&right).await
+        .assert_redirect("/home");
+}
+```
+
+| Helper | What it has |
+|---|---|
+| `app.cache()` | `get_raw(key)`, the JSON of a fresh value; `assert_cached(key)`, `assert_not_cached(key)`; `clear()`, which empties the table, the memory and `local()` |
+| `app.limits()` | `assert_limited(name, key)`, `assert_not_limited(name, key)`; `reset_all()`, which forgets every key of every limit |
+| `app.budgets()` | `show(name)` and `show_partition(name, partition)`: the pause, the failures, the slots taken, and what the current period spent and holds reserved; `pause(name, duration)`, as a provider's `Retry-After`; `assert_paused(name)`, `assert_not_paused(name)`; `charge_expired()`; `get(name)` and `all()`, to acquire from the test |
+
+- The asserts of `app.limits()` look without counting. They take the key the app passes, not the stored
+  one: the address for a limit by address, `"{email}|{address}"` for `auth.login.email_ip`.
+- `app.cache()` sees the app's keys, not those of `for_tenant(..)`.
+- `show` first waits for what the budgets give back in the background, such as a permit dropped without
+  `finish`. On the test's clock the expired reservations are charged only by `charge_expired()` or
+  `app.jobs().maintain()`, and a `max_wait` never sleeps: the acquire returns the refusal.
+- A limit or a budget shared by two instances is a test with `another_instance`, on Postgres only: on
+  SQLite the `auto` driver counts the rate limits in each instance's memory.
+- Each helper fails the test when the router did not come from `RwfwApp::build`.
+
+**A test that signs in a lot** meets mod-auth's limits ([AUTH.md](AUTH.md)). Every request comes from
+`192.0.2.10`, so more than 20 posts to `/auth/login` in quick succession are refused, and so are the
+attempts after 5 wrong passwords on one email. `app.sign_in(..)` does not post the form and does not
+count. A test that posts it many times gives the requests their own `.from_ip(..)`, calls
+`app.limits().reset_all()`, or turns the limit off in its app's factory:
+`.config("limits.rates.auth.login.ip.enabled", false)`.
 
 ## Without the attribute
 

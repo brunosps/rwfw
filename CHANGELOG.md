@@ -4,6 +4,73 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.22 (unreleased)
+
+### Added
+
+- The cache, `state.cache` ([docs/CACHE.md](docs/CACHE.md)): `get`, `put`, `remember` (one load per key in
+  each instance, `.stale(d)` to serve the old value while one task reloads and while the source is down,
+  `.load_timeout(d)`, a ttl shortened by up to 10% at random), `forget` (a tombstone, so a load that began
+  before it does not write the old value back), `forget_prefix`, `for_tenant(&scope)` and `local()`. The
+  `database` driver keeps the entries in `rwfw_cache`, shared by the instances; `memory` and `local()` in
+  the process. A database that fails is a miss, never an error. (R21)
+- Rate limits, `state.limits` ([docs/LIMITS.md](docs/LIMITS.md)), declared in code with
+  `l.rate(name, n, period)` in `Module::limits` (a new method, empty by default) or `RwfwApp::limits(|l| ..)`,
+  and checked at the boot. GCRA with a burst; `hit`, `hit_n`, `hit_ip`, `hit_with_ip`, `check`, `reset`,
+  `reset_with_ip` and `Hit::undo`; `.sensitive()` keys stored as an HMAC of the app's `secret_key`;
+  `.on_error(Fail::Open | Fail::Closed)`; the `database` driver (`rwfw_rate_limits`, shared by the
+  instances) and `memory`. `limits::layer(name, By::Ip | By::User)` limits a whole route. `?` on a
+  `Limited` answers 429 with `Retry-After`. (R21)
+- Outbound budgets, `state.budgets`: `l.budget(name)` with `.rate(..)`, `.concurrency(n)` (leased slots
+  across instances), a pause on `Retry-After` up to `.max_pause(..)`, `.circuit(n, within, open_for)` with
+  one probe, and `.spend_per_day(x)` / `.spend_per_month(x)` in a time zone, reserved before the call and
+  settled after it. `acquire()` with `.cost`, `.weight`, `.partition` and `.max_wait`, safe to cancel;
+  `Permit::finish(Outcome)`, `Outcome::from_parts(status, headers)`, `budget::retry_after(&headers)`,
+  `acquire_all` in name order. A refusal answers 503 with `Retry-After` in a request. (R21)
+- In a job, a `Refused` or a `Limited` anywhere in the error's chain makes the job wait until `retry_at`
+  without spending an attempt nor a snooze; `JobError::wait_until(at)` does it by hand. Each wait counts in
+  `rwfw_jobs.waits`, and past `jobs.max_waits` (10,000) the job dies. (R21)
+- `rwfw_core::client_ip::ClientIp`: the client's address from the socket and `X-Forwarded-For` (every line,
+  from the right) through trusted proxies, the private ranges by default or `server.trusted_proxies`; the
+  key of an IPv6 address groups by `limits.ipv6_prefix` (56). `/health` counts the clients by source. (R21)
+- mod-auth limits sign-in, sign-up and SSO by default: `auth.login.ip` (20 a minute), `auth.login.email_ip`
+  (5 per 15 min), `auth.login.email` (100 an hour), `auth.register.ip`, `auth.register.check.ip` and
+  `auth.sso.ip`, all changeable in `limits.rates`. A sign-in takes its slots before the password is
+  checked; a refusal goes back to the form with the wait. (R21)
+- `rwfw_core::auth::verify_password_async` and `hash_password_async`: Argon2 off the async runtime, one per
+  CPU, a 503 with more than 4 × CPUs waiting. (R21)
+- `rwfw cache clear|prune`, `rwfw limits show|reset|prune` and `rwfw budgets show|resume`, run in the app's
+  binary as `__rwfw cache:*`, `limits:*` and `budgets:*`. (R21)
+- The config sections `cache` and `limits`, `server.trusted_proxies`, `database.service_connections` (the
+  pool of the cache, the limits and the budgets on Postgres, 4 by default) and `jobs.max_waits`. (R21)
+- `/health` gains `client_ip`, `cache`, `limits` and `budgets`. (R21)
+- Tests: `app.cache()`, `app.limits()`, `app.budgets()`, `TestRequest::from_ip` (a request comes from
+  `192.0.2.10`), and `assert_waiting` in `app.jobs()`. (R21)
+- The `rwfw-cache` and `rwfw-limits` skills, and `rwfw docs cache` and `rwfw docs limits`. (R21)
+
+### Changed
+
+- The core migration `202612140001_create_rwfw_cache_and_limits` makes six tables and adds
+  `rwfw_jobs.waits`. The boot logs the core migrations a database lacks: "core migrations pending (..):
+  run `migrate` before serving this version". An enqueue into an older `rwfw_jobs` says "the rwfw_jobs
+  table is older than this rwfw: run `migrate`". (R21)
+- `AppError` is `#[non_exhaustive]` and gains `TooManyRequests` and `Unavailable`. Its
+  `From<anyhow::Error>` returns the `AppError` inside, and finds a `Limited` or a `Refused` anywhere in
+  the chain. (R21)
+- `RWFW_SECRET_KEY` is read, as the docs always said, besides `RWFW__SECRET_KEY`; both set with different
+  values stop the boot. (R21)
+- mod-auth: `AuthStrategy::authenticate` returns `Result<AuthResult, AuthError>` (`InvalidCredentials` or
+  `Infra`), so a failure of the database is no longer "Invalid email or password". An email without an
+  account checks the password against a fake hash. The OIDC discovery and keys stay in `cache.local()` for
+  an hour and serve for a day while the identity provider is down; a key the provider rotated is fetched
+  again, at most once a minute; its HTTP client has a 10 s timeout. (R21)
+- `security.rate_limit` is deprecated: with `enabled: true` the boot declares the limit
+  `rwfw.security.auth` on `/auth/*`, by the client's address, across instances, with a JSON 429.
+  `RateLimiter` and `rate_limit_middleware` are `#[deprecated]`; all three go away in 0.1.0-alpha.23. (R21)
+- `rwfw new module` writes `src/limits.rs` and wires it in `Module::limits`; `rwfw new app` no longer
+  writes `security.rate_limit`. (R21)
+- `rust-version` is 1.95. (R21)
+
 ## 0.1.0-alpha.21 (2026-12-13)
 
 ### Added

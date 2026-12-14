@@ -19,9 +19,14 @@ description: "Add or change background work in an RWFW app: a job (#[job]), an e
      `key` and `after_dead`, so a broken record does not loop;
    - blocking or CPU work goes in `ctx.spawn_blocking(|flag| ..)`, never a bare
      `tokio::task::spawn_blocking`;
+   - a job that calls a rate-limited provider takes a permit of an outbound budget, and a job that counts
+     in a rate limit calls `hit`; either way the refusal goes up with `?`, through `anyhow` and
+     `.context(..)` too, and the job waits for it without spending an attempt, up to `jobs.max_waits`
+     waits. Never `snooze`, sleep or retry by hand for a provider's limit (the `rwfw-limits` skill);
    - work on a timer is a schedule (the `rwfw-schedule` skill); a job that enqueues its own next run is
      only for an interval that depends on the data. Never a `tokio::spawn` loop in `build_app`;
    - `main.rs` calls `rwfw_core::process::run`; the roles are `web`, `worker` and `all`;
    - a test uses `let jobs = app.jobs();` with `jobs.run_due()`, `jobs.perform(job)` and the
-     `assert_enqueued*` asserts; a fake service goes in with `TestApp::builder().provide(..)`.
+     `assert_enqueued*` asserts (`assert_waiting()` for a job a budget or a limit refused); a fake service
+     goes in with `TestApp::builder().provide(..)`.
 3. Verify: `cargo test --workspace`, and `rwfw jobs status` against the dev database.

@@ -1,6 +1,6 @@
 ---
 name: rwfw-testing
-description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, turbo-streams, the database, the bus and SSE streams, jobs and schedules, two instances of the app, or anything that depends on the time. Use before adding a test or changing code that reads the current time."
+description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, turbo-streams, the database, the bus and SSE streams, jobs and schedules, the cache, rate limits and budgets, two instances of the app, or anything that depends on the time. Use before adding a test or changing code that reads the current time."
 ---
 <!-- rwfw:generated -->
 
@@ -39,6 +39,15 @@ description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, 
      `TestApp::builder().provide(..)` (the `rwfw-jobs` skill);
    - a test of a schedule takes `let schedule = app.schedule();` after `app.freeze()`, then
      `schedule.run_due()` and `schedule.travel_to_next(name).await`; never a sleep (the `rwfw-schedule`
-     skill).
+     skill);
+   - every request comes from `192.0.2.10` unless `.from_ip("203.0.113.7")` says otherwise, so mod-auth's
+     limits count a test's sign-ins together: more than 20 posts to `/auth/login` in quick succession, or
+     5 wrong passwords on one email, are refused. Sign in with `app.sign_in(..)`, which does not count;
+     a test of the form itself uses `.from_ip(..)` or turns the limit off with
+     `TestApp::builder().config("limits.rates.auth.login.ip.enabled", false)`;
+   - a test of the cache, a rate limit or a budget looks with `app.cache()` (`assert_cached`,
+     `assert_not_cached`), `app.limits()` (`assert_limited(name, key)`, `assert_not_limited`,
+     `reset_all`) and `app.budgets()` (`show`, `pause`, `assert_paused`), and moves time with
+     `app.travel(..)`.
 3. Verify: `cargo test --workspace`. To look at the database of a failed test, run it again with
    `RWFW_TEST_KEEP_DB=1`; to get the same sample data, with the `RWFW_TEST_SEED` its output printed.

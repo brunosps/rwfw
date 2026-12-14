@@ -40,12 +40,17 @@ For `0.1.0-alpha.3`, RWFW should be treated as a local-framework alpha:
   Its `api_routes()` mount at `api_prefix()`, which defaults to `/api/<name>`; override it to version an
   API (`/api/v1`) without renaming the module. The prefix must start with `/api/` (the CSRF check exempts
   `/api/*`), and two modules cannot share one. Mount API routes through `api_routes()` rather than merging a
-  router after `build()`, or they miss the security headers, CSRF and rate-limit layers.
+  router after `build()`, or they miss the security headers and CSRF, and the `ClientIp` extractor and
+  `limits::layer` answer 500 there.
 - A request goes through `rwfw_core::method_override` (a form's `_method` turns a POST into PUT, PATCH or
-  DELETE), then routing, then the security headers, rate limit, CSRF, precognition and shared props layers,
-  then the handler. The precognition layer keeps the body of a live-validation request
-  (`Precognition: true`) for `#[input]` alone (FRONTEND.md, "Live validation"). `method_override` must run before routing, because axum picks the handler by method before any
-  `Router::layer` middleware, so `RwfwApp::build()` returns the app as the fallback of an outer router that
+  DELETE), then routing, then a layer that reads the client's address once (`ClientIp`, through the
+  trusted proxies; [LIMITS.md](LIMITS.md)), then the security headers, CSRF, precognition and shared props
+  layers, then the handler. With `security.rate_limit.enabled`, deprecated, one more layer between the
+  security headers and CSRF counts every request to `/auth/*` in the limit `rwfw.security.auth`; it
+  leaves this list in 0.1.0-alpha.23, as mod-auth limits sign-in by itself ([AUTH.md](AUTH.md)).
+  The precognition layer keeps the body of a live-validation request (`Precognition: true`) for
+  `#[input]` alone (FRONTEND.md, "Live validation"). `method_override` must run before routing, because
+  axum picks the handler by method before any `Router::layer` middleware, so `RwfwApp::build()` returns the app as the fallback of an outer router that
   runs it. Routes, merges and layers added to that router after `build()` work; a `.fallback(..)` on it
   replaces the whole app, and merging a router that has a fallback panics at boot. The app's 404 page goes
   to `RwfwApp::fallback(handler)`, which runs it inside the layers, so it gets the CSRF token, the shared
@@ -74,6 +79,11 @@ For `0.1.0-alpha.3`, RWFW should be treated as a local-framework alpha:
 - Work on a timer is a schedule, declared in code (`Module::schedule`, `RwfwApp::schedule`). The worker
   enqueues each time once across every instance, from a mark per schedule in `rwfw_schedules` that each
   round locks and moves in the transaction of its enqueue ([SCHEDULE.md](SCHEDULE.md)).
+- A cache, a rate limit or an outbound budget goes through `state.cache`, `state.limits` or
+  `state.budgets`, on tables of the app's database shared by every instance (`rwfw_cache`,
+  `rwfw_rate_limits` and the `rwfw_budget*` tables), through a pool of their own on Postgres. The limits
+  and budgets are declared in code (`Module::limits`, `RwfwApp::limits`) and checked at boot
+  ([CACHE.md](CACHE.md), [LIMITS.md](LIMITS.md)). No other service.
 - Auth identities remain local. OIDC providers link to local `auth.users` through provider+subject identity records and RWFW still issues its own session cookie. The database keeps only the SHA-256 of that cookie ([AUTH.md](AUTH.md)).
 
 ## Rendering / View Layer

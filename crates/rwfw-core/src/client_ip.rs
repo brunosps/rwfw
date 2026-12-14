@@ -203,11 +203,16 @@ impl ClientIpSettings {
         &self,
         extensions: &axum::http::Extensions,
         headers: &HeaderMap,
+        probe: bool,
     ) -> ClientIp {
         let peer = extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|ConnectInfo(addr)| *addr);
-        self.resolve(peer, headers, extensions.get::<Direct>().is_some())
+        let direct = extensions.get::<Direct>().is_some();
+        if probe {
+            return self.read(peer, headers, direct, true);
+        }
+        self.resolve(peer, headers, direct)
     }
 
     /// The client of a request: `peer` is the socket's address, when the server gave it.
@@ -217,7 +222,7 @@ impl ClientIpSettings {
         headers: &HeaderMap,
         direct: bool,
     ) -> ClientIp {
-        let client = self.read(peer, headers, direct);
+        let client = self.read(peer, headers, direct, false);
         let counter = match client.source {
             Source::Socket => &self.socket,
             Source::Forwarded => &self.forwarded,
@@ -227,14 +232,25 @@ impl ClientIpSettings {
         client
     }
 
-    fn read(&self, peer: Option<SocketAddr>, headers: &HeaderMap, direct: bool) -> ClientIp {
+    /// The client of a request. A `probe` (a request to `/health`) logs nothing: the platform
+    /// sends it, from a trusted address and without the header.
+    fn read(
+        &self,
+        peer: Option<SocketAddr>,
+        headers: &HeaderMap,
+        direct: bool,
+        probe: bool,
+    ) -> ClientIp {
         let Some(peer) = peer else {
             return ClientIp::unknown();
         };
         let peer = peer.ip().to_canonical();
         let mut lines = headers.get_all("x-forwarded-for").iter().peekable();
         if !self.trusts(peer, direct) {
-            if lines.peek().is_some() && !self.warned_ignored.swap(true, Ordering::Relaxed) {
+            if !probe
+                && lines.peek().is_some()
+                && !self.warned_ignored.swap(true, Ordering::Relaxed)
+            {
                 tracing::warn!(
                     target: "rwfw::limits",
                     "X-Forwarded-For from {peer} ignored: the peer is not a trusted proxy \
@@ -255,7 +271,7 @@ impl ClientIpSettings {
             .filter(|item| !item.is_empty())
             .collect();
         if items.is_empty() {
-            if !self.warned_without_header.swap(true, Ordering::Relaxed) {
+            if !probe && !self.warned_without_header.swap(true, Ordering::Relaxed) {
                 tracing::warn!(
                     target: "rwfw::limits",
                     "the peer {peer} is a trusted proxy but sent no X-Forwarded-For; if it is a \
@@ -381,13 +397,17 @@ impl Net {
     }
 }
 
-/// The client of every request, read once, before the routes: `build_app` serves through it.
+/// The client of every request, read once, before the routes: `build_app` serves through it. A
+/// request to `/health` comes from the platform (a container's `HEALTHCHECK`, a load balancer, the
+/// kubelet), from a trusted address and without `X-Forwarded-For`: it is not counted in `/health`
+/// and does not warn, so the counts and the log speak of the people only.
 pub(crate) async fn middleware(
     axum::extract::State(settings): axum::extract::State<Arc<ClientIpSettings>>,
     mut request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let client = settings.of_request(request.extensions(), request.headers());
+    let probe = request.uri().path() == "/health";
+    let client = settings.of_request(request.extensions(), request.headers(), probe);
     request.extensions_mut().insert(client);
     next.run(request).await
 }
@@ -558,6 +578,26 @@ mod tests {
         assert_eq!(
             s.counts(),
             serde_json::json!({"socket": 1, "forwarded": 0, "unknown": 1})
+        );
+    }
+
+    #[test]
+    fn a_health_probe_is_not_counted_nor_warned_about() {
+        let s = settings(None);
+        let mut extensions = axum::http::Extensions::new();
+        extensions.insert(ConnectInfo(peer("127.0.0.1").unwrap()));
+        let ip = s.of_request(&extensions, &HeaderMap::new(), true);
+        assert_eq!(ip.source(), Source::Unknown);
+        assert!(!s.warned_without_header.load(Ordering::Relaxed));
+        assert_eq!(
+            s.counts(),
+            serde_json::json!({"socket": 0, "forwarded": 0, "unknown": 0})
+        );
+        s.of_request(&extensions, &HeaderMap::new(), false);
+        assert!(s.warned_without_header.load(Ordering::Relaxed));
+        assert_eq!(
+            s.counts(),
+            serde_json::json!({"socket": 0, "forwarded": 0, "unknown": 1})
         );
     }
 }

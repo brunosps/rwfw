@@ -19,7 +19,7 @@ use rwfw_core::schedule::Units;
 /// Every `POST /auth/login` whose form validates, by the client's address.
 pub const LOGIN_IP: &str = "auth.login.ip";
 /// Each sign-in attempt, by the email (lowercase) and the client's address together: the strict
-/// lock, which leaves the account's owner alone when she comes from another address.
+/// lock, which leaves the account's owner alone when they come from another address.
 pub const LOGIN_EMAIL_IP: &str = "auth.login.email_ip";
 /// Each sign-in attempt, by the email (lowercase): the ceiling on guesses at one account from
 /// every address.

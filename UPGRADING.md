@@ -3,6 +3,79 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.21 → 0.1.0-alpha.22
+
+The cache, rate limits and outbound budgets arrive ([docs/CACHE.md](docs/CACHE.md),
+[docs/LIMITS.md](docs/LIMITS.md)), and mod-auth limits sign-in by default.
+
+1. **Run `migrate` before this version serves.** The core migration
+   `202612140001_create_rwfw_cache_and_limits` makes six tables and adds `rwfw_jobs.waits`, with a default:
+   on Postgres it does not rewrite the table. Without it, mod-auth's sign-in answers 503 (its limits by email
+   fail closed), the cache stores nothing and the budgets refuse. The boot logs "core migrations pending
+   (..): run `migrate` before serving this version" until it runs.
+2. **Check the proxy.** The limits count by the client's address. Behind Traefik or nginx on a private
+   network it works as it is; behind a proxy or a load balancer with a public address (Cloudflare, a cloud
+   LB), set `server.trusted_proxies` to its ranges, or every client shares the proxy's address. After the
+   deploy, `/health` shows `"client_ip": {"socket": n, "forwarded": n, "unknown": n}`: an `unknown` that
+   grows, or the log "X-Forwarded-For from .. ignored", means the setting is missing. Behind nginx, pass the
+   header: `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Rootless Docker and Kubernetes
+   with `externalTrafficPolicy: Cluster` hide the client ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)).
+3. **Serve with `rwfw_core::process::run`** (the `main.rs` of 0.1.0-alpha.20), which passes the socket's
+   address. A server without `ConnectInfo<SocketAddr>` makes every client unknown.
+4. **mod-auth's limits** are on: sign-in 20 a minute per address, 5 attempts per 15 minutes per email and
+   address, 100 an hour per email; sign-up 10 per 15 minutes per address; SSO 30 a minute per address.
+   Change or turn one off in the config:
+
+   ```yaml
+   limits:
+     rates:
+       "auth.login.ip": { limit: 50 }
+       "auth.register.ip": { enabled: false }
+   ```
+
+5. **Test suites** that sign in many times meet them: every request of `TestApp` comes from `192.0.2.10`.
+   Turn the limit off for that test, or vary the address:
+
+   ```rust
+   let app = TestApp::builder()
+       .config("limits.rates.auth.login.email_ip.enabled", false)
+       .boot(build_router, run_migrations)
+       .await;
+   app.post("/auth/login").from_ip("198.51.100.7").form(&input).await;
+   ```
+
+6. **`security.rate_limit` is deprecated** and goes away in 0.1.0-alpha.23, with `RateLimiter` and
+   `rate_limit_middleware`. Until then `enabled: true` declares the limit `rwfw.security.auth` on `/auth/*`,
+   and it behaves differently: it counts by the real client address across instances (not per process by the
+   first `X-Forwarded-For` item), by GCRA (up to 2N − 1 in the first window, not N in any window), and answers
+   a JSON 429 with `Retry-After`, the browser's `GET /auth/login` included. mod-auth's own limits cover
+   sign-in: remove the section. A route that used `RateLimiter` directly declares a limit and takes
+   `route_layer(limits::layer(name, By::Ip))`. A build with `-D warnings` needs `#[allow(deprecated)]` on that
+   use until it moves.
+7. **`RWFW_SECRET_KEY` is read now,** besides `RWFW__SECRET_KEY`. An app that set it expecting it to work
+   signs its reactive tokens with it from now on, and the tokens issued before stop working (a page reload
+   fixes it). Both set with different values stop the boot. Set one in production: the sensitive limit keys
+   (addresses, emails) are an HMAC of it, and without it they are a plain SHA-256, which the boot warns
+   about.
+8. **Move the home-made pieces** where they fit (recommended): a `HashMap` with a time, or a table of
+   fetched values, becomes `state.cache`; a counter table with `ON CONFLICT`, or a `blocked_until`, becomes a
+   declared limit; a provider's rate, its `Retry-After` and a spend cap become a budget, and a job refused by
+   one waits by itself.
+9. **Connections:** on Postgres, the cache, the limits and the budgets open a pool of their own, up to
+   `database.service_connections` (4) per instance, on first use. Count it against `max_connections`.
+10. **Replication:** a `FOR ALL TABLES` publication (CDC) gets an event per counted request; leave out
+   `rwfw_cache`, `rwfw_rate_limits`, `rwfw_budgets`, `rwfw_budget_slots`, `rwfw_budget_spend` and
+   `rwfw_budget_reservations`.
+
+Breaking changes in types:
+
+- `AppError` is `#[non_exhaustive]`, with two new variants (`TooManyRequests`, `Unavailable`): a `match` on
+  it outside RWFW needs a `_` arm.
+- mod-auth's `AuthStrategy::authenticate` returns `Result<AuthResult, AuthError>`. A strategy of the app's
+  own returns `AuthError::InvalidCredentials` for a wrong password and `AuthError::Infra(error)` (or `?` on an
+  `AppError`, an `anyhow::Error` or a `DbErr`) for the rest; only the first counts as an attempt.
+- `rust-version` is 1.95.
+
 ## 0.1.0-alpha.20 → 0.1.0-alpha.21
 
 Schedules arrive ([docs/SCHEDULE.md](docs/SCHEDULE.md)). Nothing breaks.

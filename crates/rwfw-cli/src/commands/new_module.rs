@@ -271,7 +271,11 @@ fn limits_rs(module: &str) -> String {
 //!
 //! pub fn declare(l: &mut Limits) {{
 //!     l.rate("{name}.search.ip", 30, 1.minutes());
-//!     l.budget("{name}.openai").rate(500, 1.minutes()).concurrency(8).spend_per_day(2_000);
+//!     l.budget("{name}.openai")
+//!         .rate(500, 1.minutes())
+//!         .concurrency(8)
+//!         .spend_per_day(2_000)
+//!         .tz("America/Sao_Paulo");
 //! }}
 //! ```
 //!

@@ -56,6 +56,109 @@ An `auth:` section that does not parse (for example `session_ttl: "one day"`) lo
 `Invalid auth config` and turns all three routes off until it is fixed. A typo must not turn back on a
 route the app meant to disable. An app with no `auth:` section gets the defaults.
 
+## Rate limits on sign-in, sign-up and SSO
+
+mod-auth declares six rate limits in its `Module::limits`, on by default. Each counts by its key: a limit
+of N per period lets N through at once, then one every period ÷ N. The limits themselves, the client's
+address and the config are in [LIMITS.md](LIMITS.md) (`rwfw docs limits`).
+
+| Name | Counts | Default | While its database fails |
+|---|---|---|---|
+| `auth.login.ip` | every `POST /auth/login` whose form validates, by the client's address | 20 a minute (then one every 3 s) | counts in memory |
+| `auth.login.email_ip` | each sign-in attempt, by the email (lowercase) and the address together | 5 per 15 minutes (then one every 3 min) | refuses, 503 |
+| `auth.login.email` | each sign-in attempt, by the email (lowercase), from any address | 100 an hour (then one every 36 s) | refuses, 503 |
+| `auth.register.ip` | every `POST /auth/register`, forms that fail validation included, by address | 10 per 15 minutes (then one every 90 s) | counts in memory |
+| `auth.register.check.ip` | the live check of the sign-up email (`Precognition`), by address | 60 a minute | counts in memory |
+| `auth.sso.ip` | the start of `/auth/sso/*`, and a callback with an invalid `state`, by address | 30 a minute | counts in memory |
+
+All six are sensitive: the stored key is an HMAC of the address or the email, keyed from the app's
+`secret_key` (`RWFW_SECRET_KEY`), never the address or the email as they are. Without `secret_key` the
+key is a plain SHA-256, which a list of emails reverses, and the boot warns in production.
+
+**A sign-in** counts before the password is checked:
+
+1. the form validates (`#[input]`);
+2. `auth.login.ip` counts the address;
+3. `auth.login.email_ip` and `auth.login.email` take their slot. The slot is taken in the same statement
+   that checks the limit, so 50 attempts at once on one email check the password 5 times at most. A
+   refusal of `auth.login.email` gives the slot of `auth.login.email_ip` back;
+4. the password is checked;
+5. the right password starts `auth.login.email_ip` over and gives back the slot of `auth.login.email`: a
+   success does not count against the account. A wrong password keeps both slots. A failure that is not
+   an attempt (the database, a busy password check) gives both back and answers 500 or 503.
+
+From one address, an attacker gets 5 tries at an account and then one every 3 minutes, and 20 sign-ins
+in all, then one every 3 s. The account's owner, coming from another address, is not held back by what
+that address did. To lock the owner out from every address, an attacker has to fill the account's
+ceiling: 100 attempts, 5 from each of 20 addresses at once, then one every 36 s to keep it full. The same
+ceiling holds guesses spread over many addresses to that pace. When the client's address is unknown
+([LIMITS.md](LIMITS.md)), `auth.login.email_ip` counts `{email}|?` with 30 times the limit, and the
+ceiling per email still holds.
+
+**What the person sees.** A refused sign-in goes back to the login page with "Too many sign-in attempts.
+Try again in 3 minutes." on the email field, in seconds under a minute, as a wrong password does. A
+request that asks for JSON gets the 429 with `Retry-After` and the message under `errors.email`. A
+refused sign-up goes back to its page with "Too many sign-up attempts. Try again in N minutes.", and a
+refused SSO start goes back to the login page with the message as an error flash. The callback of an SSO
+sign-in is never refused, because the identity provider's code is single use and would be lost.
+
+While the database of the limits fails, and on Postgres until `migrate` creates `rwfw_rate_limits`, the
+two limits by email refuse rather than let guesses through uncounted: the login page shows "Sign-in is
+temporarily unavailable. Try again in a moment.", and a JSON request gets a 503 with `Retry-After: 1`.
+The other four count in the memory of each instance.
+
+**Changing them.** `limits.rates.<name>` in the config takes `enabled`, `limit`, `period_secs` and
+`burst`, and changes only what it names. A new `limit` without a `burst` moves the burst with it.
+
+```yaml
+limits:
+  rates:
+    "auth.login.ip": { limit: 60 }
+    auth:
+      register:
+        ip: { limit: 50 }          # the same as "auth.register.ip": { limit: 50 }
+```
+
+From the environment, `RWFW__LIMITS__RATES__AUTH__LOGIN__IP__LIMIT=60`; to turn one off,
+`RWFW__LIMITS__RATES__AUTH__LOGIN__IP__ENABLED=false`. A limit that is off lets everything through. A
+name in `limits.rates` that no code declares stops the boot, so a typo does not go unnoticed. Turn the
+limits by email off only where something in front of the app limits sign-in.
+
+**Many people behind one address.** A school or an office behind one NAT, a mobile carrier's CGNAT and a
+company VPN put many people on one public IPv4 address, and they share `auth.login.ip` and
+`auth.register.ip`. A class of 30 that signs up at once from one lab gets 10 sign-ups, then one every
+90 s; 40 people who sign in at the start of a meeting get 20, then one every 3 s. The limits by email do
+not mix them up: one person's wrong passwords never lock a colleague. An IPv6 client counts by its /56
+(`limits.ipv6_prefix`), which a provider usually gives one customer, a home or an office. An app whose
+people come through shared addresses raises the two limits by address and keeps the ones by email. A
+proxy in front of the app that is not a trusted proxy makes every person look like the proxy: see
+"Behind a proxy" in [DISTRIBUTION.md](DISTRIBUTION.md).
+
+**What sign-in no longer tells.** An email without an account, and an account without a password (SSO
+only), check the password against a fake Argon2 hash with the parameters of `Argon2::default()`. The
+three cases do the same work and answer "Invalid email or password", so the time of the answer does not
+say which emails have an account. Two differences remain: the query that finds the row or not, which
+takes microseconds, below the noise of the network; and an account whose hash was made with other Argon2
+parameters, whose check costs what those parameters cost. A failure of the database answers 500, not
+"Invalid email or password", and is not an attempt.
+
+The password check runs off the async runtime (`rwfw_core::auth::verify_password_async`), one per CPU at a
+time: each check allocates 19 MiB and takes tens of milliseconds, and the fake hash extends that cost to
+any email. With more than 4 × CPUs waiting, sign-in answers 503 with `Retry-After: 1` instead of queueing
+without end. Code of the app that checks or hashes a password calls `verify_password_async` and
+`hash_password_async` the same way.
+
+**What sign-up still tells.** Sign-up answers "Email already taken", on submit and in the live check, so
+it says whether an email has an account. The limits give that a cost (10 sign-ups per 15 minutes and 60
+live checks a minute per address); they do not close it. An app for which that matters turns
+`auth.registration` off and signs people up another way, such as an invite.
+
+**`security.rate_limit` is deprecated.** With `enabled: true` it is now the limit `rwfw.security.auth`
+(`max_requests` per `window_secs`) on every request to `/auth/*`, pages and live validation included, by
+the client's address and shared by the instances, with a JSON 429 and `Retry-After`; the boot warns.
+It goes away in 0.1.0-alpha.23. Remove the block: mod-auth's limits replace it, and another route gets a
+limit of its own ([LIMITS.md](LIMITS.md)).
+
 ## Who may send a form: `authorize`
 
 A form's input says who may send it, and the struct does not compile without it
@@ -85,11 +188,9 @@ not send gets 401 or 403 JSON before the body is read.
 `check = path::to::fn`, an `async fn(&Input, &mut Authorize<'_>) -> Result<(), AppError>` that runs after
 the validation, on submit and live. The sign-up form checks "Email already taken" there
 ([FRONTEND.md](FRONTEND.md), "Rules that need the app: `check`"). Like the submit, the live check tells
-whoever asks whether an email has an account. Turn on the `/auth/*` rate limit
-(`security.rate_limit.enabled`) if that matters to the app. The limit counts every request to `/auth/*`,
-pages and live validation included: one sign-up uses about six of the default ten a minute, more when the
-user fixes fields. Raise `security.rate_limit.max_requests`, or take `data-controller="precognition"` off
-the app's sign-up template.
+whoever asks whether an email has an account. mod-auth limits both by address, the live check in a limit
+of its own (`auth.register.check.ip`), so a person who fixes fields does not use up the sign-ups
+("Rate limits on sign-in, sign-up and SSO" above).
 
 ## SSO buttons and the logout form
 
