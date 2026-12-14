@@ -16,8 +16,18 @@ pub(crate) fn setup(
     mailables: &[&'static MailableRegistration],
     role: Role,
 ) -> anyhow::Result<Option<MailConfig>> {
-    let section = app.mail()?;
     let tests = app.is_test_harness() || app.is_test();
+    setup_with(app, !mailables.is_empty(), role, tests)
+}
+
+/// [`setup`], with whether the binary has a Mailable and whether this is a test said.
+fn setup_with(
+    app: &AppConfig,
+    has_mailables: bool,
+    role: Role,
+    tests: bool,
+) -> anyhow::Result<Option<MailConfig>> {
+    let section = app.mail()?;
     let mut config = match section {
         Some(config) if !config.transports.is_empty() => config,
         other => {
@@ -26,7 +36,7 @@ pub(crate) fn setup(
                 implicit(base, IMPLICIT_MEMORY, TransportConfig::Memory)
             } else if app.is_development_declared() {
                 implicit(base, IMPLICIT_LOG, TransportConfig::Log)
-            } else if mailables.is_empty() {
+            } else if !has_mailables {
                 return Ok(None);
             } else {
                 anyhow::bail!(
@@ -43,7 +53,7 @@ pub(crate) fn setup(
             *transport = TransportConfig::Memory;
         }
     }
-    check(app, &config, role)?;
+    check(app, &config, role, tests)?;
     if config.redirect_to.is_some() && !config.allow_domains.is_empty() {
         tracing::warn!(
             target: super::run::TARGET,
@@ -64,7 +74,7 @@ fn implicit(mut base: MailConfig, name: &str, transport: TransportConfig) -> Mai
     base
 }
 
-fn check(app: &AppConfig, config: &MailConfig, role: Role) -> anyhow::Result<()> {
+fn check(app: &AppConfig, config: &MailConfig, role: Role, tests: bool) -> anyhow::Result<()> {
     for (name, transport) in &config.transports {
         match transport {
             TransportConfig::Smtp(smtp) => {
@@ -125,7 +135,6 @@ fn check(app: &AppConfig, config: &MailConfig, role: Role) -> anyhow::Result<()>
     // The safety net: outside production and the tests, a transport that delivers for real
     // needs a word that says so.
     let production = app.env() == "production";
-    let tests = app.is_test_harness() || app.is_test();
     let guarded =
         config.redirect_to.is_some() || !config.allow_domains.is_empty() || config.deliver;
     if !production && !tests && !guarded {
@@ -195,6 +204,15 @@ pub(crate) async fn check_table(
 /// The base of a mail's links: `app.url`; in the declared development and in the tests, a
 /// default on `localhost`. Required with a Mailable anywhere else.
 pub(crate) fn app_url(app: &AppConfig, has_mailables: bool) -> anyhow::Result<Option<String>> {
+    let tests = app.is_test_harness() || app.is_test();
+    app_url_with(app, has_mailables, tests)
+}
+
+fn app_url_with(
+    app: &AppConfig,
+    has_mailables: bool,
+    tests: bool,
+) -> anyhow::Result<Option<String>> {
     if let Some(url) = app.app_url() {
         let Some(base) = crate::view::absolute::base(&url) else {
             anyhow::bail!(
@@ -203,7 +221,7 @@ pub(crate) fn app_url(app: &AppConfig, has_mailables: bool) -> anyhow::Result<Op
         };
         return Ok(Some(base));
     }
-    if app.is_test_harness() || app.is_test() {
+    if tests {
         return Ok(Some("http://localhost".to_string()));
     }
     if app.is_development_declared() {
@@ -265,6 +283,171 @@ fn has_stylesheet_link(source: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A config outside the harness, with `entries` over the defaults.
+    fn config(entries: &[(&str, &str)]) -> AppConfig {
+        let mut config = AppConfig::for_test("sqlite::memory:")
+            .unwrap()
+            .outside_the_harness();
+        for (key, value) in entries {
+            config = config.with_override(key, *value).unwrap();
+        }
+        config
+    }
+
+    fn setup_error(entries: &[(&str, &str)], role: Role) -> String {
+        match setup_with(&config(entries), true, role, false) {
+            Ok(_) => panic!("the boot took {entries:?}"),
+            Err(error) => format!("{error:#}"),
+        }
+    }
+
+    const RELAY: [(&str, &str); 2] = [
+        ("mail.transports.relay.driver", "smtp"),
+        ("mail.transports.relay.host", "smtp.example.com"),
+    ];
+
+    #[test]
+    fn without_a_transport() {
+        // A binary without a Mailable needs no mail.
+        assert!(setup_with(&config(&[]), false, Role::All, false).unwrap().is_none());
+        // With one, outside the declared development and the tests, the boot stops; the
+        // development by lack of config (no `env`, no `RWFW_ENV`) included.
+        let error = setup_error(&[("env", "staging")], Role::All);
+        assert!(error.contains("mail has no transport"), "{error}");
+        if std::env::var_os("RWFW_ENV").is_none() {
+            let error = setup_error(&[], Role::All);
+            assert!(error.contains("mail has no transport"), "{error}");
+        }
+        // The declared development writes to the log; the tests keep the mails in memory.
+        let dev = setup_with(&config(&[("env", "development")]), true, Role::All, false)
+            .unwrap()
+            .unwrap();
+        assert!(dev.implicit);
+        assert!(matches!(dev.transports.get(IMPLICIT_LOG), Some(TransportConfig::Log)));
+        let tests = setup_with(&config(&[]), true, Role::All, true).unwrap().unwrap();
+        assert!(matches!(tests.transports.get(IMPLICIT_MEMORY), Some(TransportConfig::Memory)));
+    }
+
+    #[test]
+    fn the_password_crosses_the_network_only_in_tls() {
+        let mut entries = RELAY.to_vec();
+        entries.extend([
+            ("env", "production"),
+            ("mail.transports.relay.tls", "none"),
+            ("mail.transports.relay.username", "apikey"),
+        ]);
+        let error = setup_error(&entries, Role::Web);
+        assert!(error.contains("tls: none with a username"), "{error}");
+        // On the loopback (the Mailpit of the development), it boots.
+        entries[1] = ("mail.transports.relay.host", "127.0.0.1");
+        assert!(setup_with(&config(&entries), true, Role::Web, false).is_ok());
+    }
+
+    #[test]
+    fn the_password_variable_is_needed_where_the_worker_runs() {
+        let mut entries = RELAY.to_vec();
+        entries.extend([
+            ("env", "production"),
+            ("mail.transports.relay.username", "apikey"),
+            ("mail.transports.relay.password_env", "RWFW_TEST_MAIL_PASSWORD_NEVER_SET"),
+        ]);
+        let error = setup_error(&entries, Role::Worker);
+        assert!(error.contains("RWFW_TEST_MAIL_PASSWORD_NEVER_SET"), "{error}");
+        // The web role sends nothing, and the secret need not be there.
+        assert!(setup_with(&config(&entries), true, Role::Web, false).is_ok());
+    }
+
+    #[test]
+    fn the_ses_endpoint_is_https_but_on_the_loopback() {
+        let entries = [
+            ("env", "production"),
+            ("mail.transports.ses.driver", "ses"),
+            ("mail.transports.ses.region", "us-east-1"),
+            ("mail.transports.ses.endpoint", "http://ses.example.com"),
+        ];
+        let error = setup_error(&entries, Role::Web);
+        if cfg!(feature = "ses") {
+            assert!(error.contains("endpoint must be https"), "{error}");
+            let mut local = entries;
+            local[3] = ("mail.transports.ses.endpoint", "http://127.0.0.1:4566");
+            assert!(setup_with(&config(&local), true, Role::Web, false).is_ok());
+        } else {
+            assert!(error.contains("the feature `ses`"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_safety_net_outside_production() {
+        let mut entries = RELAY.to_vec();
+        entries.push(("env", "staging"));
+        let error = setup_error(&entries, Role::Web);
+        assert!(error.contains("sends through relay to real mailboxes"), "{error}");
+        for guard in [
+            ("mail.redirect_to", "qa@example.com"),
+            ("mail.deliver", "true"),
+        ] {
+            let mut guarded = entries.clone();
+            guarded.push(guard);
+            assert!(
+                setup_with(&config(&guarded), true, Role::Web, false).is_ok(),
+                "{guard:?}"
+            );
+        }
+        let allowed = config(&entries)
+            .with_override("mail.allow_domains", vec!["example.com"])
+            .unwrap();
+        assert!(setup_with(&allowed, true, Role::Web, false).is_ok());
+        // Production delivers; so does a transport on the loopback anywhere.
+        let mut production = RELAY.to_vec();
+        production.push(("env", "production"));
+        assert!(setup_with(&config(&production), true, Role::Web, false).is_ok());
+        let mut mailpit = RELAY.to_vec();
+        mailpit[1] = ("mail.transports.relay.host", "localhost");
+        mailpit.extend([("env", "staging"), ("mail.transports.relay.tls", "none")]);
+        assert!(setup_with(&config(&mailpit), true, Role::Web, false).is_ok());
+    }
+
+    #[test]
+    fn the_harness_makes_every_transport_memory_before_the_checks() {
+        let entries = [
+            ("mail.transports.relay.driver", "smtp"),
+            ("mail.transports.relay.host", "smtp.example.com"),
+            ("mail.transports.relay.username", "apikey"),
+            ("mail.transports.relay.password_env", "RWFW_TEST_MAIL_PASSWORD_NEVER_SET"),
+        ];
+        let mut harness = AppConfig::for_test("sqlite::memory:").unwrap();
+        for (key, value) in entries {
+            harness = harness.with_override(key, value).unwrap();
+        }
+        let config = setup_with(&harness, true, Role::Worker, true).unwrap().unwrap();
+        assert!(matches!(config.transports.get("relay"), Some(TransportConfig::Memory)));
+    }
+
+    #[test]
+    fn the_app_url() {
+        let staging = config(&[("env", "staging")]);
+        let error = app_url_with(&staging, true, false).unwrap_err().to_string();
+        assert!(error.contains("app.url is required with a Mailable"), "{error}");
+        assert_eq!(app_url_with(&staging, false, false).unwrap(), None);
+        assert_eq!(
+            app_url_with(&staging, true, true).unwrap().as_deref(),
+            Some("http://localhost")
+        );
+        assert_eq!(
+            app_url_with(&config(&[("env", "development")]), true, false)
+                .unwrap()
+                .as_deref(),
+            Some("http://localhost:3000")
+        );
+        let given = config(&[("app.url", "https://app.example.com/")]);
+        assert_eq!(
+            app_url_with(&given, true, false).unwrap().as_deref(),
+            Some("https://app.example.com")
+        );
+        let bad = config(&[("app.url", "app.example.com")]);
+        assert!(app_url_with(&bad, true, false).is_err());
+    }
 
     #[test]
     fn finds_a_stylesheet_link() {

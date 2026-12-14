@@ -911,6 +911,13 @@ impl AppConfig {
         Ok(None)
     }
 
+    /// The same config, as if no test constructor made it: the unit tests of the boot's checks.
+    #[cfg(test)]
+    pub(crate) fn outside_the_harness(mut self) -> Self {
+        self.test_harness = false;
+        self
+    }
+
     /// Build a minimal configuration for tests, overriding only the database URL.
     /// Avoids mutating process-global environment variables across parallel tests.
     #[doc(hidden)]
