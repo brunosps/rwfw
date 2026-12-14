@@ -1351,6 +1351,10 @@ Todas em inglês, como as do resto do rwfw:
 - **O `from` do Mailpit gerado** é `noreply@example.com`: a validação do endereço recusa um domínio sem ponto,
   como `localhost`.
 - **O `mail:send-test`** não aplica o `redirect_to` nem o `allow_domains`: o `--to` é explícito.
+- **No SES, um erro de rede antes de o pedido sair inteiro** é ambíguo, e não "não pegou" como a tabela da
+  seção 6 diz: o reqwest não informa se o corpo saiu todo, e distinguir pediria um corpo em stream com uma marca
+  de fim (a feature `stream` do reqwest). A conexão que não abre continua "não pegou". Um erro do SES cujo corpo
+  não se lê segue o status e o tipo do cabeçalho `x-amzn-ErrorType`.
 - **Os campos de log** têm os nomes da seção 15.
 - **O `security.rate_limit` que sobrou na config:** com `enabled: true`, o boot para, porque o `/auth/*` perderia
   o limite sem aviso; com `enabled: false`, só um `warn`.

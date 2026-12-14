@@ -325,3 +325,7 @@ fn reply_error(phase: Phase, error: &lettre::transport::smtp::Error) -> Refusal 
         None => Refusal::not_taken(format!("{}: {error}", phase.label()), true),
     }
 }
+
+#[cfg(test)]
+#[path = "smtp_tests.rs"]
+mod tests;

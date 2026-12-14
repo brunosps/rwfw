@@ -7,6 +7,8 @@ pub(crate) mod memory;
 #[cfg(feature = "ses")]
 pub(crate) mod ses;
 pub(crate) mod smtp;
+#[cfg(test)]
+pub(crate) mod testkit;
 
 use std::fmt;
 use std::sync::Arc;

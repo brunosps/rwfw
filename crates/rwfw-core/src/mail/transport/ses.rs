@@ -136,10 +136,15 @@ impl Ses {
                 tracing::warn!(target: super::log::TARGET, "SES took the mail; its answer did not read: {error}");
                 String::new()
             }
+            // The status and the header's type still say what SES did: a 429 asked to wait,
+            // a 403 did not take it. Only the message, which some rows read, is lost.
             Err(error) => {
-                return Err(Refusal::Uncertain {
-                    error: format!("SES {status}: the answer did not read: {error}"),
-                });
+                return Err(classify::ses(
+                    status,
+                    header_type.as_deref(),
+                    &format!("the answer did not read: {error}"),
+                    retry_after,
+                ));
             }
         };
         let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
@@ -210,3 +215,7 @@ impl Ses {
             .collect())
     }
 }
+
+#[cfg(test)]
+#[path = "ses_tests.rs"]
+mod tests;
