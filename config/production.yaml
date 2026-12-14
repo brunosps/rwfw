@@ -30,3 +30,13 @@ auth:
 blog:
   posts_per_page: 20
   allow_comments: true
+
+app:
+  # The links of the mails get it in front (RWFW__APP__URL).
+  url: "http://localhost:8080"
+
+# The dogfood app sends no real mail: its transport is the log (docs/MAIL.md).
+mail:
+  from: "RWFW <noreply@example.com>"
+  transports:
+    log: { driver: log }

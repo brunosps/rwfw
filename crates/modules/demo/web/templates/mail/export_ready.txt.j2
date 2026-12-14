@@ -1,0 +1,5 @@
+{% extends "rwfw/mail/layout.txt.j2" %}
+{% block content %}Export #{{ export_id }} is ready.
+
+The export of {{ rows }} rows ended. Open it at:
+{{ route('/demo/poll') }}?export={{ export_id }}{% endblock %}

@@ -34,3 +34,8 @@ blog:
 app:
   # Public URL: og:image and the canonical link in the layout get it in front.
   url: "http://localhost:3000"
+
+# In the declared development (`rwfw dev` sets RWFW_ENV) the mails go to the log, and
+# /__rwfw/mail shows each one (docs/MAIL.md).
+mail:
+  from: "RWFW <noreply@example.com>"
