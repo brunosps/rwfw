@@ -41,6 +41,16 @@ pub use mailable::{
 /// The template context's value and the macro that builds one, as the views use them: a
 /// module's crate needs no `minijinja` of its own.
 pub use minijinja::{Value, context};
+/// The names of the Mailables the binary registers: what `rwfw_tauri::desktop::attach_app`
+/// refuses.
+#[doc(hidden)]
+pub fn __registered_mailables() -> Vec<&'static str> {
+    job::registered()
+        .into_iter()
+        .map(|registration| registration.name)
+        .collect()
+}
+
 /// `#[mailable(name = "..")]` on `impl Mailable for T`: see [`Mailable`].
 pub use rwfw_macros::mailable;
 
