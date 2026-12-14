@@ -168,6 +168,15 @@ pub(super) fn compose_dev_yaml(context: &AppTemplateContext) -> String {
     volumes:
       - pgadmin-data:/var/lib/pgadmin
 
+  # The mails of the app in development: config/development.yaml sends to it, and the
+  # inbox is at http://localhost:8025 (`rwfw docs mail`). A new SMTP port goes with
+  # RWFW__MAIL__TRANSPORTS__MAILPIT__PORT.
+  mailpit:
+    image: axllent/mailpit:v1.35
+    ports:
+      - "${{RWFW_MAILPIT_SMTP_PORT:-1025}}:1025"
+      - "${{RWFW_MAILPIT_UI_PORT:-8025}}:8025"
+
 volumes:
   postgres-data:
   pgadmin-data:
