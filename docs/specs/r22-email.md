@@ -156,7 +156,9 @@ fatos, que achou 39 de 43 referências ao código do rwfw certas e corrigiu as o
 - **O erro do lettre não diz a fase.** Não há `is_connection()`; uma falha no handshake TLS chega como erro de
   conexão (`is_tls()` falso); a conexão que fecha sem resposta chega como `is_response()` com `status()` nulo;
   e o `send` de alto nível não diz se um 550 veio do `MAIL FROM` ou do `RCPT TO`. A API de baixo nível é pública:
-  `AsyncSmtpConnection::connect_tokio1`, `starttls`, `auth`, `command` e `message`.
+  `AsyncSmtpConnection::connect_tokio1`, `starttls`, `auth`, `command`, `message_iter` e `read_response`. O
+  `ServerInfo` do EHLO só guarda o `8BITMIME`, o `SMTPUTF8`, o `STARTTLS` e os mecanismos do AUTH: não o `SIZE` nem
+  o `ENHANCEDSTATUSCODES`.
 - **O `send` do lettre falha a mensagem inteira num `RCPT TO` recusado**, a menos que se ligue o
   `allow_partial_recipients`, que não diz quais foram recusados.
 - **O pool do lettre** limita só as conexões ociosas, e devolve ao pool a conexão de um envio cancelado no meio
@@ -540,9 +542,9 @@ O envio morre com `too_large`, sem tentar de novo, porque a próxima tentativa g
 `cid:` fica fora.
 
 **O tamanho da mensagem** é medido depois da codificação MIME (um anexo cresce cerca de 37% em base64) e
-conferido por transporte: o `ses` recusa acima de 40 MB sem chamar a API, e o `smtp` recusa acima do `SIZE` que
-o servidor anuncia no EHLO, sem mandar o `MAIL FROM`. As duas recusas são "recusou a mensagem" daquele
-transporte (seção 6).
+conferido por transporte: o `ses` recusa acima de 40 MB sem chamar a API. No `smtp`, a recusa por tamanho vem
+do servidor, no 552 ou no `5.3.4` da resposta ao ponto final: o lettre não lê o `SIZE` que o servidor anuncia no
+EHLO. As duas recusas são "recusou a mensagem" daquele transporte (seção 6).
 
 ### 5. Os transportes
 
@@ -570,9 +572,13 @@ as chaves na struct do driver, com `deny_unknown_fields` e o caminho no erro, po
 (`RWFW__MAIL__TRANSPORTS__RELAY__PORT=2525`) chega como texto.
 
 **`smtp`.** O rwfw conversa com o servidor pela conexão de baixo nível do lettre
-(`AsyncSmtpConnection::connect_tokio1`, `starttls`, `auth`, `command`, `message`), com um
-`tokio::time::timeout` em cada fase, e classifica cada falha pela fase em que ela aconteceu (seção 6). Uma
-conexão por envio, que termina com `QUIT`: sem pool.
+(`AsyncSmtpConnection::connect_tokio1`, `starttls`, `auth`, `command`, `message_iter`), com um
+`tokio::time::timeout` em cada chamada, e classifica cada falha pela fase em que ela aconteceu (seção 6). Uma
+conexão por envio, que termina com `QUIT`: sem pool. O `message_iter` recebe o corpo por um iterador que marca
+quando acaba; depois disso o lettre escreve o ponto final e lê a resposta, então a marca separa "o corpo não
+saiu inteiro" (não pegou) de "o ponto final começou a sair" (ambíguo, sem resposta). Testado contra um servidor
+falso em processo: o 354 do `DATA` volta como sucesso, e a conexão que fecha depois do ponto final chega como
+`incomplete response` com a marca ligada.
 
 | Chave | Padrão | O que é |
 |---|---|---|
@@ -580,15 +586,17 @@ conexão por envio, que termina com `QUIT`: sem pool.
 | `port` | 587 com `starttls`, 465 com `tls`, 25 com `none` | |
 | `tls` | `starttls` | `starttls`: o servidor tem de oferecer o STARTTLS, senão falha (nunca cai para texto puro); `tls`: TLS implícito (465); `none`: sem TLS |
 | `username`, `password_env` | nenhum | `password_env` é o nome da variável de ambiente com a senha, como o `client_secret_env` do SSO. A senha nunca vai na config |
-| `timeout_secs` | 15 | o prazo de cada fase: a conexão, o TLS, a saudação, o EHLO, o STARTTLS, o AUTH e cada comando |
+| `timeout_secs` | 15 | o prazo de cada chamada: o STARTTLS, o AUTH e cada comando; a conexão, o TLS implícito, a saudação e o EHLO, que o lettre faz numa chamada só, têm o dobro |
 | `final_timeout_secs` | 120 | o prazo da resposta ao ponto final, a que diz se o servidor aceitou |
 | `hello_name` | o domínio do `mail.from`, em ASCII | o nome no EHLO, nunca o hostname do container |
 
-- **Os prazos.** O corpo tem `timeout_secs` mais 1 s por MB. A resposta ao ponto final tem um prazo bem maior que
-  os comandos: ali o servidor roda antivírus e filtros, e um prazo vencido é ambíguo, que pode virar uma segunda
-  cópia. A RFC 5321 pede 10 min; 120 s é o meio-termo com o prazo do job.
+- **Os prazos.** O corpo e a resposta ao ponto final são uma chamada só do lettre, com o prazo de
+  `timeout_secs` mais 1 s por MB mais o `final_timeout_secs`; quando ele vence, a marca do iterador diz a classe.
+  A resposta ao ponto final tem um prazo bem maior que os comandos: ali o servidor roda antivírus e filtros, e um
+  prazo vencido é ambíguo, que pode virar uma segunda cópia. A RFC 5321 pede 10 min; 120 s é o meio-termo com o
+  prazo do job.
 - **O prazo do job.** O `timeout` do Mailable (5 min) cobre o `context`, a renderização e os transportes. O
-  worker só começa a chamada a um transporte se o tempo que sobra cabe no pior caso dela (no SMTP, seis vezes o
+  worker só começa a chamada a um transporte se o tempo que sobra cabe no pior caso dela (no SMTP, sete vezes o
   `timeout_secs`, mais o corpo, mais o `final_timeout_secs`); senão, a tentativa termina ali, antes do `sending`,
   como uma falha que gasta tentativa. Assim o rwfw sempre acerta o orçamento (`finish`) antes de o job ser
   abortado, e o disjuntor vê a falha.
@@ -683,7 +691,6 @@ menor prazo, sem gastar tentativa (seção 7); e quando todos recusaram a mensag
 |---|---|---|---|
 | conexão, TLS, saudação, EHLO, STARTTLS, AUTH | taxa | pediu espera | `RetryAfter` |
 | | qualquer outra: recusada, DNS, prazo, TLS, STARTTLS ausente com `tls: starttls`, AUTH 530/534/535/538, outra resposta | não pegou | `Failed` |
-| antes do `MAIL FROM` | a mensagem passa do `SIZE` anunciado | recusou a mensagem (tamanho) | `Ok` |
 | `MAIL FROM` | taxa | pediu espera | `RetryAfter` |
 | | 5xx: o remetente (`5.1.7`, `5.1.8`, `5.7.x`, domínio não verificado) | não pegou, com `error` no log | `Failed` |
 | | 4xx | não pegou | `Ok` |
@@ -711,7 +718,8 @@ menor prazo, sem gastar tentativa (seção 7); e quando todos recusaram a mensag
   `Bcc` não derruba o convite de quem tem um endereço bom.
 - **Os erros do cliente do lettre** (`SMTPUTF8`, `8BITMIME`) não acontecem, porque o envelope é ASCII e as partes
   não vão em 8 bits; se acontecerem, são "não pegou" com `Failed`.
-- **Sem código estendido** (o servidor não anuncia `ENHANCEDSTATUSCODES`), um 550 no `RCPT TO` é "recusou o
+- **Sem código estendido** no começo do texto da resposta (o lettre não lê o `ENHANCEDSTATUSCODES` do EHLO, e o
+  rwfw procura o código no texto), um 550 no `RCPT TO` é "recusou o
   destinatário"; em outra fase, a linha do código básico vale.
 
 **No SES:**
@@ -1394,7 +1402,7 @@ framework, o `route()` e o `asset()` absolutos no e-mail, o `lettre=error` no lo
 **O SMTP, contra um servidor de teste em processo** (um `TcpListener` que fala o protocolo e responde o que o
 teste manda, inclusive nada): cada linha da tabela da seção 6, por fase; o servidor que não manda o 220 e o que
 trava depois do ponto (o prazo da fase vence, e o teste mede que vence); o 354 seguido do `sending` no livro; o
-`SIZE` anunciado; o STARTTLS exigido e a recusa quando falta; o EHLO com o `hello_name`; vários destinatários
+recusa por tamanho no ponto final; o STARTTLS exigido e a recusa quando falta; o EHLO com o `hello_name`; vários destinatários
 com um recusado; o `QUIT` no fim.
 
 **O SES, contra um servidor HTTP de teste:** a assinatura SigV4 (o cabeçalho `Authorization` com a região e o
