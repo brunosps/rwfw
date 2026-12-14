@@ -204,11 +204,11 @@ async fn the_client_comes_from_the_socket_or_a_trusted_proxy(app: TestApp) {
         .from_ip("2001:db8:0:1ff::1")
         .await
         .assert_see("socket 2001:db8:0:100::/56");
-    // Every request counts, this one too.
+    // Every request counts but the probes of /health itself, this one included.
     let health = app.get("/health").await.json_value();
     assert_eq!(
         health["client_ip"],
-        serde_json::json!({"socket": 4, "forwarded": 1, "unknown": 1})
+        serde_json::json!({"socket": 3, "forwarded": 1, "unknown": 1})
     );
     assert_eq!(
         health["limits"],
