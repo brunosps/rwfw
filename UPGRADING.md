@@ -15,13 +15,16 @@ Transactional mail arrives ([docs/MAIL.md](docs/MAIL.md)), and the old rate limi
    `route_layer(limits::layer(name, By::Ip))` ([docs/LIMITS.md](docs/LIMITS.md)).
 3. **A job of your own named `mail:..`** needs another name: the prefix belongs to the Mailables, and the
    macro refuses it.
-4. Nothing else changes for an app without a Mailable: it gets no jobs and needs no mail config.
+4. **A `mail:` section of the app's own** (settings it read with `module_config("mail")`) moves to
+   another key. The boot reads `mail:` in every app, with or without a Mailable, and stops on a key it does
+   not know.
+5. Nothing else changes for an app without a Mailable: it gets no jobs and needs no mail config.
 
 When the app adds its first Mailable:
 
-5. **It has jobs:** the `main.rs` on `rwfw_core::process::run` (0.1.0-alpha.20) and a worker that serves the
+6. **It has jobs:** the `main.rs` on `rwfw_core::process::run` (0.1.0-alpha.20) and a worker that serves the
    queue `mail` (the role `worker` or `all`). Give the queue its slots: `jobs.queues: { mail: 2 }`.
-6. **Outside development, set a transport and `app.url`**, or the boot stops:
+7. **Outside development, set a transport and `app.url`**, or the boot stops:
 
    ```yaml
    app:
@@ -35,18 +38,18 @@ When the app adds its first Mailable:
    The password variable must be set where the worker runs. In a staging that delivers for real, set
    `mail.redirect_to` or `mail.allow_domains`, or `mail.deliver: true` to mean it. `rwfw mail send-test --to
    you@example.com` checks the transport from the server.
-7. **The module's `Cargo.toml`** needs `serde = { workspace = true }` (with `derive`), which modules
+8. **The module's `Cargo.toml`** needs `serde = { workspace = true }` (with `derive`), which modules
    generated before this version lack.
-8. **Mailpit in development** (Postgres apps): copy the `mailpit` service of a new app's `compose.dev.yaml`
+9. **Mailpit in development** (Postgres apps): copy the `mailpit` service of a new app's `compose.dev.yaml`
    and its `mail:` section of `config/development.yaml`. Without them, the declared development writes mail
    to the log.
-9. **Deploy the workers before the web** in the release that brings a Mailable: a worker takes only the
+10. **Deploy the workers before the web** in the release that brings a Mailable: a worker takes only the
    mails it knows, so the mail waits for a new worker.
-10. **Move the home-made mail** (recommended): a synchronous `SmtpTransport`, a `tokio::spawn` with lettre, or
+11. **Move the home-made mail** (recommended): a synchronous `SmtpTransport`, a `tokio::spawn` with lettre, or
    a mail queue of the app's own becomes a Mailable; the compensation on failure becomes `failed`; an SMTP fake
    in tests becomes `app.mail()`.
-11. **Desktop:** `rwfw_tauri::desktop::attach_app` refuses a binary with a Mailable for now.
-12. **Replication:** a `FOR ALL TABLES` publication gets the ledger's rows, with addresses; leave
+12. **Desktop:** `rwfw_tauri::desktop::attach_app` refuses a binary with a Mailable for now.
+13. **Replication:** a `FOR ALL TABLES` publication gets the ledger's rows, with addresses; leave
    `rwfw_mails` out.
 
 Breaking changes in types:
