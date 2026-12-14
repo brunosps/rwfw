@@ -4,6 +4,67 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.23 (unreleased)
+
+### Added
+
+- Mail, `state.mail` ([docs/MAIL.md](docs/MAIL.md)). A Mailable is a type with `#[mailable(name = "..")]` on
+  its `impl Mailable`: `envelope`, `context` (in the worker, with `MailContext`: `db()`, `attach(..)`..),
+  `preview`, `locale` and `failed`. `state.mail.send_in(&db, mail)` enqueues it in the sender's transaction,
+  with `Delivery` for `delay`, `run_at` and `scope`; everything is checked before any SQL. (R22)
+- Each Mailable is the job `mail:<name>` (queue `mail`, 10 attempts, a 5 min timeout, `expire` 24 h,
+  `sensitive` by default), registered by `JobRegistration::mailable`. (R22)
+- Templates `<module>/mail/<name>.html.j2` and/or `.txt.j2`, per language (`pt-BR`, then `pt`, then the
+  base), over the framework's `rwfw/mail/layout.html.j2` and `.txt.j2`; the text part made from the HTML
+  when there is no `.txt.j2`; the CSS inlined with the media queries kept; `route()`, `asset()` and the new
+  `absolute_url()` absolute in a mail. (R22)
+- The message: `Envelope` (`to`, `also_to`, `cc`, `bcc`, `subject`, `from`, `reply_to`, `header`),
+  `Address` (Punycode domains, names that round-trip), a stable `Message-ID`, `Auto-Submitted`, attachments,
+  quoted-printable or base64 parts. (R22)
+- Transports in `mail.transports`, tried in the order of `mail.send_by`: `smtp` (lettre's connection driven
+  step by step, a deadline on each step, STARTTLS that never falls back), `ses` (API v2, SigV4, behind the
+  feature `ses`), `log`, `memory`, and a transport of the app (`Transport`, `RwfwApp::mail_transport`).
+  Failover by the class of each failure (not taken, asked to wait, deferred, uncertain, refused recipients,
+  refused message), and an outbound budget `rwfw.mail.<name>` per transport with a circuit breaker. (R22)
+- The ledger `rwfw_mails`: one row per mail, with its state, transport, provider id and last error;
+  `sending` written at the point of no return, so an uncertain send follows `on_uncertain` (`resend` or
+  `skip`); reconciliation of the jobs that ended outside the worker, and retention by `mail.keep_days`. (R22)
+- `failed(self, ctx, failure)` when a mail dies, with `MailFailure::maybe_delivered()`. (R22)
+- Staging: `mail.redirect_to`, `mail.redirect_header`, `mail.allow_domains`, and `mail.deliver` for the
+  safety net outside production. (R22)
+- Development: `/__rwfw/mail` (each Mailable's preview, in the declared development and on the loopback
+  only), the implicit `log` transport, and Mailpit in the `compose.dev.yaml` of `rwfw new app`. (R22)
+- `rwfw mail list|show|retry|send-test`, run in the app's binary as `__rwfw mail:*`. (R22)
+- `/health` gains `mail` (the transports and the overdue mails); the worker warns while mails are overdue.
+  (R22)
+- Tests: `app.mail()` (`assert_queued`, `assert_sent`, `last_to`, `render`, `fail_next`, `transport(name)`,
+  `ledger(id)`), with every transport a `memory` under the harness. (R22)
+- The `rwfw-mail` skill and `rwfw docs mail`. (R22)
+
+### Changed
+
+- The core migration `202612140002_create_rwfw_mails` makes the ledger. (R22)
+- `app.url` is required when the binary has a Mailable, outside the declared development (where it is
+  `http://localhost:{port}`) and the tests (`http://localhost`). (R22)
+- The `mail:` job prefix belongs to the Mailables: `#[job(name = "mail:..")]` does not compile. (R22)
+- `rwfw jobs retry` of a `mail:` job puts its ledger row back in the queue, in the same transaction. (R22)
+- The framework's templates (`rwfw/mail/*`, `rwfw/dev/*`) are compiled into rwfw-core, under the app's and
+  the modules' templates, which may replace them. (R22)
+- `AppState` gains `mail`. (R22)
+- The log filter gains `lettre=error`, unless the app's level mentions `lettre`. (R22)
+- `rwfw_tauri::desktop::attach_app` refuses a binary with a Mailable: mail is not supported on desktop yet.
+  (R22)
+- `rwfw new app` writes Mailpit and a `mail:` section for Postgres apps, and a commented `mail:` in
+  `production.yaml`; `rwfw new module` writes `src/mail.rs`, `web/templates/mail/` and `serde` in the
+  module's `Cargo.toml`. (R22)
+- New dependencies of rwfw-core: `lettre` 0.11.26 (TLS on ring), `html2text` 0.17, `css-inline` 0.27, `idna`;
+  `aws-sigv4` with the feature `ses`; `uuid` with `v7`. (R22)
+
+### Removed
+
+- `security.rate_limit`, `RateLimiter` and `rate_limit_middleware`, deprecated in 0.1.0-alpha.22. A config
+  with `security.rate_limit.enabled: true` stops the boot; with `enabled: false` it warns. (R22)
+
 ## 0.1.0-alpha.22 (2026-12-14)
 
 ### Added
