@@ -143,7 +143,7 @@ pub struct TestAppBuilder {
 }
 
 impl TestAppBuilder {
-    /// Override one config key (a dotted path, such as `security.rate_limit.enabled`) for
+    /// Override one config key (a dotted path, such as `security.hsts`) for
     /// this app only. Nothing touches the process's variables.
     pub fn config<V: Into<config::Value>>(mut self, key: &str, value: V) -> Self {
         self.overrides.push((key.to_string(), value.into()));

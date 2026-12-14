@@ -364,10 +364,19 @@ impl RwfwApp {
         if let Some(mail) = &mail_config {
             crate::mail::boot::declare_budgets(&mut limits, mail);
         }
-        // The deprecated `security.rate_limit`: the limit `rwfw.security.auth` on `/auth/*`.
-        let legacy_rate_limit = self.config.security().rate_limit;
-        if legacy_rate_limit.enabled {
-            crate::limits::layer::declare_legacy(&mut limits, &legacy_rate_limit);
+        // `security.rate_limit` left in 0.1.0-alpha.23: on, it would stop protecting
+        // `/auth/*` without a word, so the boot stops; off, a warning.
+        match self.config.removed_rate_limit() {
+            Some(true) => anyhow::bail!(
+                "security.rate_limit was removed in 0.1.0-alpha.23: mod-auth limits sign-in by \
+                 itself (auth.login.*), and other routes declare a limit (rwfw docs limits); \
+                 remove the section"
+            ),
+            Some(false) => tracing::warn!(
+                "security.rate_limit was removed in 0.1.0-alpha.23 and does nothing: remove the \
+                 section"
+            ),
+            None => {}
         }
         crate::limits::check_all(&limits, &limits_config)?;
         let rates = crate::limits::check(std::mem::take(&mut limits.rates), &limits_config, false)?;
@@ -617,13 +626,6 @@ impl RwfwApp {
         // CSRF runs outermost: it issues the token (cookie + request extension)
         // before shared props read it, and verifies double-submit on form posts.
         router = router.layer(middleware::from_fn(crate::csrf::csrf_middleware));
-
-        // The deprecated `security.rate_limit` (opt-in; default off): `rwfw.security.auth` on
-        // `/auth/*`, shared by the instances. It runs before CSRF, but sits inside the security
-        // headers so a 429 carries them like any other response.
-        if security.rate_limit.enabled {
-            router = router.layer(middleware::from_fn(crate::limits::layer::legacy_auth));
-        }
 
         // Security response headers (opt-out via `security.headers_enabled`).
         // Outermost, so every response gets them, including early rejections.
