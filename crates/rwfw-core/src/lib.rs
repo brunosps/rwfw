@@ -22,6 +22,7 @@ pub mod input;
 pub mod jobs;
 pub mod limits;
 pub mod logging;
+pub mod mail;
 pub mod method_override;
 pub mod migration;
 pub mod module;
