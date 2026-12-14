@@ -3,6 +3,7 @@ use proc_macro::TokenStream;
 mod factory;
 mod input;
 mod job;
+mod mailable;
 mod reactive;
 mod route;
 mod routes;
@@ -64,6 +65,28 @@ pub fn route(input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn job(attr: TokenStream, item: TokenStream) -> TokenStream {
     job::job_impl(attr, item)
+}
+
+/// `#[mailable(name = "billing.receipt", ..)]` on an `impl Mailable for T` block: the
+/// constants and `options` of a mail, checked at compile time, and the registration of the job
+/// `mail:billing.receipt` that sends it.
+///
+/// ```ignore
+/// #[mailable(name = "billing.receipt")]
+/// impl Mailable for Receipt {
+///     fn envelope(&self) -> Envelope { Envelope::to(self.to.clone()).subject("Your receipt") }
+///     async fn context(&self, ctx: &mut MailContext) -> Result<Value, MailError> { .. }
+///     fn preview() -> Self { .. }
+/// }
+/// ```
+///
+/// The keys: `name` (required), `template`, `queue` (`"mail"`), `sensitive` (on),
+/// `ledger_subject`, `attempts` (10), `timeout` (`"5m"`), `expire` (`"24h"`), `on_uncertain`
+/// (`"resend"` or `"skip"`) and `unscoped = "reason"`. The guide is `docs/MAIL.md`
+/// (`rwfw docs mail`).
+#[proc_macro_attribute]
+pub fn mailable(attr: TokenStream, item: TokenStream) -> TokenStream {
+    mailable::mailable_impl(attr, item)
 }
 
 /// Raw SQL whose captured variables go as bind parameters: `sql!("SELECT .. WHERE id = {id}")`.

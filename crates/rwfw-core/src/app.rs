@@ -51,6 +51,8 @@ pub struct AppState {
     pub limits: crate::limits::Limiter,
     /// The outbound budgets (`docs/LIMITS.md`).
     pub budgets: crate::budget::Budgets,
+    /// The app's mail: `state.mail.send_in(&db, mail)` (see [`crate::mail`] and `docs/MAIL.md`).
+    pub mail: crate::mail::Mail,
     /// The trusted proxies, for the client's address.
     pub(crate) client_ip: Arc<crate::client_ip::ClientIpSettings>,
 }
@@ -544,6 +546,7 @@ impl RwfwApp {
             limits: limiter,
             budgets,
             client_ip,
+            mail: crate::mail::Mail::default(),
         };
 
         // Dev-only: watch the app + module `web/` dirs and push reload signals to

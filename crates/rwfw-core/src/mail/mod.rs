@@ -3,9 +3,19 @@
 //! ledger `rwfw_mails`. The guide is `docs/MAIL.md` (`rwfw docs mail`).
 
 mod address;
+pub(crate) mod classify;
 pub(crate) mod config;
 mod envelope;
+mod hook;
+mod job;
+pub(crate) mod ledger;
 mod mailable;
+pub(crate) mod preview;
+pub(crate) mod render;
+pub(crate) mod run;
+pub(crate) mod scrub;
+mod send;
+pub(crate) mod transport;
 
 use std::fmt;
 use std::str::FromStr;
@@ -15,6 +25,11 @@ use serde::{Deserialize, Serialize};
 pub use address::{Address, AddressError};
 pub use config::{MailConfig, SesConfig, SmtpConfig, Tls, TransportConfig};
 pub use envelope::Envelope;
+pub use job::{MailJob, MailableRegistration};
+pub use ledger::{MailRecord, MailState};
+pub use send::{Delivery, Mail, MailSendError};
+pub use transport::memory::{MailFault, SentMail};
+pub use transport::{Accepted, OutgoingMessage, Transport, TransportError};
 pub use mailable::{
     Attachment, FailReason, MailContext, MailError, MailFailure, MailOptions, Mailable,
     OnUncertain, template_of,

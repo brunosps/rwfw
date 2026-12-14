@@ -24,6 +24,8 @@ const NO_LAYER: &str = "ScopedDb needs the scope layer that RwfwApp::build adds;
                         added outside it";
 const ENDED: &str = "this ScopedDb ended with its request or job; for work that outlives it, \
                      clone `db.scope()` and call `scope.begin(&state.db)` (docs/TENANCY.md)";
+const HELD_ENDED: &str = "the preview's transaction ended: a mail's context in a preview cannot \
+                          commit or roll back";
 const IN_RESOLVER: &str = "a scope resolver cannot use the request's ScopedDb, which depends on \
                            it; open `Scope::begin` with the scope the check needs";
 
@@ -219,6 +221,20 @@ impl ScopedDb {
         }
     }
 
+    /// A database inside `tx`, which the caller ends with
+    /// [`take_transaction`](Self::take_transaction): a mail's preview, on both databases. A
+    /// commit or a rollback inside ends it, and the statements after fail.
+    pub(crate) fn held(scope: Scope, tx: DatabaseTransaction) -> Self {
+        let backend = tx.get_database_backend();
+        Self {
+            shared: Arc::new(Shared {
+                scope,
+                conn: Conn::Held(backend),
+                state: Mutex::new(TxState::Open(tx)),
+            }),
+        }
+    }
+
     /// End it, and hand over the transaction it has open, if any: the worker writes the job's
     /// completion in it and commits. Anything after fails as after a request.
     pub(crate) async fn take_transaction(&self) -> Option<DatabaseTransaction> {
@@ -251,6 +267,8 @@ enum Conn {
     Pool(DatabaseConnection),
     /// SQLite: `state.db`, each statement on its own.
     Direct(DatabaseConnection),
+    /// A transaction someone else opened and ends: a mail's preview, which always rolls back.
+    Held(DatabaseBackend),
 }
 
 enum TxState {
@@ -274,16 +292,17 @@ impl Shared {
         }
     }
 
-    /// The open transaction, opened now when there is none. Postgres only.
-    async fn open(&self, pool: &DatabaseConnection) -> Result<MutexGuard<'_, TxState>, DbErr> {
+    /// The open transaction, opened now on the pool when there is none. Not on SQLite.
+    async fn open(&self, conn: &Conn) -> Result<MutexGuard<'_, TxState>, DbErr> {
         let mut state = self.state.lock().await;
-        match &*state {
-            TxState::Open(_) => {}
-            TxState::Ended => return Err(DbErr::Custom(ENDED.into())),
-            TxState::Idle => {
+        match (&*state, conn) {
+            (TxState::Open(_), _) => {}
+            (TxState::Ended, _) => return Err(DbErr::Custom(ENDED.into())),
+            (TxState::Idle, Conn::Pool(pool)) => {
                 let tx = self.scope.begin(pool).await?.into_inner();
                 *state = TxState::Open(tx);
             }
+            (TxState::Idle, _) => return Err(DbErr::Custom(HELD_ENDED.into())),
         }
         Ok(state)
     }
@@ -343,13 +362,14 @@ impl ConnectionTrait for ScopedDb {
         match &self.shared.conn {
             Conn::Pool(_) => DatabaseBackend::Postgres,
             Conn::Direct(db) => db.get_database_backend(),
+            Conn::Held(backend) => *backend,
         }
     }
 
     async fn execute(&self, stmt: Statement) -> Result<ExecResult, DbErr> {
         match &self.shared.conn {
-            Conn::Pool(pool) => {
-                let state = self.shared.open(pool).await?;
+            Conn::Pool(_) | Conn::Held(_) => {
+                let state = self.shared.open(&self.shared.conn).await?;
                 open_tx(&state)
                     .execute(stmt)
                     .await
@@ -364,8 +384,8 @@ impl ConnectionTrait for ScopedDb {
 
     async fn execute_unprepared(&self, sql: &str) -> Result<ExecResult, DbErr> {
         match &self.shared.conn {
-            Conn::Pool(pool) => {
-                let state = self.shared.open(pool).await?;
+            Conn::Pool(_) | Conn::Held(_) => {
+                let state = self.shared.open(&self.shared.conn).await?;
                 open_tx(&state)
                     .execute_unprepared(sql)
                     .await
@@ -380,8 +400,8 @@ impl ConnectionTrait for ScopedDb {
 
     async fn query_one(&self, stmt: Statement) -> Result<Option<QueryResult>, DbErr> {
         match &self.shared.conn {
-            Conn::Pool(pool) => {
-                let state = self.shared.open(pool).await?;
+            Conn::Pool(_) | Conn::Held(_) => {
+                let state = self.shared.open(&self.shared.conn).await?;
                 open_tx(&state)
                     .query_one(stmt)
                     .await
@@ -396,8 +416,8 @@ impl ConnectionTrait for ScopedDb {
 
     async fn query_all(&self, stmt: Statement) -> Result<Vec<QueryResult>, DbErr> {
         match &self.shared.conn {
-            Conn::Pool(pool) => {
-                let state = self.shared.open(pool).await?;
+            Conn::Pool(_) | Conn::Held(_) => {
+                let state = self.shared.open(&self.shared.conn).await?;
                 open_tx(&state)
                     .query_all(stmt)
                     .await
@@ -424,8 +444,8 @@ impl TransactionTrait for ScopedDb {
         access_mode: Option<AccessMode>,
     ) -> Result<DatabaseTransaction, DbErr> {
         match &self.shared.conn {
-            Conn::Pool(pool) => {
-                let state = self.shared.open(pool).await?;
+            Conn::Pool(_) | Conn::Held(_) => {
+                let state = self.shared.open(&self.shared.conn).await?;
                 open_tx(&state)
                     .begin_with_config(isolation_level, access_mode)
                     .await

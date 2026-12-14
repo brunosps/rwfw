@@ -198,6 +198,13 @@ pub(crate) struct Prepared {
     job: NewJob,
 }
 
+impl Prepared {
+    /// The tenant the job runs with, `""` for none.
+    pub(crate) fn tenant(&self) -> &str {
+        &self.job.tenant
+    }
+}
+
 /// What one insert did, and the queue to wake when the job went in `available`.
 struct Outcome {
     enqueued: Enqueued,
@@ -524,7 +531,7 @@ impl Jobs {
 
     /// Check an enqueue and decide its row, before any SQL: the caller's transaction stays
     /// whole when it is refused.
-    fn prepare<J: Job>(
+    pub(crate) fn prepare<J: Job>(
         &self,
         source: Option<&Scope>,
         enqueue: Enqueue<J>,

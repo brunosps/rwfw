@@ -79,6 +79,9 @@ pub(crate) fn asset_function(
             url.push_str("?v=");
             url.push_str(&version);
         }
+        if let Some(base) = crate::view::absolute::mail_base(state) {
+            url = format!("{base}{url}");
+        }
         Ok(if matches!(state.auto_escape(), AutoEscape::Html) {
             Value::from_safe_string(url)
         } else {
