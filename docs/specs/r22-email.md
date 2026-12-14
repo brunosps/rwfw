@@ -1356,6 +1356,12 @@ Todas em inglês, como as do resto do rwfw:
   de fim (a feature `stream` do reqwest). A conexão que não abre continua "não pegou". Um erro do SES cujo corpo
   não se lê segue o status e o tipo do cabeçalho `x-amzn-ErrorType`.
 - **Os campos de log** têm os nomes da seção 15.
+- **Casos da lista de testes sem teste de integração:** o prazo do job (o `timeout` mínimo do macro é 30 s, e o
+  `memory` do harness não trava), a fence entre duas execuções concorrentes do mesmo job, que o `TestApp` não
+  produz, a recusa de um destinatário entre dois (o `memory` não recusa parte; o SMTP a testa contra o servidor
+  de teste), o `log` fora do dev posto (sem captura de log no crate) e o Mailable removido, o binário sem
+  Mailable e o nome repetido, que pediriam outro binário de teste (a reconciliação do Mailable removido é a
+  mesma dos dados ilegíveis, que tem teste).
 - **O `security.rate_limit` que sobrou na config:** com `enabled: true`, o boot para, porque o `/auth/*` perderia
   o limite sem aviso; com `enabled: false`, só um `warn`.
 
