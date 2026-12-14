@@ -107,6 +107,9 @@ test "$(run_rwfw docs --path)" -ef "$ROOT_DIR/crates/rwfw-core/docs"
 cargo check
 
 run_rwfw new module billing
+# The module declares its rate limits and budgets in an empty `limits.rs` (R21).
+test -f crates/modules/billing/src/limits.rs
+grep -q "limits::declare(l)" crates/modules/billing/src/lib.rs
 cargo check
 
 PRODUCT_FIELDS=(

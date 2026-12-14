@@ -905,3 +905,173 @@ async fn max_wait_under_a_controlled_clock_returns_the_refusal(app: TestApp) {
     assert_eq!(refused.reason(), Reason::Rate);
     assert!(started.elapsed() < Duration::from_secs(2));
 }
+
+async fn count(app: &TestApp, table: &str) -> i64 {
+    app.db()
+        .query_one(sea_orm::Statement::from_string(
+            app.db().get_database_backend(),
+            format!("SELECT count(*) AS n FROM {table}"),
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "n")
+        .unwrap()
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn the_maintenance_deletes_old_periods_free_slots_and_idle_partitions(app: TestApp) {
+    let budgets = app.budgets();
+    budgets
+        .get("test.pool")
+        .acquire()
+        .await
+        .unwrap()
+        .finish(Outcome::Ok)
+        .await;
+    budgets
+        .get("test.money")
+        .acquire()
+        .cost(10)
+        .await
+        .unwrap()
+        .finish(Outcome::Ok)
+        .await;
+    budgets
+        .get("test.paced")
+        .acquire()
+        .partition("tenant-a")
+        .await
+        .unwrap()
+        .finish(Outcome::Ok)
+        .await;
+    // A failure on record is kept however long the partition stays idle.
+    budgets
+        .get("test.breaker")
+        .acquire()
+        .await
+        .unwrap()
+        .finish(Outcome::Failed)
+        .await;
+    budgets.idle().await;
+    // (slots, partitions, periods)
+    let now = async || {
+        (
+            count(&app, "rwfw_budget_slots").await,
+            count(&app, "rwfw_budgets").await,
+            count(&app, "rwfw_budget_spend").await,
+        )
+    };
+    assert_eq!(now().await, (2, 2, 1));
+    app.travel(chrono::Duration::days(6));
+    app.jobs().maintain().await;
+    assert_eq!(now().await, (2, 2, 1));
+    // A week idle: the free slots and the partition go; the failure and the period stay.
+    app.travel(chrono::Duration::days(2));
+    app.jobs().maintain().await;
+    assert_eq!(now().await, (0, 1, 1));
+    app.travel(chrono::Duration::days(400));
+    app.jobs().maintain().await;
+    assert_eq!(now().await, (0, 1, 0));
+    // The budgets work as before: the slots are made again.
+    let permit = budgets.get("test.pool").acquire().await.unwrap();
+    assert_eq!(budgets.show("test.pool").await.slots_taken, 1);
+    permit.finish(Outcome::Ok).await;
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn the_commands_show_a_budget_and_resume_it(app: TestApp) {
+    let budgets = app.budgets();
+    let money = budgets.get("test.money");
+    money
+        .acquire()
+        .cost(30)
+        .await
+        .unwrap()
+        .finish(Outcome::Ok)
+        .await;
+    let held = money.acquire().cost(5).await.unwrap();
+    for _ in 0..2 {
+        budgets
+            .get("test.breaker")
+            .acquire()
+            .await
+            .unwrap()
+            .finish(Outcome::Failed)
+            .await;
+    }
+    let pool = budgets
+        .get("test.pool")
+        .acquire()
+        .partition("tenant-b")
+        .await
+        .unwrap();
+
+    let show = command(&app, &["budgets:show", "test.money"])
+        .await
+        .unwrap();
+    assert!(show.starts_with("Budget `test.money`"), "{show}");
+    assert!(
+        show.contains("period from 2026-12-14: spent 30, reserved 5, cap 100"),
+        "{show}"
+    );
+    let show = command(
+        &app,
+        &["budgets:show", "test.pool", "--partition", "tenant-b"],
+    )
+    .await
+    .unwrap();
+    assert!(show.contains("partition `tenant-b`"), "{show}");
+    assert!(show.contains("slots:     1 held"), "{show}");
+    let show = command(&app, &["budgets:show", "test.breaker"])
+        .await
+        .unwrap();
+    assert!(
+        show.contains("pause:     until 2026-12-14 10:00:30 UTC (circuit)"),
+        "{show}"
+    );
+    assert!(show.contains("probe:     none"), "{show}");
+
+    let resumed = command(&app, &["budgets:resume", "test.breaker"])
+        .await
+        .unwrap();
+    assert!(
+        resumed.starts_with("Resumed budget `test.breaker`"),
+        "{resumed}"
+    );
+    let state = budgets.show("test.breaker").await;
+    assert_eq!((state.paused_until, state.failures), (None, 0));
+    let after = budgets.get("test.breaker").acquire().await.unwrap();
+    assert!(!after.is_probe());
+    after.finish(Outcome::Ok).await;
+
+    let usage = command(&app, &["budgets:show"]).await.unwrap_err();
+    assert!(
+        usage.contains("usage: budgets:show <name> [--partition P]"),
+        "{usage}"
+    );
+    held.finish(Outcome::Ok).await;
+    pool.finish(Outcome::Ok).await;
+}
+
+/// `<app> __rwfw <args>`, on the app's clock: what it printed, or the error with it.
+async fn command(app: &TestApp, args: &[&str]) -> Result<String, String> {
+    let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    let config = app.config().clone();
+    let mut out = Vec::new();
+    let result = app
+        .clock()
+        .scope(rwfw_core::command::run_with(
+            &args,
+            &config,
+            run_migrations,
+            Vec::new,
+            &mut out,
+        ))
+        .await;
+    let text = String::from_utf8(out).unwrap();
+    match result {
+        Ok(()) => Ok(text),
+        Err(error) => Err(format!("{text}{error:#}")),
+    }
+}

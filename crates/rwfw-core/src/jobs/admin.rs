@@ -684,7 +684,10 @@ fn cut(text: &str, width: usize) -> String {
     cut
 }
 
-fn print_table<const N: usize>(rows: &[[String; N]], out: &mut impl Write) -> anyhow::Result<()> {
+pub(crate) fn print_table<const N: usize>(
+    rows: &[[String; N]],
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
     let mut widths = [0usize; N];
     for row in rows {
         for (width, cell) in widths.iter_mut().zip(row) {

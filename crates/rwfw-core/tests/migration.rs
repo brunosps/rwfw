@@ -549,3 +549,18 @@ async fn a_migration_of_comments_only_runs_and_rolls_back(app: TestApp) {
         .await
         .unwrap();
 }
+
+#[rwfw_macros::test(app = app)]
+async fn the_core_migrations_a_database_lacks_are_listed(app: TestApp) {
+    let db = app.db();
+    assert!(migration::pending_core(db).await.unwrap().is_empty());
+    db.execute_unprepared(
+        "DELETE FROM rwfw_migrations WHERE module_name = 'rwfw' AND version = '202612140001'",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        migration::pending_core(db).await.unwrap(),
+        ["202612140001_create_rwfw_cache_and_limits"]
+    );
+}

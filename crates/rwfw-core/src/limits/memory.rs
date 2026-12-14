@@ -112,17 +112,12 @@ impl MemoryStore {
     }
 
     /// Forget every key of every limit.
+    #[cfg(feature = "testing")]
     pub(crate) fn clear(&self) {
         self.limits
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
-    }
-
-    /// Whether a key would be refused now, for the test helpers.
-    #[cfg(feature = "testing")]
-    pub(crate) fn tat(&self, name: &str, key: &str) -> Option<i64> {
-        self.with(name, |keys| keys.tats.get(key).copied())
     }
 }
 
@@ -176,6 +171,7 @@ impl Refusals {
             .remove(&(name.to_string(), key.to_string()));
     }
 
+    #[cfg(feature = "testing")]
     pub(crate) fn clear(&self) {
         self.until.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }

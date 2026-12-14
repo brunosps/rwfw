@@ -189,7 +189,7 @@ async fn start(app: &TestApp, idp: &Idp) -> String {
         .assert_status(303);
     let location = response.header("location").expect("a redirect to the IdP");
     assert!(location.starts_with(&idp.base_url), "{location}");
-    let url = openidconnect::url::Url::parse(&location).unwrap();
+    let url = openidconnect::url::Url::parse(location).unwrap();
     let param = |name: &str| {
         url.query_pairs()
             .find(|(key, _)| key == name)

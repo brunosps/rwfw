@@ -18,6 +18,7 @@
 //! `rwfw_rate_limits`, the `memory` driver in this process; `auto` is `database` on Postgres and
 //! `memory` on SQLite.
 
+pub(crate) mod admin;
 pub mod config;
 mod database;
 pub(crate) mod gcra;
@@ -43,10 +44,12 @@ use self::memory::{MemoryHit, MemoryStore, Refusals};
 use crate::client_ip::ClientIp;
 use crate::clock::Clock;
 use crate::config::StoreDriver;
-use crate::services::{Store, duration_micros, micros};
+use crate::services::{Cursor, Store, Swept, duration_micros, micros};
 
 /// The deadline of one operation of the rate limits on the database.
 const DEADLINE: Duration = Duration::from_secs(1);
+/// One write in this many, on average, sweeps a batch of `rwfw_rate_limits`.
+const SWEEP_EVERY: f64 = 50.0;
 /// The unknown clients share one key with this many times the limit.
 const UNKNOWN_FACTOR: i64 = 30;
 /// The key of the unknown clients.
@@ -74,10 +77,9 @@ pub enum Fail {
 pub struct Limits {
     pub(crate) rates: Vec<RateLimit>,
     pub(crate) budgets: Vec<crate::budget::BudgetDeclaration>,
-    /// The module declaring now, for the message of a name declared twice.
+    /// The module declaring now, for the message of a name declared twice; `rwfw` may use the
+    /// prefix `rwfw.`.
     pub(crate) module: String,
-    /// The core's own limits may use `rwfw.`.
-    pub(crate) framework: bool,
 }
 
 impl Limits {
@@ -324,6 +326,9 @@ struct Inner {
     subkey: Option<[u8; 32]>,
     warned_unknown: AtomicBool,
     warned_never: AtomicBool,
+    /// Where the sweep of `rwfw_rate_limits` stopped, and whether one is running.
+    cursor: Cursor,
+    sweeping: AtomicBool,
 }
 
 impl fmt::Debug for Limiter {
@@ -422,6 +427,8 @@ impl Limiter {
                 subkey: secret.map(subkey),
                 warned_unknown: AtomicBool::new(false),
                 warned_never: AtomicBool::new(false),
+                cursor: Cursor::default(),
+                sweeping: AtomicBool::new(false),
             }),
         }
     }
@@ -467,13 +474,45 @@ impl Limiter {
     }
 
     /// Forget every key in this process: the memory driver and the remembered refusals.
+    #[cfg(feature = "testing")]
     pub(crate) fn clear_memory(&self) {
         self.inner.memory.clear();
         self.inner.refusals.clear();
     }
 
-    pub(crate) fn store(&self) -> Option<&Store> {
-        self.inner.store.as_ref()
+    /// Sweep a batch of `rwfw_rate_limits` (the database driver): `(deleted, done)`.
+    pub(crate) async fn sweep(&self) -> anyhow::Result<(u64, bool)> {
+        let Some(store) = &self.inner.store else {
+            return Ok((0, true));
+        };
+        let now = store.now_sql();
+        let swept = store
+            .background(
+                Duration::from_secs(2),
+                crate::services::sweep(store.db(), now, Swept::RateLimits, &self.inner.cursor),
+            )
+            .await?;
+        Ok(swept)
+    }
+
+    /// After a write of the database driver: one in ~50 sweeps a batch in the background (not
+    /// under a controlled clock, which a test moves by hand).
+    fn after_write(&self) {
+        if self.inner.clock.is_controlled() || crate::jobs::random_unit() * SWEEP_EVERY >= 1.0 {
+            return;
+        }
+        if self.inner.sweeping.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            self.inner.sweeping.store(false, Ordering::SeqCst);
+            return;
+        };
+        let limiter = self.clone();
+        runtime.spawn(async move {
+            let _ = limiter.sweep().await;
+            limiter.inner.sweeping.store(false, Ordering::SeqCst);
+        });
     }
 
     fn now(&self) -> i64 {
@@ -662,13 +701,16 @@ impl Rate {
         if let Some(wait) = inner.refusals.get(&declared.name, &stored, now) {
             return Err(self.limited(Some(wait)));
         }
-        match store
+        let taken = store
             .run(
                 DEADLINE,
                 database::hit(store, &declared.name, &stored, n, params),
             )
-            .await
-        {
+            .await;
+        if let Ok(Some(_)) = &taken {
+            self.limiter.after_write();
+        }
+        match taken {
             Ok(Some(taken)) if taken.allowed => Ok(Hit {
                 undo: Some(Undo {
                     rate: self.clone(),
@@ -884,7 +926,8 @@ pub(crate) fn stored_forms(name: &str, key: &str, secret: Option<&[u8]>) -> Vec<
     forms
 }
 
-/// The database driver's rows of every limit, for the test helpers and the commands.
+/// The database driver's rows of every limit, for the test helpers.
+#[cfg(feature = "testing")]
 pub(crate) async fn delete_all(db: &impl ConnectionTrait) -> Result<u64, sea_orm::DbErr> {
     let table = match db.get_database_backend() {
         DatabaseBackend::Sqlite => crate::sql::sql!("rwfw_rate_limits"),

@@ -1,3 +1,8 @@
+//! The per-process limiter of `security.rate_limit`, deprecated in 0.1.0-alpha.22: the boot
+//! now declares `rwfw.security.auth` from that config, shared by the instances
+//! (`docs/LIMITS.md`). These types go away in 0.1.0-alpha.23; use `rwfw_core::limits::layer`.
+#![allow(deprecated)]
+
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::middleware::Next;
@@ -7,7 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Simple in-memory rate limiter.
-/// For production, use Redis-based rate limiting.
+#[deprecated(
+    since = "0.1.0-alpha.22",
+    note = "counts per process; declare a limit and use rwfw_core::limits::layer (docs/LIMITS.md)"
+)]
 #[derive(Clone)]
 pub struct RateLimiter {
     state: Arc<Mutex<RateLimiterState>>,
@@ -54,6 +62,10 @@ impl RateLimiter {
 }
 
 /// Rate limiting middleware factory
+#[deprecated(
+    since = "0.1.0-alpha.22",
+    note = "counts per process; declare a limit and use rwfw_core::limits::layer (docs/LIMITS.md)"
+)]
 pub fn rate_limit_middleware(
     limiter: RateLimiter,
 ) -> impl Fn(Request, Next) -> std::pin::Pin<Box<dyn std::future::Future<Output = Response> + Send>>

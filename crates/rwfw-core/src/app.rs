@@ -342,6 +342,11 @@ impl RwfwApp {
         for declare in std::mem::take(&mut self.limits) {
             declare(&mut limits);
         }
+        // The deprecated `security.rate_limit`: the limit `rwfw.security.auth` on `/auth/*`.
+        let legacy_rate_limit = self.config.security().rate_limit;
+        if legacy_rate_limit.enabled {
+            crate::limits::layer::declare_legacy(&mut limits, &legacy_rate_limit);
+        }
         crate::limits::check_all(&limits, &limits_config)?;
         let rates = crate::limits::check(std::mem::take(&mut limits.rates), &limits_config, false)?;
         let budgets = crate::budget::check(
@@ -379,12 +384,16 @@ impl RwfwApp {
         let budgets =
             crate::budget::Budgets::new(budgets, &service_db, crate::clock::Clock::current());
 
-        if !crate::flash::table_ready(&db).await {
-            tracing::error!(
-                "The rwfw_flash table is missing: run the app's `migrate` command. Until then \
-                 flash messages are lost, and a form's validation errors answer 422 JSON \
-                 instead of going back to the page."
-            );
+        // A binary served before its `migrate` says so, with what is missing; the tables of each
+        // feature then answer as their guides say (the flash is lost, a form's errors answer
+        // 422 JSON, the limits and the cache fall back, a job cannot wait).
+        match crate::migration::pending_core(&db).await {
+            Ok(pending) if !pending.is_empty() => tracing::error!(
+                "core migrations pending ({}): run `migrate` before serving this version",
+                pending.join(", ")
+            ),
+            Ok(_) => {}
+            Err(error) => tracing::warn!("could not read the migrations' ledger: {error}"),
         }
         let security = self.config.security();
         let reactive_secret_key = self
@@ -564,17 +573,11 @@ impl RwfwApp {
         // before shared props read it, and verifies double-submit on form posts.
         router = router.layer(middleware::from_fn(crate::csrf::csrf_middleware));
 
-        // Optional per-process rate limiting on `/auth/*` (opt-in; default off).
-        // It still runs before CSRF, but sits inside the security headers so a
-        // 429 carries them like any other response.
+        // The deprecated `security.rate_limit` (opt-in; default off): `rwfw.security.auth` on
+        // `/auth/*`, shared by the instances. It runs before CSRF, but sits inside the security
+        // headers so a 429 carries them like any other response.
         if security.rate_limit.enabled {
-            let limiter = crate::rate_limit::RateLimiter::new(
-                security.rate_limit.max_requests,
-                std::time::Duration::from_secs(security.rate_limit.window_secs),
-            );
-            router = router.layer(middleware::from_fn(
-                crate::rate_limit::rate_limit_middleware(limiter),
-            ));
+            router = router.layer(middleware::from_fn(crate::limits::layer::legacy_auth));
         }
 
         // Security response headers (opt-out via `security.headers_enabled`).

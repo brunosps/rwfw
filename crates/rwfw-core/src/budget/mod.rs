@@ -19,7 +19,8 @@
 //! 3. the reservation of the cost, durably;
 //! 4. the rate and the pause, in one upsert (the rate last, so an acquire never gives it back).
 
-mod database;
+pub(crate) mod admin;
+pub(crate) mod database;
 mod declaration;
 
 use std::collections::{HashMap, HashSet};
@@ -63,7 +64,9 @@ const MONTH: Duration = Duration::from_secs(30 * 86_400);
 // The declaration, checked at the boot
 // ---------------------------------------------------------------------------------------------
 
+/// The numbers the config gave are kept for the tests; the acquire reads `params`.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct RateOf {
     pub(crate) limit: u32,
     pub(crate) period: Duration,
@@ -83,6 +86,8 @@ pub(crate) struct Spend {
     pub(crate) period: SpendPeriod,
     pub(crate) cap: u64,
     pub(crate) tz: TimeZone,
+    /// The zone's name, for the tests.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) tz_name: String,
 }
 
@@ -359,6 +364,7 @@ impl Budgets {
     }
 
     /// No task of the budgets runs in the background.
+    #[cfg(feature = "testing")]
     pub(crate) fn idle(&self) -> bool {
         self.inner.in_flight.load(Ordering::SeqCst) == 0
     }
@@ -467,6 +473,20 @@ impl Budgets {
             .then_some(wait.max(Duration::from_millis(10)))
     }
 
+    /// One round of the cleanup (the worker's maintenance): a batch of the expired
+    /// reservations charged, then a batch of the old periods, the free slots and the idle
+    /// partitions. `(deleted, done)`.
+    pub(crate) async fn maintain(&self) -> anyhow::Result<(u64, bool)> {
+        let store = &self.inner.store;
+        let charged = store
+            .background(DEADLINE, retry_deadlock(|| database::charge_expired(store)))
+            .await?;
+        let (pruned, done) = store
+            .background(Duration::from_secs(2), database::prune(store))
+            .await?;
+        Ok((charged + pruned, done && charged < 500))
+    }
+
     /// Charge the expired reservations at their estimate, a batch of 500 (`maintain`).
     pub(crate) async fn charge_expired(&self) -> Result<u64, DbErr> {
         let store = &self.inner.store;
@@ -477,7 +497,7 @@ impl Budgets {
     /// under a controlled clock, which a test moves by hand).
     fn reserved(&self) {
         let count = self.inner.reservations.fetch_add(1, Ordering::Relaxed) + 1;
-        if count % CHARGE_EVERY != 0 || self.inner.clock.is_controlled() {
+        if !count.is_multiple_of(CHARGE_EVERY) || self.inner.clock.is_controlled() {
             return;
         }
         if self.inner.charging.swap(true, Ordering::AcqRel) {
@@ -1753,6 +1773,7 @@ impl Budgets {
     }
 
     /// Pause `name` for `pause`, as a `Retry-After` would (the tests' `app.budgets().pause`).
+    #[cfg(feature = "testing")]
     pub(crate) async fn pause_for(&self, name: &str, pause: Duration) -> Result<(), DbErr> {
         database::pause(self.store(), name, "", duration_micros(pause)).await?;
         Ok(())

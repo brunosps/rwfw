@@ -116,8 +116,10 @@ impl SecurityConfig {
     }
 }
 
-/// In-memory rate limiting for auth routes. Disabled by default (in-memory state
-/// does not survive restarts or scale across processes — opt in per deployment).
+/// `security.rate_limit`, deprecated in 0.1.0-alpha.22 and gone in 0.1.0-alpha.23: when enabled,
+/// the boot declares the limit `rwfw.security.auth` (`max_requests` per `window_secs`) on
+/// `/auth/*`, by the client's address and shared by the instances. mod-auth limits sign-in by
+/// itself (`auth.login.*`); for other routes, declare a limit (docs/LIMITS.md). Off by default.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct RateLimitConfig {

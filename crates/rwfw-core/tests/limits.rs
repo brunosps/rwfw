@@ -2,8 +2,6 @@
 //! Postgres with `RWFW_TEST_DATABASE_URL`. The `database` driver on both (the `auto` of SQLite
 //! is `memory`, which a test below covers on its own), on the app's clock.
 
-use std::time::Duration;
-
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
@@ -284,12 +282,13 @@ async fn the_config_changes_or_turns_off_a_limit() {
 
 #[rwfw_macros::test]
 async fn the_boot_refuses_names_it_cannot_use() {
-    let error = TestApp::builder()
+    let Err(error) = TestApp::builder()
         .config("limits.rates.test.hitz.limit", 1)
         .try_boot(build, run_migrations)
         .await
-        .err()
-        .expect("an unknown name in the config");
+    else {
+        panic!("an unknown name in the config booted");
+    };
     assert!(
         error
             .to_string()
@@ -297,7 +296,7 @@ async fn the_boot_refuses_names_it_cannot_use() {
         "{error:#}"
     );
 
-    let error = TestApp::builder()
+    let Err(error) = TestApp::builder()
         .try_boot(
             async |config| {
                 RwfwApp::new(config)
@@ -311,8 +310,9 @@ async fn the_boot_refuses_names_it_cannot_use() {
             run_migrations,
         )
         .await
-        .err()
-        .expect("a name declared twice");
+    else {
+        panic!("a name declared twice booted");
+    };
     assert_eq!(
         error.to_string(),
         "rate limit `test.hits` is declared twice (modules `api` and `app`)"
@@ -374,5 +374,134 @@ async fn instances_share_the_database_driver(app: TestApp) {
         .post("/api/hit/test.hits/ana")
         .await
         .assert_status(429);
-    let _ = Duration::ZERO;
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn the_maintenance_sweeps_the_keys_whose_time_passed(app: TestApp) {
+    // One hit of 3 a minute counts for 20 s; one of 1 a minute, for 60 s.
+    app.post("/api/hit/test.hits/ana").await.assert_ok();
+    app.post("/api/hit/test.ip/bia").await.assert_ok();
+    app.travel(chrono::Duration::seconds(30));
+    app.jobs().maintain().await;
+    assert!(rows(&app, "test.hits").await.is_empty());
+    assert_eq!(rows(&app, "test.ip").await, ["bia"]);
+    app.travel(chrono::Duration::seconds(30));
+    app.jobs().maintain().await;
+    assert!(rows(&app, "test.ip").await.is_empty());
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn the_commands_show_reset_and_prune_the_keys(app: TestApp) {
+    for _ in 0..3 {
+        app.post("/api/hit/test.hits/ana").await.assert_ok();
+    }
+    app.post("/api/hit/test.hits/ana").await.assert_status(429);
+    app.post("/api/hit/test.hits/bia").await.assert_ok();
+    app.post("/api/hit/test.secret/carol@example.com")
+        .await
+        .assert_ok();
+
+    let show = command(&app, &["limits:show"]).await.unwrap();
+    let line = |name: &str| -> Vec<String> {
+        show.lines()
+            .find(|line| line.starts_with(name))
+            .unwrap_or_else(|| panic!("no {name} in {show}"))
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+    };
+    assert_eq!(line("NAME"), ["NAME", "KEYS", "ACTIVE", "REFUSED"]);
+    assert_eq!(line("test.hits"), ["test.hits", "2", "2", "1"]);
+    assert_eq!(line("test.secret"), ["test.secret", "1", "1", "0"]);
+    let one = command(&app, &["limits:show", "test.secret"])
+        .await
+        .unwrap();
+    assert!(!one.contains("test.hits"), "{one}");
+
+    // A key, in the form it is stored in: as it is, or summarized for a sensitive limit.
+    let reset = command(&app, &["limits:reset", "test.hits", "ana"])
+        .await
+        .unwrap();
+    assert!(reset.contains("Deleted 1 row(s) of `test.hits`"), "{reset}");
+    assert_eq!(rows(&app, "test.hits").await, ["bia"]);
+    command(&app, &["limits:reset", "test.secret", "carol@example.com"])
+        .await
+        .unwrap();
+    assert!(rows(&app, "test.secret").await.is_empty());
+    command(&app, &["limits:reset", "test.hits"]).await.unwrap();
+    assert!(rows(&app, "test.hits").await.is_empty());
+
+    app.post("/api/hit/test.hits/dan").await.assert_ok();
+    app.travel(chrono::Duration::minutes(1));
+    let pruned = command(&app, &["limits:prune"]).await.unwrap();
+    assert!(
+        pruned.contains("Deleted 1 expired rate-limit key(s)"),
+        "{pruned}"
+    );
+    assert!(rows(&app, "test.hits").await.is_empty());
+
+    let usage = command(&app, &["limits:reset"]).await.unwrap_err();
+    assert!(
+        usage.contains("usage: limits:reset <name> [<key>]"),
+        "{usage}"
+    );
+}
+
+#[rwfw_macros::test]
+async fn the_commands_say_the_memory_driver_is_out_of_reach() {
+    let app = TestApp::builder()
+        .config("limits.driver", "memory")
+        .boot(build, run_migrations)
+        .await;
+    let show = command(&app, &["limits:show"]).await.unwrap();
+    assert!(show.contains("memory driver"), "{show}");
+}
+
+/// The deprecated `security.rate_limit`: the limit `rwfw.security.auth` on `/auth/*` only, by
+/// the client's address, with the JSON 429; `max_requests: 0` counts as 1.
+#[rwfw_macros::test]
+async fn the_old_rate_limit_becomes_a_declared_limit_on_auth() {
+    let app = boot_with(
+        TestApp::builder()
+            .config("security.rate_limit.enabled", true)
+            .config("security.rate_limit.max_requests", 0)
+            .config("security.rate_limit.window_secs", 60),
+    )
+    .await;
+    app.get("/auth/anything").await.assert_status(404);
+    app.get("/auth/anything")
+        .await
+        .assert_status(429)
+        .assert_header("retry-after", "60");
+    // Another address has its own count, and other paths none.
+    app.get("/auth/anything")
+        .from_ip("192.0.2.77")
+        .await
+        .assert_status(404);
+    for _ in 0..3 {
+        app.get("/api/ip").await.assert_ok();
+    }
+    assert_eq!(rows(&app, "rwfw.security.auth").await.len(), 2);
+}
+
+/// `<app> __rwfw <args>`, on the app's clock: what it printed, or the error with it.
+async fn command(app: &TestApp, args: &[&str]) -> Result<String, String> {
+    let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    let config = app.config().clone();
+    let mut out = Vec::new();
+    let result = app
+        .clock()
+        .scope(rwfw_core::command::run_with(
+            &args,
+            &config,
+            run_migrations,
+            Vec::new,
+            &mut out,
+        ))
+        .await;
+    let text = String::from_utf8(out).unwrap();
+    match result {
+        Ok(()) => Ok(text),
+        Err(error) => Err(format!("{text}{error:#}")),
+    }
 }

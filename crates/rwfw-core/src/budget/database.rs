@@ -152,16 +152,18 @@ pub(crate) async fn ensure_slots(
     if have >= n {
         return Ok(false);
     }
+    // A slot made now counts as used now, so the cleanup leaves it for a week.
+    let now = store.now_sql();
     let insert = match backend {
         DatabaseBackend::Sqlite => sql!(
             "WITH RECURSIVE s(x) AS (SELECT 0 UNION ALL SELECT x + 1 FROM s WHERE x + 1 < {n})
-             INSERT INTO {slots} (name, partition, slot)
-             SELECT {name}, {partition}, x FROM s WHERE true
+             INSERT INTO {slots} (name, partition, slot, lease_until)
+             SELECT {name}, {partition}, x, {now} FROM s WHERE true
              ON CONFLICT DO NOTHING"
         ),
         _ => sql!(
-            "INSERT INTO {slots} (name, partition, slot)
-             SELECT {name}, {partition}, s FROM generate_series(0, {n} - 1) AS s
+            "INSERT INTO {slots} (name, partition, slot, lease_until)
+             SELECT {name}, {partition}, s, {now} FROM generate_series(0, {n} - 1) AS s
              ON CONFLICT DO NOTHING"
         ),
     };
@@ -204,11 +206,11 @@ pub(crate) async fn release_slot(
 ) -> Result<bool, DbErr> {
     let backend = store.backend();
     let slots = table(backend, "slots");
-    let long_ago = epoch(backend);
+    let now = store.now_sql();
     let settings = store.async_commit(200);
     let holder = id_sql(backend, holder);
     let changed = sql!(
-        "UPDATE {slots} SET holder = NULL, lease_until = {long_ago}
+        "UPDATE {slots} SET holder = NULL, lease_until = {now}
           WHERE (name, partition, slot) IN (SELECT {name}, {partition}, {slot}{settings})
             AND holder = {holder}"
     )
@@ -227,11 +229,11 @@ pub(crate) async fn release_holder(
 ) -> Result<bool, DbErr> {
     let backend = store.backend();
     let slots = table(backend, "slots");
-    let long_ago = epoch(backend);
+    let now = store.now_sql();
     let settings = store.async_commit(200);
     let holder = id_sql(backend, holder);
     let changed = sql!(
-        "UPDATE {slots} SET holder = NULL, lease_until = {long_ago}
+        "UPDATE {slots} SET holder = NULL, lease_until = {now}
           WHERE (name, partition) IN (SELECT {name}, {partition}{settings})
             AND holder = {holder}"
     )
@@ -716,6 +718,98 @@ pub(crate) async fn fail(
     state_of(&row)
 }
 
+/// How long the spend of a period is kept.
+const KEEP_SPEND_DAYS: i64 = 400;
+/// How long a partition stays idle before the cleanup deletes its rows.
+const IDLE_US: i64 = 7 * 86_400 * 1_000_000;
+/// The rows one statement of the cleanup deletes.
+const PRUNE_BATCH: i64 = 500;
+
+/// One batch of the cleanup, a statement per table: the periods older than 400 days, the slots
+/// free for a week, and the rows of the partitions idle for a week (no pause, no failure, the
+/// rate's `tat` past). `(deleted, done)`, `done` when no batch was full. Each `DELETE` checks
+/// its condition again under the row's lock, so a row written meanwhile stays.
+pub(crate) async fn prune(store: &Store) -> Result<(u64, bool), DbErr> {
+    let backend = store.backend();
+    let (budgets, slots, spend) = (
+        table(backend, "budgets"),
+        table(backend, "slots"),
+        table(backend, "spend"),
+    );
+    let now = store.now_sql();
+    let week_ago = plus(backend, -IDLE_US);
+    let oldest = (store.now() - chrono::Duration::days(KEEP_SPEND_DAYS))
+        .date_naive()
+        .to_string();
+    let oldest = period_sql(backend, &oldest);
+    let periods = sql!(
+        "DELETE FROM {spend}
+          WHERE (name, partition, period_start) IN (
+            SELECT name, partition, period_start FROM {spend}
+             WHERE period_start < {oldest} LIMIT {PRUNE_BATCH})"
+    )
+    .execute(store.db())
+    .await?;
+    let free = sql!("lease_until <= {now}{week_ago}");
+    let free_slots = sql!(
+        "DELETE FROM {slots}
+          WHERE (name, partition, slot) IN (
+            SELECT name, partition, slot FROM {slots} WHERE {free} LIMIT {PRUNE_BATCH})
+            AND {free}"
+    )
+    .execute(store.db())
+    .await?;
+    let idle = sql!(
+        "tat <= {now}{week_ago} AND failures = 0
+         AND (paused_until IS NULL OR paused_until <= {now}{week_ago})
+         AND (probe_until IS NULL OR probe_until <= {now}{week_ago})"
+    );
+    let partitions = sql!(
+        "DELETE FROM {budgets}
+          WHERE (name, partition) IN (
+            SELECT name, partition FROM {budgets} WHERE {idle} LIMIT {PRUNE_BATCH})
+            AND {idle}"
+    )
+    .execute(store.db())
+    .await?;
+    let full = |n: u64| n >= PRUNE_BATCH as u64;
+    Ok((
+        periods + free_slots + partitions,
+        !(full(periods) || full(free_slots) || full(partitions)),
+    ))
+}
+
+/// The periods of `name` in `partition`, the latest first: `(first day, spent, reserved, cap)`.
+pub(crate) async fn periods(
+    store: &Store,
+    name: &str,
+    partition: &str,
+    n: i64,
+) -> Result<Vec<(String, i64, i64, i64)>, DbErr> {
+    let spend = table(store.backend(), "spend");
+    let day = match store.backend() {
+        DatabaseBackend::Sqlite => sql!("period_start"),
+        _ => sql!("period_start::text"),
+    };
+    let rows = sql!(
+        "SELECT {day} AS period, spent, reserved, cap FROM {spend}
+          WHERE name = {name} AND partition = {partition}
+          ORDER BY period_start DESC LIMIT {n}"
+    )
+    .all(store.db())
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok((
+                row.try_get("", "period")?,
+                row.try_get("", "spent")?,
+                row.try_get("", "reserved")?,
+                row.try_get("", "cap")?,
+            ))
+        })
+        .collect()
+}
+
 /// Lift the pause and zero the failures (`rwfw budgets resume`).
 pub(crate) async fn resume(
     db: &impl ConnectionTrait,
@@ -725,7 +819,7 @@ pub(crate) async fn resume(
     let budgets = table(db.get_database_backend(), "budgets");
     sql!(
         "UPDATE {budgets} SET paused_until = NULL, pause_reason = NULL, probe_until = NULL,
-                failures = 0, failed_at = NULL
+                probe_holder = NULL, failures = 0, failed_at = NULL
           WHERE name = {name} AND partition = {partition}"
     )
     .execute(db)

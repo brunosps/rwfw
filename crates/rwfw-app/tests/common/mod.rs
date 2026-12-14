@@ -30,7 +30,13 @@ impl TestApp {
     pub async fn spawn_with(configure: impl FnOnce(AppConfig) -> AppConfig) -> Option<TestApp> {
         let db_url = test_db_url().await;
 
-        let config = configure(AppConfig::for_test(&db_url).expect("build test config"));
+        // The rate limits count in this app's memory: the database here outlives the run, and
+        // the system clock does not move back, so keys in `rwfw_rate_limits` would refuse the
+        // next run (the 429 test, the wrong password of a fixed email).
+        let config = AppConfig::for_test(&db_url)
+            .and_then(|config| config.with_override("limits.driver", "memory"))
+            .expect("build test config");
+        let config = configure(config);
 
         // Run migrations exactly once per test process (tests run in parallel;
         // concurrent migrations on a fresh DB would race).
@@ -54,8 +60,14 @@ impl TestApp {
             .expect("bind ephemeral port");
         let addr = listener.local_addr().expect("local addr");
 
+        // With the socket's address, as `rwfw serve`: the limits count by it.
         tokio::spawn(async move {
-            axum::serve(listener, router).await.expect("serve test app");
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .expect("serve test app");
         });
 
         let jar = Arc::new(reqwest::cookie::Jar::default());

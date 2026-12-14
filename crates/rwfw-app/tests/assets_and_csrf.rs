@@ -126,8 +126,11 @@ async fn rate_limited_responses_carry_security_headers() {
         return;
     };
 
+    // The harness connects from 127.0.0.1, a trusted proxy: the client is the address the
+    // proxy forwards (one without the header shares a key with 30 times the limit).
     let first = app
         .get("/auth/login")
+        .header("x-forwarded-for", "203.0.113.5")
         .send()
         .await
         .expect("first GET /auth/login");
@@ -139,6 +142,7 @@ async fn rate_limited_responses_carry_security_headers() {
 
     let res = app
         .get("/auth/login")
+        .header("x-forwarded-for", "203.0.113.5")
         .send()
         .await
         .expect("second GET /auth/login");

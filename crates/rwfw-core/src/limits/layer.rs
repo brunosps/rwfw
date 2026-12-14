@@ -127,3 +127,45 @@ async fn count(extensions: &axum::http::Extensions, name: &str, by: By) -> Resul
     let _ = rate.hit_ip(&ip).await?;
     Ok(())
 }
+
+/// The limit the deprecated `security.rate_limit` declares.
+pub(crate) const LEGACY_AUTH: &str = "rwfw.security.auth";
+
+/// Declare [`LEGACY_AUTH`]: `max_requests` per `window_secs`, a burst of as many (0 counts as 1,
+/// with a warning), and the deprecation warning.
+pub(crate) fn declare_legacy(limits: &mut super::Limits, config: &crate::config::RateLimitConfig) {
+    tracing::warn!(
+        "security.rate_limit is deprecated and goes away in 0.1.0-alpha.23: mod-auth now limits \
+         sign-in by itself (auth.login.*); for other routes, declare a limit (rwfw docs limits)"
+    );
+    let at_least_one = |value: u64, field: &str| {
+        if value == 0 {
+            tracing::warn!("security.rate_limit.{field} is 0, which counts as 1");
+        }
+        value.max(1)
+    };
+    let max = at_least_one(u64::from(config.max_requests), "max_requests");
+    let window = at_least_one(config.window_secs, "window_secs");
+    let module = std::mem::replace(&mut limits.module, "rwfw".to_string());
+    limits.rate(
+        LEGACY_AUTH,
+        u32::try_from(max).unwrap_or(u32::MAX),
+        std::time::Duration::from_secs(window),
+    );
+    limits.module = module;
+}
+
+/// The layer of the deprecated `security.rate_limit`: every request under `/auth/`, by the
+/// client's address, in [`LEGACY_AUTH`], with the 429 in JSON and `Retry-After`.
+pub(crate) async fn legacy_auth(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if !request.uri().path().starts_with("/auth/") {
+        return next.run(request).await;
+    }
+    match count(request.extensions(), LEGACY_AUTH, By::Ip).await {
+        Ok(()) => next.run(request).await,
+        Err(error) => error.into_response(),
+    }
+}

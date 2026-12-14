@@ -22,6 +22,7 @@
 //! load. The `database` driver keeps the entries in `rwfw_cache`; `memory` and `local()` in this
 //! process.
 
+pub(crate) mod admin;
 mod database;
 mod flight;
 mod memory;
@@ -457,6 +458,7 @@ impl Cache {
 
     /// Forget everything this instance holds in memory: the `memory` driver, `local()`, and what
     /// `remember` kept while the database failed.
+    #[cfg(feature = "testing")]
     pub(crate) fn clear_memory(&self) {
         for inner in [&self.inner, &self.local] {
             match &inner.kind {
@@ -473,7 +475,7 @@ impl Cache {
         };
         let now = store.now_sql();
         let swept = store
-            .run(
+            .background(
                 Duration::from_secs(2),
                 crate::services::sweep(store.db(), now, Swept::Cache, &self.inner.cursor),
             )
@@ -724,6 +726,7 @@ where
 
 /// Delete the database driver's entries: all, a tenant's, or those under a prefix, for the
 /// commands and the test helpers.
+#[cfg(feature = "testing")]
 pub(crate) async fn clear_table(
     db: &impl sea_orm::ConnectionTrait,
     tenant: Option<&str>,

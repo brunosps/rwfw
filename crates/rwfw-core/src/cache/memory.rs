@@ -96,6 +96,7 @@ impl MemoryCache {
             .retain(|(entry_tenant, key), _| !(entry_tenant == tenant && key.starts_with(prefix)));
     }
 
+    #[cfg(feature = "testing")]
     pub(crate) fn clear(&self) {
         self.entries.clear();
     }

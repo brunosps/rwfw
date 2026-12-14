@@ -286,3 +286,86 @@ async fn the_memory_driver_keeps_values_in_the_process() {
     app.cache().clear().await;
     app.cache().assert_not_cached("price:pro").await;
 }
+
+/// The keys in `rwfw_cache`, as `tenant/key`.
+async fn stored(app: &TestApp) -> Vec<String> {
+    app.db()
+        .query_all(sea_orm::Statement::from_string(
+            app.db().get_database_backend(),
+            "SELECT tenant_id, key FROM rwfw_cache ORDER BY tenant_id, key",
+        ))
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let tenant: String = row.try_get("", "tenant_id").unwrap();
+            let key: String = row.try_get("", "key").unwrap();
+            format!("{tenant}/{key}")
+        })
+        .collect()
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn the_maintenance_sweeps_the_expired_entries(app: TestApp) {
+    app.get("/shop/price").await.assert_see("100");
+    app.post("/shop/tenant/acme").await.assert_ok();
+    assert_eq!(stored(&app).await, ["/price:pro", "acme/price"]);
+    app.travel(chrono::Duration::minutes(59));
+    app.jobs().maintain().await;
+    assert_eq!(stored(&app).await.len(), 2);
+    app.travel(chrono::Duration::minutes(2));
+    app.jobs().maintain().await;
+    assert!(stored(&app).await.is_empty());
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn the_commands_clear_and_prune_the_table(app: TestApp) {
+    app.get("/shop/price").await.assert_see("100");
+    app.post("/shop/tenant/acme").await.assert_ok();
+    app.post("/shop/tenant/bia").await.assert_ok();
+    let cleared = command(&app, &["cache:clear", "--tenant", "acme"])
+        .await
+        .unwrap();
+    assert_eq!(cleared.trim(), "Deleted 1 cache entry.");
+    assert_eq!(stored(&app).await, ["/price:pro", "bia/price"]);
+    command(&app, &["cache:clear", "--prefix", "price:"])
+        .await
+        .unwrap();
+    assert_eq!(stored(&app).await, ["bia/price"]);
+    app.travel(chrono::Duration::minutes(61));
+    let pruned = command(&app, &["cache:prune"]).await.unwrap();
+    assert_eq!(pruned.trim(), "Deleted 1 expired cache entry.");
+    assert!(stored(&app).await.is_empty());
+    app.get("/shop/price").await.assert_see("200");
+    let cleared = command(&app, &["cache:clear"]).await.unwrap();
+    assert_eq!(cleared.trim(), "Deleted 1 cache entry.");
+    let wrong = command(&app, &["cache:clear", "--key", "x"])
+        .await
+        .unwrap_err();
+    assert!(
+        wrong.contains("`cache:clear` does not take --key"),
+        "{wrong}"
+    );
+}
+
+/// `<app> __rwfw <args>`, on the app's clock: what it printed, or the error with it.
+async fn command(app: &TestApp, args: &[&str]) -> Result<String, String> {
+    let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    let config = app.config().clone();
+    let mut out = Vec::new();
+    let result = app
+        .clock()
+        .scope(rwfw_core::command::run_with(
+            &args,
+            &config,
+            run_migrations,
+            Vec::new,
+            &mut out,
+        ))
+        .await;
+    let text = String::from_utf8(out).unwrap();
+    match result {
+        Ok(()) => Ok(text),
+        Err(error) => Err(format!("{text}{error:#}")),
+    }
+}

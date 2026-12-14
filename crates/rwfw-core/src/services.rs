@@ -111,10 +111,6 @@ impl Store {
         self.db.get_database_backend()
     }
 
-    pub(crate) fn clock(&self) -> &Clock {
-        &self.clock
-    }
-
     /// The time on the app's clock.
     pub(crate) fn now(&self) -> DateTime<Utc> {
         self.clock.now()
@@ -157,11 +153,6 @@ impl Store {
     /// The subselect of [`async_commit`](Self::async_commit) alone, to join with another `FROM`.
     pub(crate) fn async_item(&self, lock_ms: u32) -> Sql {
         self.settings_item("off", lock_ms)
-    }
-
-    /// The subselect of [`sync_commit`](Self::sync_commit) alone, to join with another `FROM`.
-    pub(crate) fn sync_item(&self, lock_ms: u32) -> Sql {
-        self.settings_item("on", lock_ms)
     }
 
     /// For a statement whose first lock comes from a data-modifying CTE (a `DELETE … RETURNING`
@@ -226,6 +217,46 @@ impl Store {
         };
         self.failed(&result);
         Err(result)
+    }
+
+    /// Run a cleanup within `deadline`, without the breaker: a slow sweep must not send the
+    /// requests of the next 5 s to their fallback. A missing table is logged as by [`run`]
+    /// (once per process); another failure at `debug`, since the next round tries again.
+    ///
+    /// [`run`]: Self::run
+    pub(crate) async fn background<T, F>(
+        &self,
+        deadline: Duration,
+        operation: F,
+    ) -> Result<T, StoreError>
+    where
+        F: Future<Output = Result<T, DbErr>>,
+    {
+        if self.failing() {
+            return Err(StoreError::Skipped);
+        }
+        let error = match tokio::time::timeout(deadline.max(CONNECT), operation).await {
+            Ok(Ok(value)) => return Ok(value),
+            Ok(Err(error)) => StoreError::Database(error),
+            Err(_) => StoreError::Timeout(deadline),
+        };
+        if let StoreError::Database(error) = &error
+            && let Some(table) = missing_table(&error.to_string())
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.missing_warned {
+                state.missing_warned = true;
+                tracing::warn!(
+                    target: "rwfw::limits",
+                    "the table {table} is missing: run `migrate`; until then the {} {}",
+                    self.service,
+                    self.consequence
+                );
+            }
+        } else {
+            tracing::debug!(target: "rwfw::limits", "{}: a cleanup failed: {error}", self.service);
+        }
+        Err(error)
     }
 
     /// Whether the next operation may have to open the pool's first connection.
@@ -340,14 +371,6 @@ pub(crate) fn greatest(backend: DatabaseBackend) -> Sql {
     }
 }
 
-/// `LEAST` on Postgres, `min` on SQLite.
-pub(crate) fn least(backend: DatabaseBackend) -> Sql {
-    match backend {
-        DatabaseBackend::Sqlite => sql!("min"),
-        _ => sql!("LEAST"),
-    }
-}
-
 /// A boolean column as read: `bool` on Postgres, an integer on SQLite.
 pub(crate) fn get_bool(row: &sea_orm::QueryResult, column: &str) -> Result<bool, DbErr> {
     if let Ok(value) = row.try_get::<bool>("", column) {
@@ -377,6 +400,15 @@ pub(crate) fn plus(backend: DatabaseBackend, duration_us: i64) -> Sql {
             sql!(" + make_interval(secs => {secs}::float8)")
         }
     }
+}
+
+/// One round of the services' cleanup, from the worker's maintenance: a batch of the cache, of
+/// the rate limits and of the budgets, each within 2 s and without the breaker. An app without
+/// a worker cleans as it writes.
+pub(crate) async fn maintain(state: &crate::app::AppState) {
+    let _ = state.cache.sweep().await;
+    let _ = state.limits.sweep().await;
+    let _ = state.budgets.maintain().await;
 }
 
 /// The tables a sweep goes through in key order, deleting what expired: a row is read only
@@ -469,6 +501,74 @@ pub(crate) async fn sweep(
         cursor.set(Some((a, b)));
         Ok((deleted, false))
     }
+}
+
+/// The arguments of a command of the services (`cache:*`, `limits:*`, `budgets:*`): the
+/// positional ones, and the `--option value` (or `--option=value`) among `allowed`.
+#[derive(Debug, Default)]
+pub(crate) struct Args {
+    pub(crate) positional: Vec<String>,
+    pub(crate) options: std::collections::HashMap<String, String>,
+}
+
+impl Args {
+    pub(crate) fn parse(command: &str, args: &[String], allowed: &[&str]) -> anyhow::Result<Args> {
+        let mut parsed = Args::default();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let Some(option) = arg.strip_prefix("--") else {
+                parsed.positional.push(arg.clone());
+                continue;
+            };
+            let (option, value) = match option.split_once('=') {
+                Some((option, value)) => (option, Some(value.to_string())),
+                None => (option, None),
+            };
+            if !allowed.contains(&option) {
+                anyhow::bail!("`{command}` does not take --{option}");
+            }
+            let value = match value {
+                Some(value) => value,
+                None => args
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("--{option} needs a value"))?
+                    .clone(),
+            };
+            parsed.options.insert(option.to_string(), value);
+        }
+        Ok(parsed)
+    }
+
+    pub(crate) fn option(&self, name: &str) -> Option<&str> {
+        self.options.get(name).map(String::as_str)
+    }
+
+    /// At most `max` positional arguments, named by `usage` in the error.
+    pub(crate) fn at_most(&self, command: &str, max: usize, usage: &str) -> anyhow::Result<()> {
+        if self.positional.len() > max {
+            anyhow::bail!("usage: {command} {usage}");
+        }
+        Ok(())
+    }
+}
+
+/// A command's database error, with the way out when an R21 table is missing.
+pub(crate) fn command_error(error: DbErr) -> anyhow::Error {
+    match missing_table(&error.to_string()) {
+        Some(table) => {
+            anyhow::anyhow!("the {table} table is missing: run the app's `migrate` command")
+        }
+        None => error.into(),
+    }
+}
+
+/// The note of a command on a `memory` driver, which lives in each process.
+pub(crate) fn memory_note(what: &str, out: &mut impl std::io::Write) -> std::io::Result<()> {
+    writeln!(
+        out,
+        "The {what} use the memory driver (`auto` on SQLite): each process keeps its own, and a \
+         command does not reach them. This works on the table only."
+    )
 }
 
 #[cfg(test)]

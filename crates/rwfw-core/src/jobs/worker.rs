@@ -702,6 +702,7 @@ impl Supervisor {
                 Err(error) if Self::is_fatal(&error) => return self.stop_on(&error),
                 Err(error) => tracing::warn!(target: TARGET, "the maintenance failed: {error}"),
             }
+            crate::services::maintain(&self.state).await;
         }
     }
 

@@ -34,6 +34,7 @@ pub async fn run(name: &str) -> anyhow::Result<()> {
         migrations_mod_rs(),
     )?;
     fs::write(module_dir.join("src/schedule.rs"), schedule_rs())?;
+    fs::write(module_dir.join("src/limits.rs"), limits_rs(&module))?;
     fs::write(
         module_dir.join("src/routes/index.rs"),
         index_route_rs(&module, &title),
@@ -172,7 +173,8 @@ tracing = {{ workspace = true }}
 
 fn lib_rs(module: &str, pascal: &str, title: &str) -> String {
     format!(
-        r#"pub mod migrations;
+        r#"pub mod limits;
+pub mod migrations;
 pub mod schedule;
 
 use axum::Router;
@@ -224,6 +226,10 @@ impl Module for {pascal}Module {{
     fn schedule(&self, s: &mut rwfw_core::schedule::Schedule) {{
         schedule::declare(s)
     }}
+
+    fn limits(&self, l: &mut rwfw_core::limits::Limits) {{
+        limits::declare(l)
+    }}
 }}
 
 inventory::submit! {{
@@ -251,6 +257,32 @@ use rwfw_core::schedule::Schedule;
 pub fn declare(_s: &mut Schedule) {}
 "#
     .to_string()
+}
+
+fn limits_rs(module: &str) -> String {
+    let name = module.replace('-', "_");
+    format!(
+        r#"//! This module's rate limits and budgets (`rwfw docs limits`). A rate limit counts the hits of
+//! a key (an address, a user, an email) and refuses past its rate; a budget keeps the calls to
+//! an outside API within its rate, its concurrency and its spend:
+//!
+//! ```ignore
+//! use rwfw_core::schedule::Units;
+//!
+//! pub fn declare(l: &mut Limits) {{
+//!     l.rate("{name}.search.ip", 30, 1.minutes());
+//!     l.budget("{name}.openai").rate(500, 1.minutes()).concurrency(8).spend_per_day(2_000);
+//! }}
+//! ```
+//!
+//! By convention the names start with the module's (`{name}.`). An app changes the numbers in
+//! its config (`limits.rates.<name>` and `limits.budgets.<name>`).
+
+use rwfw_core::limits::Limits;
+
+pub fn declare(_l: &mut Limits) {{}}
+"#
+    )
 }
 
 fn migrations_mod_rs() -> String {

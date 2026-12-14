@@ -264,3 +264,22 @@ fn a_queue_error_or_a_missing_service_is_an_internal_error() {
         "service `my_app::Mailer` was not provided; call RwfwApp::provide(..) in build_app"
     );
 }
+
+#[test]
+fn an_older_table_says_to_run_migrate() {
+    let outdated =
+        |text: &str| QueueError::from_db(sea_orm::DbErr::Custom(text.to_string())).to_string();
+    let message = "the rwfw_jobs table is older than this rwfw: run `migrate`";
+    assert_eq!(
+        outdated("column \"waits\" of relation \"rwfw_jobs\" does not exist"),
+        message
+    );
+    assert_eq!(
+        outdated("table rwfw_jobs has no column named schedule"),
+        message
+    );
+    assert_eq!(
+        outdated("relation \"public.rwfw_jobs\" does not exist"),
+        "the rwfw_jobs table is missing: run the app's `migrate` command"
+    );
+}

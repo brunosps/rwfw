@@ -910,6 +910,8 @@ pub enum QueueError {
     Backlog { queue: String, waiting: u64 },
     #[error("the rwfw_jobs table is missing: run the app's `migrate` command")]
     NotMigrated,
+    #[error("the rwfw_jobs table is older than this rwfw: run `migrate`")]
+    Outdated,
     #[error(
         "two transactions enqueued unique jobs in opposite key order (deadlock); enqueue in key \
          order or use enqueue_many_in"
@@ -932,7 +934,15 @@ impl QueueError {
     /// The error of a statement: a missing table and a deadlock get their own message.
     pub(crate) fn from_db(error: sea_orm::DbErr) -> Self {
         let text = error.to_string();
-        if driver::is_missing_table(&text) {
+        // A column the binary writes and the table lacks: Postgres's 42703 ("column … of
+        // relation rwfw_jobs does not exist"), SQLite's "no such column" or "has no column".
+        let column = driver::sqlstate(&error).as_deref() == Some("42703")
+            || (text.contains("column") && text.contains("does not exist"))
+            || text.contains("no such column")
+            || text.contains("has no column");
+        if column {
+            QueueError::Outdated
+        } else if driver::is_missing_table(&text) {
             QueueError::NotMigrated
         } else if driver::sqlstate(&error).as_deref() == Some("40P01") {
             QueueError::Deadlock
