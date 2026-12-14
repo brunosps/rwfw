@@ -160,7 +160,8 @@ impl TestJobs {
     }
 
     /// One round of the maintenance: the due jobs staged, the lapsed leases rescued, the
-    /// expired jobs, the purge, the throttle windows and the unknown names.
+    /// expired jobs, the purge, the throttle windows and the unknown names; then a batch of the
+    /// cache, of the rate limits and of the budgets.
     #[track_caller]
     pub fn maintain(&self) -> impl Future<Output = ()> + '_ {
         let caller = Location::caller();
@@ -174,6 +175,7 @@ impl TestJobs {
                 crate::jobs::maintenance::maintain(jobs, db).await
             }
             .await;
+            crate::services::maintain(&self.state).await;
             if let Err(error) = result {
                 panic!("{caller}: maintain: {error}");
             }
@@ -697,6 +699,13 @@ impl Performed {
         self.expect("to snooze", self.settled == Settled::Snoozed)
     }
 
+    /// It waits for a budget or a rate limit (`JobError::wait_until`), without spending an
+    /// attempt.
+    #[track_caller]
+    pub fn assert_waiting(&self) -> &Self {
+        self.expect("to wait", self.settled == Settled::Waiting)
+    }
+
     #[track_caller]
     pub fn assert_cancelled(&self) -> &Self {
         self.expect("to be cancelled", self.settled == Settled::Cancelled)
@@ -722,6 +731,7 @@ fn settled_name(settled: &Settled) -> String {
         Settled::Completed => "completed".into(),
         Settled::Retrying => "failed and will retry".into(),
         Settled::Snoozed => "snoozed".into(),
+        Settled::Waiting => "waits for a budget or a rate limit".into(),
         Settled::Released => "was given back".into(),
         Settled::Cancelled => "was cancelled".into(),
         Settled::Dead(reason) => format!("is dead ({reason})"),

@@ -35,6 +35,8 @@ Rules:
   `state.jobs.enqueue_in(&db, ..)` in the request's transaction; never a `tokio::spawn` from a handler,
   which a restart loses. Work on a timer is a schedule in the module's `schedule.rs`
   (`rwfw docs schedule`), never a loop.
+- A cache, a rate limit or an outbound budget goes through `state.cache` / `state.limits` /
+  `state.budgets` (`rwfw docs cache`, `rwfw docs limits`), never a static `HashMap`.
 - Tests of routes are `#[rwfw_macros::test]` with `TestApp` (`rwfw docs testing`): the app in memory, a
   database per test. Code reads the time with `rwfw_core::clock::now()`, which a test can move.
 

@@ -135,9 +135,14 @@ async fn serve(router: Router) -> anyhow::Result<ServerHandle> {
     let token = CancellationToken::new();
     let shutdown_token = token.clone();
     let join = tokio::spawn(async move {
-        let result = axum::serve(listener, router)
-            .with_graceful_shutdown(async move { shutdown_token.cancelled().await })
-            .await;
+        // The webview is the client: no proxy in front, the socket's address is it.
+        let router = rwfw_core::client_ip::direct(router);
+        let result = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move { shutdown_token.cancelled().await })
+        .await;
         if let Err(error) = result {
             tracing::error!(%error, "rwfw-tauri server exited with error");
         }

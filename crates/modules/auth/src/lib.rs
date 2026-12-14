@@ -1,4 +1,5 @@
 pub mod config;
+pub mod limits;
 pub mod middleware;
 pub mod migrations;
 pub mod models;
@@ -43,6 +44,10 @@ impl Module for AuthModule {
             Permission::new("auth.permissions.manage", "Manage permissions"),
             Permission::new("auth.sessions.manage", "Manage sessions"),
         ]
+    }
+
+    fn limits(&self, limits: &mut rwfw_core::limits::Limits) {
+        crate::limits::declare(limits);
     }
 
     fn web_root(&self) -> Option<std::path::PathBuf> {

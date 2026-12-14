@@ -1,4 +1,4 @@
-use crate::strategies::{AuthRequest, AuthStrategy};
+use crate::strategies::{AuthError, AuthRequest, AuthStrategy};
 use rwfw_core::error::AppError;
 use validator::Validate;
 
@@ -39,13 +39,19 @@ impl LoginUserUseCase {
             password: input.password,
         };
 
-        let result = strategy.authenticate(db, &req).await.map_err(|_| {
-            AppError::Validation(
-                [("email".into(), vec!["Invalid email or password".into()])]
-                    .into_iter()
-                    .collect(),
-            )
-        })?;
+        // Only wrong credentials say "Invalid email or password"; a failure of the database keeps
+        // its 500 (and the password check busy, its 503).
+        let result = strategy
+            .authenticate(db, &req)
+            .await
+            .map_err(|error| match error {
+                AuthError::InvalidCredentials => AppError::Validation(
+                    [("email".into(), vec!["Invalid email or password".into()])]
+                        .into_iter()
+                        .collect(),
+                ),
+                AuthError::Infra(error) => error,
+            })?;
 
         tracing::info!(user_id = %result.user_id, "User logged in");
         Ok(LoginUserOutput {

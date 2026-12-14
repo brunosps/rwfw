@@ -1160,10 +1160,6 @@ security:
   # The generated layout loads every script from a file, so scripts need no
   # 'unsafe-inline'. Keep it that way: an inline <script> will be blocked.
   content_security_policy: "{csp}"
-  rate_limit:
-    enabled: false
-    max_requests: 10
-    window_secs: 60
 
 auth:
   session_ttl: 86400
@@ -1484,10 +1480,6 @@ security:
   # The generated layout loads every script from a file, so scripts need no
   # 'unsafe-inline'. Keep it that way: an inline <script> will be blocked.
   content_security_policy: "{csp}"
-  rate_limit:
-    enabled: false
-    max_requests: 10
-    window_secs: 60
 
 auth:
   session_ttl: 86400

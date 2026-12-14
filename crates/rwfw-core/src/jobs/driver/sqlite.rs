@@ -688,6 +688,11 @@ pub(crate) async fn back(
     let decode = i32::from(back.decode_failure);
     let lost = i32::from(back.lost);
     let retry = i32::from(back.is_retry());
+    let waits = if back.wait {
+        sql!(", waits = waits + 1")
+    } else {
+        Sql::new()
+    };
     let row = sql!(
         "UPDATE rwfw_jobs SET
             state = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE {target} END,
@@ -699,7 +704,7 @@ pub(crate) async fn back(
             attempt = attempt - {give_back}, snoozes = snoozes + {snooze},
             releases = releases + {release}, decode_failures = decode_failures + {decode},
             losses = losses + {lost}, worker_id = NULL, lease_until = NULL,
-            retry_wait = {retry}
+            retry_wait = {retry}{waits}
           WHERE {fence}
          RETURNING state"
     )
@@ -709,6 +714,17 @@ pub(crate) async fn back(
         Some(row) => Ok(BackDone::State(row.try_get("", "state")?)),
         None => Ok(BackDone::Fenced),
     }
+}
+
+/// How many times a job waited for a budget or a rate limit: read only on that path, so a
+/// schema without the column fails there and nowhere else.
+pub(crate) async fn waits(conn: &impl ConnectionTrait, id: i64) -> Result<i64, DbErr> {
+    let row = sql!("SELECT waits FROM rwfw_jobs WHERE id = {id}")
+        .one(conn)
+        .await?;
+    row.try_get::<i32>("", "waits")
+        .map(i64::from)
+        .or_else(|_| row.try_get::<i64>("", "waits"))
 }
 
 pub(crate) async fn supersede(
@@ -1378,7 +1394,7 @@ pub(crate) async fn retry(
     let changed = sql!(
         "UPDATE rwfw_jobs
             SET state = 'available', run_at = {run_at}, attempt = 0, losses = 0, snoozes = 0,
-                releases = 0, decode_failures = 0, cancel_requested_at = NULL,
+                releases = 0, waits = 0, decode_failures = 0, cancel_requested_at = NULL,
                 dead_reason = NULL, finished_at = NULL, worker_id = NULL, lease_until = NULL,
                 last_error = NULL, expires_at = {expires_at},
                 expire_after_ms = CASE WHEN {keep} = 1 THEN expire_after_ms ELSE NULL END

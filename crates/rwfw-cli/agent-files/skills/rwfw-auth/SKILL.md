@@ -17,7 +17,16 @@ description: "Work on sign-in, registration, sessions, users, roles and permissi
    - OIDC client ids and secrets come from the environment variables the provider names
      (`client_id_env`, `client_secret_env`), never from the YAML files;
    - to drop password login, registration or SSO, switch it off in the `auth:` section of
-     `config/<env>.yaml` instead of deleting routes.
+     `config/<env>.yaml` instead of deleting routes;
+   - mod-auth limits sign-in, sign-up and the SSO start by itself, with six rate limits on by default
+     (`auth.login.ip`, `auth.login.email_ip`, `auth.login.email`, `auth.register.ip`,
+     `auth.register.check.ip`, `auth.sso.ip`). Change or turn one off in `limits.rates.<name>` of the
+     config (section "Rate limits on sign-in, sign-up and SSO" of the auth guide); never write a sign-in
+     limiter of the app's own, and never turn on the deprecated `security.rate_limit`. Behind a proxy
+     with a public address, the app needs `server.trusted_proxies`, or every person shares the proxy's
+     address (the `rwfw-limits` skill);
+   - code of the app that checks or hashes a password calls `rwfw_core::auth::verify_password_async` or
+     `hash_password_async`, never the Argon2 functions on the async runtime;
    - a logout form and an SSO button in the app's own templates carry `data-turbo="false"`, because
      their answer can redirect to the identity provider, which Turbo cannot follow; so do the login and
      sign-up forms, whose pages reload on a Turbo visit (section "SSO buttons and the logout form" of

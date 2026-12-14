@@ -1,8 +1,10 @@
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use std::collections::HashMap;
+use std::time::Duration;
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum AppError {
     #[error("Not found: {0}")]
     NotFound(String),
@@ -20,7 +22,77 @@ pub enum AppError {
     BadRequest(String),
 
     #[error("Internal error: {0}")]
-    Internal(#[from] anyhow::Error),
+    Internal(anyhow::Error),
+
+    /// A 429 with `Retry-After`: a rate limit refused ([`crate::limits::Limited`]). With field
+    /// errors, a form posted from a page goes back to it with them, as a validation error does.
+    #[error("Too many requests")]
+    TooManyRequests {
+        retry_after: Option<Duration>,
+        errors: HashMap<String, Vec<String>>,
+    },
+
+    /// A 503 with `Retry-After`: a budget refused ([`crate::budget::Refused`]), or a limit that
+    /// fails closed while its database fails.
+    #[error("Service unavailable")]
+    Unavailable { retry_after: Option<Duration> },
+}
+
+impl AppError {
+    /// A 429 that says when to come back.
+    pub fn too_many_requests(retry_after: Option<Duration>) -> Self {
+        AppError::TooManyRequests {
+            retry_after,
+            errors: HashMap::new(),
+        }
+    }
+}
+
+/// Any error is an internal one, but an `AppError` and a rate limit's or a budget's refusal found
+/// in its chain, which keep their own answer: with `?` on an `anyhow::Result` the refusal is
+/// still a 429 or a 503, not a 500.
+impl From<anyhow::Error> for AppError {
+    fn from(error: anyhow::Error) -> Self {
+        let error = match error.downcast::<AppError>() {
+            Ok(app) => return app,
+            Err(error) => error,
+        };
+        for cause in error.chain() {
+            if let Some(limited) = cause.downcast_ref::<crate::limits::Limited>() {
+                return limited.clone().into();
+            }
+            if let Some(refused) = cause.downcast_ref::<crate::budget::Refused>() {
+                return refused.clone().into();
+            }
+        }
+        AppError::Internal(error)
+    }
+}
+
+/// A refusal of a rate limit: 429 with `Retry-After`, or 503 when the limit fails closed and its
+/// database fails.
+impl From<crate::limits::Limited> for AppError {
+    fn from(limited: crate::limits::Limited) -> Self {
+        if limited.is_unavailable() {
+            return AppError::Unavailable {
+                retry_after: limited.retry_after(),
+            };
+        }
+        AppError::too_many_requests(limited.retry_after())
+    }
+}
+
+/// A refusal of a budget: 503 with `Retry-After` (without it when the database failed), or a
+/// 500 when the call never passes, which is a programming error.
+impl From<crate::budget::Refused> for AppError {
+    fn from(refused: crate::budget::Refused) -> Self {
+        match refused.reason() {
+            crate::budget::Reason::Impossible => AppError::Internal(anyhow::Error::new(refused)),
+            _ => AppError::Unavailable {
+                retry_after: refused.wait_from(crate::clock::now()),
+            },
+        }
+    }
 }
 
 /// A database error is an internal one, so a handler can use `?` on `sql!` and sea-orm results.
@@ -124,13 +196,63 @@ impl IntoResponse for AppError {
                     serde_json::json!({ "error": "Internal server error" }),
                 )
             }
+            AppError::TooManyRequests {
+                retry_after,
+                errors,
+            } => {
+                let message = match retry_after {
+                    Some(wait) => format!(
+                        "Too many requests. Try again in {} s.",
+                        crate::limits::ceil_secs(*wait).max(1)
+                    ),
+                    None => "Too many requests.".to_string(),
+                };
+                let mut body = serde_json::json!({ "error": message });
+                if !errors.is_empty() {
+                    body["errors"] = serde_json::json!(errors);
+                }
+                (StatusCode::TOO_MANY_REQUESTS, body)
+            }
+            AppError::Unavailable { retry_after } => {
+                let message = match retry_after {
+                    Some(wait) => format!(
+                        "The service is busy. Try again in {} s.",
+                        crate::limits::ceil_secs(*wait).max(1)
+                    ),
+                    None => "The service is busy. Try again later.".to_string(),
+                };
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    serde_json::json!({ "error": message }),
+                )
+            }
         };
 
         let mut response = (status, axum::Json(body)).into_response();
+        if let AppError::TooManyRequests {
+            retry_after: Some(wait),
+            ..
+        }
+        | AppError::Unavailable {
+            retry_after: Some(wait),
+        } = &self
+        {
+            let secs = crate::limits::ceil_secs(*wait).max(1);
+            response.headers_mut().insert(
+                header::RETRY_AFTER,
+                HeaderValue::from_str(&secs.to_string()).expect("digits"),
+            );
+        }
         // The request's transaction rolls back (`crate::scope`).
         response.extensions_mut().insert(crate::scope::Rollback);
-        if let AppError::Validation(errors) = self {
-            response.extensions_mut().insert(ValidationFailed(errors));
+        match self {
+            AppError::Validation(errors) => {
+                response.extensions_mut().insert(ValidationFailed(errors));
+            }
+            AppError::TooManyRequests { errors, .. } if !errors.is_empty() => {
+                response.extensions_mut().insert(ValidationFailed(errors));
+            }
+            _ => {}
         }
         response
     }

@@ -17,6 +17,7 @@ crates/modules/blog/
 │   │   ├── posts/[slug].rs     # /blog/posts/{slug}
 │   │   └── admin/posts/[id]/edit.rs
 │   ├── schedule.rs             # the module's schedules (SCHEDULE.md)
+│   ├── limits.rs               # the module's rate limits and outbound budgets (LIMITS.md)
 │   ├── migrations/
 │   │   ├── mod.rs              # the ordered list of migrations
 │   │   ├── 20260101000000_create_posts_table.sql
@@ -59,6 +60,10 @@ impl Module for BlogModule {
 
     fn schedule(&self, s: &mut rwfw_core::schedule::Schedule) {
         schedule::declare(s)
+    }
+
+    fn limits(&self, l: &mut rwfw_core::limits::Limits) {
+        limits::declare(l)
     }
 
     fn permissions(&self) -> Vec<Permission> {
@@ -158,13 +163,16 @@ Extractors you will see in route files:
   app's bus: a handler that changes something publishes a channel and an id in its transaction
   (`state.bus.publish_in(&db, Message::new("orders", order.id)).await?`), and an SSE route subscribes to
   the channel and renders the change for each page that watches. See `rwfw docs bus`, and "Real-time"
-  in `rwfw docs frontend`.
+  in `rwfw docs frontend`. `state.cache`, `state.limits` and `state.budgets` are the cache, the rate
+  limits and the outbound budgets, shared by every instance (`rwfw docs cache`, `rwfw docs limits`).
 - `db: ScopedDb`: the request's transaction, with its tenant: on Postgres the tables a migration
   protected show only the tenant's rows. See `rwfw docs tenancy`.
 - `v: View`: renders a template (`v.render(name, data)`, `v.render_status(status, name, data)`). The
   page guide is `rwfw docs frontend`.
 - `user: CurrentUser`: the signed-in user; requests without a session are sent to the login page. See
   `rwfw docs auth`.
+- `ip: ClientIp` (`rwfw_core::client_ip`): the client's address, read through the trusted proxies, for a
+  limit by address (`state.limits.rate("..").hit_ip(&ip)`). See `rwfw docs limits`.
 - `input: CreatePostInput`: a struct marked `#[rwfw_macros::input(authorize = ..)]`, which authorizes,
   reads, validates and checks (`check = ..`) the form or JSON body before the handler runs; it goes last.
   It also answers live validation, without running the handler. See "Forms & validation" in
@@ -313,6 +321,38 @@ pub fn declare(s: &mut Schedule) {
 }
 ```
 
+## Rate limits and budgets
+
+A module declares its rate limits and its outbound budgets in `src/limits.rs`, which `Module::limits`
+calls, as `schedule.rs` declares the schedules (`rwfw docs limits`):
+
+```rust
+use rwfw_core::limits::Limits;
+use rwfw_core::schedule::Units;
+
+pub fn declare(l: &mut Limits) {
+    l.rate("blog.comments.user", 10, 1.minutes());                // 10 comments a minute per user
+    l.budget("blog.akismet").rate(1000, 1.hours()).concurrency(4);  // the calls to a spam filter
+}
+```
+
+```rust
+// in a handler
+state.limits.rate("blog.comments.user").hit(&user.id.to_string()).await?;   // 429 when past it
+```
+
+- **The name** starts with the module's (`blog.`) by convention: dot-separated segments of `[a-z0-9_]`, 1
+  to 100 bytes. No segment may be a field of the config (`enabled`, `limit`, `rate`, `burst`, `tz` and
+  the others), so that `limits.rates.<name>` reads back. `rwfw.` is reserved for the framework, and
+  `auth.` is mod-auth's.
+- **The boot checks** every declaration, in `build()` and `build_app()`. A name declared twice, by any
+  two modules or the app, stops it with both in the message.
+- **The app changes the numbers** in its config, `limits.rates.<name>` and `limits.budgets.<name>`, or
+  turns one off with `enabled: false`; the module's code does not change. A limit that depends on the
+  config, or that belongs to no module, goes in `RwfwApp::limits(|l| ..)` in `build_app`.
+- A limit on every request of a route is a layer on the module's router:
+  `.route_layer(limits::layer("blog.search.ip", By::Ip))`, with `use rwfw_core::limits::{self, By}`.
+
 ## Permissions
 
 A module declares its permissions in `permissions()`:
@@ -372,6 +412,7 @@ It creates `crates/modules/billing/` with:
 - `src/lib.rs` with the `Module` impl, an empty `permissions()`, one nav item and the registration;
 - an empty `src/migrations/mod.rs`;
 - `src/schedule.rs` with an empty `declare`, called by `Module::schedule`;
+- `src/limits.rs` with an empty `declare`, called by `Module::limits`;
 - `src/routes/index.rs` and `web/templates/index.html.j2`, the page at `/billing`.
 
 It also adds the crate to the workspace members, to the app's `Cargo.toml` and to the `extern crate` list in

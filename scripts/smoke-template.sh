@@ -97,8 +97,8 @@ if grep -Eq "^ +(created|updated|removed) " "$TMP_DIR/agents-sync.log"; then
   exit 1
 fi
 run_rwfw docs >"$TMP_DIR/docs.txt"
-for topic in architecture auth changelog cli-contract distribution frontend modules reactive sso \
-  template-contract testing upgrading; do
+for topic in architecture auth cache changelog cli-contract distribution frontend limits modules reactive \
+  sso template-contract testing upgrading; do
   grep -Eq "^  $topic " "$TMP_DIR/docs.txt"
 done
 run_rwfw docs auth | cmp - "$ROOT_DIR/docs/AUTH.md"
@@ -107,6 +107,9 @@ test "$(run_rwfw docs --path)" -ef "$ROOT_DIR/crates/rwfw-core/docs"
 cargo check
 
 run_rwfw new module billing
+# The module declares its rate limits and budgets in an empty `limits.rs` (R21).
+test -f crates/modules/billing/src/limits.rs
+grep -q "limits::declare(l)" crates/modules/billing/src/lib.rs
 cargo check
 
 PRODUCT_FIELDS=(

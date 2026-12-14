@@ -45,6 +45,14 @@ pub struct AppState {
     role: crate::config::Role,
     /// What runs once when the worker starts ([`RwfwApp::on_worker`]).
     on_worker: Arc<Vec<WorkerHook>>,
+    /// The cache (`docs/CACHE.md`).
+    pub cache: crate::cache::Cache,
+    /// The rate limits (`docs/LIMITS.md`).
+    pub limits: crate::limits::Limiter,
+    /// The outbound budgets (`docs/LIMITS.md`).
+    pub budgets: crate::budget::Budgets,
+    /// The trusted proxies, for the client's address.
+    pub(crate) client_ip: Arc<crate::client_ip::ClientIpSettings>,
 }
 
 /// A hook of [`RwfwApp::on_worker`].
@@ -114,9 +122,11 @@ pub struct RwfwApp {
     services: std::collections::HashMap<std::any::TypeId, Arc<dyn std::any::Any + Send + Sync>>,
     on_worker: Vec<WorkerHook>,
     schedules: Vec<ScheduleHook>,
+    limits: Vec<LimitsHook>,
 }
 
 type ScheduleHook = Box<dyn FnOnce(&mut crate::schedule::Schedule) + Send>;
+type LimitsHook = Box<dyn FnOnce(&mut crate::limits::Limits) + Send>;
 
 impl RwfwApp {
     pub fn new(config: AppConfig) -> Self {
@@ -132,7 +142,24 @@ impl RwfwApp {
             services: std::collections::HashMap::new(),
             on_worker: Vec::new(),
             schedules: Vec::new(),
+            limits: Vec::new(),
         }
+    }
+
+    /// Declare rate limits and outbound budgets that depend on the config or belong to no
+    /// module (docs/LIMITS.md). May be called more than once.
+    ///
+    /// ```ignore
+    /// RwfwApp::new(config).limits(|l| {
+    ///     l.rate("api.search.ip", 60, 1.minutes());
+    /// })
+    /// ```
+    pub fn limits(
+        mut self,
+        declare: impl FnOnce(&mut crate::limits::Limits) + Send + 'static,
+    ) -> Self {
+        self.limits.push(Box::new(declare));
+        self
     }
 
     /// Declare schedules that depend on the config or belong to no module: the worker fires
@@ -299,12 +326,74 @@ impl RwfwApp {
             registry,
         );
         jobs.set_schedules(declarations);
-        if !crate::flash::table_ready(&db).await {
-            tracing::error!(
-                "The rwfw_flash table is missing: run the app's `migrate` command. Until then \
-                 flash messages are lost, and a form's validation errors answer 422 JSON \
-                 instead of going back to the page."
+
+        // The rate limits of the modules and of the app, checked like the schedules.
+        let limits_config = self.config.limits()?;
+        let client_ip = Arc::new(crate::client_ip::ClientIpSettings::new(
+            self.config.trusted_proxies()?.as_deref(),
+            limits_config.ipv6_prefix,
+        )?);
+        let mut limits = crate::limits::Limits::new();
+        for module in &self.modules {
+            limits.module = module.name().to_string();
+            module.limits(&mut limits);
+        }
+        limits.module = "app".to_string();
+        for declare in std::mem::take(&mut self.limits) {
+            declare(&mut limits);
+        }
+        // The deprecated `security.rate_limit`: the limit `rwfw.security.auth` on `/auth/*`.
+        let legacy_rate_limit = self.config.security().rate_limit;
+        if legacy_rate_limit.enabled {
+            crate::limits::layer::declare_legacy(&mut limits, &legacy_rate_limit);
+        }
+        crate::limits::check_all(&limits, &limits_config)?;
+        let rates = crate::limits::check(std::mem::take(&mut limits.rates), &limits_config, false)?;
+        let budgets = crate::budget::check(
+            std::mem::take(&mut limits.budgets),
+            &limits_config,
+            schedule_config.timezone.as_deref(),
+        )?;
+        let secret_key = self.config.secret_key();
+        if secret_key.is_none()
+            && !self.config.is_development()
+            && !self.config.is_test()
+            && let Some(rate) = rates.iter().find(|rate| rate.sensitive && rate.enabled)
+        {
+            tracing::warn!(
+                target: "rwfw::limits",
+                "rate limit `{}` is sensitive but secret_key is not set: its keys are plain \
+                 SHA-256, which a list of emails reverses; set RWFW_SECRET_KEY",
+                rate.name
             );
+        }
+        let service_db =
+            crate::services::service_pool(&db, self.config.database()?.service_connections);
+        let cache = crate::cache::Cache::new(
+            &self.config.cache()?,
+            &service_db,
+            crate::clock::Clock::current(),
+        );
+        let limiter = crate::limits::Limiter::new(
+            rates,
+            &limits_config,
+            &service_db,
+            crate::clock::Clock::current(),
+            secret_key.as_deref(),
+        );
+        let budgets =
+            crate::budget::Budgets::new(budgets, &service_db, crate::clock::Clock::current());
+
+        // A binary served before its `migrate` says so, with what is missing; the tables of each
+        // feature then answer as their guides say (the flash is lost, a form's errors answer
+        // 422 JSON, the limits and the cache fall back, a job cannot wait).
+        match crate::migration::pending_core(&db).await {
+            Ok(pending) if !pending.is_empty() => tracing::error!(
+                "core migrations pending ({}): run `migrate` before serving this version",
+                pending.join(", ")
+            ),
+            Ok(_) => {}
+            Err(error) => tracing::warn!("could not read the migrations' ledger: {error}"),
         }
         let security = self.config.security();
         let reactive_secret_key = self
@@ -451,6 +540,10 @@ impl RwfwApp {
             services: Arc::new(self.services),
             role,
             on_worker: Arc::new(self.on_worker),
+            cache,
+            limits: limiter,
+            budgets,
+            client_ip,
         };
 
         // Dev-only: watch the app + module `web/` dirs and push reload signals to
@@ -480,17 +573,11 @@ impl RwfwApp {
         // before shared props read it, and verifies double-submit on form posts.
         router = router.layer(middleware::from_fn(crate::csrf::csrf_middleware));
 
-        // Optional per-process rate limiting on `/auth/*` (opt-in; default off).
-        // It still runs before CSRF, but sits inside the security headers so a
-        // 429 carries them like any other response.
+        // The deprecated `security.rate_limit` (opt-in; default off): `rwfw.security.auth` on
+        // `/auth/*`, shared by the instances. It runs before CSRF, but sits inside the security
+        // headers so a 429 carries them like any other response.
         if security.rate_limit.enabled {
-            let limiter = crate::rate_limit::RateLimiter::new(
-                security.rate_limit.max_requests,
-                std::time::Duration::from_secs(security.rate_limit.window_secs),
-            );
-            router = router.layer(middleware::from_fn(
-                crate::rate_limit::rate_limit_middleware(limiter),
-            ));
+            router = router.layer(middleware::from_fn(crate::limits::layer::legacy_auth));
         }
 
         // Security response headers (opt-out via `security.headers_enabled`).
@@ -525,6 +612,11 @@ impl RwfwApp {
             state.clock.clone(),
             crate::clock::clock_middleware,
         ));
+        // The client's address and the limits, for the extractors and `limits::layer`, in a
+        // module's `route_layer` too, whose router has no state.
+        router = router.layer(axum::Extension(state.limits.clone())).layer(
+            middleware::from_fn_with_state(state.client_ip.clone(), crate::client_ip::middleware),
+        );
 
         let router = router.with_state(state.clone());
         crate::jobs::watch::spawn(&state);
@@ -684,6 +776,10 @@ async fn health_handler(
             "running": health.running(),
             "scheduler": health.scheduler(),
         },
+        "client_ip": state.client_ip.counts(),
+        "cache": state.cache.health(),
+        "limits": state.limits.health(),
+        "budgets": state.budgets.health(),
     }))
 }
 

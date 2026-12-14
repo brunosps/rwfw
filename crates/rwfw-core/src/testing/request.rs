@@ -24,7 +24,11 @@ pub struct TestRequest {
     headers: HeaderMap,
     body: Bytes,
     csrf: bool,
+    peer: std::net::SocketAddr,
 }
+
+/// The address a test request comes from by default: TEST-NET-1, not a trusted proxy.
+const DEFAULT_PEER: [u8; 4] = [192, 0, 2, 10];
 
 impl TestRequest {
     pub(crate) fn new(app: TestApp, method: Method, path: &str) -> Self {
@@ -35,7 +39,20 @@ impl TestRequest {
             headers: HeaderMap::new(),
             body: Bytes::new(),
             csrf: true,
+            peer: std::net::SocketAddr::from((DEFAULT_PEER, 40000)),
         }
+    }
+
+    /// Come from the address `ip` (`192.0.2.10` by default), as the socket the server sees.
+    /// With `10.0.0.1`, a trusted proxy, and an `X-Forwarded-For` header, it goes through the
+    /// proxy.
+    #[track_caller]
+    pub fn from_ip(mut self, ip: &str) -> Self {
+        let ip: std::net::IpAddr = ip
+            .parse()
+            .unwrap_or_else(|error| panic!("from_ip: {ip:?} is not an IP address: {error}"));
+        self.peer = std::net::SocketAddr::new(ip, 40000);
+        self
     }
 
     /// A form body, `application/x-www-form-urlencoded`: a slice of pairs or a struct. A
@@ -117,6 +134,7 @@ impl TestRequest {
             mut headers,
             body,
             csrf,
+            peer,
         } = self;
 
         let now = app.now();
@@ -153,6 +171,9 @@ impl TestRequest {
             .body(Body::from(body))
             .unwrap_or_else(|error| panic!("bad request {method} {path}: {error}"));
         *request.headers_mut() = headers;
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer));
 
         let response = match app.router().call(request).await {
             Ok(response) => response,

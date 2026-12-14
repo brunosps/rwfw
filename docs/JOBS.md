@@ -153,6 +153,8 @@ the first job:
 | `JobError::retry_in(d, e)` | a retry after `d` |
 | `JobError::fatal(e)` | `dead(fatal)` now |
 | `JobError::snooze(d)` | runs again after `d`, without spending an attempt (up to `max_snoozes`) |
+| a refusal of a budget or a rate limit (`?`) | runs again when the refusal says, without spending an attempt ([below](#waiting-for-a-budget-or-a-rate-limit)) |
+| `JobError::wait_until(t)` | the same, at `t` |
 | `JobError::cancel(reason)` | `cancelled` |
 | a panic | an error, retried |
 | past `timeout` | an error, retried; the future is dropped |
@@ -182,6 +184,53 @@ neither, so the worker may take another job, and the lease may lapse under it.
 **Cancelling.** `cancel_in(&conn, id)` cancels a waiting job in `conn`'s transaction, and asks a running one
 to stop: its `ctx.cancelled()` resolves at the next heartbeat, and any result but `Ok` then becomes
 `cancelled`. On SQLite the request goes in the caller's transaction, and rolls back with it.
+
+### Waiting for a budget or a rate limit
+
+A job that calls a provider through an outbound budget, or counts in a rate limit, lets the refusal go up
+with `?` ([LIMITS.md](LIMITS.md)):
+
+```rust
+use rwfw_core::budget::Outcome;
+
+#[job(name = "billing.charge")]
+impl Job for Charge {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        let http = ctx.get::<reqwest::Client>()?;
+        let permit = ctx.state().budgets.get("asaas").acquire().await?;   // refused: the job waits
+        let answer = http.post(CHARGES_URL).json(&self).send().await;
+        let outcome = match &answer {
+            Ok(response) => Outcome::from_parts(response.status(), response.headers()),
+            Err(_) => Outcome::Failed,
+        };
+        permit.finish(outcome).await;                                     // before any `?` on the answer
+        answer?.error_for_status()?;
+        Ok(())
+    }
+}
+```
+
+The worker looks for a budget's `Refused` or a rate limit's `Limited` in the error's chain, so the refusal
+is found through a function that returns `anyhow::Result` and through `.context(..)`. By what refused:
+
+| Refusal | What the job does |
+|---|---|
+| a budget's pause, circuit, rate, concurrency or spend limit; a `Limited` with a `retry_after` | goes back to the queue at the time the refusal gives, without spending an attempt and without counting in `max_snoozes` |
+| the database fails, for a budget or for a limit with `Fail::Closed` | an error: an attempt and the backoff |
+| a call that never passes (a weight above the burst, a cost above the spend limit) | `dead(fatal)`, with the reason |
+
+- A wait is not a failure, so its time is never stretched by the backoff. Jobs refused by a budget's
+  rate come back spread over the rate, not all at once.
+- `JobError::wait_until(t)` does the same by hand, for a limit the app keeps itself.
+- `last_error` says why the job waits: ``waiting for budget `asaas` until 2026-12-14T10:00:01Z (rate)``.
+- Each wait adds one to the job's `waits` column. A job that already waited `jobs.max_waits` times
+  (10,000) dies at the next refusal, `dead(exhausted)` with ``waited 10000 times for budget `asaas`
+  (jobs.max_waits)``: a wait that never passes neither loops for ever nor goes without an alarm.
+- `throttle` is not this: it spaces the `run_at`s of one job type. A budget or a rate limit counts the
+  calls themselves, from jobs and requests alike, across every instance.
+- The column comes with the core migration `202612140001_create_rwfw_cache_and_limits`. A binary that runs
+  before it fails only when a job waits: the error says the `rwfw_jobs` table is older than this rwfw and
+  to run `migrate`, and the job retries as after an error.
 
 ## Roles, the process and the shutdown
 
@@ -337,7 +386,9 @@ give the bus `bus.listen_url` (a direct connection); without it the workers poll
 
 A process that runs the worker opens, on Postgres, its control pool (2, or 3 when the app declares schedules,
 so a round does not delay a claim), the heartbeat's connection (1) and a pool for the jobs (the sum of the
-queues' concurrency), besides the app's pool, the scope pool and the bus's listener. Count them for every replica against the server's `max_connections`.
+queues' concurrency), besides the app's pool, the scope pool, the bus's listener and the pool of the cache,
+the rate limits and the budgets (`database.service_connections`, 4, opened at its first use). Count them
+for every replica against the server's `max_connections`.
 
 ## SQLite and desktop
 
@@ -386,10 +437,12 @@ jobs:
   maintenance_secs: 30
   unknown_warn_mins: 10
   unknown_dead_hours: 24
+  max_waits: 10000         # waits for a budget or a rate limit before the job dies
   defaults: { attempts: 10, backoff_secs: 15, backoff_max_secs: 3600 }   # for names the binary does not know
   retention: { completed_hours: 24, cancelled_hours: 24, dead_days: 14 }
 ```
 
 The table is `public.rwfw_jobs` (with `rwfw_job_queues` and `rwfw_job_throttles`), made by the core
-migration `202612110001_create_rwfw_jobs`. It has no row-level security: the worker claims across tenants,
+migration `202612110001_create_rwfw_jobs`; its `waits` column comes with
+`202612140001_create_rwfw_cache_and_limits`. It has no row-level security: the worker claims across tenants,
 and each row carries the scope it runs with.

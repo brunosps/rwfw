@@ -1,10 +1,12 @@
 use crate::config::{AuthConfig, PasswordLoginOn};
+use crate::limits::SignIn;
 use crate::strategies::local::LocalAuthStrategy;
 use crate::use_cases::login_user::{LoginUserInput, LoginUserUseCase};
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
+use rwfw_core::client_ip::ClientIp;
 use rwfw_core::error::AppError;
 use rwfw_core::view::View;
 use std::collections::HashMap;
@@ -35,9 +37,13 @@ async fn get(
 
 /// POST /auth/login - Process login. 404 when `auth.password_login` is off (`PasswordLoginOn`);
 /// a form with errors (a wrong password included) goes back to the login page.
+///
+/// The attempt counts in the sign-in limits before the password is checked (`crate::limits`): a
+/// refusal goes back to the page with "Too many sign-in attempts" on the email.
 async fn post(
     _on: PasswordLoginOn,
     State(state): State<AppState>,
+    ip: ClientIp,
     input: LoginUserInput,
 ) -> Result<Response, AppError> {
     let config = AuthConfig::from_state(&state);
@@ -45,7 +51,23 @@ async fn post(
     let return_to = input.return_to.as_deref().and_then(safe_return_to);
     let target = return_to.as_deref().unwrap_or("/home").to_string();
 
-    let output = LoginUserUseCase.execute(&strategy, &state.db, input).await?;
+    let attempt = match SignIn::start(&state, &ip, &input.email).await {
+        Ok(attempt) => attempt,
+        Err(refused) => return Ok(refused),
+    };
+    let output = match LoginUserUseCase.execute(&strategy, &state.db, input).await {
+        Ok(output) => {
+            attempt.succeeded().await;
+            output
+        }
+        // The form validated before the handler: a validation error here is a wrong password,
+        // which keeps its slots.
+        Err(error @ AppError::Validation(_)) => return Err(error),
+        Err(error) => {
+            attempt.undo().await;
+            return Err(error);
+        }
+    };
     let ttl = config.session_ttl;
     let token = rwfw_core::auth::create_session(&state.db, output.user_id, ttl, None, None)
         .await

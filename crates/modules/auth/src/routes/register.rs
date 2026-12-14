@@ -1,4 +1,5 @@
 use crate::config::{AuthConfig, RegistrationOpen};
+use crate::limits::SignUpCounted;
 use crate::repositories::user_repo::UserRepository;
 use crate::use_cases::register_user::{RegisterUserInput, RegisterUserUseCase};
 use axum::extract::{Query, State};
@@ -37,8 +38,11 @@ async fn get(
 
 /// POST /auth/register - Process registration. 404 when `auth.registration` is off
 /// (`RegistrationOpen`); a form with errors (a taken email included) goes back to the sign-up page.
+///
+/// `SignUpCounted` counts the sign-up in `auth.register.ip` before the form is read.
 async fn post(
     _open: RegistrationOpen,
+    _counted: SignUpCounted,
     State(state): State<AppState>,
     input: RegisterUserInput,
 ) -> Result<Response, AppError> {

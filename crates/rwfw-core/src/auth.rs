@@ -1,3 +1,4 @@
+use crate::error::AppError;
 use crate::sql::{Sql, sql};
 use argon2::{
     Argon2,
@@ -11,6 +12,8 @@ use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 
 pub const SESSION_COOKIE: &str = "rwfw_session";
 
@@ -114,6 +117,75 @@ pub fn verify_password(password: &str, hash: &str) -> anyhow::Result<bool> {
     Ok(Argon2::default()
         .verify_password(password.as_bytes(), &parsed)
         .is_ok())
+}
+
+/// [`verify_password`] off the async runtime. An Argon2 check allocates 19 MiB and takes tens of
+/// milliseconds: it runs on the blocking pool, at most one per CPU at a time. With more than
+/// 4 × CPUs waiting, it answers [`AppError::Unavailable`] (503, `Retry-After: 1`) instead of
+/// queueing without end. A hash that does not parse is an internal error.
+pub async fn verify_password_async(password: &str, hash: &str) -> Result<bool, AppError> {
+    let (password, hash) = (password.to_owned(), hash.to_owned());
+    hashing(move || verify_password(&password, &hash)).await
+}
+
+/// [`hash_password`] off the async runtime, as [`verify_password_async`].
+pub async fn hash_password_async(password: &str) -> Result<String, AppError> {
+    let password = password.to_owned();
+    hashing(move || hash_password(&password)).await
+}
+
+/// The password hashes of the process: one running per CPU, and at most 4 × CPUs waiting.
+struct Hashing {
+    running: Arc<tokio::sync::Semaphore>,
+    waiting: AtomicUsize,
+    max_waiting: usize,
+}
+
+static HASHING: LazyLock<Hashing> = LazyLock::new(|| {
+    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+    Hashing {
+        running: Arc::new(tokio::sync::Semaphore::new(cpus)),
+        waiting: AtomicUsize::new(0),
+        max_waiting: 4 * cpus,
+    }
+});
+
+/// One waiting hash, counted until it runs or its caller goes away.
+struct Waiting<'a>(&'a AtomicUsize);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+async fn hashing<T: Send + 'static>(
+    work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, AppError> {
+    let hashing = &*HASHING;
+    let waiting = Waiting(&hashing.waiting);
+    if hashing.waiting.fetch_add(1, Ordering::SeqCst) >= hashing.max_waiting {
+        return Err(AppError::Unavailable {
+            retry_after: Some(std::time::Duration::from_secs(1)),
+        });
+    }
+    let permit = Arc::clone(&hashing.running)
+        .acquire_owned()
+        .await
+        .expect("the semaphore is never closed");
+    drop(waiting);
+    // The permit goes with the work: a caller that goes away leaves the CPU busy until it ends.
+    match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    {
+        Ok(result) => result.map_err(AppError::Internal),
+        Err(error) => Err(AppError::Internal(anyhow::anyhow!(
+            "the password hash did not finish: {error}"
+        ))),
+    }
 }
 
 impl<S> axum::extract::FromRequestParts<S> for CurrentUser

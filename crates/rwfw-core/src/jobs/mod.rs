@@ -698,6 +698,13 @@ pub(crate) enum ErrorKind {
     Fatal(anyhow::Error),
     Snooze(Duration),
     Cancel(String),
+    /// Back at `until` without spending an attempt nor a snooze: a budget or a rate limit that
+    /// refused (`what` names it, `reason` says why), or [`JobError::wait_until`].
+    Wait {
+        until: DateTime<Utc>,
+        what: Option<String>,
+        reason: Option<&'static str>,
+    },
 }
 
 impl JobError {
@@ -719,6 +726,19 @@ impl JobError {
     pub fn snooze(delay: Duration) -> Self {
         Self {
             kind: ErrorKind::Snooze(delay),
+        }
+    }
+
+    /// Run again at `at` without spending an attempt nor counting in `max_snoozes`: what a job
+    /// refused by a budget or a rate limit does on its own. Each wait counts in the job's
+    /// `waits`; past `jobs.max_waits` the job dies.
+    pub fn wait_until(at: DateTime<Utc>) -> Self {
+        Self {
+            kind: ErrorKind::Wait {
+                until: at,
+                what: None,
+                reason: None,
+            },
         }
     }
 
@@ -755,6 +775,7 @@ impl fmt::Debug for JobError {
             ErrorKind::Fatal(error) => write!(f, "JobError::fatal({error:?})"),
             ErrorKind::Snooze(delay) => write!(f, "JobError::snooze({delay:?})"),
             ErrorKind::Cancel(reason) => write!(f, "JobError::cancel({reason:?})"),
+            ErrorKind::Wait { until, .. } => write!(f, "JobError::wait_until({until})"),
         }
     }
 }
@@ -767,7 +788,83 @@ impl fmt::Display for JobError {
             }
             ErrorKind::Snooze(delay) => write!(f, "snoozed for {}", human(*delay)),
             ErrorKind::Cancel(reason) => f.write_str(reason),
+            ErrorKind::Wait { .. } => f.write_str(&self.kind.wait_message().unwrap_or_default()),
         }
+    }
+}
+
+impl ErrorKind {
+    /// `waiting for budget `x` until t (rate)`, as the job's history keeps it.
+    pub(crate) fn wait_message(&self) -> Option<String> {
+        let ErrorKind::Wait {
+            until,
+            what,
+            reason,
+        } = self
+        else {
+            return None;
+        };
+        let at = until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let mut message = match what {
+            Some(what) => format!("waiting for {what} until {at}"),
+            None => format!("waiting until {at}"),
+        };
+        if let Some(reason) = reason {
+            message.push_str(&format!(" ({reason})"));
+        }
+        Some(message)
+    }
+
+    /// An error whose chain holds a budget's or a rate limit's refusal, as the worker treats it:
+    /// a wait until the refusal's time, a plain error when the database failed, and a fatal one
+    /// when it never passes. The `?` of an `anyhow::Result`, or `.context()`, keeps the refusal
+    /// in the chain.
+    pub(crate) fn of_refusal(error: anyhow::Error) -> Self {
+        let refused = error
+            .downcast_ref::<crate::budget::Refused>()
+            .cloned()
+            .or_else(|| {
+                error
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<crate::budget::Refused>().cloned())
+            });
+        if let Some(refused) = refused {
+            return match refused.reason() {
+                crate::budget::Reason::Unavailable => ErrorKind::Error(error),
+                crate::budget::Reason::Impossible => ErrorKind::Fatal(error),
+                reason => match refused.job_retry_at() {
+                    Some(until) => ErrorKind::Wait {
+                        until,
+                        what: Some(format!("budget `{}`", refused.name())),
+                        reason: Some(reason.as_str()),
+                    },
+                    None => ErrorKind::Error(error),
+                },
+            };
+        }
+        let limited = error
+            .downcast_ref::<crate::limits::Limited>()
+            .cloned()
+            .or_else(|| {
+                error
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<crate::limits::Limited>().cloned())
+            });
+        if let Some(limited) = limited {
+            if limited.is_unavailable() {
+                return ErrorKind::Error(error);
+            }
+            return match limited.retry_after() {
+                Some(wait) => ErrorKind::Wait {
+                    until: crate::clock::now()
+                        + chrono::Duration::from_std(wait).unwrap_or(chrono::Duration::MAX),
+                    what: Some(format!("rate limit `{}`", limited.name())),
+                    reason: None,
+                },
+                None => ErrorKind::Fatal(error),
+            };
+        }
+        ErrorKind::Error(error)
     }
 }
 
@@ -813,6 +910,8 @@ pub enum QueueError {
     Backlog { queue: String, waiting: u64 },
     #[error("the rwfw_jobs table is missing: run the app's `migrate` command")]
     NotMigrated,
+    #[error("the rwfw_jobs table is older than this rwfw: run `migrate`")]
+    Outdated,
     #[error(
         "two transactions enqueued unique jobs in opposite key order (deadlock); enqueue in key \
          order or use enqueue_many_in"
@@ -835,7 +934,15 @@ impl QueueError {
     /// The error of a statement: a missing table and a deadlock get their own message.
     pub(crate) fn from_db(error: sea_orm::DbErr) -> Self {
         let text = error.to_string();
-        if driver::is_missing_table(&text) {
+        // A column the binary writes and the table lacks: Postgres's 42703 ("column … of
+        // relation rwfw_jobs does not exist"), SQLite's "no such column" or "has no column".
+        let column = driver::sqlstate(&error).as_deref() == Some("42703")
+            || (text.contains("column") && text.contains("does not exist"))
+            || text.contains("no such column")
+            || text.contains("has no column");
+        if column {
+            QueueError::Outdated
+        } else if driver::is_missing_table(&text) {
             QueueError::NotMigrated
         } else if driver::sqlstate(&error).as_deref() == Some("40P01") {
             QueueError::Deadlock

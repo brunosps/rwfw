@@ -12,7 +12,9 @@
 //!
 //! The guide is `docs/TESTING.md` (`rwfw docs testing`).
 
+mod budgets;
 mod bus;
+mod cache;
 mod database;
 mod factory;
 mod jar;
@@ -40,7 +42,9 @@ use crate::config::AppConfig;
 use crate::migration::MigrationReport;
 use crate::sql::{Sql, sql};
 
+pub use budgets::TestBudgets;
 pub use bus::TestBus;
+pub use cache::{TestCache, TestLimits};
 pub use database::{KEEP_DATABASE, TEST_DATABASE_URL};
 pub use factory::{Factory, FactoryBuilder, Row, TEST_SEED};
 pub use jobs::{Perform, Performed, Queued, Ran, TestJobs, WorkerGuard};
@@ -478,7 +482,7 @@ impl TestApp {
     /// any client that needs TCP. The server stops when the app goes. Requests to it do not
     /// use the jar.
     pub async fn serve(&self) -> String {
-        let server = serve(self.inner.router.clone()).await;
+        let server = serve(crate::client_ip::direct(self.inner.router.clone())).await;
         let url = server.url().to_string();
         self.inner
             .servers
@@ -620,7 +624,11 @@ pub async fn serve_with(build: impl FnOnce(&str) -> Router) -> TestServer {
     let url = format!("http://{address}");
     let router = build(&url);
     let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
     });
     TestServer {
         url,

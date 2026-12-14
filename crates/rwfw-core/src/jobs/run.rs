@@ -40,6 +40,8 @@ pub(crate) enum Settled {
     Completed,
     Retrying,
     Snoozed,
+    /// Back later for a budget or a rate limit, without spending an attempt.
+    Waiting,
     Released,
     Cancelled,
     /// The reason, as stored.
@@ -543,6 +545,21 @@ impl Runner {
         }
         rollback(&db).await;
         let shutdown = stop.reason() == Some(CancelReason::Shutdown) || held_past_deadline;
+        // A refusal of a budget or a rate limit in the error's chain is a wait.
+        let ran = match ran {
+            Ran::Returned(Err(JobError {
+                kind: ErrorKind::Error(error),
+            })) => Ran::Returned(Err(JobError {
+                kind: ErrorKind::of_refusal(error),
+            })),
+            other => other,
+        };
+        let waits = match &ran {
+            Ran::Returned(Err(JobError {
+                kind: ErrorKind::Wait { .. },
+            })) if !shutdown => Some(dispatch!(&self.control, waits(&self.control, claimed.id))),
+            _ => None,
+        };
         let transition = match ran {
             Ran::Returned(Err(JobError {
                 kind: ErrorKind::Fatal(error),
@@ -576,6 +593,9 @@ impl Runner {
                 format!("{error:#}"),
                 plan.hook,
             ),
+            Ran::Returned(Err(JobError {
+                kind: kind @ ErrorKind::Wait { .. },
+            })) => self.wait_or_dead(claimed, &kind, waits, plan.options, plan.hook),
             Ran::Returned(Err(JobError {
                 kind: ErrorKind::Snooze(delay),
             })) => {
@@ -760,6 +780,60 @@ impl Runner {
     }
 
     /// Retry after the backoff (or `delay`), or dead when no attempt is left.
+    /// A wait for a budget or a rate limit: back at its time with the attempt given back, unless
+    /// the job already waited `jobs.max_waits` times. When `waits` cannot be read, a plain
+    /// failure: on a schema without the column (the `migrate` that did not run), with the way out.
+    fn wait_or_dead(
+        &self,
+        claimed: &Claimed,
+        kind: &ErrorKind,
+        waits: Option<Result<i64, DbErr>>,
+        options: &JobOptions,
+        hook: bool,
+    ) -> Transition {
+        let ErrorKind::Wait { until, what, .. } = kind else {
+            unreachable!("a wait");
+        };
+        let waited = match waits {
+            Some(Ok(waited)) => waited,
+            Some(Err(error)) => {
+                let text = error.to_string();
+                let old = text.contains("waits")
+                    && (text.contains("does not exist")
+                        || text.contains("no such column")
+                        || text.contains("has no column"));
+                let message = if old {
+                    "the rwfw_jobs table is older than this rwfw: run `migrate`".to_string()
+                } else {
+                    format!("could not read how many times the job waited: {text}")
+                };
+                tracing::error!(target: TARGET, "job #{} cannot wait: {message}", claimed.id);
+                return self.retry_or_dead(claimed, options, None, message, hook);
+            }
+            None => 0,
+        };
+        let max = self.jobs().config().max_waits;
+        if waited >= i64::from(max) {
+            let what = what
+                .as_deref()
+                .map_or(String::new(), |what| format!(" for {what}"));
+            return Transition::Dead {
+                reason: DeadReason::Exhausted.as_str(),
+                error: clean_error(&format!("waited {waited} times{what} (jobs.max_waits)")),
+                hook,
+            };
+        }
+        let now = self.now().unwrap_or_else(chrono::Utc::now);
+        let wait = (*until - now).to_std().unwrap_or(Duration::ZERO);
+        let message = kind.wait_message().unwrap_or_default();
+        tracing::debug!(target: TARGET, "job #{}: {message}", claimed.id);
+        let mut transition = back_later(wait, Settled::Waiting, true, Some(clean_error(&message)));
+        if let Transition::Back { back, .. } = &mut transition {
+            back.wait = true;
+        }
+        transition
+    }
+
     fn retry_or_dead(
         &self,
         claimed: &Claimed,
@@ -798,6 +872,7 @@ impl Runner {
                 error: Some(error),
                 give_back: false,
                 snooze: false,
+                wait: false,
                 release: false,
                 decode_failure: false,
             },
@@ -825,6 +900,7 @@ impl Runner {
                 error: None,
                 give_back,
                 snooze: false,
+                wait: false,
                 release: true,
                 decode_failure: false,
             },
@@ -1047,6 +1123,7 @@ fn back_later(
             error,
             give_back,
             snooze: false,
+            wait: false,
             release: false,
             decode_failure: false,
         },

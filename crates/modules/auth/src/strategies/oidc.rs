@@ -1,12 +1,25 @@
 use crate::config::OidcProviderConfig;
 use crate::repositories::oauth_repo::ExternalIdentity;
 use anyhow::Context;
-use openidconnect::core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata};
+use openidconnect::core::{
+    CoreAuthenticationFlow, CoreClient, CoreJsonWebKeySet, CoreProviderMetadata,
+};
 use openidconnect::reqwest;
 use openidconnect::{
-    AccessTokenHash, AuthorizationCode, ClientId, ClientSecret, CsrfToken, IssuerUrl, Nonce,
-    OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope, TokenResponse,
+    AccessTokenHash, AuthorizationCode, ClaimsVerificationError, ClientId, ClientSecret, CsrfToken,
+    IssuerUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope,
+    TokenResponse,
 };
+use rwfw_core::cache::Cache;
+use std::time::Duration;
+
+/// How long the IdP's discovery and keys are kept.
+const METADATA_TTL: Duration = Duration::from_secs(3600);
+/// How long past that they still serve while the IdP does not answer.
+const METADATA_STALE: Duration = Duration::from_secs(24 * 3600);
+/// A provider's keys are fetched again, after an `id_token` they do not verify, at most this
+/// often.
+const REFETCH_EVERY: Duration = Duration::from_secs(60);
 
 pub struct OidcAuthorization {
     pub authorization_url: String,
@@ -16,12 +29,13 @@ pub struct OidcAuthorization {
 }
 
 pub async fn authorization_url(
+    cache: &Cache,
     provider: &OidcProviderConfig,
     redirect_url: &str,
 ) -> anyhow::Result<OidcAuthorization> {
     let (client_id, client_secret) = client_credentials(provider)?;
     let client = CoreClient::from_provider_metadata(
-        provider_metadata(provider).await?,
+        provider_metadata(cache, provider).await?,
         ClientId::new(client_id),
         Some(ClientSecret::new(client_secret)),
     )
@@ -55,7 +69,12 @@ pub async fn authorization_url(
     })
 }
 
+/// Exchange the IdP's `code` and verify the `id_token`. An `id_token` the cached keys do not
+/// verify (an unknown `kid`, or a signature that fails) is checked once more against the keys
+/// fetched again: the IdP rotated its signing key (see [`refetch`]). The code is never sent twice,
+/// because it is single use.
 pub async fn exchange_code(
+    cache: &Cache,
     provider_name: &str,
     provider: &OidcProviderConfig,
     redirect_url: &str,
@@ -64,12 +83,15 @@ pub async fn exchange_code(
     pkce_verifier: &str,
 ) -> anyhow::Result<(ExternalIdentity, String)> {
     let (client_id, client_secret) = client_credentials(provider)?;
-    let client = CoreClient::from_provider_metadata(
-        provider_metadata(provider).await?,
-        ClientId::new(client_id),
-        Some(ClientSecret::new(client_secret)),
-    )
-    .set_redirect_uri(RedirectUrl::new(redirect_url.to_string())?);
+    let build = |metadata: CoreProviderMetadata| -> anyhow::Result<_> {
+        Ok(CoreClient::from_provider_metadata(
+            metadata,
+            ClientId::new(client_id.clone()),
+            Some(ClientSecret::new(client_secret.clone())),
+        )
+        .set_redirect_uri(RedirectUrl::new(redirect_url.to_string())?))
+    };
+    let mut client = build(provider_metadata(cache, provider).await?)?;
     let http_client = http_client()?;
 
     let token_response = client
@@ -84,8 +106,18 @@ pub async fn exchange_code(
         .ok_or_else(|| anyhow::anyhow!("OIDC provider did not return an id_token"))?;
     // Raw compact JWT, kept so logout can send it back as `id_token_hint`.
     let id_token_raw = id_token.to_string();
-    let id_token_verifier = client.id_token_verifier();
     let nonce = Nonce::new(nonce.to_string());
+    let signature_failed = {
+        let verifier = client.id_token_verifier();
+        matches!(
+            id_token.claims(&verifier, &nonce),
+            Err(ClaimsVerificationError::SignatureVerification(_))
+        )
+    };
+    if signature_failed && let Some(metadata) = refetch(cache, provider).await? {
+        client = build(metadata)?;
+    }
+    let id_token_verifier = client.id_token_verifier();
     let claims = id_token
         .claims(&id_token_verifier, &nonce)
         .context("failed to verify OIDC id_token")?;
@@ -224,16 +256,67 @@ fn client_credentials(provider: &OidcProviderConfig) -> anyhow::Result<(String, 
     Ok((client_id, client_secret))
 }
 
-async fn provider_metadata(provider: &OidcProviderConfig) -> anyhow::Result<CoreProviderMetadata> {
-    let http_client = http_client()?;
-    CoreProviderMetadata::discover_async(IssuerUrl::new(provider.issuer_url.clone())?, &http_client)
-        .await
-        .context("failed to discover OIDC provider metadata")
+/// The provider's discovery and keys, kept in this instance's cache for an hour, and served for a
+/// day past that while the IdP does not answer: an IdP down for a moment does not take down the
+/// sign-in of those who had the documents. The keys are kept beside the discovery, which does not
+/// serialize them (`#[serde(skip)]` in openidconnect).
+async fn provider_metadata(
+    cache: &Cache,
+    provider: &OidcProviderConfig,
+) -> anyhow::Result<CoreProviderMetadata> {
+    let (metadata, jwks): (CoreProviderMetadata, CoreJsonWebKeySet) = cache
+        .local()
+        .remember(&metadata_key(provider), METADATA_TTL, || discover(provider))
+        .stale(METADATA_STALE)
+        .await?;
+    Ok(metadata.set_jwks(jwks))
 }
 
+async fn discover(
+    provider: &OidcProviderConfig,
+) -> anyhow::Result<(CoreProviderMetadata, CoreJsonWebKeySet)> {
+    let http_client = http_client()?;
+    let metadata = CoreProviderMetadata::discover_async(
+        IssuerUrl::new(provider.issuer_url.clone())?,
+        &http_client,
+    )
+    .await
+    .context("failed to discover OIDC provider metadata")?;
+    let jwks = metadata.jwks().clone();
+    Ok((metadata, jwks))
+}
+
+/// Forget the provider's documents and fetch them again, at most once every 60 s per provider, as
+/// the JWKS clients do: an IdP that rotated its signing key signs with one the kept set does not
+/// have, and without this the SSO would fail until the kept documents expire. `None` when the
+/// provider was fetched again less than 60 s ago.
+async fn refetch(
+    cache: &Cache,
+    provider: &OidcProviderConfig,
+) -> anyhow::Result<Option<CoreProviderMetadata>> {
+    let local = cache.local();
+    let key = metadata_key(provider);
+    let recent = format!("{key}:refetched");
+    if local.get::<bool>(&recent).await.is_some() {
+        return Ok(None);
+    }
+    local.put(&recent, &true, REFETCH_EVERY).await;
+    local.forget(&key).await;
+    tracing::info!(issuer = %provider.issuer_url, "OIDC id_token not verified by the kept keys; fetching them again");
+    provider_metadata(cache, provider).await.map(Some)
+}
+
+fn metadata_key(provider: &OidcProviderConfig) -> String {
+    format!("auth.oidc:{}", provider.issuer_url)
+}
+
+/// 10 s for a call to the IdP, 5 s of it to connect: an IdP that hangs fails the sign-in instead of
+/// holding the request.
 fn http_client() -> anyhow::Result<reqwest::Client> {
     Ok(reqwest::ClientBuilder::new()
         .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .connect_timeout(Duration::from_secs(5))
         .build()?)
 }
 

@@ -255,7 +255,7 @@ Postgres; o guia é `rwfw docs tenancy`.
 | R18 | Barramento: driver memória + Postgres LISTEN/NOTIFY | R14 | ✅ | [r18-barramento](specs/r18-barramento.md) |
 | R19 | Fila própria (`#[job]`, papéis `web`/`worker`/`all`, unicidade/throttle, enqueue na transação) | R14, R18 | ✅ | [r19-fila](specs/r19-fila.md) |
 | R20 | Agendador: cron no código + lease no Postgres | R19 | ✅ | [r20-agendador](specs/r20-agendador.md) |
-| R21 | Cache memória + Postgres; rate limit sobre Postgres; orçamento de chamadas de saída | R14 | ⬜ | — |
+| R21 | Cache memória + Postgres; rate limit sobre Postgres; orçamento de chamadas de saída | R14 | ✅ | [r21-cache-limites](specs/r21-cache-limites.md) |
 | R22 | E-mail: `#[derive(Mailable)]`, SMTP/SES/log com failover, sempre pela fila, Mailpit + `/dev/mail` | R19 | ⬜ | — |
 
 O R18 ficou pronto e saiu na 0.1.0-alpha.19 em 10/12/2026. O `state.bus` leva um canal e um id entre as
@@ -291,6 +291,18 @@ a tentativa de um job que falhou adiantada para o horário seguinte. O boot conf
 `/health` diz o estado do agendador. Os comandos `rwfw schedule ..` operam as linhas, e nos testes o
 `app.schedule()` roda as rodadas no relógio do teste. O app de dogfood apaga as sessões vencidas de hora em
 hora. O guia é `rwfw docs schedule`.
+
+O R21 ficou pronto para a 0.1.0-alpha.22. O `state.cache` guarda valores com prazo, numa tabela que todas as
+instâncias leem (`rwfw_cache`) ou na memória: o `remember` carrega uma vez por chave em cada instância, o
+`.stale` serve o valor velho enquanto um recarrega e enquanto a fonte está fora, e o `forget` deixa uma lápide
+contra a carga que começou antes dele. Os limites de taxa se declaram no `limits.rs` do módulo e contam pelo
+GCRA na `rwfw_rate_limits`, entre todas as instâncias, pelo `ClientIp`, que lê o `X-Forwarded-For` só dos
+proxies confiáveis; o `?` num `Limited` responde 429 com `Retry-After`. O orçamento de chamadas de saída junta
+taxa, concorrência com lease, pausa pelo `Retry-After`, disjuntor com sonda e teto de gasto por dia ou mês, e
+um job recusado espera sem gastar tentativa. O mod-auth passa a limitar login, cadastro e SSO por padrão, com a
+vaga tomada antes de conferir a senha. O banco fora nunca vira erro do cache; os limites seguem o `Fail` de cada
+um e os orçamentos falham fechados, tudo num pool próprio com prazo curto. O `security.rate_limit` ficou
+depreciado e sai na alpha.23. Os guias são `rwfw docs cache` e `rwfw docs limits`.
 
 ### Onda 4 — tempo real
 
@@ -404,8 +416,9 @@ hora. O guia é `rwfw docs schedule`.
 - **E-mail (R22):** `#[derive(Mailable)]` com template MiniJinja (HTML + texto gerado), envio sempre pela
   fila, drivers SMTP (lettre async), Amazon SES e `log`, com failover. Em dev, Mailpit no compose e preview em
   `/dev/mail`. Hoje o clia usa lettre síncrono dentro do handler.
-- **Cache e rate limit (R21):** API única de cache com driver memória e Postgres (tabela `UNLOGGED` com TTL).
-  O rate limit passa a poder usar Postgres e a valer entre instâncias; hoje cada instância conta sozinha.
+- **Cache e rate limit (R21, pronto):** API única de cache com driver memória e Postgres (tabela LOGGED com
+  prazo; a UNLOGGED zerava no failover e não ia para a réplica). Limites de taxa e orçamentos de saída no
+  Postgres, entre instâncias.
 - **Storage (R27):** local e S3-compatível (AWS, MinIO, R2), URLs assinadas, upload multipart.
 - **Notificações (R26):** uma struct entrega por e-mail, banco (sininho ao vivo via SSE) e webhook/Slack,
   sempre pela fila.

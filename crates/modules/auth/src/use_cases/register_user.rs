@@ -1,5 +1,6 @@
 use crate::models::user;
 use crate::repositories::user_repo::{CreateUser, UserRepository};
+use rwfw_core::client_ip::ClientIp;
 use rwfw_core::error::AppError;
 use rwfw_core::input::Authorize;
 use std::collections::HashMap;
@@ -31,6 +32,23 @@ async fn email_is_free(
 ) -> Result<(), AppError> {
     if !auth.validates("email") || !validator::ValidateEmail::validate_email(&input.email) {
         return Ok(());
+    }
+    // The live check counts in `auth.register.check.ip`; a submit already counted in
+    // `auth.register.ip` (`SignUpCounted`).
+    if rwfw_core::precognition::is_precognitive(&auth.parts().headers)
+        && let Some(ip) = auth.parts().extensions.get::<ClientIp>()
+        && let Err(limited) = auth
+            .state()
+            .limits
+            .rate(crate::limits::REGISTER_CHECK_IP)
+            .hit_ip(ip)
+            .await
+    {
+        let message = crate::limits::message(&limited, crate::limits::Attempts::SignUp);
+        return Err(AppError::TooManyRequests {
+            retry_after: limited.retry_after(),
+            errors: HashMap::from([("email".to_string(), vec![message])]),
+        });
     }
     let repo = UserRepository::new(auth.state().db.clone());
     if repo
@@ -89,7 +107,7 @@ impl RegisterUserUseCase {
                 password: input.password,
             })
             .await
-            .map_err(AppError::Internal)?;
+            .map_err(AppError::from)?;
 
         tracing::info!(user_id = %user.id, "User registered");
         Ok(RegisterUserOutput { user })

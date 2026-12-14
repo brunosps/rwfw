@@ -31,6 +31,10 @@ description: "Create or change an RWFW module: its routes (src/routes), migratio
      can(..))]` on its input, another route with `user.can(..)`;
    - work after the request is a job of the module, `#[job(name = "<module>.<job>")]`: use the
      `rwfw-jobs` skill. Work on a timer is declared in the module's `src/schedule.rs`: use the
-     `rwfw-schedule` skill.
+     `rwfw-schedule` skill;
+   - a rate limit or an outbound budget is declared in the module's `src/limits.rs`, which
+     `Module::limits` calls, named `<module>.<what>` (`rwfw docs modules`, "Rate limits and budgets"):
+     use the `rwfw-limits` skill. A value kept for a while goes in `state.cache`: use the `rwfw-cache`
+     skill.
 4. Verify: `cargo check --workspace`, `cargo test --workspace`, `rwfw migrate`, `rwfw migrate status`,
    then open the pages under `rwfw dev`.

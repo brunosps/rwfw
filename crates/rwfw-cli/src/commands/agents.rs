@@ -25,12 +25,20 @@ const SKILLS: &[(&str, &str)] = &[
         include_str!("../../agent-files/skills/rwfw-auth/SKILL.md"),
     ),
     (
+        "rwfw-cache",
+        include_str!("../../agent-files/skills/rwfw-cache/SKILL.md"),
+    ),
+    (
         "rwfw-frontend",
         include_str!("../../agent-files/skills/rwfw-frontend/SKILL.md"),
     ),
     (
         "rwfw-jobs",
         include_str!("../../agent-files/skills/rwfw-jobs/SKILL.md"),
+    ),
+    (
+        "rwfw-limits",
+        include_str!("../../agent-files/skills/rwfw-limits/SKILL.md"),
     ),
     (
         "rwfw-module",

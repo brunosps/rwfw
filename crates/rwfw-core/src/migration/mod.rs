@@ -161,6 +161,21 @@ impl MigrationReport {
 /// Name the framework's own migrations carry in the ledger.
 pub const CORE_MIGRATIONS_MODULE: &str = "rwfw";
 
+/// The framework's migrations this database has not run, as `version_name`: what a binary
+/// served before its `migrate` lacks. It only reads; a database without a ledger lacks them all.
+pub async fn pending_core(db: &DatabaseConnection) -> anyhow::Result<Vec<String>> {
+    let rows = ledger::read_all(db).await?;
+    Ok(core_migrations()
+        .iter()
+        .filter(|migration| {
+            !rows
+                .iter()
+                .any(|row| row.module == CORE_MIGRATIONS_MODULE && row.version == migration.version)
+        })
+        .map(|migration| format!("{}_{}", migration.version, migration.name))
+        .collect())
+}
+
 /// The framework's own tables, applied before any module's.
 pub fn core_migrations() -> Vec<Migration> {
     vec![
@@ -203,6 +218,18 @@ pub fn core_migrations() -> Vec<Migration> {
         ))
         .down_sqlite(include_str!(
             "../migrations/202612120001_create_rwfw_schedules.down.sqlite.sql"
+        )),
+        Migration::with_sqlite(
+            "202612140001",
+            "create_rwfw_cache_and_limits",
+            include_str!("../migrations/202612140001_create_rwfw_cache_and_limits.sql"),
+            include_str!("../migrations/202612140001_create_rwfw_cache_and_limits.sqlite.sql"),
+        )
+        .down(include_str!(
+            "../migrations/202612140001_create_rwfw_cache_and_limits.down.sql"
+        ))
+        .down_sqlite(include_str!(
+            "../migrations/202612140001_create_rwfw_cache_and_limits.down.sqlite.sql"
         )),
     ]
 }

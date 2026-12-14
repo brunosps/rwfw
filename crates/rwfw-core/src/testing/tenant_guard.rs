@@ -43,8 +43,14 @@ pub fn assert_tenant_tables_protected<'a>(
     }
 }
 
-/// The job queue's tables with a `tenant_id`, which hold every tenant's jobs on purpose.
-const QUEUE_TABLES: [&str; 3] = ["rwfw_jobs", "rwfw_job_throttles", "rwfw_job_queues"];
+/// The framework's tables with a `tenant_id` that hold every tenant's rows on purpose: the job
+/// queue's, and the cache's, which keeps the tenant in its key.
+const QUEUE_TABLES: [&str; 4] = [
+    "rwfw_jobs",
+    "rwfw_job_throttles",
+    "rwfw_job_queues",
+    "rwfw_cache",
+];
 
 async fn findings(
     db: &impl ConnectionTrait,

@@ -140,6 +140,9 @@ pub(crate) struct Back {
     /// `attempt - 1`: the attempt is given back.
     pub give_back: bool,
     pub snooze: bool,
+    /// `waits + 1`: a wait for a budget or a rate limit. Only this path writes the column, so a
+    /// binary newer than the schema fails here, never at the enqueue.
+    pub wait: bool,
     pub release: bool,
     pub decode_failure: bool,
 }
@@ -153,6 +156,7 @@ impl Back {
             && !self.available
             && !self.give_back
             && !self.snooze
+            && !self.wait
             && !self.release
             && !self.decode_failure
             && !self.lost

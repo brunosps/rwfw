@@ -2,6 +2,7 @@
 name = "rwfw-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
@@ -80,6 +81,11 @@ croner = { version = "~5.0.2", default-features = false, features = ["std", "jif
 jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 # The version of the built-in tzdata, for the scheduler's log.
 jiff-tzdb = "1"
+# The memory of the cache (R21): a weight per entry, so the cap holds. Without parking_lot, whose
+# 0.13 is not in the tree; the callbacks rwfw gives it call no app code and do not panic.
+quick_cache = { version = "~0.8.0", default-features = false, features = ["custom-hasher"] }
+# `Retry-After` as an HTTP date, for the budgets (already in the tree through hyper).
+httpdate = "1"
 # `sql!` (R16), which the core uses too, and the macros of `testing`.
 rwfw-macros = { path = "../rwfw-macros", version = "=0.1.0-alpha.21" }
 
@@ -117,6 +123,18 @@ required-features = ["testing"]
 
 [[test]]
 name = "schedule"
+required-features = ["testing"]
+
+[[test]]
+name = "limits"
+required-features = ["testing"]
+
+[[test]]
+name = "cache"
+required-features = ["testing"]
+
+[[test]]
+name = "budgets"
 required-features = ["testing"]
 
 [dev-dependencies]

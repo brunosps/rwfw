@@ -19,6 +19,10 @@
 //!   `jobs:resume` and `jobs:purge` look at and fix the job queue (`docs/JOBS.md`).
 //! - `schedule:list`, `schedule:show`, `schedule:run`, `schedule:pause`, `schedule:resume` and
 //!   `schedule:forget` look at and steer the schedules, from their rows (`docs/SCHEDULE.md`).
+//! - `cache:clear` and `cache:prune` empty the `database` driver's cache (`docs/CACHE.md`).
+//! - `limits:show`, `limits:reset` and `limits:prune` look at and clear the rate limits' keys;
+//!   `budgets:show` and `budgets:resume` look at a budget and lift its pause
+//!   (`docs/LIMITS.md`). They read the tables, not the declarations.
 //!
 //! The names carry a colon on purpose: a `main.rs` from before them reads only the first word,
 //! and would run `migrate` if `rwfw migrate rollback` sent `migrate rollback`.
@@ -97,6 +101,15 @@ where
         }
         command if crate::schedule::admin::COMMANDS.contains(&command) => {
             crate::schedule::admin::run(command, rest, config, out).await
+        }
+        command if crate::cache::admin::COMMANDS.contains(&command) => {
+            crate::cache::admin::run(command, rest, config, out).await
+        }
+        command if crate::limits::admin::COMMANDS.contains(&command) => {
+            crate::limits::admin::run(command, rest, config, out).await
+        }
+        command if crate::budget::admin::COMMANDS.contains(&command) => {
+            crate::budget::admin::run(command, rest, config, out).await
         }
         other => anyhow::bail!("Unknown RWFW app command: {other}"),
     }

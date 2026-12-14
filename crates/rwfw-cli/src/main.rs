@@ -39,6 +39,33 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Empty the cache of the database driver: clear [--prefix P] [--tenant T], prune
+    /// (`rwfw docs cache`). They run inside the app's binary, as `__rwfw cache:<what>`
+    Cache {
+        /// clear or prune
+        what: String,
+        /// The command's own arguments, such as `--prefix user:`
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Look at and clear the rate limits' keys: show [<name>], reset <name> [<key>], prune
+    /// (`rwfw docs limits`). They run inside the app's binary, as `__rwfw limits:<what>`
+    Limits {
+        /// show, reset or prune
+        what: String,
+        /// The command's own arguments: a limit's name and a key
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Look at a budget and lift its pause: show <name>, resume <name>, with [--partition P]
+    /// (`rwfw docs limits`). They run inside the app's binary, as `__rwfw budgets:<what>`
+    Budgets {
+        /// show or resume
+        what: String,
+        /// The command's own arguments: a budget's name and `--partition P`
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Run database seeds
     Seed {
         #[command(subcommand)]
@@ -354,6 +381,13 @@ async fn main() -> anyhow::Result<()> {
             forwarded.extend(args);
             commands::migrate::run(&forwarded).await?
         }
+        Commands::Cache { what, args } => forward("cache", &["clear", "prune"], what, args).await?,
+        Commands::Limits { what, args } => {
+            forward("limits", &["show", "reset", "prune"], what, args).await?
+        }
+        Commands::Budgets { what, args } => {
+            forward("budgets", &["show", "resume"], what, args).await?
+        }
         Commands::Seed { what } => match what {
             Some(SeedCommands::Admin {
                 name,
@@ -485,4 +519,22 @@ async fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+/// Hand `rwfw <group> <what> ..` to the app's binary as `__rwfw <group>:<what> ..`.
+async fn forward(
+    group: &str,
+    known: &[&str],
+    what: String,
+    args: Vec<String>,
+) -> anyhow::Result<()> {
+    if !known.contains(&what.as_str()) {
+        anyhow::bail!(
+            "`rwfw {group} {what}` is not a command; use {}",
+            known.join(", ")
+        );
+    }
+    let mut forwarded = vec![format!("{group}:{what}")];
+    forwarded.extend(args);
+    commands::migrate::run(&forwarded).await
 }
