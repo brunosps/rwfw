@@ -6,6 +6,7 @@ pub mod assets;
 pub mod auth;
 pub mod budget;
 pub mod bus;
+pub mod cache;
 pub mod client_ip;
 pub mod clock;
 pub mod command;

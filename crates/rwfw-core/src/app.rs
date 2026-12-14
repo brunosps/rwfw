@@ -45,6 +45,8 @@ pub struct AppState {
     role: crate::config::Role,
     /// What runs once when the worker starts ([`RwfwApp::on_worker`]).
     on_worker: Arc<Vec<WorkerHook>>,
+    /// The cache (`docs/CACHE.md`).
+    pub cache: crate::cache::Cache,
     /// The rate limits (`docs/LIMITS.md`).
     pub limits: crate::limits::Limiter,
     /// The trusted proxies, for the client's address.
@@ -355,6 +357,11 @@ impl RwfwApp {
         }
         let service_db =
             crate::services::service_pool(&db, self.config.database()?.service_connections);
+        let cache = crate::cache::Cache::new(
+            &self.config.cache()?,
+            &service_db,
+            crate::clock::Clock::current(),
+        );
         let limiter = crate::limits::Limiter::new(
             rates,
             &limits_config,
@@ -515,6 +522,7 @@ impl RwfwApp {
             services: Arc::new(self.services),
             role,
             on_worker: Arc::new(self.on_worker),
+            cache,
             limits: limiter,
             client_ip,
         };
@@ -756,6 +764,7 @@ async fn health_handler(
             "scheduler": health.scheduler(),
         },
         "client_ip": state.client_ip.counts(),
+        "cache": state.cache.health(),
         "limits": state.limits.health(),
     }))
 }

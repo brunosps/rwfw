@@ -287,6 +287,98 @@ pub(crate) fn plus(backend: DatabaseBackend, duration_us: i64) -> Sql {
     }
 }
 
+/// The tables a sweep goes through in key order, deleting what expired: a row is read only
+/// while it is live, so the sweep only gives the space back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Swept {
+    /// `rwfw_cache`: `expires_at` past.
+    Cache,
+    /// `rwfw_rate_limits`: `tat` past, the same as an absent key.
+    RateLimits,
+}
+
+/// How many keys a sweep looks at.
+pub(crate) const SWEEP_BATCH: i64 = 500;
+
+/// Where the last sweep of a table stopped.
+#[derive(Debug, Default)]
+pub(crate) struct Cursor(Mutex<Option<(String, String)>>);
+
+impl Cursor {
+    fn get(&self) -> Option<(String, String)> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set(&self, at: Option<(String, String)>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = at;
+    }
+}
+
+/// Sweep the next batch of `SWEEP_BATCH` keys after the cursor, and move it: `(deleted, done)`,
+/// `done` when the batch reached the end of the table and the cursor went back to the start.
+/// The expiry goes in the `WHERE` of the `DELETE`, which the row's lock checks again: a row
+/// written again between the read and the delete stays.
+pub(crate) async fn sweep(
+    db: &DatabaseConnection,
+    now: Sql,
+    swept: Swept,
+    cursor: &Cursor,
+) -> Result<(u64, bool), DbErr> {
+    let backend = db.get_database_backend();
+    let public = if backend == DatabaseBackend::Sqlite {
+        ""
+    } else {
+        "public."
+    };
+    let (table, first, expired) = match (swept, public) {
+        (Swept::Cache, "") => ("rwfw_cache", "tenant_id", sql!("expires_at <= {now}")),
+        (Swept::Cache, _) => (
+            "public.rwfw_cache",
+            "tenant_id",
+            sql!("expires_at <= {now}"),
+        ),
+        (Swept::RateLimits, "") => ("rwfw_rate_limits", "name", sql!("tat <= {now}")),
+        (Swept::RateLimits, _) => ("public.rwfw_rate_limits", "name", sql!("tat <= {now}")),
+    };
+    let from = cursor.get();
+    let after = match &from {
+        Some((a, b)) => sql!(" WHERE ({first:raw}, key) > ({a}, {b})"),
+        None => Sql::new(),
+    };
+    let last = sql!(
+        "SELECT {first:raw} AS a, key AS b FROM (
+           SELECT {first:raw}, key FROM {table:raw}{after} ORDER BY {first:raw}, key LIMIT {SWEEP_BATCH}
+         ) AS batch ORDER BY {first:raw} DESC, key DESC LIMIT 1"
+    )
+    .optional(db)
+    .await?;
+    let Some(last) = last else {
+        cursor.set(None);
+        return Ok((0, true));
+    };
+    let (a, b): (String, String) = (last.try_get("", "a")?, last.try_get("", "b")?);
+    let lower = match &from {
+        Some((from_a, from_b)) => sql!(" AND ({first:raw}, key) > ({from_a}, {from_b})"),
+        None => Sql::new(),
+    };
+    let deleted =
+        sql!("DELETE FROM {table:raw} WHERE ({first:raw}, key) <= ({a}, {b}){lower} AND {expired}")
+            .execute(db)
+            .await?;
+    // Whether anything follows: the next sweep starts over when nothing does.
+    let rest =
+        sql!("SELECT 1 AS one FROM {table:raw} WHERE ({first:raw}, key) > ({a}, {b}) LIMIT 1")
+            .optional(db)
+            .await?;
+    if rest.is_none() {
+        cursor.set(None);
+        Ok((deleted, true))
+    } else {
+        cursor.set(Some((a, b)));
+        Ok((deleted, false))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
