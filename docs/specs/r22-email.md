@@ -1,6 +1,7 @@
 # R22 — E-mail: Mailables pela fila, transportes com failover e orçamento, livro de envios
 
-Status: aprovada para implementação em 14/12/2026. A revisão adversarial em três leituras (fatos, encaixe no
+Status: implementada em 14/12/2026, para a 0.1.0-alpha.23; o que a implementação mudou está em "O que a
+implementação mudou", antes das alternativas descartadas. Aprovada para implementação em 14/12/2026. A revisão adversarial em três leituras (fatos, encaixe no
 código, casos de falha) e uma conferência independente da revisão estão incorporadas, e o Bruno mandou seguir
 ("pode seguir"). Sete escolhas foram feitas antes de escrevê-la:
 
@@ -378,7 +379,8 @@ caminho.
 A extensão `.txt.j2` sai sem escape HTML, pelo padrão do MiniJinja (ele olha a extensão sem o `.j2`). Assim o
 texto não sai com `&amp;`, o bug que o levantamento achou no Vizzita.
 
-**O layout.** O rwfw-core passa a trazer templates próprios, numa camada nova abaixo do embed:
+**O layout.** O rwfw-core passa a trazer templates próprios, que o carregador acha por último, depois do disco e do
+embed do app (um fallback estático, sem campo novo no `Layers`):
 `rwfw/mail/layout.html.j2`, um layout de e-mail simples (tabela centrada, largura máxima de 600 px, o
 `app_title` no topo, um bloco `preheader` com `display: none` e um rodapé), e `rwfw/mail/layout.txt.j2`. Os
 templates do e-mail estendem o layout:
@@ -516,7 +518,7 @@ app sem Mailable continua sem jobs. Um app desktop com Mailables é recusado no 
 
 ```rust
 Envelope::to(address)              // o primeiro destinatário
-    .to(outro)                     // mais destinatários
+    .also_to(outro)                // mais destinatários (o `to` é o construtor)
     .cc(address).bcc(address)
     .subject("Your receipt")
     .from(Address::named("Billing", "billing@example.com")?)   // senão, mail.from
@@ -904,7 +906,8 @@ mandar.
 morte sem gancho do R19 (args que não decodificam, um escopo que não se restaura, um nome que ficou desconhecido).
 A manutenção do worker acha, em lotes, as linhas `queued` ou `sending` cujo job está `cancelled`, morto ou sumiu,
 e grava `cancelled` (o job cancelado), `uncertain` (a linha estava `sending`, ou `queued` com `uncertain_on`) ou
-`failed`, com o motivo `abandoned`. Ela pula o job morto com o gancho pendente (a condição `HOOK_PENDING` do R19):
+`failed`, com o motivo `abandoned`. Um job `completed` com a linha em `sending` é o aceite cuja gravação do
+`sent` falhou (o job conclui assim mesmo, seção 8): a reconciliação grava `sent`, com uma nota no `last_error`. Ela pula o job morto com o gancho pendente (a condição `HOOK_PENDING` do R19):
 o gancho, que entra na fila `mail` atrás dos outros e-mails, é quem decide, e a reconciliação não lhe tira o
 "pode ter chegado".
 
@@ -1030,7 +1033,7 @@ e o `config/development.yaml` gerado aponta para ele:
 
 ```yaml
 mail:
-  from: "My App <noreply@localhost>"
+  from: "My App <noreply@example.com>"
   transports:
     mailpit: { driver: smtp, host: localhost, port: 1025, tls: none }
 ```
@@ -1055,14 +1058,16 @@ lettrebox).
   `/__rwfw/` não passa pelas props do `View`), que enfileira o preview pelo
   `state.mail`; o Mailpit mostra o resultado. O botão só aparece quando o primeiro transporte do `send_by` não
   entrega de verdade (`log`, `memory`, ou `smtp` em loopback, o Mailpit);
-- **só responde no desenvolvimento posto e a um cliente de loopback** (pelo `ClientIp` do R21, que conhece os
+- **só responde no desenvolvimento posto (ou sob o harness dos testes, que nenhuma rede alcança) e a um cliente
+  de loopback** (pelo `ClientIp` do R21, que conhece os
   proxies confiáveis). Um pedido com `Forwarded` ou `X-Forwarded-For` que o `ClientIp` não resolveu (um proxy na
   mesma máquina, sem `server.trusted_proxies`) também é recusado. Fora disso, 404. Um staging posto como `development` para ter as páginas de erro de dev
   não expõe o preview de dados reais a quem chega pela rede;
 - os templates da página são do rwfw (`rwfw/dev/mail.html.j2`, na camada nova), sem depender dos layouts do app.
 
 **`rwfw mail send-test --to ana@example.com [--transport relay]`** manda uma mensagem fixa de teste direto pelo
-transporte, sem fila, sem livro e sem orçamento, e diz a classe do resultado: confere host, porta, TLS e
+transporte, sem fila, sem livro, sem orçamento e sem o `redirect_to` e o `allow_domains` (o destinatário é o
+do `--to`), e diz a classe do resultado: confere host, porta, TLS e
 credencial antes do primeiro envio de verdade. Vale para `smtp`, `ses` e `log`; um transporte `app` (que só
 existe no `RwfwApp`) e o `memory` (que sumiria com o processo do comando) são recusados com uma mensagem.
 
@@ -1127,6 +1132,8 @@ tentativa (a senha do relay trocada, o circuito aberto) não fica muda.
 
 Os logs: `info` a cada envio aceito; `warn` a cada falha, com a classe e o erro limpo; `warn` no ambíguo e no
 `sending` sem desfecho; `error` quando um envio morre, quando o remetente é recusado e quando o `sent` não grava.
+O alvo é `rwfw::mail`, e os campos são `mail` (o nome do Mailable), `mail_id`, `transport`, `attempt`, `class`
+e `provider_id`.
 
 ### 16. O esquema
 
@@ -1314,9 +1321,8 @@ Todas em inglês, como as do resto do rwfw:
   (`registry.rs`); o `runs` e o escritor da conexão de controle no `JobContext` (`context.rs`, `run.rs`); o
   `jobs:retry` que devolve o livro (`admin.rs`); a reconciliação e o prazo do livro chamados do
   `maintenance::maintain`.
-- `crates/rwfw-core/src/view/`: a camada do framework no `Layers` (um campo novo num `struct` público, que vai
-  no CHANGELOG) e no `template_sources`, o `absolute_url()` e o `route()`/`asset()` absolutos pela variável
-  oculta.
+- `crates/rwfw-core/src/view/`: a camada do framework (`framework.rs`, o fallback estático do carregador) no
+  `template_sources`, o `absolute_url()` e o `route()`/`asset()` absolutos pela variável oculta.
 - `crates/rwfw-core/src/app.rs`, no `build_app`: a config `mail:` e o registro dos Mailables antes do
   `Registry::load`; os orçamentos `rwfw.mail.*` declarados antes do `check_all` dos limites; a checagem dos
   templates, a da tabela e o `state.mail` depois da view; o `/__rwfw/mail` montado com as rotas de dev.
@@ -1327,6 +1333,27 @@ Todas em inglês, como as do resto do rwfw:
 - `crates/rwfw-cli`: `rwfw mail ..`, o Mailpit no `new app`, o `mail.rs` no `new module`.
 - O dogfood: o `demo.export_ready` no `mod-demo`, mandado pelo job `demo.export` ao terminar, com os templates em
   `crates/modules/demo/web/templates/mail/` e o teste em `crates/rwfw-app/tests/mail.rs`.
+
+## O que a implementação mudou
+
+- **`Envelope::also_to`** acrescenta destinatários: o `Envelope::to` é o construtor, e um método com o mesmo nome
+  não cabe ao lado dele.
+- **Os arquivos do `mail/`** ficaram mais divididos que a lista de "Onde o código mora": `send.rs` (o `Mail`, o
+  `Delivery` e o enqueue), `run.rs` (a tentativa do worker), `hook.rs` (o gancho), `preview.rs` (o preview da
+  página de dev e do `app.mail().render`), `boot.rs` (a config, as checagens e os orçamentos no boot) e
+  `maintain.rs` (a reconciliação, o prazo, o aviso de atrasados e o `/health`), além dos listados.
+- **A camada de templates do framework** é um fallback estático no carregador, depois do disco e do embed do app,
+  e não um campo novo no `Layers`: nenhum `struct` público mudou.
+- **A reconciliação** também conclui como `sent` a linha `sending` de um job `completed` (seção 8).
+- **O `MailContext` não expõe o `JobContext`**: o que o `context` precisa está nos métodos da seção 1.
+- **A página `/__rwfw/mail` abre também sob o harness dos testes**, que força o ambiente `test`: sem isso, o
+  teste não teria como abri-la.
+- **O `from` do Mailpit gerado** é `noreply@example.com`: a validação do endereço recusa um domínio sem ponto,
+  como `localhost`.
+- **O `mail:send-test`** não aplica o `redirect_to` nem o `allow_domains`: o `--to` é explícito.
+- **Os campos de log** têm os nomes da seção 15.
+- **O `security.rate_limit` que sobrou na config:** com `enabled: true`, o boot para, porque o `/auth/*` perderia
+  o limite sem aviso; com `enabled: false`, só um `warn`.
 
 ## Alternativas descartadas
 
