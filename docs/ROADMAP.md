@@ -310,7 +310,7 @@ vaga tomada antes de conferir a senha. O banco fora nunca vira erro do cache; os
 um e os orçamentos falham fechados, tudo num pool próprio com prazo curto. O `security.rate_limit` ficou
 depreciado e sai na alpha.23. Os guias são `rwfw docs cache` e `rwfw docs limits`.
 
-O R22 ficou pronto para a 0.1.0-alpha.23. Um e-mail é um Mailable: um tipo com `#[mailable]`, os templates
+O R22 ficou pronto e saiu na 0.1.0-alpha.23 em 14/12/2026. Um e-mail é um Mailable: um tipo com `#[mailable]`, os templates
 `.html.j2` e `.txt.j2` do módulo sobre o layout do rwfw, e o `state.mail.send_in(&db, ..)` na transação de quem
 grava, que enfileira o job `mail:<nome>` e a linha do livro `rwfw_mails` juntos. O worker renderiza (idioma,
 CSS em linha, texto gerado do HTML, links absolutos) e manda pelos transportes do `mail.send_by`: `smtp` com
