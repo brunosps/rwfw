@@ -54,9 +54,9 @@ The cache, rate limits and outbound budgets arrive ([docs/CACHE.md](docs/CACHE.m
    use until it moves.
 7. **`RWFW_SECRET_KEY` is read now,** besides `RWFW__SECRET_KEY`. An app that set it expecting it to work
    signs its reactive tokens with it from now on, and the tokens issued before stop working (a page reload
-   fixes it). Both set with different values stop the boot. Set one in production: the sensitive limit keys
-   (addresses, emails) are an HMAC of it, and without it they are a plain SHA-256, which the boot warns
-   about.
+   fixes it). Both set with different values stop the boot, and so does an empty `RWFW__SECRET_KEY` beside
+   it. Set one in production: the sensitive limit keys (addresses, emails) are an HMAC of it, and without it
+   they are a plain SHA-256, which the boot warns about.
 8. **Move the home-made pieces** where they fit (recommended): a `HashMap` with a time, or a table of
    fetched values, becomes `state.cache`; a counter table with `ON CONFLICT`, or a `blocked_until`, becomes a
    declared limit; a provider's rate, its `Retry-After` and a spend cap become a budget, and a job refused by

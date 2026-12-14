@@ -51,7 +51,8 @@ The key is the config's `secret_key`. It comes from `secret_key` in the config f
 `RWFW_SECRET_KEY` over the files, and from `RWFW__SECRET_KEY`, the form of every other key, over both.
 Before 0.1.0-alpha.22 the loader read only `RWFW__SECRET_KEY`, and `RWFW_SECRET_KEY` was ignored. Both
 variables set with different values stop the boot with `RWFW_SECRET_KEY and RWFW__SECRET_KEY are both
-set, with different values`; the same value in both is fine.
+set, with different values`; the same value in both is fine. An empty `RWFW__SECRET_KEY` beside
+`RWFW_SECRET_KEY` would hide it, so it stops the boot too.
 
 An app that set `RWFW_SECRET_KEY` before 0.1.0-alpha.22 signed its tokens with `secret_key` from its
 files, or in development with the derived key. It now signs them with `RWFW_SECRET_KEY`, and the pages

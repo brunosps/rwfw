@@ -559,16 +559,28 @@ struct SecretKeyVariable(Option<String>);
 
 impl SecretKeyVariable {
     fn read() -> anyhow::Result<Self> {
-        let variable = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-        let single = variable("RWFW_SECRET_KEY");
-        if let (Some(single), Some(double)) = (&single, variable("RWFW__SECRET_KEY"))
-            && *single != double
-        {
-            anyhow::bail!(
-                "RWFW_SECRET_KEY and RWFW__SECRET_KEY are both set, with different values"
-            );
-        }
-        Ok(Self(single))
+        let single = std::env::var("RWFW_SECRET_KEY").ok();
+        let double = std::env::var("RWFW__SECRET_KEY").ok();
+        Ok(Self(secret_variables(
+            single.as_deref(),
+            double.as_deref(),
+        )?))
+    }
+}
+
+/// The secret `RWFW_SECRET_KEY` (`single`) puts in the config, given `RWFW__SECRET_KEY`
+/// (`double`), which goes over it. An empty `single` is unset. An empty `double` beside a
+/// `single` would hide it, and the app would run without a secret: an error, as two values are.
+fn secret_variables(single: Option<&str>, double: Option<&str>) -> anyhow::Result<Option<String>> {
+    let single = single.filter(|value| !value.is_empty());
+    match (single, double) {
+        (Some(_), Some("")) => anyhow::bail!(
+            "RWFW__SECRET_KEY is set but empty, and it would hide RWFW_SECRET_KEY: unset it"
+        ),
+        (Some(single), Some(double)) if single != double => anyhow::bail!(
+            "RWFW_SECRET_KEY and RWFW__SECRET_KEY are both set, with different values"
+        ),
+        _ => Ok(single.map(str::to_string)),
     }
 }
 
@@ -957,6 +969,31 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_secret_variables_agree_or_stop_the_boot() {
+        assert_eq!(secret_variables(None, None).unwrap(), None);
+        assert_eq!(secret_variables(Some(""), None).unwrap(), None);
+        assert_eq!(
+            secret_variables(Some("k"), None).unwrap().as_deref(),
+            Some("k")
+        );
+        assert_eq!(
+            secret_variables(Some("k"), Some("k")).unwrap().as_deref(),
+            Some("k")
+        );
+        // Only the double form: the environment source reads it, this one adds nothing.
+        assert_eq!(secret_variables(None, Some("d")).unwrap(), None);
+        assert_eq!(secret_variables(Some(""), Some("")).unwrap(), None);
+        let differ = secret_variables(Some("k"), Some("d"))
+            .unwrap_err()
+            .to_string();
+        assert!(differ.contains("with different values"), "{differ}");
+        let hidden = secret_variables(Some("k"), Some(""))
+            .unwrap_err()
+            .to_string();
+        assert!(hidden.contains("set but empty"), "{hidden}");
+    }
 
     fn bus_from_yaml(yaml: &str) -> anyhow::Result<BusConfig> {
         let config = Config::builder()

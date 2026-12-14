@@ -58,7 +58,7 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
   `From<anyhow::Error>` returns the `AppError` inside, and finds a `Limited` or a `Refused` anywhere in
   the chain. (R21)
 - `RWFW_SECRET_KEY` is read, as the docs always said, besides `RWFW__SECRET_KEY`; both set with different
-  values stop the boot. (R21)
+  values stop the boot, and so does an empty `RWFW__SECRET_KEY` that would hide it. (R21)
 - mod-auth: `AuthStrategy::authenticate` returns `Result<AuthResult, AuthError>` (`InvalidCredentials` or
   `Infra`), so a failure of the database is no longer "Invalid email or password". An email without an
   account checks the password against a fake hash. The OIDC discovery and keys stay in `cache.local()` for
