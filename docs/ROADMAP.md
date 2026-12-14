@@ -261,7 +261,8 @@ Postgres; o guia é `rwfw docs tenancy`.
 | R19 | Fila própria (`#[job]`, papéis `web`/`worker`/`all`, unicidade/throttle, enqueue na transação) | R14, R18 | ✅ | [r19-fila](specs/r19-fila.md) |
 | R20 | Agendador: cron no código + lease no Postgres | R19 | ✅ | [r20-agendador](specs/r20-agendador.md) |
 | R21 | Cache memória + Postgres; rate limit sobre Postgres; orçamento de chamadas de saída | R14 | ✅ | [r21-cache-limites](specs/r21-cache-limites.md) |
-| R22 | E-mail: `#[derive(Mailable)]`, SMTP/SES/log com failover, sempre pela fila, Mailpit + `/dev/mail` | R19 | ⬜ | — |
+| R22 | E-mail: Mailables (`#[mailable]`), SMTP/SES/log com failover, sempre pela fila, livro de envios, Mailpit + `/__rwfw/mail` | R19, R21 | ✅ | [r22-email](specs/r22-email.md) |
+| R22a | Redefinição de senha e confirmação de e-mail no mod-auth: token de uso único em hash, prazo, limites do R21 por e-mail e IP, a mesma resposta com e sem conta | R21, R22 | ⬜ | — |
 
 O R18 ficou pronto e saiu na 0.1.0-alpha.19 em 10/12/2026. O `state.bus` leva um canal e um id entre as
 instâncias do app: no Postgres por LISTEN/NOTIFY, num canal fixo por app (`bus.channel`), e no SQLite em
@@ -308,6 +309,17 @@ um job recusado espera sem gastar tentativa. O mod-auth passa a limitar login, c
 vaga tomada antes de conferir a senha. O banco fora nunca vira erro do cache; os limites seguem o `Fail` de cada
 um e os orçamentos falham fechados, tudo num pool próprio com prazo curto. O `security.rate_limit` ficou
 depreciado e sai na alpha.23. Os guias são `rwfw docs cache` e `rwfw docs limits`.
+
+O R22 ficou pronto para a 0.1.0-alpha.23. Um e-mail é um Mailable: um tipo com `#[mailable]`, os templates
+`.html.j2` e `.txt.j2` do módulo sobre o layout do rwfw, e o `state.mail.send_in(&db, ..)` na transação de quem
+grava, que enfileira o job `mail:<nome>` e a linha do livro `rwfw_mails` juntos. O worker renderiza (idioma,
+CSS em linha, texto gerado do HTML, links absolutos) e manda pelos transportes do `mail.send_by`: `smtp` com
+prazo em cada fase, `ses` pela API v2, `log`, ou um do app. O failover passa adiante só quando o provedor
+certamente não pegou; o ambíguo segue o `on_uncertain` do Mailable, e o `sending` gravado no ponto sem volta
+diz o que pode ter saído. Cada transporte tem o orçamento `rwfw.mail.<nome>`, com disjuntor. O `failed` roda
+quando o envio morre e sabe se o e-mail pode ter chegado. Os dados saem do log, do job e dos erros. Em dev, o
+Mailpit no compose e o `/__rwfw/mail`; na homologação, o `redirect_to` e o `allow_domains`, com a rede de
+proteção que para o boot; nos testes, o `app.mail()`. O `security.rate_limit` saiu. O guia é `rwfw docs mail`.
 
 ### Onda 4 — tempo real
 
@@ -418,9 +430,10 @@ depreciado e sai na alpha.23. Os guias são `rwfw docs cache` e `rwfw docs limit
 
 ### Serviços (rodada 6)
 
-- **E-mail (R22):** `#[derive(Mailable)]` com template MiniJinja (HTML + texto gerado), envio sempre pela
-  fila, drivers SMTP (lettre async), Amazon SES e `log`, com failover. Em dev, Mailpit no compose e preview em
-  `/dev/mail`. Hoje o clia usa lettre síncrono dentro do handler.
+- **E-mail (R22, pronto):** `#[mailable]` com template MiniJinja (HTML + texto gerado), envio sempre pela fila (um job
+  por Mailable), drivers SMTP (lettre async, prazo por fase), Amazon SES e `log`, com failover só quando o
+  provedor certamente não pegou, e um livro de envios. Em dev, Mailpit no compose e preview em `/__rwfw/mail`.
+  Hoje o clia usa lettre síncrono dentro do handler.
 - **Cache e rate limit (R21, pronto):** API única de cache com driver memória e Postgres (tabela LOGGED com
   prazo; a UNLOGGED zerava no failover e não ia para a réplica). Limites de taxa e orçamentos de saída no
   Postgres, entre instâncias.

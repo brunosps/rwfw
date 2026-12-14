@@ -94,7 +94,10 @@ pub(crate) fn route_function(
             query.push((name.to_string(), text));
         }
 
-        let url = route.url(&params, query);
+        let mut url = route.url(&params, query);
+        if let Some(base) = crate::view::absolute::mail_base(state) {
+            url = format!("{base}{url}");
+        }
         Ok(if matches!(state.auto_escape(), AutoEscape::Html) {
             Value::from_safe_string(url.replace('&', "&amp;"))
         } else {

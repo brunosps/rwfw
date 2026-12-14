@@ -926,7 +926,7 @@ After editing templates, run `rwfw generate ...` again for new resources. Existi
 
 fn readme_project_db_files(context: &AppTemplateContext) -> String {
     if matches!(context.database, DatabaseKind::Postgres) {
-        "- `compose.dev.yaml`: local development services: PostgreSQL and pgAdmin.\n\
+        "- `compose.dev.yaml`: local development services: PostgreSQL, pgAdmin and Mailpit.\n\
          - `compose.yaml`: production-style Docker stack: PostgreSQL plus the compiled app container."
             .to_string()
     } else {
@@ -966,11 +966,20 @@ email: admin@example.com
 password: rwfw
 ```
 
+Mailpit keeps the mails the app sends in development: its inbox is at
+http://localhost:8025, and `config/development.yaml` sends to its SMTP port, 1025.
+`/__rwfw/mail` shows each mail of the app without sending it (`rwfw docs mail`).
+
 Use these variables to avoid port conflicts:
 
 ```bash
-RWFW_DEV_DB_PORT=54332 RWFW_PGADMIN_PORT=5055 docker compose -f compose.dev.yaml up -d
-```"#,
+RWFW_DEV_DB_PORT=54332 RWFW_PGADMIN_PORT=5055 \
+RWFW_MAILPIT_SMTP_PORT=1026 RWFW_MAILPIT_UI_PORT=8026 \
+docker compose -f compose.dev.yaml up -d
+```
+
+A new Mailpit SMTP port goes with the app's: run it with
+`RWFW__MAIL__TRANSPORTS__MAILPIT__PORT=1026`."#,
             db = context.database_name
         )
     } else {
@@ -1173,14 +1182,36 @@ auth:
 
 app:
   title: "{app_title}"
-  # Public URL: og:image and the canonical link in the layout get it in front.
+  # Public URL: og:image, the canonical link in the layout and the links of the
+  # mails get it in front.
   url: "http://localhost:3000"
-"#,
+{mail}"#,
         db_url = dev_database_url(context),
         runtime_role = runtime_role_yaml(context),
         app_title = context.app_title,
         csp = STRICT_CONTENT_SECURITY_POLICY,
+        mail = development_mail_yaml(context),
     )
+}
+
+/// The `mail:` of `config/development.yaml`: the Mailpit of `compose.dev.yaml`. A SQLite app has
+/// no compose, and its mails go to the log (`rwfw docs mail`).
+fn development_mail_yaml(context: &AppTemplateContext) -> String {
+    match context.database {
+        DatabaseKind::Postgres => format!(
+            r#"
+mail:
+  from: "{app_title} <noreply@example.com>"
+  # The Mailpit of compose.dev.yaml: the mails stay in it, at http://localhost:8025.
+  # A new port for it (RWFW_MAILPIT_SMTP_PORT) goes with
+  # RWFW__MAIL__TRANSPORTS__MAILPIT__PORT.
+  transports:
+    mailpit: {{ driver: smtp, host: localhost, port: 1025, tls: none }}
+"#,
+            app_title = context.app_title,
+        ),
+        _ => String::new(),
+    }
 }
 
 /// `config/test.yaml`: what `cargo test` reads (`rwfw docs testing`).
@@ -1493,9 +1524,22 @@ auth:
 
 app:
   title: "{app_title}"
-  # Public URL, for og:image and the canonical link (or RWFW__APP__URL). Link
-  # previews need it: without it those URLs stay relative.
+  # Public URL, for og:image, the canonical link and the links of the mails (or
+  # RWFW__APP__URL). Link previews need it: without it those URLs stay relative.
+  # A Mailable needs it to boot.
   # url: "https://app.example.com"
+
+# Mail (`rwfw docs mail`): the transports a Mailable sends through, in order.
+# mail:
+#   from: "{app_title} <noreply@example.com>"
+#   transports:
+#     relay:
+#       driver: smtp
+#       host: smtp.example.com
+#       port: 587
+#       tls: starttls
+#       username: apikey
+#       password_env: SMTP_PASSWORD
 "#,
         runtime_role = runtime_role_yaml(context),
         app_title = context.app_title,

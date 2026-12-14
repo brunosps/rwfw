@@ -23,6 +23,8 @@
 //! - `limits:show`, `limits:reset` and `limits:prune` look at and clear the rate limits' keys;
 //!   `budgets:show` and `budgets:resume` look at a budget and lift its pause
 //!   (`docs/LIMITS.md`). They read the tables, not the declarations.
+//! - `mail:list`, `mail:show` and `mail:retry` look at the mail ledger and send a mail again;
+//!   `mail:send-test` sends a fixed message straight through a transport (`docs/MAIL.md`).
 //!
 //! The names carry a colon on purpose: a `main.rs` from before them reads only the first word,
 //! and would run `migrate` if `rwfw migrate rollback` sent `migrate rollback`.
@@ -110,6 +112,9 @@ where
         }
         command if crate::budget::admin::COMMANDS.contains(&command) => {
             crate::budget::admin::run(command, rest, config, out).await
+        }
+        command if crate::mail::admin::COMMANDS.contains(&command) => {
+            crate::mail::admin::run(command, rest, config, out).await
         }
         other => anyhow::bail!("Unknown RWFW app command: {other}"),
     }

@@ -144,6 +144,9 @@ struct Inner {
     scheduled_for: Option<DateTime<Utc>>,
     stop: Stop,
     blocking: Arc<Blocking>,
+    runs: i32,
+    control: sea_orm::DatabaseConnection,
+    deadline: std::time::Instant,
 }
 
 /// What the runner gives a context.
@@ -160,6 +163,12 @@ pub(crate) struct ContextParts {
     pub(crate) scheduled_for: Option<DateTime<Utc>>,
     pub(crate) stop: Stop,
     pub(crate) blocking: Arc<Blocking>,
+    /// The run of the row this attempt owns: the fence of the mail ledger's writes.
+    pub(crate) runs: i32,
+    /// The connection of the job's transitions, outside its transaction: the mail ledger.
+    pub(crate) control: sea_orm::DatabaseConnection,
+    /// When the attempt's timeout aborts it.
+    pub(crate) deadline: std::time::Instant,
 }
 
 impl JobContext {
@@ -178,6 +187,9 @@ impl JobContext {
                 scheduled_for: parts.scheduled_for,
                 stop: parts.stop,
                 blocking: parts.blocking,
+                runs: parts.runs,
+                control: parts.control,
+                deadline: parts.deadline,
             }),
         }
     }
@@ -261,6 +273,23 @@ impl JobContext {
 
     pub fn cancel_reason(&self) -> Option<CancelReason> {
         self.inner.stop.reason()
+    }
+
+    /// The run of the row this attempt owns (`runs`): what fences the writes of the mail
+    /// ledger, as it fences the job's own transitions.
+    pub(crate) fn runs(&self) -> i32 {
+        self.inner.runs
+    }
+
+    /// The connection of the job's transitions, outside the job's transaction: the worker's
+    /// control pool on Postgres, the app's pool on SQLite.
+    pub(crate) fn control(&self) -> &sea_orm::DatabaseConnection {
+        &self.inner.control
+    }
+
+    /// When the attempt's timeout aborts it.
+    pub(crate) fn deadline(&self) -> std::time::Instant {
+        self.inner.deadline
     }
 
     /// A service the app gave with `RwfwApp::provide`.

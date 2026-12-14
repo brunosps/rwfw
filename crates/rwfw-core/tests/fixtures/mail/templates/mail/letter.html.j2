@@ -1,0 +1,9 @@
+{% extends "rwfw/mail/layout.html.j2" %}
+{% block preheader %}A hidden preheader{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="https://cdn.example.com/mail.css">
+<h1>Order {{ order_id }}</h1>
+<p><a href="{{ route('/shop/orders/{id}', id=order_id) }}">See the order</a></p>
+<p><img src="{{ asset('mark.svg') }}" alt="Shop"></p>
+<p><a href="{{ absolute_url('/help') }}">Help</a></p>
+{% endblock %}

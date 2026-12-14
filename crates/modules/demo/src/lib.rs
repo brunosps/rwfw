@@ -1,4 +1,5 @@
 pub mod export;
+pub mod mail;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};

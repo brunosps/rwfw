@@ -20,6 +20,9 @@ postgres = ["sea-orm/sqlx-postgres"]
 sqlite = ["sea-orm/sqlx-sqlite"]
 # Test support (`rwfw_core::testing`): an app turns it on in its dev-dependencies only.
 testing = ["dep:scraper", "dep:fake"]
+# The `ses` mail driver (R22): SigV4 signing without the AWS SDK. Off by default, so an app that
+# does not send through SES does not build the signer.
+ses = ["dep:aws-sigv4", "dep:aws-credential-types", "dep:aws-smithy-runtime-api"]
 
 [dependencies]
 # The checksum of a migration: SipHash-1-3 with zero keys, which is what `DefaultHasher` gives
@@ -52,7 +55,8 @@ config = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true }
-uuid = { workspace = true }
+# v7: the MailId (R22), time-ordered.
+uuid = { workspace = true, features = ["v7"] }
 argon2 = { workspace = true }
 base64 = { workspace = true }
 hmac = { workspace = true }
@@ -69,6 +73,19 @@ rwfw-shared = { path = "../rwfw-shared", version = "=0.1.0-alpha.22" }
 hyper = "1"
 http = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# Mail (R22). lettre builds the MIME message and drives the SMTP connection command by command
+# (rwfw puts the deadlines and reads the phase); 0.11.26 is the floor for its security fixes. TLS
+# stays on ring, as reqwest and sqlx do here. html2text writes the text part from the HTML, and
+# css-inline moves the CSS into the elements, without an HTTP client. idna puts a domain in
+# Punycode (already in the tree through url).
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
+html2text = { version = "0.17", features = ["css"] }
+css-inline = { version = "0.27", default-features = false }
+idna = "1"
+# The `ses` feature.
+aws-sigv4 = { version = "1.7", optional = true }
+aws-credential-types = { version = "1", optional = true }
+aws-smithy-runtime-api = { version = "1", features = ["client"], optional = true }
 # The CSS selectors of the test asserts (feature `testing`).
 scraper = { version = "0.29", optional = true }
 # Factories (feature `testing`): the sample data, and `#[derive(Factory)]` re-exported next to
@@ -135,6 +152,10 @@ required-features = ["testing"]
 
 [[test]]
 name = "budgets"
+required-features = ["testing"]
+
+[[test]]
+name = "mail"
 required-features = ["testing"]
 
 [dev-dependencies]

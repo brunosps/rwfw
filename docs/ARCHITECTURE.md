@@ -45,9 +45,7 @@ For `0.1.0-alpha.3`, RWFW should be treated as a local-framework alpha:
 - A request goes through `rwfw_core::method_override` (a form's `_method` turns a POST into PUT, PATCH or
   DELETE), then routing, then a layer that reads the client's address once (`ClientIp`, through the
   trusted proxies; [LIMITS.md](LIMITS.md)), then the security headers, CSRF, precognition and shared props
-  layers, then the handler. With `security.rate_limit.enabled`, deprecated, one more layer between the
-  security headers and CSRF counts every request to `/auth/*` in the limit `rwfw.security.auth`; it
-  leaves this list in 0.1.0-alpha.23, as mod-auth limits sign-in by itself ([AUTH.md](AUTH.md)).
+  layers, then the handler.
   The precognition layer keeps the body of a live-validation request (`Precognition: true`) for
   `#[input]` alone (FRONTEND.md, "Live validation"). `method_override` must run before routing, because
   axum picks the handler by method before any `Router::layer` middleware, so `RwfwApp::build()` returns the app as the fallback of an outer router that
@@ -84,6 +82,11 @@ For `0.1.0-alpha.3`, RWFW should be treated as a local-framework alpha:
   `rwfw_rate_limits` and the `rwfw_budget*` tables), through a pool of their own on Postgres. The limits
   and budgets are declared in code (`Module::limits`, `RwfwApp::limits`) and checked at boot
   ([CACHE.md](CACHE.md), [LIMITS.md](LIMITS.md)). No other service.
+- Mail is a Mailable, a job `mail:<name>` enqueued with `state.mail.send_in` in the request's transaction,
+  with a row in `rwfw_mails`, the ledger. The worker renders it with the same MiniJinja environment as the
+  pages (the framework's `rwfw/mail/layout` in an embedded layer under the app's and the modules'
+  templates) and sends it through the transports of `mail.transports` (`smtp`, `ses`, `log`, or one the
+  app gives), each with an outbound budget `rwfw.mail.<name>` ([MAIL.md](MAIL.md)).
 - Auth identities remain local. OIDC providers link to local `auth.users` through provider+subject identity records and RWFW still issues its own session cookie. The database keeps only the SHA-256 of that cookie ([AUTH.md](AUTH.md)).
 
 ## Rendering / View Layer

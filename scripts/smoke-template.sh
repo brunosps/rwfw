@@ -97,7 +97,7 @@ if grep -Eq "^ +(created|updated|removed) " "$TMP_DIR/agents-sync.log"; then
   exit 1
 fi
 run_rwfw docs >"$TMP_DIR/docs.txt"
-for topic in architecture auth cache changelog cli-contract distribution frontend limits modules reactive \
+for topic in architecture auth cache changelog cli-contract distribution frontend limits mail modules reactive \
   sso template-contract testing upgrading; do
   grep -Eq "^  $topic " "$TMP_DIR/docs.txt"
 done
@@ -270,6 +270,10 @@ fi
 
 export RWFW_DEV_DB_PORT="${RWFW_DEV_DB_PORT:-$(pick_port)}"
 export RWFW_PGADMIN_PORT="${RWFW_PGADMIN_PORT:-$(pick_port)}"
+export RWFW_MAILPIT_SMTP_PORT="${RWFW_MAILPIT_SMTP_PORT:-$(pick_port)}"
+export RWFW_MAILPIT_UI_PORT="${RWFW_MAILPIT_UI_PORT:-$(pick_port)}"
+# The app's Mailpit transport goes with the port compose gives Mailpit.
+export RWFW__MAIL__TRANSPORTS__MAILPIT__PORT="$RWFW_MAILPIT_SMTP_PORT"
 export RWFW_APP_PORT="${RWFW_APP_PORT:-$(pick_port)}"
 export RWFW__DATABASE__URL="postgres://rwfw:rwfw@localhost:${RWFW_DEV_DB_PORT}/${APP_NAME//-/_}_dev"
 export RWFW__SERVER__PORT="$RWFW_APP_PORT"
@@ -299,5 +303,11 @@ TURBO_URL="$(curl -fsS "http://localhost:${RWFW_APP_PORT}/blog/posts" | grep -o 
 test -n "$TURBO_URL"
 curl -fsSI "http://localhost:${RWFW_APP_PORT}${TURBO_URL}" | grep -qi '^cache-control: public, max-age=31536000, immutable'
 curl -fsSI "http://localhost:${RWFW_APP_PORT}/blog/posts" | grep -qi "^content-security-policy: .*script-src 'self' 'sha256-"
+
+# Mail (R22): a test message straight through the Mailpit transport of
+# config/development.yaml, and Mailpit's API shows it.
+wait_for_url "http://localhost:${RWFW_MAILPIT_UI_PORT}/api/v1/messages"
+run_rwfw mail send-test --to smoke@example.com | grep -q "Sent: the transport took it"
+curl -fsS "http://localhost:${RWFW_MAILPIT_UI_PORT}/api/v1/messages" | grep -q "smoke@example.com"
 
 echo "Template smoke test passed."

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use sea_orm::DatabaseConnection;
+use sea_orm::{DatabaseConnection, TransactionTrait};
 
 use super::driver::{self, Filter, dispatch};
 use super::registry::Registry;
@@ -380,7 +380,23 @@ impl Admin {
             }));
         }
         let now = self.jobs.now();
-        match dispatch!(db, retry(db, id, no_expire, now)) {
+        // A mail's row goes back to `queued` with its job, in one transaction: a worker that
+        // ran the job before would find the row final and send nothing.
+        let mail = target.name.starts_with(crate::jobs::registry::MAIL_PREFIX);
+        let tx = db.begin().await?;
+        let retried = dispatch!(&tx, retry(&tx, id, no_expire, now));
+        if mail && matches!(retried, Ok(true)) {
+            let at = self.jobs.clock().now();
+            if let Some(row) = crate::mail::ledger::by_job(&tx, id).await? {
+                crate::mail::ledger::requeue(&tx, row.id, at).await?;
+            }
+        }
+        if matches!(retried, Ok(true)) {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
+        match retried {
             Ok(true) => Ok(Ok(target.queue)),
             Ok(false) => Ok(Err(format!(
                 "job #{id} changed meanwhile; look at it again"
@@ -651,7 +667,7 @@ impl Flags {
     }
 }
 
-fn parse_age(text: &str) -> Option<f64> {
+pub(crate) fn parse_age(text: &str) -> Option<f64> {
     let split = text.find(|c: char| !c.is_ascii_digit())?;
     let (number, unit) = text.split_at(split);
     let number: f64 = number.parse().ok()?;
@@ -669,12 +685,12 @@ fn is_true(value: Option<&str>) -> bool {
     matches!(value, Some("true" | "1" | "t"))
 }
 
-fn time(at: DateTime<Utc>) -> String {
+pub(crate) fn time(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
 /// The first `width` characters, with `…` when cut, on one line.
-fn cut(text: &str, width: usize) -> String {
+pub(crate) fn cut(text: &str, width: usize) -> String {
     let line = text.replace(['\n', '\r'], " ");
     if line.chars().count() <= width {
         return line;

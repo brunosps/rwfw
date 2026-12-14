@@ -511,7 +511,14 @@ impl Runner {
             .max_attempts
             .map(|attempts| attempts.max(1) as u32)
             .unwrap_or(plan.options.attempts);
+        let timeout = claimed
+            .timeout_ms
+            .map(|ms| Duration::from_millis(ms.max(1) as u64))
+            .unwrap_or(plan.options.timeout);
         let ctx = JobContext::new(ContextParts {
+            runs: claimed.runs,
+            control: self.control.clone(),
+            deadline: std::time::Instant::now() + timeout,
             state: self.state.clone(),
             db: db.clone(),
             id: JobId(claimed.id),
@@ -529,10 +536,6 @@ impl Runner {
             Ok(future) => future,
             Err(error) => return self.undecodable(claimed, error.to_string()).await,
         };
-        let timeout = claimed
-            .timeout_ms
-            .map(|ms| Duration::from_millis(ms.max(1) as u64))
-            .unwrap_or(plan.options.timeout);
         let timeout_at = Instant::now() + timeout;
         let ran = self.execute(&plan, future, timeout, &stop, &fenced).await;
         if matches!(ran, Ran::Abandoned) {

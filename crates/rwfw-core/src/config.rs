@@ -80,7 +80,6 @@ pub struct SecurityConfig {
     /// Referrer-Policy value (default `strict-origin-when-cross-origin`). An
     /// empty string skips the header.
     pub referrer_policy: String,
-    pub rate_limit: RateLimitConfig,
 }
 
 impl Default for SecurityConfig {
@@ -91,7 +90,6 @@ impl Default for SecurityConfig {
             content_security_policy: Some(LEGACY_CONTENT_SECURITY_POLICY.to_string()),
             frame_options: "SAMEORIGIN".to_string(),
             referrer_policy: DEFAULT_REFERRER_POLICY.to_string(),
-            rate_limit: RateLimitConfig::default(),
         }
     }
 }
@@ -113,28 +111,6 @@ impl SecurityConfig {
         directive("script-src")
             .or_else(|| directive("default-src"))
             .is_some_and(|sources| sources.contains(&"'unsafe-inline'"))
-    }
-}
-
-/// `security.rate_limit`, deprecated in 0.1.0-alpha.22 and gone in 0.1.0-alpha.23: when enabled,
-/// the boot declares the limit `rwfw.security.auth` (`max_requests` per `window_secs`) on
-/// `/auth/*`, by the client's address and shared by the instances. mod-auth limits sign-in by
-/// itself (`auth.login.*`); for other routes, declare a limit (docs/LIMITS.md). Off by default.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
-pub struct RateLimitConfig {
-    pub enabled: bool,
-    pub max_requests: u32,
-    pub window_secs: u64,
-}
-
-impl Default for RateLimitConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            max_requests: 10,
-            window_secs: 60,
-        }
     }
 }
 
@@ -459,7 +435,9 @@ impl CacheConfig {
 }
 
 /// A list of names, or one string of names separated by commas.
-fn names_list<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+pub(crate) fn names_list<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Names {
@@ -780,6 +758,18 @@ impl AppConfig {
         }
     }
 
+    /// The `mail:` section (`docs/MAIL.md`): `None` when it is absent or null, an error naming
+    /// the key when it does not read. The transports the framework adds when there are none
+    /// (`log` in development, `memory` in the tests) come at the boot, not here.
+    pub fn mail(&self) -> anyhow::Result<Option<crate::mail::MailConfig>> {
+        match self.inner.get::<config::Value>("mail") {
+            Ok(value) if matches!(value.kind, config::ValueKind::Nil) => Ok(None),
+            Ok(value) => crate::mail::config::read(value).map(Some),
+            Err(config::ConfigError::NotFound(_)) => Ok(None),
+            Err(error) => anyhow::bail!("config `mail` is invalid: {error}"),
+        }
+    }
+
     /// `server.trusted_proxies`, read on its own so a mistake in it never reaches `server()`:
     /// `None` when absent (the default list), else the items of a list or of a comma-separated
     /// text, where an empty text or `[]` trusts no one. Parsed by [`crate::client_ip`].
@@ -843,6 +833,19 @@ impl AppConfig {
             .unwrap_or_default()
     }
 
+    /// `security.rate_limit`, removed in 0.1.0-alpha.23: `Some(enabled)` when the config still
+    /// has the section, for the boot to refuse it on and warn of it off.
+    pub(crate) fn removed_rate_limit(&self) -> Option<bool> {
+        if self.inner.get_table("security.rate_limit").is_err() {
+            return None;
+        }
+        Some(
+            self.inner
+                .get_bool("security.rate_limit.enabled")
+                .unwrap_or(false),
+        )
+    }
+
     /// The environment: the `env` key when set (the test harness sets `test`), else the
     /// `RWFW_ENV` variable, else `development`.
     pub fn env(&self) -> String {
@@ -857,6 +860,20 @@ impl AppConfig {
 
     pub fn is_development(&self) -> bool {
         self.env() == "development"
+    }
+
+    /// Whether the environment was **declared** as `development`: by the `env` key or by
+    /// `RWFW_ENV` (also from a `.env`), not by their absence. What shows data or prints mail
+    /// (`/__rwfw/mail`, the `log` transport) needs it: a production server without `RWFW_ENV`
+    /// is `development` by default, and must not expose them.
+    pub fn is_development_declared(&self) -> bool {
+        let declared = self
+            .inner
+            .get_string("env")
+            .ok()
+            .is_some_and(|env| !env.trim().is_empty())
+            || std::env::var("RWFW_ENV").is_ok_and(|env| !env.trim().is_empty());
+        declared && self.is_development()
     }
 
     pub fn is_test(&self) -> bool {
@@ -894,6 +911,13 @@ impl AppConfig {
         }
 
         Ok(None)
+    }
+
+    /// The same config, as if no test constructor made it: the unit tests of the boot's checks.
+    #[cfg(test)]
+    pub(crate) fn outside_the_harness(mut self) -> Self {
+        self.test_harness = false;
+        self
     }
 
     /// Build a minimal configuration for tests, overriding only the database URL.
@@ -1353,10 +1377,25 @@ mod tests {
     fn with_override_keeps_existing_keys() {
         let config = AppConfig::for_test("sqlite::memory:")
             .unwrap()
+            .with_override("security.hsts", true)
+            .unwrap();
+        assert!(config.security().hsts);
+        assert_eq!(config.database().unwrap().url, "sqlite::memory:");
+    }
+
+    #[test]
+    fn the_removed_rate_limit_is_seen() {
+        let config = AppConfig::for_test("sqlite::memory:").unwrap();
+        assert_eq!(config.removed_rate_limit(), None);
+        let off = config
+            .clone()
+            .with_override("security.rate_limit.max_requests", 10)
+            .unwrap();
+        assert_eq!(off.removed_rate_limit(), Some(false));
+        let on = config
             .with_override("security.rate_limit.enabled", true)
             .unwrap();
-        assert!(config.security().rate_limit.enabled);
-        assert_eq!(config.database().unwrap().url, "sqlite::memory:");
+        assert_eq!(on.removed_rate_limit(), Some(true));
     }
 
     #[test]

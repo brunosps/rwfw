@@ -51,6 +51,8 @@ pub struct AppState {
     pub limits: crate::limits::Limiter,
     /// The outbound budgets (`docs/LIMITS.md`).
     pub budgets: crate::budget::Budgets,
+    /// The app's mail: `state.mail.send_in(&db, mail)` (see [`crate::mail`] and `docs/MAIL.md`).
+    pub mail: crate::mail::Mail,
     /// The trusted proxies, for the client's address.
     pub(crate) client_ip: Arc<crate::client_ip::ClientIpSettings>,
 }
@@ -123,6 +125,7 @@ pub struct RwfwApp {
     on_worker: Vec<WorkerHook>,
     schedules: Vec<ScheduleHook>,
     limits: Vec<LimitsHook>,
+    mail_transports: std::collections::HashMap<String, Arc<dyn crate::mail::Transport>>,
 }
 
 type ScheduleHook = Box<dyn FnOnce(&mut crate::schedule::Schedule) + Send>;
@@ -143,7 +146,19 @@ impl RwfwApp {
             on_worker: Vec::new(),
             schedules: Vec::new(),
             limits: Vec::new(),
+            mail_transports: std::collections::HashMap::new(),
         }
+    }
+
+    /// A mail transport of the app's own, named in `mail.transports` with `driver: app`
+    /// (docs/MAIL.md): `.mail_transport("stalwart", Arc::new(StalwartJmap::new(..)))`.
+    pub fn mail_transport(
+        mut self,
+        name: impl Into<String>,
+        transport: Arc<dyn crate::mail::Transport>,
+    ) -> Self {
+        self.mail_transports.insert(name.into(), transport);
+        self
     }
 
     /// Declare rate limits and outbound budgets that depend on the config or belong to no
@@ -275,6 +290,10 @@ impl RwfwApp {
         // and the boot refuses what would switch the policies off for them.
         crate::scope::role::prepare(&self.config).await?;
         let role = self.config.role()?;
+        // Mail: the transports and the app's URL, checked before anything connects.
+        let mailables = crate::mail::job::registered();
+        let mail_config = crate::mail::boot::setup(&self.config, &mailables, role)?;
+        let app_url = crate::mail::boot::app_url(&self.config, !mailables.is_empty())?;
         let db = crate::db::connect_runtime(&self.config).await?;
         crate::scope::check::check(&db).await?;
         // A worker answers no request, so it has no pool for the requests' transactions.
@@ -342,10 +361,22 @@ impl RwfwApp {
         for declare in std::mem::take(&mut self.limits) {
             declare(&mut limits);
         }
-        // The deprecated `security.rate_limit`: the limit `rwfw.security.auth` on `/auth/*`.
-        let legacy_rate_limit = self.config.security().rate_limit;
-        if legacy_rate_limit.enabled {
-            crate::limits::layer::declare_legacy(&mut limits, &legacy_rate_limit);
+        if let Some(mail) = &mail_config {
+            crate::mail::boot::declare_budgets(&mut limits, mail);
+        }
+        // `security.rate_limit` left in 0.1.0-alpha.23: on, it would stop protecting
+        // `/auth/*` without a word, so the boot stops; off, a warning.
+        match self.config.removed_rate_limit() {
+            Some(true) => anyhow::bail!(
+                "security.rate_limit was removed in 0.1.0-alpha.23: mod-auth limits sign-in by \
+                 itself (auth.login.*), and other routes declare a limit (rwfw docs limits); \
+                 remove the section"
+            ),
+            Some(false) => tracing::warn!(
+                "security.rate_limit was removed in 0.1.0-alpha.23 and does nothing: remove the \
+                 section"
+            ),
+            None => {}
         }
         crate::limits::check_all(&limits, &limits_config)?;
         let rates = crate::limits::check(std::mem::take(&mut limits.rates), &limits_config, false)?;
@@ -506,6 +537,28 @@ impl RwfwApp {
             crate::assets::importmap::check(&assets)?;
         }
         let view = ViewRenderer::layered_for_app(layers, Arc::new(routes), assets.clone());
+        view.set_app_url(app_url.clone());
+        crate::mail::boot::check_templates(&view, &mailables)?;
+        let mail = match mail_config {
+            Some(config) => {
+                let transports = crate::mail::transport::Transports::build(
+                    &config,
+                    &self.mail_transports,
+                    self.config.is_development_declared(),
+                )?;
+                crate::mail::boot::check_table(&db, &mailables).await;
+                crate::mail::Mail::new(crate::mail::send::Inner {
+                    config,
+                    transports,
+                    jobs: jobs.clone(),
+                    db: db.clone(),
+                    app_title: self.config.app_title(),
+                    app_url,
+                    table_seen: std::sync::atomic::AtomicBool::new(false),
+                })
+            }
+            None => crate::mail::Mail::default(),
+        };
 
         let shared_data = Arc::new(SharedData::default());
         let (dev_reload, _dev_rx) = tokio::sync::broadcast::channel::<String>(16);
@@ -544,6 +597,7 @@ impl RwfwApp {
             limits: limiter,
             budgets,
             client_ip,
+            mail,
         };
 
         // Dev-only: watch the app + module `web/` dirs and push reload signals to
@@ -572,13 +626,6 @@ impl RwfwApp {
         // CSRF runs outermost: it issues the token (cookie + request extension)
         // before shared props read it, and verifies double-submit on form posts.
         router = router.layer(middleware::from_fn(crate::csrf::csrf_middleware));
-
-        // The deprecated `security.rate_limit` (opt-in; default off): `rwfw.security.auth` on
-        // `/auth/*`, shared by the instances. It runs before CSRF, but sits inside the security
-        // headers so a 429 carries them like any other response.
-        if security.rate_limit.enabled {
-            router = router.layer(middleware::from_fn(crate::limits::layer::legacy_auth));
-        }
 
         // Security response headers (opt-out via `security.headers_enabled`).
         // Outermost, so every response gets them, including early rejections.
@@ -736,6 +783,7 @@ fn framework_routes() -> Router<AppState> {
         .route(declare("/favicon.ico"), get(favicon_handler))
         .route(declare("/components"), get(components_catalog))
         .route(declare("/__rwfw/livereload"), get(livereload_handler))
+        .merge(crate::mail::dev::routes())
         .route(
             declare("/__rwfw/reactive/actions"),
             post(crate::reactive::endpoint::actions),
@@ -780,6 +828,7 @@ async fn health_handler(
         "cache": state.cache.health(),
         "limits": state.limits.health(),
         "budgets": state.budgets.health(),
+        "mail": crate::mail::maintain::health(&state).await,
     }))
 }
 

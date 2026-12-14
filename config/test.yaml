@@ -3,3 +3,7 @@
 # ignores it. `RWFW__DATABASE__RUNTIME_ROLE` still wins.
 database:
   runtime_role: rwfw_test_runtime
+
+# The sender of the dogfood's mails (`demo.export_ready`); the tests send through `memory`.
+mail:
+  from: "RWFW <noreply@example.com>"

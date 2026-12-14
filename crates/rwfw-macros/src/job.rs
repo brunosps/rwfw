@@ -8,7 +8,8 @@ use syn::spanned::Spanned;
 use syn::{ImplItem, ItemImpl, LitBool, LitInt, LitStr, parse_macro_input};
 
 /// The crates whose jobs may use the `rwfw.` prefix (as the boot's check).
-const FRAMEWORK_CRATES: [&str; 4] = ["rwfw_core", "rwfw_tauri", "rwfw_cli", "rwfw_shared"];
+pub(crate) const FRAMEWORK_CRATES: [&str; 4] =
+    ["rwfw_core", "rwfw_tauri", "rwfw_cli", "rwfw_shared"];
 
 const KEYS: &str = "name, queue, priority, attempts, backoff, backoff_max, timeout, unique, \
                     debounce, max_wait, throttle, throttle_drop, after_dead, key, expire_after, \
@@ -163,6 +164,13 @@ fn expand(attr: proc_macro2::TokenStream, item: ItemImpl) -> syn::Result<proc_ma
         ));
     };
     check_name(name)?;
+    if name.value().starts_with("mail:") {
+        return Err(syn::Error::new(
+            name.span(),
+            "the `mail:` prefix belongs to the jobs of the mailables: declare a mail with \
+             #[mailable(name = \"..\")], or name the job `<module>.<job>`",
+        ));
+    }
     let crate_name = std::env::var("CARGO_CRATE_NAME").unwrap_or_default();
     if name.value().starts_with("rwfw.") && !FRAMEWORK_CRATES.contains(&crate_name.as_str()) {
         return Err(syn::Error::new(
@@ -431,7 +439,7 @@ fn format_names(text: &str) -> Result<Vec<String>, String> {
 }
 
 /// `"15s"`, `"500ms"`, `"5m"`, `"1h"`, `"7d"`, in milliseconds.
-fn duration(value: &LitStr) -> syn::Result<u64> {
+pub(crate) fn duration(value: &LitStr) -> syn::Result<u64> {
     parse_duration(&value.value()).map_err(|error| syn::Error::new(value.span(), error))
 }
 
@@ -465,7 +473,7 @@ fn parse_duration(text: &str) -> Result<u64, String> {
 }
 
 /// `sensitive` alone, or `sensitive = true`.
-fn flag(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<bool> {
+pub(crate) fn flag(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<bool> {
     if meta.input.peek(syn::Token![=]) {
         let value: LitBool = meta.value()?.parse()?;
         Ok(value.value)

@@ -111,55 +111,39 @@ async fn emits_security_headers() {
     );
 }
 
-#[tokio::test]
-async fn rate_limited_responses_carry_security_headers() {
-    let Some(app) = TestApp::spawn_with(|config| {
-        config
-            .with_override("security.rate_limit.enabled", true)
-            .and_then(|c| c.with_override("security.rate_limit.max_requests", 1))
-            .and_then(|c| c.with_override("security.referrer_policy", "no-referrer"))
-            .expect("override security config")
-    })
-    .await
-    else {
-        eprintln!("skipping rate_limited_responses_carry_security_headers: no test database");
-        return;
-    };
-
-    // The harness connects from 127.0.0.1, a trusted proxy: the client is the address the
-    // proxy forwards (one without the header shares a key with 30 times the limit).
-    let first = app
-        .get("/auth/login")
-        .header("x-forwarded-for", "203.0.113.5")
-        .send()
+/// One sign-in per address: mod-auth's limit `auth.login.ip`, set to 1.
+async fn one_sign_in_per_address() -> rwfw_core::testing::TestApp {
+    rwfw_core::testing::TestApp::builder()
+        .config("limits.rates.auth.login.ip.limit", 1)
+        .config("security.referrer_policy", "no-referrer")
+        .boot(rwfw_app::build_router, rwfw_app::run_migrations)
         .await
-        .expect("first GET /auth/login");
+}
+
+#[rwfw_macros::test(app = one_sign_in_per_address)]
+async fn rate_limited_responses_carry_security_headers(app: rwfw_core::testing::TestApp) {
+    let sign_in = || {
+        app.post("/auth/login")
+            .from_ip("203.0.113.5")
+            .accept_json()
+            .form(&[
+                ("email", "ana@example.com"),
+                ("password", "not-the-password"),
+            ])
+    };
     assert_ne!(
-        first.status().as_u16(),
+        sign_in().await.status(),
         429,
-        "first request must pass the limiter"
+        "the first sign-in passes the limit"
     );
-
-    let res = app
-        .get("/auth/login")
-        .header("x-forwarded-for", "203.0.113.5")
-        .send()
-        .await
-        .expect("second GET /auth/login");
-    assert_eq!(res.status().as_u16(), 429);
-    let header = |name: &str| {
-        res.headers()
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string()
-    };
+    let refused = sign_in().await.assert_status(429);
+    let header = |name: &str| refused.header(name).unwrap_or_default().to_string();
     assert_eq!(header("x-content-type-options"), "nosniff");
     assert_eq!(header("x-frame-options"), "SAMEORIGIN");
     assert_eq!(header("referrer-policy"), "no-referrer");
     assert!(
         header("content-security-policy").contains("default-src 'self'"),
         "429 without CSP: {:?}",
-        res.headers()
+        refused.headers()
     );
 }

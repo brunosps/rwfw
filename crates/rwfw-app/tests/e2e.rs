@@ -993,10 +993,14 @@ async fn a_turbo_visit_swaps_the_title_and_the_description() {
 
     page.find_element(format!("a[href='{location}']"))
         .await
-        .expect("post link")
-        .click()
-        .await
-        .expect("click post");
+        .expect("post link");
+    // A click on the element, not at a point of the screen: the list updates live while the
+    // other tests add posts, and a point taken before an update lands on another link.
+    page.evaluate(format!(
+        "document.querySelector(\"a[href='{location}']\").click()"
+    ))
+    .await
+    .expect("click post");
     let expected = serde_json::to_string(&format!("{title} · RWFW")).unwrap();
     wait_until(&page, &format!("document.title === {expected}")).await;
     assert_eq!(eval(&page, description).await, body);

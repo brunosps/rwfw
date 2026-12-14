@@ -100,7 +100,8 @@ impl Module for BillingModule {
 - **The name:** 1 to 100 bytes of `[a-z0-9_]` segments separated by `.` (`auth.login.ip`). No segment may be a
   config field name (`limit`, `burst`, `rate`, `enabled`.. [the list](#configuration)), and there is no `-`,
   so the name fits an environment variable. It is unique across rate limits and budgets; `rwfw.` is the
-  framework's, `auth.` is mod-auth's. A name declared twice stops the boot, with both modules in the message.
+  framework's (each mail transport has the budget `rwfw.mail.<name>`, [MAIL.md](MAIL.md)), `auth.` is
+  mod-auth's. A name declared twice stops the boot, with both modules in the message.
 - **The numbers:** a limit of 1 to 1,000,000 per period of 1 s to 30 days, at most 1,000,000 a second. The
   burst goes from 1 to the limit; it defaults to the limit for a rate limit, and to 1 for a budget, which
   spaces the calls.
@@ -371,6 +372,16 @@ budget ..`. `JobError::wait_until(at)` does the same by hand. See `docs/JOBS.md`
 - `Permits` has `spent`, `finish` and `cancel` for all of them; `permits.into_vec()` gives each `Permit` when the
   answer of one does not apply to the other (a 429 of the per-tenant limit must not pause the global one).
 
+### The mail transports
+
+Each named mail transport has the budget `rwfw.mail.<name>`, declared by the framework:
+`.concurrency(4)`, a lease of 5 minutes and `.circuit(5, 1 min, 30 s)`, without a rate. A provider that limits
+says so, and its pause comes from the answer; set a rate when the provider has a known one:
+`limits.budgets: { rwfw.mail.ses: { rate: 14, period_secs: 1 } }`. A 4xx about one message does not count for
+the circuit; a connection, TLS, deadline or credential failure does. `rwfw budgets show rwfw.mail.relay` shows a
+transport's pause and circuit, and `rwfw budgets resume rwfw.mail.relay` lifts them. See [MAIL.md](MAIL.md),
+"Budgets".
+
 ### Durability
 
 The rate and the slots commit asynchronously: a crash may lose a few slots taken, which lets a few more calls
@@ -480,12 +491,10 @@ limit or a budget holding across instances (Postgres only).
 
 ## The old `security.rate_limit`
 
-`security.rate_limit` is deprecated and goes away in 0.1.0-alpha.23. Until then, `enabled: true` declares the
-limit `rwfw.security.auth`, `max_requests` per `window_secs`, on every request under `/auth/`, by the client's
-address, with a JSON 429 and `Retry-After`. It now counts across instances, by GCRA (up to 2N − 1 in the first
-window), and answers JSON on the browser's `GET /auth/login` too. mod-auth's own limits cover sign-in; for
-other routes, declare a limit and use `limits::layer`. `RateLimiter` and `rate_limit_middleware` are
-`#[deprecated]`.
+`security.rate_limit`, `RateLimiter` and `rate_limit_middleware` left in 0.1.0-alpha.23. A config that still
+has `security.rate_limit.enabled: true` stops the boot, since `/auth/*` would lose its limit without a word;
+the section with `enabled: false` only warns. mod-auth's own limits cover sign-in; for other routes, declare a
+limit and use `limits::layer`.
 
 ## Write-ahead log and replication
 

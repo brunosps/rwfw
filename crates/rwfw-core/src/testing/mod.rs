@@ -19,6 +19,7 @@ mod database;
 mod factory;
 mod jar;
 mod jobs;
+mod mail;
 mod request;
 mod response;
 mod schedule;
@@ -48,6 +49,7 @@ pub use cache::{TestCache, TestLimits};
 pub use database::{KEEP_DATABASE, TEST_DATABASE_URL};
 pub use factory::{Factory, FactoryBuilder, Row, TEST_SEED};
 pub use jobs::{Perform, Performed, Queued, Ran, TestJobs, WorkerGuard};
+pub use mail::{TestMail, TestTransport};
 pub use request::TestRequest;
 pub use response::{Node, TestResponse};
 /// `#[derive(Factory)]`: see [`Factory`].
@@ -141,7 +143,7 @@ pub struct TestAppBuilder {
 }
 
 impl TestAppBuilder {
-    /// Override one config key (a dotted path, such as `security.rate_limit.enabled`) for
+    /// Override one config key (a dotted path, such as `security.hsts`) for
     /// this app only. Nothing touches the process's variables.
     pub fn config<V: Into<config::Value>>(mut self, key: &str, value: V) -> Self {
         self.overrides.push((key.to_string(), value.into()));

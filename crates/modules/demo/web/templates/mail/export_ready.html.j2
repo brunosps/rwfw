@@ -1,0 +1,7 @@
+{% extends "rwfw/mail/layout.html.j2" %}
+{% block preheader %}{{ rows }} rows, ready to download{% endblock %}
+{% block content %}
+<h1>Export #{{ export_id }} is ready</h1>
+<p>The export of {{ rows }} rows ended.</p>
+<p><a class="button" href="{{ route('/demo/poll') }}?export={{ export_id }}">Open the export</a></p>
+{% endblock %}

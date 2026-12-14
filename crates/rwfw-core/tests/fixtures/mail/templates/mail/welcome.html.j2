@@ -1,0 +1,7 @@
+{% extends "rwfw/mail/layout.html.j2" %}
+{% block preheader %}Your account is ready{% endblock %}
+{% block content %}
+<h1>Welcome, {{ name }}</h1>
+<p style="color: #333">Your account at {{ app_title }} is ready.</p>
+<p><a class="button" href="{{ absolute_url('/start?token=' ~ token) }}">Start</a></p>
+{% endblock %}

@@ -19,7 +19,7 @@ pub async fn run(name: &str) -> anyhow::Result<()> {
 
     fs::create_dir_all(module_dir.join("src/routes"))?;
     fs::create_dir_all(module_dir.join("src/migrations"))?;
-    fs::create_dir_all(module_dir.join("web/templates"))?;
+    fs::create_dir_all(module_dir.join("web/templates/mail"))?;
 
     fs::write(
         module_dir.join("Cargo.toml"),
@@ -35,6 +35,8 @@ pub async fn run(name: &str) -> anyhow::Result<()> {
     )?;
     fs::write(module_dir.join("src/schedule.rs"), schedule_rs())?;
     fs::write(module_dir.join("src/limits.rs"), limits_rs(&module))?;
+    fs::write(module_dir.join("src/mail.rs"), mail_rs(&module))?;
+    fs::write(module_dir.join("web/templates/mail/.gitkeep"), "")?;
     fs::write(
         module_dir.join("src/routes/index.rs"),
         index_route_rs(&module, &title),
@@ -162,6 +164,7 @@ edition.workspace = true
 {core}{shared}{macros}axum = {{ workspace = true }}
 async-trait = {{ workspace = true }}
 inventory = {{ workspace = true }}
+serde = {{ workspace = true }}
 serde_json = {{ workspace = true }}
 tracing = {{ workspace = true }}
 "#,
@@ -174,6 +177,7 @@ tracing = {{ workspace = true }}
 fn lib_rs(module: &str, pascal: &str, title: &str) -> String {
     format!(
         r#"pub mod limits;
+pub mod mail;
 pub mod migrations;
 pub mod schedule;
 
@@ -257,6 +261,53 @@ use rwfw_core::schedule::Schedule;
 pub fn declare(_s: &mut Schedule) {}
 "#
     .to_string()
+}
+
+fn mail_rs(module: &str) -> String {
+    format!(
+        r#"//! This module's mails (`rwfw docs mail`). A Mailable is the data of one mail: the worker reads
+//! what it needs in `context`, renders `web/templates/mail/<name>.html.j2` (and `.txt.j2`, or
+//! the text made from the HTML) and sends it through the app's transports:
+//!
+//! ```ignore
+//! use rwfw_core::mail::{{
+//!     Address, Envelope, MailContext, MailError, Mailable, Value, context, mailable,
+//! }};
+//! use serde::{{Deserialize, Serialize}};
+//!
+//! #[derive(Serialize, Deserialize)]
+//! pub struct Welcome {{
+//!     pub to: Address,
+//!     pub name: String,
+//! }}
+//!
+//! #[mailable(name = "{module}.welcome")]
+//! impl Mailable for Welcome {{
+//!     fn envelope(&self) -> Envelope {{
+//!         Envelope::to(self.to.clone()).subject(format!("Welcome, {{}}", self.name))
+//!     }}
+//!
+//!     async fn context(&self, _ctx: &mut MailContext) -> Result<Value, MailError> {{
+//!         Ok(context! {{ name => self.name }})
+//!     }}
+//!
+//!     fn preview() -> Self {{
+//!         Welcome {{ to: Address::parse("ana@example.com").unwrap(), name: "Ana".into() }}
+//!     }}
+//! }}
+//! ```
+//!
+//! with `web/templates/mail/welcome.html.j2`:
+//!
+//! ```text
+//! {{% extends "rwfw/mail/layout.html.j2" %}}
+//! {{% block content %}}<h1>Welcome, {{{{ name }}}}</h1>{{% endblock %}}
+//! ```
+//!
+//! A handler sends it in its own transaction, so a rollback takes the mail too:
+//! `state.mail.send_in(&db, Welcome {{ .. }}).await?`.
+"#
+    )
 }
 
 fn limits_rs(module: &str) -> String {

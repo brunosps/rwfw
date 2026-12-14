@@ -176,6 +176,7 @@ impl TestJobs {
             }
             .await;
             crate::services::maintain(&self.state).await;
+            crate::mail::maintain::maintain(&self.state, db).await;
             if let Err(error) = result {
                 panic!("{caller}: maintain: {error}");
             }

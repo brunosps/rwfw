@@ -62,6 +62,19 @@ explains them.
 `rwfw generate migration <name> --module <module>` writes an empty migration (`.sql`, `.sqlite.sql`,
 `.down.sql`) and its entry at the end of the module's `migrations()`.
 
+## Mail
+
+```bash
+rwfw mail list [--state failed] [--to ana@example.com] [--mailable billing.receipt] [--since 1h]
+rwfw mail show <id>
+rwfw mail retry <id> [--force]
+rwfw mail send-test --to you@example.com [--transport relay]
+```
+
+Like `rwfw jobs` and `rwfw cache`, these run inside the app's binary (`__rwfw mail:list` and the others),
+which reads the config and the ledger `rwfw_mails`; `send-test` builds only the transport and sends a fixed
+message straight through it, without the queue. `rwfw docs mail`, "Commands", explains them.
+
 ## Guides and Coding Agents
 
 ```bash

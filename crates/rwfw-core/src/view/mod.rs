@@ -9,8 +9,10 @@
 //! - [`RedirectExt`] adds flash messages to axum's `Redirect`.
 //! - [`no_prefetch`] and [`sensitive`] set the navigation policy of a route.
 
+pub(crate) mod absolute;
 mod extractor;
 pub mod filters;
+pub(crate) mod framework;
 mod navigation;
 mod overlay;
 pub mod redirect;

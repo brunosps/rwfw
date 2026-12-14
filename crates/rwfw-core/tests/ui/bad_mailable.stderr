@@ -1,0 +1,47 @@
+error: #[mailable] does not know `retries`; its keys are name, template, queue, sensitive, ledger_subject, attempts, timeout, expire, on_uncertain, unscoped
+  --> tests/ui/bad_mailable.rs:38:38
+   |
+38 | #[mailable(name = "billing.receipt", retries = 3)]
+   |                                      ^^^^^^^
+
+error: a mail's name is segments of lower-case letters, digits, `_` and `-` joined by `.`, 1 to 95 bytes; by convention `<module>.<mail>`
+  --> tests/ui/bad_mailable.rs:43:19
+   |
+43 | #[mailable(name = "Billing Receipt")]
+   |                   ^^^^^^^^^^^^^^^^^
+
+error: the `rwfw.` prefix belongs to the framework's mails: name yours `<module>.<mail>`
+  --> tests/ui/bad_mailable.rs:48:19
+   |
+48 | #[mailable(name = "rwfw.receipt")]
+   |                   ^^^^^^^^^^^^^^
+
+error: on_uncertain is "resend" or "skip"
+  --> tests/ui/bad_mailable.rs:53:53
+   |
+53 | #[mailable(name = "billing.receipt", on_uncertain = "maybe")]
+   |                                                     ^^^^^^^
+
+error: `5 minutes` has no known unit: use ms, s, m, h or d, such as "15s" or "1h"
+  --> tests/ui/bad_mailable.rs:58:48
+   |
+58 | #[mailable(name = "billing.receipt", timeout = "5 minutes")]
+   |                                                ^^^^^^^^^^^
+
+error: template is the path under web/templates without the extension: "billing/mail/receipt" finds receipt.html.j2 and receipt.txt.j2
+  --> tests/ui/bad_mailable.rs:63:49
+   |
+63 | #[mailable(name = "billing.receipt", template = "billing/mail/receipt.html.j2")]
+   |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: #[mailable] needs `fn preview() -> Self`
+  --> tests/ui/bad_mailable.rs:69:19
+   |
+69 | impl Mailable for NoPreview {
+   |                   ^^^^^^^^^
+
+error: the `mail:` prefix belongs to the jobs of the mailables: declare a mail with #[mailable(name = "..")], or name the job `<module>.<job>`
+  --> tests/ui/bad_mailable.rs:82:14
+   |
+82 | #[job(name = "mail:billing.receipt")]
+   |              ^^^^^^^^^^^^^^^^^^^^^^

@@ -45,6 +45,10 @@ impl Place {
             .env("RWFW__LOGGING__LEVEL", "info")
             .env("RWFW__LOGGING__FORMAT", "compact")
             .env("RWFW__JOBS__SHUTDOWN_SECS", "2")
+            // The app has a Mailable: outside the declared development it boots with a
+            // transport and its URL. The log keeps the mails off the network.
+            .env("RWFW__MAIL__TRANSPORTS__LOG__DRIVER", "log")
+            .env("RWFW__APP__URL", "http://localhost:8080")
             .env("NO_COLOR", "1");
         command
     }
@@ -171,7 +175,10 @@ async fn sigterm_gives_a_long_job_back_and_exits_zero() {
     // 40 s of work: far past the 2 s the shutdown gives.
     web.state()
         .jobs
-        .enqueue(ExportDemo { rows: 40_000 })
+        .enqueue(ExportDemo {
+            rows: 40_000,
+            notify: None,
+        })
         .await
         .unwrap();
     let mut worker = place.spawn(&["worker"], "worker.log", &[]);

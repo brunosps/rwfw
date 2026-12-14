@@ -169,6 +169,8 @@ pub struct ViewRenderer {
     layers: Arc<Layers>,
     routes: Option<Arc<RouteTable>>,
     assets: Option<Arc<AssetStore>>,
+    /// `app.url`, for `absolute_url()` in a page: set at the boot.
+    app_url: Arc<std::sync::RwLock<Option<String>>>,
 }
 
 impl ViewRenderer {
@@ -211,6 +213,8 @@ impl ViewRenderer {
         let stored = Arc::new(layers.clone());
         let table = routes.clone();
         let store = assets.clone();
+        let app_url: Arc<std::sync::RwLock<Option<String>>> = Arc::default();
+        let base = app_url.clone();
         let reloader = AutoReloader::new(move |notifier| {
             let mut env = Environment::new();
             // Forgiving for HTML authors: `undefined.attr` yields undefined.
@@ -241,6 +245,10 @@ impl ViewRenderer {
                 "importmap",
                 crate::assets::importmap::importmap_function(store.clone()),
             );
+            env.add_function(
+                "absolute_url",
+                super::absolute::absolute_url_function(base.clone()),
+            );
 
             let layers = layers.clone();
             env.set_loader(move |name| match load_template_layered(&layers, name) {
@@ -254,7 +262,29 @@ impl ViewRenderer {
             layers: stored,
             routes,
             assets,
+            app_url,
         }
+    }
+
+    /// The URL `absolute_url()` puts before a path in a page (`app.url`).
+    pub(crate) fn set_app_url(&self, url: Option<String>) {
+        *self.app_url.write().unwrap_or_else(|e| e.into_inner()) = url;
+    }
+
+    /// Whether some layer has the template file `name` (with its extension).
+    pub(crate) fn has_template(&self, name: &str) -> bool {
+        matches!(load_template_layered(&self.layers, name), Ok(Some(_)))
+    }
+
+    /// The names of every template, the framework's included: `/__rwfw/mail` finds the
+    /// languages of a mail with it.
+    pub(crate) fn template_names(&self) -> BTreeSet<String> {
+        template_names(&self.layers)
+    }
+
+    /// The source of the template file `name`, from the layer that wins.
+    pub(crate) fn template_source(&self, name: &str) -> Option<String> {
+        load_template_layered(&self.layers, name).ok().flatten()
     }
 
     /// The route table `route()` checks against, when there is one.
@@ -528,7 +558,8 @@ fn load_template_layered(layers: &Layers, name: &str) -> Result<Option<String>, 
             return Ok(Some(src));
         }
     }
-    Ok(None)
+    // 4) The framework's own templates (`rwfw/..`), compiled into rwfw-core.
+    Ok(super::framework::template(name).map(str::to_string))
 }
 
 fn is_template_file(name: &str) -> bool {
@@ -601,16 +632,29 @@ fn locate_template(layers: &Layers, name: &str) -> Option<TemplateSource> {
             return from_disk(path);
         }
     }
-    let bytes = layers.embed.as_ref()?.get(name)?;
-    Some(TemplateSource {
-        location: format!("embedded:{name}"),
-        source: String::from_utf8_lossy(&bytes).into_owned(),
+    if let Some(bytes) = layers.embed.as_ref().and_then(|embed| embed.get(name)) {
+        return Some(TemplateSource {
+            location: format!("embedded:{name}"),
+            source: String::from_utf8_lossy(&bytes).into_owned(),
+        });
+    }
+    super::framework::template(name).map(|source| TemplateSource {
+        location: format!("rwfw:{name}"),
+        source: source.to_string(),
     })
 }
 
 /// Every template in the layers, with the source that wins for its name: what the check at boot
 /// reads.
 pub(crate) fn template_sources(layers: &Layers) -> Vec<TemplateSource> {
+    template_names(layers)
+        .iter()
+        .filter_map(|name| locate_template(layers, name))
+        .collect()
+}
+
+/// The names of every template the layers have, the framework's included.
+fn template_names(layers: &Layers) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     if let Some(overlay) = &layers.overlay_root {
         collect_template_names(&overlay.join("templates"), "", &mut names);
@@ -630,10 +674,8 @@ pub(crate) fn template_sources(layers: &Layers) -> Vec<TemplateSource> {
             }
         }
     }
+    names.extend(super::framework::names().map(str::to_string));
     names
-        .iter()
-        .filter_map(|name| locate_template(layers, name))
-        .collect()
 }
 
 /// Multi-root disk loader: tries each root in order. Module roots strip their

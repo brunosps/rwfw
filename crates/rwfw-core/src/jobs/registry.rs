@@ -24,6 +24,9 @@ pub struct JobRegistration {
     pub(crate) on_dead: OnDeadFn,
     /// [`Job::key`] of the args: the enqueue by name (the scheduler, `schedule:run`).
     pub(crate) key: KeyFn,
+    /// The job of a Mailable (`mail:<name>`), which `#[mailable]` registers: only these may
+    /// use the `mail:` prefix.
+    pub(crate) mailable: bool,
 }
 
 impl JobRegistration {
@@ -37,7 +40,15 @@ impl JobRegistration {
             run: run_erased::<J>,
             on_dead: on_dead_erased::<J>,
             key: key_erased::<J>,
+            mailable: false,
         }
+    }
+
+    /// The job of a Mailable: `#[mailable]` registers `MailJob<T>` with it.
+    pub const fn mailable<J: Job>(type_name: &'static str, module_path: &'static str) -> Self {
+        let mut registration = Self::new::<J>(type_name, module_path);
+        registration.mailable = true;
+        registration
     }
 }
 
@@ -79,6 +90,9 @@ pub(crate) struct Registry {
     pub(crate) queues: BTreeSet<String>,
 }
 
+/// The prefix of the jobs of the Mailables.
+pub(crate) const MAIL_PREFIX: &str = "mail:";
+
 /// The crates whose jobs may use the `rwfw.` prefix.
 const FRAMEWORK_CRATES: [&str; 4] = ["rwfw_core", "rwfw_tauri", "rwfw_cli", "rwfw_shared"];
 
@@ -115,16 +129,40 @@ impl Registry {
                 );
             }
             if let Some(other) = types.get(name) {
+                if let (true, true, Some(mail)) = (
+                    other.registration.mailable,
+                    registration.mailable,
+                    name.strip_prefix(MAIL_PREFIX),
+                ) {
+                    anyhow::bail!(
+                        "two mailables are named `{mail}`: {} and {}",
+                        qualified(other.registration),
+                        qualified(registration)
+                    );
+                }
                 anyhow::bail!(
                     "job `{name}` is declared twice: {} and {}",
                     qualified(other.registration),
                     qualified(registration)
                 );
             }
+            if name.starts_with(MAIL_PREFIX) != registration.mailable {
+                if registration.mailable {
+                    anyhow::bail!(
+                        "the job of a mailable is named `mail:<name>`, not `{name}` ({})",
+                        qualified(registration)
+                    );
+                }
+                anyhow::bail!(
+                    "job name `{name}` is reserved for mailables ({})",
+                    qualified(registration)
+                );
+            }
             let framework = FRAMEWORK_CRATES
                 .iter()
                 .any(|krate| registration.module_path.split("::").next() == Some(krate));
-            if name.starts_with("rwfw.") && !framework {
+            let bare = name.strip_prefix(MAIL_PREFIX).unwrap_or(name);
+            if bare.starts_with("rwfw.") && !framework {
                 anyhow::bail!(
                     "job name `{name}` is reserved for rwfw ({})",
                     qualified(registration)
@@ -222,5 +260,81 @@ fn qualified(registration: &JobRegistration) -> String {
         ty.to_string()
     } else {
         format!("{}::{ty}", registration.module_path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::{Deserialize, Serialize};
+
+    use super::*;
+
+    macro_rules! job_named {
+        ($ty:ident, $name:literal) => {
+            #[derive(Serialize, Deserialize)]
+            struct $ty;
+            impl Job for $ty {
+                const NAME: &'static str = $name;
+                async fn run(self, _ctx: JobContext) -> Result<(), JobError> {
+                    Ok(())
+                }
+            }
+        };
+    }
+
+    job_named!(MailByHand, "mail:billing.receipt");
+    job_named!(Receipt, "mail:billing.receipt");
+    job_named!(OldReceipt, "mail:billing.receipt");
+    job_named!(NoPrefix, "billing.receipt");
+    job_named!(Framework, "mail:rwfw.notice");
+
+    static BY_HAND: JobRegistration =
+        JobRegistration::new::<MailByHand>("MailByHand", "mod_billing::jobs");
+    static RECEIPT: JobRegistration =
+        JobRegistration::mailable::<Receipt>("Receipt", "mod_billing::mail");
+    static OLD_RECEIPT: JobRegistration =
+        JobRegistration::mailable::<OldReceipt>("OldReceipt", "mod_billing::mail");
+    static NO_PREFIX: JobRegistration =
+        JobRegistration::mailable::<NoPrefix>("NoPrefix", "mod_billing::mail");
+    static APP_FRAMEWORK: JobRegistration =
+        JobRegistration::mailable::<Framework>("Framework", "mod_billing::mail");
+    static CORE_FRAMEWORK: JobRegistration =
+        JobRegistration::mailable::<Framework>("Framework", "rwfw_core::mail");
+
+    fn load(registrations: Vec<&'static JobRegistration>) -> anyhow::Result<Registry> {
+        Registry::from_registrations(registrations, &JobsConfig::default())
+    }
+
+    fn error(registrations: Vec<&'static JobRegistration>) -> String {
+        match load(registrations) {
+            Ok(_) => panic!("the registry loaded"),
+            Err(error) => error.to_string(),
+        }
+    }
+
+    #[test]
+    fn the_mail_prefix_belongs_to_the_mailables() {
+        assert_eq!(
+            error(vec![&BY_HAND]),
+            "job name `mail:billing.receipt` is reserved for mailables \
+             (mod_billing::jobs::MailByHand)"
+        );
+        assert!(error(vec![&NO_PREFIX]).contains("is named `mail:<name>`"));
+        assert!(load(vec![&RECEIPT]).is_ok());
+    }
+
+    #[test]
+    fn two_mailables_with_one_name() {
+        assert_eq!(
+            error(vec![&RECEIPT, &OLD_RECEIPT]),
+            "two mailables are named `billing.receipt`: mod_billing::mail::OldReceipt and \
+             mod_billing::mail::Receipt"
+        );
+    }
+
+    #[test]
+    fn the_rwfw_prefix_after_mail_belongs_to_the_framework() {
+        assert!(error(vec![&APP_FRAMEWORK]).contains("is reserved for rwfw"));
+        assert!(load(vec![&CORE_FRAMEWORK]).is_ok());
     }
 }

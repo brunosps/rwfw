@@ -457,31 +457,29 @@ async fn the_commands_say_the_memory_driver_is_out_of_reach() {
     assert!(show.contains("memory driver"), "{show}");
 }
 
-/// The deprecated `security.rate_limit`: the limit `rwfw.security.auth` on `/auth/*` only, by
-/// the client's address, with the JSON 429; `max_requests: 0` counts as 1.
+/// `security.rate_limit` left in 0.1.0-alpha.23: on, the boot stops, since `/auth/*` would lose
+/// its limit without a word; off, the app boots and nothing limits `/auth/*`.
 #[rwfw_macros::test]
-async fn the_old_rate_limit_becomes_a_declared_limit_on_auth() {
-    let app = boot_with(
-        TestApp::builder()
-            .config("security.rate_limit.enabled", true)
-            .config("security.rate_limit.max_requests", 0)
-            .config("security.rate_limit.window_secs", 60),
-    )
-    .await;
-    app.get("/auth/anything").await.assert_status(404);
-    app.get("/auth/anything")
+async fn the_removed_rate_limit_stops_the_boot_when_on() {
+    let Err(refused) = TestApp::builder()
+        .config("security.rate_limit.enabled", true)
+        .try_boot(build, run_migrations)
         .await
-        .assert_status(429)
-        .assert_header("retry-after", "60");
-    // Another address has its own count, and other paths none.
-    app.get("/auth/anything")
-        .from_ip("192.0.2.77")
-        .await
-        .assert_status(404);
+    else {
+        panic!("the boot took security.rate_limit");
+    };
+    assert!(
+        format!("{refused:#}").contains("security.rate_limit was removed in 0.1.0-alpha.23"),
+        "{refused:#}"
+    );
+    let app = TestApp::builder()
+        .config("security.rate_limit.enabled", false)
+        .config("security.rate_limit.max_requests", 1)
+        .boot(build, run_migrations)
+        .await;
     for _ in 0..3 {
-        app.get("/api/ip").await.assert_ok();
+        app.get("/auth/anything").await.assert_status(404);
     }
-    assert_eq!(rows(&app, "rwfw.security.auth").await.len(), 2);
 }
 
 /// `<app> __rwfw <args>`, on the app's clock: what it printed, or the error with it.
