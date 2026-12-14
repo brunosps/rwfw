@@ -53,3 +53,12 @@ hmac = "0.12"
 sha2 = "0.10"
 # vendor.lock: read by rwfw-core (the import map), written by rwfw-cli, in document order.
 toml = { version = "0.8", features = ["preserve_order"] }
+
+# RSA in debug builds takes 16 s to make a 2048-bit key; the OIDC tests of the app make two
+# (crates/rwfw-app/tests/auth_oidc.rs). Optimized, 0.2 s; it also speeds up the id_token checks in
+# development.
+[profile.dev.package.rsa]
+opt-level = 3
+
+[profile.dev.package.num-bigint-dig]
+opt-level = 3

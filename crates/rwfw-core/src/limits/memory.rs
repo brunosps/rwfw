@@ -131,7 +131,9 @@ impl MemoryStore {
 /// key costs at most one write every 5 s per instance.
 #[derive(Debug, Default)]
 pub(crate) struct Refusals {
-    until: Mutex<HashMap<(String, String), i64>>,
+    /// Per key: until when the refusal is remembered, and when a hit passes (the wait the
+    /// refusal reports, which may be longer).
+    until: Mutex<HashMap<(String, String), (i64, i64)>>,
 }
 
 /// The longest a refusal is remembered, in microseconds.
@@ -144,7 +146,7 @@ impl Refusals {
         let mut until = self.until.lock().unwrap_or_else(|e| e.into_inner());
         let entry = (name.to_string(), key.to_string());
         match until.get(&entry) {
-            Some(at) if *at > now => Some(*at - now),
+            Some((remembered, passes)) if *remembered > now => Some(*passes - now),
             Some(_) => {
                 until.remove(&entry);
                 None
@@ -156,14 +158,14 @@ impl Refusals {
     pub(crate) fn remember(&self, name: &str, key: &str, now: i64, retry_after: i64) {
         let mut until = self.until.lock().unwrap_or_else(|e| e.into_inner());
         if until.len() >= REFUSALS {
-            until.retain(|_, at| *at > now);
+            until.retain(|_, (remembered, _)| *remembered > now);
             if until.len() >= REFUSALS {
                 return;
             }
         }
         until.insert(
             (name.to_string(), key.to_string()),
-            now + retry_after.min(REMEMBER_REFUSAL),
+            (now + retry_after.min(REMEMBER_REFUSAL), now + retry_after),
         );
     }
 
@@ -219,7 +221,8 @@ mod tests {
     fn a_refusal_is_remembered_for_at_most_five_seconds() {
         let refusals = Refusals::default();
         refusals.remember("x", "k", 0, 60 * SECOND);
-        assert_eq!(refusals.get("x", "k", SECOND), Some(4 * SECOND));
+        // It reports the whole wait, not the 5 s it is remembered for.
+        assert_eq!(refusals.get("x", "k", SECOND), Some(59 * SECOND));
         assert_eq!(refusals.get("x", "k", 5 * SECOND), None);
         refusals.remember("x", "k", 0, SECOND);
         refusals.forget("x", "k");

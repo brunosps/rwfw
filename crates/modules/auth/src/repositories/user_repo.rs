@@ -1,5 +1,4 @@
 use crate::models::user::{self, ActiveModel, Column, Entity as UserEntity};
-use crate::strategies::local::LocalAuthStrategy;
 use sea_orm::*;
 use serde::Deserialize;
 
@@ -43,7 +42,7 @@ impl UserRepository {
     }
 
     pub async fn create(&self, data: CreateUser) -> anyhow::Result<user::Model> {
-        let password_hash = LocalAuthStrategy::hash_password(&data.password)?;
+        let password_hash = rwfw_core::auth::hash_password_async(&data.password).await?;
         let now = rwfw_core::clock::now().fixed_offset();
         let model = ActiveModel {
             id: Set(uuid::Uuid::new_v4()),

@@ -535,20 +535,44 @@ impl Rate {
         match ip.key() {
             Some(key) => self.hit(key).await,
             None => {
-                let inner = &self.limiter.inner;
-                if !inner.warned_unknown.swap(true, Ordering::Relaxed) {
-                    let cause = ip.unknown.map_or("unknown", |why| why.describe());
-                    tracing::warn!(
-                        target: "rwfw::limits",
-                        { limit.name = %self.declared.name },
-                        "rate limit `{}`: the client address is unknown ({cause}); such requests \
-                         share one key",
-                        self.declared.name
-                    );
-                }
+                self.warn_unknown(ip);
                 let params = self.declared.params.times(UNKNOWN_FACTOR);
                 self.take(UNKNOWN_KEY, 1, params).await
             }
+        }
+    }
+
+    /// `hit` by `key` and the client's address together, `{key}|{address}`: the attempts on one
+    /// account from one client. An unknown client counts in `{key}|?`, with 30 times the limit
+    /// and the burst, as in [`Rate::hit_ip`].
+    pub async fn hit_with_ip(&self, key: &str, ip: &ClientIp) -> Result<Hit, Limited> {
+        let joined = with_ip(key, ip);
+        match ip.key() {
+            Some(_) => self.hit(&joined).await,
+            None => {
+                self.warn_unknown(ip);
+                let params = self.declared.params.times(UNKNOWN_FACTOR);
+                self.take(&joined, 1, params).await
+            }
+        }
+    }
+
+    /// `reset` of the key [`Rate::hit_with_ip`] counts in.
+    pub async fn reset_with_ip(&self, key: &str, ip: &ClientIp) {
+        self.reset(&with_ip(key, ip)).await;
+    }
+
+    fn warn_unknown(&self, ip: &ClientIp) {
+        let inner = &self.limiter.inner;
+        if !inner.warned_unknown.swap(true, Ordering::Relaxed) {
+            let cause = ip.unknown.map_or("unknown", |why| why.describe());
+            tracing::warn!(
+                target: "rwfw::limits",
+                { limit.name = %self.declared.name },
+                "rate limit `{}`: the client address is unknown ({cause}); such requests share \
+                 one key",
+                self.declared.name
+            );
         }
     }
 
@@ -715,6 +739,11 @@ impl Rate {
             unavailable: true,
         }
     }
+}
+
+/// The key of [`Rate::hit_with_ip`]: an address never holds a `|`, so the last one splits it.
+fn with_ip(key: &str, ip: &ClientIp) -> String {
+    format!("{key}|{}", ip.key().unwrap_or(UNKNOWN_KEY))
 }
 
 fn check_key(declared: &Declared, key: &str) {

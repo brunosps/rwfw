@@ -5,6 +5,7 @@
 
 use crate::config::OidcProviderConfig;
 use crate::repositories::oauth_repo::ExternalIdentity;
+use rwfw_core::cache::Cache;
 
 const DISABLED: &str = "SSO/OIDC is disabled: build mod-auth with the `oidc` feature";
 
@@ -16,6 +17,7 @@ pub struct OidcAuthorization {
 }
 
 pub async fn authorization_url(
+    _cache: &Cache,
     _provider: &OidcProviderConfig,
     _redirect_url: &str,
 ) -> anyhow::Result<OidcAuthorization> {
@@ -23,6 +25,7 @@ pub async fn authorization_url(
 }
 
 pub async fn exchange_code(
+    _cache: &Cache,
     _provider_name: &str,
     _provider: &OidcProviderConfig,
     _redirect_url: &str,

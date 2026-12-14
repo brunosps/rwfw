@@ -48,11 +48,15 @@ impl AppError {
     }
 }
 
-/// Any error is an internal one, but a rate limit's or a budget's refusal found in its chain,
-/// which keeps its own answer: with `?` on an `anyhow::Result` the refusal is still a 429 or a
-/// 503, not a 500.
+/// Any error is an internal one, but an `AppError` and a rate limit's or a budget's refusal found
+/// in its chain, which keep their own answer: with `?` on an `anyhow::Result` the refusal is
+/// still a 429 or a 503, not a 500.
 impl From<anyhow::Error> for AppError {
     fn from(error: anyhow::Error) -> Self {
+        let error = match error.downcast::<AppError>() {
+            Ok(app) => return app,
+            Err(error) => error,
+        };
         if let Some(limited) = error.downcast_ref::<crate::limits::Limited>() {
             return limited.clone().into();
         }

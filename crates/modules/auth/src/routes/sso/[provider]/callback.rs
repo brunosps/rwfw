@@ -6,6 +6,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
+use rwfw_core::client_ip::ClientIp;
 use rwfw_core::view::RedirectExt;
 use serde::Deserialize;
 use rwfw_macros::route;
@@ -26,6 +27,7 @@ async fn get(
     State(state): State<AppState>,
     Path(provider): Path<String>,
     headers: HeaderMap,
+    ip: ClientIp,
     Query(query): Query<CallbackQuery>,
 ) -> Response {
     let config = AuthConfig::from_state(&state);
@@ -61,11 +63,15 @@ async fn get(
             return Redirect::to(&route!("/auth/login")).with_error("Invalid SSO login state");
         }
     }) else {
+        // Not limited before: the IdP's code is single use and would be lost. A state that is not
+        // ours counts in the start's limit.
+        let _ = state.limits.rate(crate::limits::SSO_IP).hit_ip(&ip).await;
         return Redirect::to(&route!("/auth/login")).with_error("Expired or invalid SSO login state");
     };
 
     let redirect_url = callback_url(config.oidc.redirect_base_url.as_deref(), &provider);
     let (identity, id_token) = match oidc::exchange_code(
+        &state.cache,
         &provider,
         provider_config,
         &redirect_url,
