@@ -489,4 +489,67 @@ mod tests {
             "<link rel=\"icon\" href=\"x.ico\"><style>a{}</style>"
         ));
     }
+
+    fn receipt_options() -> super::super::MailOptions {
+        super::super::MailOptions::new("shop/mail/receipt")
+    }
+
+    fn no_preview(
+        _: crate::app::AppState,
+        _: Option<String>,
+    ) -> super::super::transport::BoxFuture<'static, anyhow::Result<super::super::OutgoingMessage>>
+    {
+        Box::pin(async { anyhow::bail!("no preview") })
+    }
+
+    fn no_send(
+        _: crate::app::AppState,
+    ) -> super::super::transport::BoxFuture<
+        'static,
+        Result<super::super::MailId, super::super::MailSendError>,
+    > {
+        Box::pin(async { Err(super::super::MailSendError::NotConfigured) })
+    }
+
+    /// A Mailable `shop.receipt` whose templates are `shop/mail/receipt.*`.
+    static RECEIPT: MailableRegistration = MailableRegistration {
+        name: "shop.receipt",
+        type_name: "Receipt",
+        module_path: "mod_shop::mail",
+        options: receipt_options,
+        has_failed: false,
+        preview: no_preview,
+        send_preview: no_send,
+    };
+
+    /// The view of a module `shop` whose `templates/` holds `files`.
+    fn shop_view(files: &[&str]) -> ViewRenderer {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("rwfw_mail_boot_{}_{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for file in files {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "Your receipt.").unwrap();
+        }
+        ViewRenderer::new(vec![crate::view::TemplateRoot::module("shop", &dir)])
+    }
+
+    #[test]
+    fn a_mailable_without_a_template_stops_the_boot() {
+        let error = check_templates(&shop_view(&[]), &[&RECEIPT])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("mail `shop.receipt` (mod_shop::mail::Receipt)"),
+            "{error}"
+        );
+        assert!(error.contains("shop/mail/receipt.html.j2"), "{error}");
+        assert!(error.contains("shop/mail/receipt.txt.j2"), "{error}");
+        assert!(error.contains("#[mailable(template"), "{error}");
+        // One part is enough; a localized one alone is not the base.
+        assert!(check_templates(&shop_view(&["mail/receipt.txt.j2"]), &[&RECEIPT]).is_ok());
+        assert!(check_templates(&shop_view(&["mail/receipt.pt.txt.j2"]), &[&RECEIPT]).is_err());
+    }
 }
