@@ -667,7 +667,8 @@ limits:
 
 - Everything has a default, and the section is optional, but for the transport outside the declared
   development and the tests.
-- An unknown key stops the boot, with its path.
+- The boot reads the section in every app, with or without a Mailable: an unknown key stops it, with its
+  path.
 - From the environment: `RWFW__MAIL__TRANSPORTS__RELAY__HOST=..`, `RWFW__MAIL__SEND_BY=relay,ses`,
   `RWFW__MAIL__ALLOW_DOMAINS=a.com,b.com`. A number from the environment (a port) is read from its text.
 - The boot checks: `send_by` names transports that exist; a known `driver`; `tls: none` with a password

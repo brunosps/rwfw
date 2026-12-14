@@ -1,9 +1,9 @@
 # R22 — E-mail: Mailables pela fila, transportes com failover e orçamento, livro de envios
 
-Status: implementada em 14/12/2026, para a 0.1.0-alpha.23; o que a implementação mudou está em "O que a
-implementação mudou", antes das alternativas descartadas. Aprovada para implementação em 14/12/2026. A revisão adversarial em três leituras (fatos, encaixe no
-código, casos de falha) e uma conferência independente da revisão estão incorporadas, e o Bruno mandou seguir
-("pode seguir"). Sete escolhas foram feitas antes de escrevê-la:
+Status: pronta em 14/12/2026, saiu na 0.1.0-alpha.23; o que a implementação mudou está em "O que a
+implementação mudou", antes das alternativas descartadas. Aprovada para implementação em 14/12/2026. A
+revisão adversarial em três leituras (fatos, encaixe no código, casos de falha) e uma conferência independente
+da revisão estão incorporadas, e o Bruno mandou seguir ("pode seguir"). Sete escolhas foram feitas antes de escrevê-la:
 
 - **o envio é só pela fila.** `state.mail.send_in(&db, m)` enfileira na transação de quem grava, como o
   `enqueue_in` dos jobs, e o worker manda. Não há "mandar agora": um SMTP fora vira espera e retry, nunca erro

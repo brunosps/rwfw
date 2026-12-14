@@ -4,7 +4,7 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
-## 0.1.0-alpha.23 (unreleased)
+## 0.1.0-alpha.23 (2026-12-14)
 
 ### Added
 
@@ -47,6 +47,8 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 - `app.url` is required when the binary has a Mailable, outside the declared development (where it is
   `http://localhost:{port}`) and the tests (`http://localhost`). (R22)
 - The `mail:` job prefix belongs to the Mailables: `#[job(name = "mail:..")]` does not compile. (R22)
+- The `mail:` key of the config belongs to the framework: the boot reads it in every app, with or without a
+  Mailable, and a key it does not know stops the boot. (R22)
 - `rwfw jobs retry` of a `mail:` job puts its ledger row back in the queue, in the same transaction. (R22)
 - The framework's templates (`rwfw/mail/*`, `rwfw/dev/*`) are compiled into rwfw-core, under the app's and
   the modules' templates, which may replace them. (R22)
