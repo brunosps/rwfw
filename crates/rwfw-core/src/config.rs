@@ -459,7 +459,7 @@ impl CacheConfig {
 }
 
 /// A list of names, or one string of names separated by commas.
-fn names_list<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+pub(crate) fn names_list<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Names {
@@ -780,6 +780,18 @@ impl AppConfig {
         }
     }
 
+    /// The `mail:` section (`docs/MAIL.md`): `None` when it is absent or null, an error naming
+    /// the key when it does not read. The transports the framework adds when there are none
+    /// (`log` in development, `memory` in the tests) come at the boot, not here.
+    pub fn mail(&self) -> anyhow::Result<Option<crate::mail::MailConfig>> {
+        match self.inner.get::<config::Value>("mail") {
+            Ok(value) if matches!(value.kind, config::ValueKind::Nil) => Ok(None),
+            Ok(value) => crate::mail::config::read(value).map(Some),
+            Err(config::ConfigError::NotFound(_)) => Ok(None),
+            Err(error) => anyhow::bail!("config `mail` is invalid: {error}"),
+        }
+    }
+
     /// `server.trusted_proxies`, read on its own so a mistake in it never reaches `server()`:
     /// `None` when absent (the default list), else the items of a list or of a comma-separated
     /// text, where an empty text or `[]` trusts no one. Parsed by [`crate::client_ip`].
@@ -857,6 +869,20 @@ impl AppConfig {
 
     pub fn is_development(&self) -> bool {
         self.env() == "development"
+    }
+
+    /// Whether the environment was **declared** as `development`: by the `env` key or by
+    /// `RWFW_ENV` (also from a `.env`), not by their absence. What shows data or prints mail
+    /// (`/__rwfw/mail`, the `log` transport) needs it: a production server without `RWFW_ENV`
+    /// is `development` by default, and must not expose them.
+    pub fn is_development_declared(&self) -> bool {
+        let declared = self
+            .inner
+            .get_string("env")
+            .ok()
+            .is_some_and(|env| !env.trim().is_empty())
+            || std::env::var("RWFW_ENV").is_ok_and(|env| !env.trim().is_empty());
+        declared && self.is_development()
     }
 
     pub fn is_test(&self) -> bool {
