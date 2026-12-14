@@ -356,6 +356,7 @@ impl Driver {
         }
     }
 
+    #[cfg(feature = "testing")]
     pub(crate) fn memory(&self) -> Option<&Arc<memory::Memory>> {
         match self {
             Driver::Memory(memory) => Some(memory),

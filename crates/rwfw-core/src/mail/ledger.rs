@@ -671,6 +671,7 @@ pub(crate) async fn list(
     Ok(records)
 }
 
+#[cfg(feature = "testing")]
 /// The rows of `mailable` in `state`, with the args of their job (`None` once the job lost
 /// them): `app.mail().assert_queued`.
 pub(crate) async fn with_args(

@@ -66,6 +66,16 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// The mail ledger and a test message: list, show <id>, retry <id> [--force],
+    /// send-test --to E [--transport T] (`rwfw docs mail`). They run inside the app's binary,
+    /// as `__rwfw mail:<what>`
+    Mail {
+        /// list, show, retry or send-test
+        what: String,
+        /// The command's own arguments, such as `--state failed` or a mail's id
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Run database seeds
     Seed {
         #[command(subcommand)]
@@ -387,6 +397,9 @@ async fn main() -> anyhow::Result<()> {
         }
         Commands::Budgets { what, args } => {
             forward("budgets", &["show", "resume"], what, args).await?
+        }
+        Commands::Mail { what, args } => {
+            forward("mail", &["list", "show", "retry", "send-test"], what, args).await?
         }
         Commands::Seed { what } => match what {
             Some(SeedCommands::Admin {

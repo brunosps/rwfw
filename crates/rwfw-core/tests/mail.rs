@@ -412,3 +412,176 @@ async fn a_cancelled_job_cancels_its_mail(app: TestApp) {
     assert_eq!(row.state, MailState::Cancelled);
     mail.assert_nothing_sent();
 }
+
+#[rwfw_macros::test(app = boot)]
+async fn the_dev_page_lists_and_renders_the_mails(app: TestApp) {
+    app.get("/__rwfw/mail")
+        .from_ip("127.0.0.1")
+        .await
+        .assert_ok()
+        .assert_see("shop.welcome")
+        .assert_see("shop.notice")
+        .assert_see("pt-BR");
+    app.get("/__rwfw/mail/shop.notice?locale=pt-BR")
+        .from_ip("127.0.0.1")
+        .await
+        .assert_ok()
+        .assert_see("Aviso: hello")
+        // The iframe's src, with the `/` escaped as the templates escape it.
+        .assert_see("html?locale=pt-BR");
+    let html = app
+        .get("/__rwfw/mail/shop.welcome/html")
+        .from_ip("127.0.0.1")
+        .await
+        .assert_ok()
+        .assert_see("Welcome, Ana");
+    let policy = html.header("content-security-policy").unwrap_or_default();
+    assert!(policy.starts_with("sandbox"), "{policy}");
+    // The preview's context rolled back, and nothing went in the queue.
+    app.mail().assert_not_queued::<Welcome>().await;
+    app.get("/__rwfw/mail/shop.nothing")
+        .from_ip("127.0.0.1")
+        .await
+        .assert_not_found();
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn the_dev_page_sends_a_preview_to_the_dev_transport(app: TestApp) {
+    let response = app
+        .post("/__rwfw/mail/shop.welcome/send")
+        .from_ip("127.0.0.1")
+        .form(&[("x", "y")])
+        .await;
+    assert_eq!(response.status(), 303, "{}", response.text());
+    let location = response.header("location").unwrap_or_default().to_string();
+    assert!(location.starts_with("/__rwfw/mail/shop.welcome?sent="), "{location}");
+    app.mail()
+        .assert_queued::<Welcome>(|w| w.to.email() == "ana@example.com")
+        .await;
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn the_dev_page_is_only_for_the_loopback(app: TestApp) {
+    app.get("/__rwfw/mail").await.assert_not_found();
+    // A proxy on this machine stands for a client elsewhere.
+    app.get("/__rwfw/mail")
+        .from_ip("127.0.0.1")
+        .header("x-forwarded-for", "203.0.113.5")
+        .await
+        .assert_not_found();
+    // A header the client's address does not read.
+    app.get("/__rwfw/mail")
+        .from_ip("127.0.0.1")
+        .header("forwarded", "for=203.0.113.5")
+        .await
+        .assert_not_found();
+}
+
+
+/// `<app> __rwfw <args>`, on the app's clock: what it printed, or the error with it.
+async fn command(app: &TestApp, args: &[&str]) -> Result<String, String> {
+    let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    let config = app.config().clone();
+    let mut out = Vec::new();
+    let result = app
+        .clock()
+        .scope(rwfw_core::command::run_with(
+            &args,
+            &config,
+            run_migrations,
+            Vec::new,
+            &mut out,
+        ))
+        .await;
+    let text = String::from_utf8(out).unwrap();
+    match result {
+        Ok(()) => Ok(text),
+        Err(error) => Err(format!("{text}{error:#}")),
+    }
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn the_commands_list_show_and_retry_a_mail(app: TestApp) {
+    let mail = app.mail();
+    mail.fail_next(MailFault::RefusedRecipients);
+    let id = mail.handle().send(notice("cli@example.com")).await.unwrap();
+    mail.handle().send(notice("other@example.com")).await.unwrap();
+    app.jobs().drain().await;
+    let id_text = id.to_string();
+
+    let failed = command(&app, &["mail:list", "--state", "failed"]).await.unwrap();
+    assert!(failed.contains(&id_text), "{failed}");
+    assert!(failed.contains("cli@example.com"), "{failed}");
+    assert!(!failed.contains("other@example.com"), "{failed}");
+    let by_recipient = command(&app, &["mail:list", "--to", "OTHER@example.com"])
+        .await
+        .unwrap();
+    assert!(by_recipient.contains("other@example.com"), "{by_recipient}");
+    assert!(!by_recipient.contains("cli@example.com"), "{by_recipient}");
+
+    let shown = command(&app, &["mail:show", &id_text]).await.unwrap();
+    assert!(shown.contains("failed"), "{shown}");
+    assert!(shown.contains("rejected"), "{shown}");
+    assert!(shown.contains("job"), "{shown}");
+
+    // The mail has a `failed`, which ran: the retry asks for --force.
+    let refused = command(&app, &["mail:retry", &id_text]).await.unwrap_err();
+    assert!(refused.contains("--force"), "{refused}");
+    let retried = command(&app, &["mail:retry", &id_text, "--force"]).await.unwrap();
+    assert!(retried.contains("Retried job"), "{retried}");
+    assert_eq!(mail.ledger(id).await.state, MailState::Queued);
+    app.jobs().drain().await;
+    assert_eq!(mail.ledger(id).await.state, MailState::Sent);
+
+    let again = command(&app, &["mail:retry", &id_text, "--force"]).await.unwrap_err();
+    assert!(again.contains("only failed and uncertain"), "{again}");
+    let wrong = command(&app, &["mail:show", "nope"]).await.unwrap_err();
+    assert!(wrong.contains("is not a mail id"), "{wrong}");
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn a_sensitive_mail_is_not_retried_without_its_data(app: TestApp) {
+    let mail = app.mail();
+    mail.fail_next(MailFault::RefusedRecipients);
+    let id = mail.handle().send(welcome("secret@example.com")).await.unwrap();
+    app.jobs().drain().await;
+    let refused = command(&app, &["mail:retry", &id.to_string(), "--force"])
+        .await
+        .unwrap_err();
+    assert!(refused.contains("sensitive"), "{refused}");
+    assert_eq!(mail.ledger(id).await.state, MailState::Failed);
+}
+
+async fn boot_log() -> TestApp {
+    boot_with(
+        configured()
+            .config("mail.transports.dev.driver", "log")
+            .config("mail.transports.kept.driver", "memory")
+            .config("mail.send_by", vec!["dev", "kept"]),
+    )
+    .await
+}
+
+#[rwfw_macros::test(app = boot_log)]
+async fn send_test_goes_straight_through_a_transport(app: TestApp) {
+    let sent = command(&app, &["mail:send-test", "--to", "ops@example.com"])
+        .await
+        .unwrap();
+    assert!(sent.contains("Sent: the transport took it"), "{sent}");
+    let memory = command(
+        &app,
+        &["mail:send-test", "--to", "ops@example.com", "--transport", "kept"],
+    )
+    .await
+    .unwrap_err();
+    assert!(memory.contains("driver: memory"), "{memory}");
+    let missing = command(
+        &app,
+        &["mail:send-test", "--to", "ops@example.com", "--transport", "nope"],
+    )
+    .await
+    .unwrap_err();
+    assert!(missing.contains("does not exist"), "{missing}");
+    // Nothing went through the queue or the ledger.
+    app.mail().assert_nothing_sent();
+}

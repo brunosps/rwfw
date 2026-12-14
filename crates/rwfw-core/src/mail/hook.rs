@@ -98,7 +98,6 @@ pub(crate) async fn on_dead<M: Mailable>(
         attempt: failure.attempt(),
         locale: job.data.locale(),
         attachments: Vec::new(),
-        job: Some(ctx.clone()),
     };
     match IN_FAILED.scope((), job.data.failed(&mctx, mail_failure)).await {
         Ok(()) => Ok(()),

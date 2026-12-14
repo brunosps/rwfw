@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 
 use super::{Envelope, MailId, Value};
 use crate::app::AppState;
-use crate::jobs::{JobContext, MissingService};
+use crate::jobs::MissingService;
 use crate::scope::{Scope, ScopedDb};
 
 /// One kind of e-mail: a type with the mail's data, which go in the job, and an
@@ -212,7 +212,6 @@ pub struct MailContext {
     pub(crate) attempt: u32,
     pub(crate) locale: Option<String>,
     pub(crate) attachments: Vec<Attachment>,
-    pub(crate) job: Option<JobContext>,
 }
 
 impl MailContext {

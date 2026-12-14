@@ -276,6 +276,12 @@ impl ViewRenderer {
         matches!(load_template_layered(&self.layers, name), Ok(Some(_)))
     }
 
+    /// The names of every template, the framework's included: `/__rwfw/mail` finds the
+    /// languages of a mail with it.
+    pub(crate) fn template_names(&self) -> BTreeSet<String> {
+        template_names(&self.layers)
+    }
+
     /// The source of the template file `name`, from the layer that wins.
     pub(crate) fn template_source(&self, name: &str) -> Option<String> {
         load_template_layered(&self.layers, name).ok().flatten()
@@ -641,6 +647,14 @@ fn locate_template(layers: &Layers, name: &str) -> Option<TemplateSource> {
 /// Every template in the layers, with the source that wins for its name: what the check at boot
 /// reads.
 pub(crate) fn template_sources(layers: &Layers) -> Vec<TemplateSource> {
+    template_names(layers)
+        .iter()
+        .filter_map(|name| locate_template(layers, name))
+        .collect()
+}
+
+/// The names of every template the layers have, the framework's included.
+fn template_names(layers: &Layers) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     if let Some(overlay) = &layers.overlay_root {
         collect_template_names(&overlay.join("templates"), "", &mut names);
@@ -662,9 +676,6 @@ pub(crate) fn template_sources(layers: &Layers) -> Vec<TemplateSource> {
     }
     names.extend(super::framework::names().map(str::to_string));
     names
-        .iter()
-        .filter_map(|name| locate_template(layers, name))
-        .collect()
 }
 
 /// Multi-root disk loader: tries each root in order. Module roots strip their

@@ -3,9 +3,11 @@
 //! ledger `rwfw_mails`. The guide is `docs/MAIL.md` (`rwfw docs mail`).
 
 mod address;
+pub(crate) mod admin;
 pub(crate) mod boot;
 pub(crate) mod classify;
 pub(crate) mod config;
+pub(crate) mod dev;
 mod envelope;
 mod hook;
 pub(crate) mod job;

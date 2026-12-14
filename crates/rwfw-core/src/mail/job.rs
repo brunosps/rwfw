@@ -65,6 +65,7 @@ pub struct MailableRegistration {
     pub(crate) options: fn() -> MailOptions,
     pub(crate) has_failed: bool,
     pub(crate) preview: super::preview::PreviewFn,
+    pub(crate) send_preview: super::preview::SendFn,
 }
 
 impl MailableRegistration {
@@ -76,6 +77,7 @@ impl MailableRegistration {
             options: M::options,
             has_failed: M::HAS_FAILED,
             preview: super::preview::preview_erased::<M>,
+            send_preview: super::preview::send_erased::<M>,
         }
     }
 

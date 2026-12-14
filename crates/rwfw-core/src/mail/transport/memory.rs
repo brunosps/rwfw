@@ -39,11 +39,14 @@ pub enum MailFault {
 pub struct SentMail {
     pub(crate) transport: String,
     pub(crate) message: OutgoingMessage,
+    /// The order across the transports, for `app.mail().sent()`.
+    #[cfg_attr(not(feature = "testing"), allow(dead_code))]
     pub(crate) sequence: u64,
 }
 
 impl SentMail {
     /// A message rendered without a transport: `app.mail().render(..)`.
+    #[cfg(feature = "testing")]
     pub(crate) fn rendered(message: OutgoingMessage) -> Self {
         Self {
             transport: String::new(),
@@ -175,18 +178,17 @@ impl Memory {
         }
     }
 
-    pub(crate) fn name(&self) -> &str {
-        &self.name
-    }
-
+    #[cfg(feature = "testing")]
     pub(crate) fn fail_next(&self, fault: MailFault) {
         self.faults.lock().unwrap_or_else(|e| e.into_inner()).push_back(fault);
     }
 
+    #[cfg(feature = "testing")]
     pub(crate) fn sent(&self) -> Vec<SentMail> {
         self.sent.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    #[cfg(feature = "testing")]
     pub(crate) fn clear(&self) {
         self.sent.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }

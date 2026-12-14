@@ -667,7 +667,7 @@ impl Flags {
     }
 }
 
-fn parse_age(text: &str) -> Option<f64> {
+pub(crate) fn parse_age(text: &str) -> Option<f64> {
     let split = text.find(|c: char| !c.is_ascii_digit())?;
     let (number, unit) = text.split_at(split);
     let number: f64 = number.parse().ok()?;
@@ -685,12 +685,12 @@ fn is_true(value: Option<&str>) -> bool {
     matches!(value, Some("true" | "1" | "t"))
 }
 
-fn time(at: DateTime<Utc>) -> String {
+pub(crate) fn time(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
 /// The first `width` characters, with `…` when cut, on one line.
-fn cut(text: &str, width: usize) -> String {
+pub(crate) fn cut(text: &str, width: usize) -> String {
     let line = text.replace(['\n', '\r'], " ");
     if line.chars().count() <= width {
         return line;

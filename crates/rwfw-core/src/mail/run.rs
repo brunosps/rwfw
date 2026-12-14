@@ -178,7 +178,6 @@ pub(crate) async fn run<M: Mailable>(job: MailJob<M>, ctx: JobContext) -> Result
         attempt: ctx.attempt(),
         locale: locale.clone(),
         attachments: Vec::new(),
-        job: Some(ctx.clone()),
     };
     let value = match job.data.context(&mut mctx).await {
         Ok(value) => value,
@@ -364,6 +363,19 @@ impl<F: Fn(&str) -> String> Attempt<'_, F> {
                 tally.errors.push(format!("{transport}: no such transport"));
                 continue;
             };
+
+            // A message larger than the transport takes is refused without calling it.
+            if let Some(max) = driver.max_bytes()
+                && self.message.raw.len() > max
+            {
+                tally.refused_message += 1;
+                tally.errors.push(format!(
+                    "{transport}: the message has {} MB, more than the {} MB the transport takes",
+                    self.message.raw.len().div_ceil(1 << 20),
+                    max >> 20
+                ));
+                continue;
+            }
 
             // The time left in the attempt has to fit the transport's worst case.
             let need = driver.worst_case(self.message.raw.len());

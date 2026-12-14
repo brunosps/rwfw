@@ -781,6 +781,7 @@ fn framework_routes() -> Router<AppState> {
         .route(declare("/favicon.ico"), get(favicon_handler))
         .route(declare("/components"), get(components_catalog))
         .route(declare("/__rwfw/livereload"), get(livereload_handler))
+        .merge(crate::mail::dev::routes())
         .route(
             declare("/__rwfw/reactive/actions"),
             post(crate::reactive::endpoint::actions),

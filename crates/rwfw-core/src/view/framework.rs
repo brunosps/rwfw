@@ -4,6 +4,10 @@
 /// The templates of the framework, by their name.
 const TEMPLATES: &[(&str, &str)] = &[
     (
+        "rwfw/dev/mail.html.j2",
+        include_str!("../../templates/rwfw/dev/mail.html.j2"),
+    ),
+    (
         "rwfw/mail/layout.html.j2",
         include_str!("../../templates/rwfw/mail/layout.html.j2"),
     ),

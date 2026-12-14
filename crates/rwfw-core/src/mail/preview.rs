@@ -15,6 +15,17 @@ use crate::scope::{Scope, ScopedDb};
 pub(crate) type PreviewFn =
     fn(AppState, Option<String>) -> BoxFuture<'static, anyhow::Result<OutgoingMessage>>;
 
+/// The enqueue of a Mailable's preview, with its type erased: the button of `/__rwfw/mail`.
+pub(crate) type SendFn =
+    fn(AppState) -> BoxFuture<'static, Result<MailId, super::MailSendError>>;
+
+/// `M::preview()`, enqueued through `state.mail`.
+pub(crate) fn send_erased<M: Mailable>(
+    state: AppState,
+) -> BoxFuture<'static, Result<MailId, super::MailSendError>> {
+    Box::pin(async move { state.mail.send(M::preview()).await })
+}
+
 /// `M::preview()`, rendered in `locale` (or the value's own).
 pub(crate) fn preview_erased<M: Mailable>(
     state: AppState,
@@ -63,7 +74,6 @@ pub(crate) async fn render_value<M: Mailable>(
         attempt: 1,
         locale: locale.clone(),
         attachments: Vec::new(),
-        job: None,
     };
     let result = value.context(&mut mctx).await;
     if let Some(tx) = db.take_transaction().await {
