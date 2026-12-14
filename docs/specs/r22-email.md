@@ -1,7 +1,8 @@
 # R22 — E-mail: Mailables pela fila, transportes com failover e orçamento, livro de envios
 
-Status: revisada em 14/12/2026 depois da revisão adversarial em três leituras (fatos, encaixe no código, casos
-de falha), para aprovação. Sete escolhas foram feitas antes de escrevê-la:
+Status: aprovada para implementação em 14/12/2026. A revisão adversarial em três leituras (fatos, encaixe no
+código, casos de falha) e uma conferência independente da revisão estão incorporadas, e o Bruno mandou seguir
+("pode seguir"). Sete escolhas foram feitas antes de escrevê-la:
 
 - **o envio é só pela fila.** `state.mail.send_in(&db, m)` enfileira na transação de quem grava, como o
   `enqueue_in` dos jobs, e o worker manda. Não há "mandar agora": um SMTP fora vira espera e retry, nunca erro
@@ -17,8 +18,9 @@ de falha), para aprovação. Sete escolhas foram feitas antes de escrevê-la:
   `starttls`, `tls` e `none` e a recusa de senha em texto puro fora do loopback. O `ses` fala com a API v2
   (mensagem Raw), assinada com `aws-sigv4` sobre o reqwest que o rwfw já tem;
 - **o failover passa ao próximo transporte só quando o provedor certamente não pegou a mensagem.** Um erro
-  ambíguo (a conexão caiu esperando a resposta do fim da mensagem) nunca passa adiante: segue a política do
-  Mailable. Um destinatário recusado pelo servidor não passa adiante;
+  ambíguo (a conexão caiu esperando a resposta do fim da mensagem) nunca passa adiante na mesma tentativa: segue
+  a política do Mailable, e com `resend` a tentativa seguinte começa pelo mesmo transporte. Um destinatário
+  recusado pelo servidor não passa adiante;
 - **a redefinição de senha e a confirmação de e-mail do mod-auth ficam fora**, num item novo logo depois deste
   (R22a). O R22 entrega a infraestrutura, e o app de dogfood usa um e-mail de exemplo;
 - **o idioma tem só o gancho.** `Mailable::locale()` escolhe o template do idioma, põe o `Content-Language` e
@@ -75,10 +77,23 @@ Ficaram de fora, com o motivo:
   descarta a conexão de um envio cancelado no meio;
 - **ligar o Mailable de um módulo por config**: um `#[job]` num módulo já obriga o app a ter worker, e o
   Mailable segue a mesma regra. O R22a decide como o mod-auth liga os dele;
-- **uma coluna de app no livro e no nome do orçamento**: duas apps num banco dividem o `keep_days` e os nomes,
-  como já dividem o `jobs.dead_days`. O guia diz isso;
+- **uma coluna de app no livro e no nome do orçamento**: o R19 já pede um app e um ambiente por banco (um worker
+  de outro app recusa servir a mesma fila), e o livro segue a mesma regra;
 - **trocar o destinatário no `context`**: o `skip` cobre o e-mail que não deve mais sair;
-- **um driver `drop`**: o `log` fora do dev posto já não imprime endereço nem texto.
+- **um driver `drop`**: o `log` fora do dev posto já não imprime endereço nem texto;
+- **um `db()` só de leitura no `context`**: o commit antes do transporte já resolve a transação aberta, e o
+  SQLite não tem como recusar a escrita numa conexão compartilhada. O guia diz que o token nasce no `send_in`;
+- **recusar o `send(m)` sem escopo num app com tenant**: o `enqueue` do R19 não recusa, e o e-mail segue a fila.
+  O guia manda usar o `send_in` na conexão do request ou o `Delivery::scope(..)`;
+- **mandar aos destinatários aceitos e guardar o adiado para depois**: pede um estado por destinatário. Um 4xx de
+  um destinatário segura a mensagem inteira, e o guia recomenda um destinatário por e-mail.
+
+Uma conferência independente da revisão (`revisao-conferencia.md`) achou os 43 pontos graves tratados (35 por
+inteiro, 6 em parte, 2 recusados com motivo) e mais 9 ajustes importantes e 15 menores, que esta versão já tem:
+a reconciliação não corre contra o gancho, cada transição do livro tem a guarda dela, o job ganha o `runs` e o
+escritor da conexão de controle, o `jobs:retry` de um e-mail devolve o livro, a espera no processo não usa o
+`max_wait` do R21, o prazo dos comandos não cresce com os destinatários, a cota de um relay é "pediu espera", e
+o SMTP usa o `message_iter` com uma marca para separar o corpo do ponto final.
 
 ## O que acontece hoje
 
@@ -277,7 +292,8 @@ pub trait Mailable: Serialize + DeserializeOwned + Send + Sync + 'static {
   transação de quem envia, e vai nos dados, que já são `sensitive`.
 - **`MailError::skip(motivo)`** no `context` desiste do envio: o livro grava `skipped` com o motivo, o job
   conclui e o `failed` não roda. É o pedido cancelado antes de o recibo sair, ou a conta apagada antes do
-  lembrete. Os outros erros (o `?` de qualquer erro, ou `MailError::fatal`) seguem as regras do job.
+  lembrete. O `MailError::fatal(motivo)` mata o envio na hora, com o motivo `fatal`, e o `failed` roda. Os outros
+  erros (o `?` de qualquer erro) seguem as regras do job: tentam de novo.
 - **`preview`** dá um valor de exemplo para a página de dev (seção 12) e para os testes.
 - **`locale`** escolhe o idioma (seção 2).
 - **`failed`** roda quando o envio morre (seção 9).
@@ -314,8 +330,9 @@ código novo na fila:
 
 O macro confere as chaves na compilação e escreve o `HAS_FAILED` pelo que acha no bloco. O boot carrega o
 registro: nome inválido ou repetido para o boot com os dois tipos na mensagem, o prefixo `rwfw.` só passa nos
-crates do framework, e o prefixo `mail:` é dos Mailables (o `#[job]` o recusa na compilação, e o registro confere
-no boot que só o `#[mailable]` o usa).
+crates do framework (também depois do `mail:`: `mail:rwfw.x` é do framework), e o prefixo `mail:` é dos Mailables.
+O `#[job]` o recusa na compilação, e o `#[mailable]` registra pelo construtor `JobRegistration::mailable::<J>`, que
+marca a linha: o boot recusa um `mail:` sem a marca.
 
 **Por que atributo e não `#[derive(Mailable)]`**, como o ROADMAP dizia: um derive não pode implementar o trait
 que o usuário também implementa à mão. O derive teria de escrever um segundo trait de metadados (o caminho do
@@ -326,8 +343,8 @@ que os apps já usam.
 `#[serde(default)]`, um renomeado `#[serde(alias = "..")]`. Um e-mail na fila com dados que a versão nova não lê
 segue a regra do R19: espera 60 s, até 10 vezes, por um worker que os leia, e então morre sem gancho. Um
 Mailable removido com e-mails na fila é um nome de job desconhecido: espera `jobs.unknown_dead_hours` e morre.
-Nos dois casos a manutenção marca a linha do livro como `failed` (seção 8). Mantenha o nome antigo até a fila
-esvaziar.
+Nos dois casos a manutenção marca a linha do livro como `failed`, com o motivo `abandoned` (seção 8), e o
+`jobs:retry` do job, quando um binário o conhecer, a devolve à fila. Mantenha o nome antigo até a fila esvaziar.
 
 **O tamanho:** os dados vão no job, até `jobs.max_args_bytes` (64 KB). Um PDF não vai nos dados: vai o id, e o
 `context` gera o anexo.
@@ -398,7 +415,8 @@ uma variável oculta no contexto inicial da renderização (`__rwfw_base_url`), 
 é o `app_url` do contexto final, para um app com domínio por tenant pô-lo no `context`, ou o `app.url` da config.
 O nome não é `url()` porque uma variável `url` no contexto, o nome natural do link de um e-mail de redefinição,
 esconderia a função. O `app.url` passa a ser obrigatório quando o binário tem um Mailable, salvo no
-desenvolvimento e nos testes, onde o padrão é `http://localhost:{server.port}` e `http://localhost`.
+desenvolvimento posto (seção 12) e nos testes, onde o padrão é `http://localhost:{server.port}` e
+`http://localhost`. Um servidor sem `RWFW_ENV` não manda links para o `localhost`: o boot para.
 
 **Variável ausente.** O ambiente do rwfw usa `UndefinedBehavior::Chainable`: uma variável escrita errado sai
 vazia, sem erro. O e-mail usa o mesmo ambiente (e o mesmo carregador, os mesmos filtros e o autoreload), então
@@ -418,7 +436,7 @@ ficam no `<style>`, e nenhuma folha de estilo externa é buscada. Um `<link rel=
 checagem do boot avisa com um `warn` quando um template de e-mail tem um.
 
 **Onde roda.** A renderização usa o `Mutex` do ambiente, como as páginas. O inline do CSS e o `html2text` rodam
-depois, fora dele, num `spawn_blocking`.
+depois, fora dele, no `ctx.spawn_blocking` do job, que segura a vaga e o lease enquanto roda.
 
 **O boot confere** cada Mailable registrado: que exista ao menos um dos dois templates do caminho base (os de
 idioma são opcionais), e que os `route('..')` e `asset('..')` literais dos templates existam, pela mesma
@@ -475,10 +493,11 @@ app sem Mailable continua sem jobs. Um app desktop com Mailables é recusado no 
 **O worker, a cada tentativa** (o `run` do `MailJob<M>`):
 
 1. lê a linha do livro. `sent` conclui o job sem mandar: uma tentativa anterior mandou e não concluiu.
-   `skipped`, `uncertain`, `failed` ou `cancelled` concluem sem mandar, com um `warn`. `sending` é uma tentativa
-   anterior que passou do ponto sem volta e não gravou o desfecho: segue o `on_uncertain` (seção 8). Sem linha
-   (o SQLite acima), cria a linha como `queued` e segue;
-2. roda o `envelope` e aplica o `redirect_to` e o `allow_domains` (seção 11);
+   `skipped`, `uncertain`, `failed` ou `cancelled` concluem sem mandar, com um `warn` (o `jobs:retry` de um e-mail
+   devolve a linha a `queued` antes de o job voltar, seção 14). `sending` é uma tentativa anterior que passou do
+   ponto sem volta e não gravou o desfecho: segue o `on_uncertain` (seção 8);
+2. roda o `envelope` e aplica o `redirect_to` e o `allow_domains` (seção 11). Sem linha no passo 1 (o SQLite
+   acima), cria agora a linha como `queued`, com o envelope, e segue;
 3. lê o estado dos orçamentos dos transportes do `send_by`, sem tomar vaga (`Budgets::show`). Se todos estão em
    pausa ou com o circuito aberto, o job espera até o fim da menor pausa, sem gastar tentativa e sem rodar o
    `context`: uma espera longa não refaz consultas, PDF e renderização a cada volta;
@@ -586,7 +605,7 @@ falso em processo: o 354 do `DATA` volta como sucesso, e a conexão que fecha de
 | `port` | 587 com `starttls`, 465 com `tls`, 25 com `none` | |
 | `tls` | `starttls` | `starttls`: o servidor tem de oferecer o STARTTLS, senão falha (nunca cai para texto puro); `tls`: TLS implícito (465); `none`: sem TLS |
 | `username`, `password_env` | nenhum | `password_env` é o nome da variável de ambiente com a senha, como o `client_secret_env` do SSO. A senha nunca vai na config |
-| `timeout_secs` | 15 | o prazo de cada chamada: o STARTTLS, o AUTH e cada comando; a conexão, o TLS implícito, a saudação e o EHLO, que o lettre faz numa chamada só, têm o dobro |
+| `timeout_secs` | 15 | o prazo do STARTTLS (com o EHLO que ele refaz) e do AUTH; a conexão, o TLS implícito, a saudação e o EHLO, que o lettre faz numa chamada só, têm o dobro, e o `MAIL`, os `RCPT` e o `DATA`, juntos, também |
 | `final_timeout_secs` | 120 | o prazo da resposta ao ponto final, a que diz se o servidor aceitou |
 | `hello_name` | o domínio do `mail.from`, em ASCII | o nome no EHLO, nunca o hostname do container |
 
@@ -597,7 +616,8 @@ falso em processo: o 354 do `DATA` volta como sucesso, e a conexão que fecha de
   prazo do job.
 - **O prazo do job.** O `timeout` do Mailable (5 min) cobre o `context`, a renderização e os transportes. O
   worker só começa a chamada a um transporte se o tempo que sobra cabe no pior caso dela (no SMTP, sete vezes o
-  `timeout_secs`, mais o corpo, mais o `final_timeout_secs`); senão, a tentativa termina ali, antes do `sending`,
+  `timeout_secs`, mais 1 s por MB, mais o `final_timeout_secs`: 225 s mais o tamanho, com os padrões, qualquer
+  que seja o número de destinatários); senão, a tentativa termina ali, antes do `sending`,
   como uma falha que gasta tentativa. Assim o rwfw sempre acerta o orçamento (`finish`) antes de o job ser
   abortado, e o disjuntor vê a falha.
 - **Senha em texto puro:** `tls: none` com `username` para o boot, a menos que o host seja loopback
@@ -632,7 +652,8 @@ falso em processo: o 354 do `DATA` volta como sucesso, e a conexão que fecha de
 
 **`log`** escreve um `info` com o Mailable, o id e o número de destinatários. Só quando o ambiente foi **posto**
 como `development` (seção 12) ele escreve também os destinatários, o assunto e o texto, em `debug`. É o padrão no
-desenvolvimento posto sem transporte configurado, e é o que se põe no `send_by` para não mandar nada de propósito.
+desenvolvimento posto sem transporte configurado, e um transporte `{ driver: log }` no `send_by` é o jeito de não
+mandar nada de propósito.
 
 **`memory`** guarda as mensagens na memória do `AppState`. É o padrão nos testes (seção 17).
 
@@ -663,7 +684,7 @@ volta dele. O nome `MailBackend` fica livre: a documentação e o lettrebox já 
 - no desenvolvimento posto, um transporte `log` só;
 - nos testes, um `memory` só;
 - em qualquer outro caso, com um Mailable no binário, o boot para: "mail has no transport: set
-  mail.transports (mail.send_by: [log] keeps the mails off the network)". Isso inclui o desenvolvimento por falta
+  mail.transports (a transport with driver: log keeps the mails off the network)". Isso inclui o desenvolvimento por falta
   de config: um servidor de produção sem `RWFW_ENV` não manda os e-mails para o log em silêncio. Um e-mail de
   redefinição de senha que some sem aviso é pior que um boot que não sobe.
 
@@ -678,14 +699,20 @@ O worker tenta os transportes até um aceitar. Cada falha tem uma classe:
 | **adiou** | o servidor recusou por ora, por algo desta mensagem (caixa cheia, greylisting) | a tentativa falha e gasta uma tentativa; a próxima começa de novo pelo `send_by` |
 | **ambíguo** | pode ter ficado | não passa adiante: aplica o `on_uncertain` (seção 8) |
 | **recusou o destinatário** | o servidor disse que o endereço não existe | tira o destinatário; sem nenhum aceito, o envio morre com `rejected` |
-| **recusou a mensagem** | este transporte não aceita esta mensagem (tamanho, conteúdo) | passa ao próximo; se todos os tentados a recusaram, o envio morre com `rejected` ou `too_large` |
+| **recusou a mensagem** | este transporte não aceita esta mensagem (tamanho, conteúdo) | passa ao próximo; se todos os do `send_by` a recusaram nesta tentativa, o envio morre com `rejected` ou `too_large` |
 
 Quando nenhum transporte aceita, a tentativa falha e gasta uma tentativa do job, com o erro de cada transporte,
 salvo dois casos: quando todos só pediram espera ou foram recusados pelo próprio orçamento, o job espera até o
-menor prazo, sem gastar tentativa (seção 7); e quando todos recusaram a mensagem, o envio morre.
+menor prazo, sem gastar tentativa (seção 7); e quando cada transporte do `send_by` foi chamado e recusou a
+mensagem, o envio morre. Um transporte pulado pelo orçamento não recusou nada: se um foi pulado, a tentativa
+falha como as outras, porque ele talvez aceite.
 
 **No SMTP, por fase.** Como o rwfw dirige a conversa, ele sabe em que fase cada falha aconteceu. Uma "taxa" é um
-421, ou um 4xx com `4.7.0`, `4.7.1` ou `4.7.28` e um texto de limite ("rate", "throttl", "too many", "quota").
+421, ou um 4xx com `4.7.0`, `4.7.1` ou `4.7.28` e um texto de limite ("rate", "throttl", "too many"). Uma "cota"
+é um `5.4.5`, ou um 4xx ou 5xx cujo texto fala de cota ou de limite de envio ("quota", "limit exceeded", "sending
+limit"), como o `550 5.4.5 Daily user sending limit exceeded` do Google e o `554 5.2.0 ..
+SubmissionQuotaExceededException` do Office 365. A cota vale em qualquer fase e vem antes de todas as linhas
+abaixo: é "pediu espera", com a pausa do `max_pause` (15 min) e `RetryAfter(max_pause)` no orçamento.
 
 | Fase | Falha | Classe | Orçamento |
 |---|---|---|---|
@@ -753,11 +780,14 @@ too_large }`.
 
 ### 7. Um orçamento por transporte
 
-O core declara, para cada transporte nomeado em `mail.transports`, o orçamento `rwfw.mail.<nome>`, com
-`limits.module = "rwfw"`, como o `declare_legacy` do R21:
+O core declara, para cada transporte nomeado em `mail.transports`, o orçamento `rwfw.mail.<nome>`, trocando o
+`limits.module` para `rwfw` na declaração, o mecanismo que o R21 usa no limite legado (que sai na alpha.23; o
+mecanismo fica):
 
 - `.concurrency(4)`: até 4 envios ao mesmo tempo pelo transporte, entre todas as instâncias;
-- `.lease(5.minutes())`: a vaga de um processo que caiu volta nesse prazo, maior que a chamada mais longa;
+- `.lease(5.minutes())`: a vaga de um processo que caiu volta nesse prazo, maior que a chamada mais longa. O
+  lease também limita a sonda do circuito: uma sonda largada no meio (um shutdown, um fence) deixa o transporte
+  recusado para todas as instâncias por até 5 min, o preço de a sonda cobrir a chamada inteira;
 - `.circuit(5, 1.minutes(), 30.seconds())`: cinco falhas seguidas em um minuto pausam o transporte por 30 s,
   com a sonda do R21 na volta;
 - sem taxa: o provedor que limita diz isso, e a pausa vem dele. A config põe uma taxa quando o provedor tem uma
@@ -776,8 +806,10 @@ segue pelo próximo, mesmo num app que manda menos de cinco e-mails por minuto.
 
 **A recusa do orçamento:**
 
-- **concorrência ou taxa:** o `acquire()` espera no processo até 30 s pela vaga (`max_wait`); passado isso, o job
-  espera pelo mesmo transporte, sem gastar tentativa. Uma rajada não vaza para o transporte de reserva, que tem
+- **concorrência ou taxa:** o worker espera no processo até 30 s pela vaga e tenta o `acquire()` de novo; passado
+  isso, o job espera pelo mesmo transporte (`JobError::wait_until`), sem gastar tentativa. O rwfw não usa o
+  `max_wait` do R21 aqui, porque ele também esperaria a pausa e o circuito, que devem passar ao próximo; e sob o
+  relógio controlado dos testes não há espera no processo, só a do job. Uma rajada não vaza para o transporte de reserva, que tem
   outro DKIM, outra reputação e outro custo. O guia manda casar as vagas da fila `mail` com a concorrência do
   orçamento;
 - **pausa ou circuito aberto:** "não pegou", e passa ao próximo transporte;
@@ -805,7 +837,7 @@ Uma linha por e-mail, gravada no enqueue, na transação de quem enviou:
 | `sent_to` | os destinatários que o transporte aceitou, depois do `redirect_to`, do `allow_domains` e das recusas |
 | `subject` | o assunto, ou `<sensitive>` (seção 10) |
 | `state` | `queued`, `sending`, `sent`, `failed`, `uncertain`, `skipped` ou `cancelled` |
-| `reason` | o motivo de um estado final que não é `sent`: `attempts`, `rejected`, `too_large`, `expired`, `uncertain`, `lost`, `skip`, `cancelled` |
+| `reason` | o motivo de um estado final que não é `sent`: `attempts`, `rejected`, `too_large`, `fatal`, `expired`, `uncertain`, `lost`, `skip`, `cancelled`, `abandoned` (o job morreu sem gancho) |
 | `run` | a execução do job (o `runs` do R19) dona do `sending` |
 | `transport` | o transporte da última chamada |
 | `uncertain_on` | o transporte que ficou ambíguo, até o envio terminar |
@@ -825,32 +857,41 @@ Uma linha por e-mail, gravada no enqueue, na transação de quem enviou:
 
 Uma queda antes desse ponto deixa a linha em `queued`, e a tentativa seguinte manda sem dúvida nenhuma.
 
-**As transições**, todas com fence: cada uma é um `UPDATE .. WHERE id = $1 AND state = $esperado AND run = $run`,
-pelo mesmo caminho das transições do job (a escrita com retry do `Runner`), fora da transação do job. Um
-`UPDATE` que não pega uma linha quer dizer que outra execução é a dona, e esta não chama o transporte.
+**As transições.** As da execução vão pela conexão de controle dos jobs, fora da transação do job, com a escrita
+com retry que o `Runner` usa nas transições do job; para isso o `JobContext` passa a levar, em `pub(crate)`, o
+`runs` da execução e esse escritor. Cada transição é um `UPDATE .. WHERE id = $1` com a guarda da tabela; um
+`UPDATE` que não pega uma linha quer dizer que outra execução é a dona, e esta não chama o transporte:
 
-- o enqueue grava `queued`;
-- no ponto sem volta, `queued` → `sending`, com o `run` desta execução, o transporte e `attempts + 1`;
-- **o aceite sempre vence:** `sent`, com o `provider_id`, o `sent_to` e o `sent_at`, grava sobre qualquer estado
-  que não seja final, sem olhar o `run`. Um worker que congelou, voltou e recebeu o 250 grava `sent` mesmo que
-  outra execução tenha tomado a linha; a outra, ao gravar o desfecho dela, não acha o `sending` e lê o `sent`;
-- a gravação do `sent` repete com espera até conseguir, e o worker nunca devolve um erro que tenta de novo depois
+| Transição | Quem | Guarda | Conexão |
+|---|---|---|---|
+| → `queued` | o enqueue | nenhuma (`INSERT`) | a de quem envia |
+| `queued` → `sending`, com o `run` próprio, o transporte e `attempts + 1` | a execução, no ponto sem volta | `state = 'queued'` | controle |
+| `sending` → `sending` de outra execução (o `resend` de um `sending` achado) | a execução nova | `state = 'sending' AND run = <run lido>` | controle |
+| → `sent`, com o `provider_id`, o `sent_to` e o `sent_at` | a execução que recebeu o aceite | `state IN ('queued','sending')`, sem olhar o `run`: o aceite sempre vence | controle |
+| `sending` → `queued` (com `uncertain_on`, ou "não pegou" depois do ponto) | a execução | `state = 'sending' AND run = <run próprio>` | controle |
+| `sending` → `uncertain` (o `skip`) | a execução | `state = 'sending' AND run = <run próprio>` | controle |
+| `queued` → `skipped`, ou o `last_error` de uma falha antes do ponto | a execução | `state = 'queued'` | controle |
+| `queued`/`sending` → `failed` ou `uncertain` | o gancho (seção 9) | `state IN ('queued','sending')` | a transação do gancho, que faz o commit junto com o `failed` |
+| `queued`/`sending` → `cancelled`, `uncertain` ou `failed` | a reconciliação | `state IN ('queued','sending')` e o job sem gancho pendente | a da manutenção |
+| `failed`/`uncertain`/`cancelled` → `queued` | o `jobs:retry` de um e-mail (seção 14) | o estado lido | a do comando |
+
+- Um worker que congelou, voltou e recebeu o 250 grava `sent` mesmo que outra execução tenha tomado a linha; a
+  outra, ao gravar o desfecho dela, não acha o `sending` próprio e lê o `sent`.
+- A gravação do `sent` repete com espera até conseguir, e o worker nunca devolve um erro que tenta de novo depois
   de um aceite. Se o banco não volta, o job conclui assim mesmo, com um `error` que tem o `MailId` e o
   `provider_id`: é a conclusão que impede o reenvio. Se nem a conclusão grava, a tentativa seguinte acha `sending`
-  e segue a política, que é a janela que sobra;
-- uma falha antes do ponto sem volta, ou "não pegou" depois dele: o `last_error`, e a linha fica (ou volta a)
-  `queued`;
-- ambíguo: a política (abaixo);
-- o envio morre: o gancho grava `failed` ou `uncertain` (seção 9);
-- `MailError::skip`, ou o `allow_domains` que tirou todos os destinatários: `skipped`, e o job conclui.
+  e segue a política, que é a janela que sobra.
+- No SQLite o gancho não é atômico com o `failed`, porque o `ScopedDb` faz o commit de cada statement; o gancho
+  grava o livro antes de chamar o `failed`, e uma repetição acha o estado final e só chama o `failed` de novo.
 
 **Ambíguo, ou `sending` no começo de uma tentativa.** Os dois querem dizer que a mensagem pode ter saído. O
 Mailable decide:
 
 - `on_uncertain = "resend"` (o padrão): a linha volta a `queued` com `uncertain_on` = o transporte, e a tentativa
-  falha e gasta uma tentativa. A seguinte começa por esse transporte; uma recusa do orçamento dele vira espera,
-  não failover. Só se ele "não pegou" a mensagem nova o envio segue pela ordem do `send_by`. O destinatário pode
-  receber duas cópias: pelo SMTP, com o mesmo Message-ID, que alguns provedores juntam; pelo SES, com ids
+  falha e gasta uma tentativa. A seguinte começa por esse transporte, e daí valem as regras de sempre: se ele
+  certamente não pegar a cópia nova (não conectou, o circuito dele está aberto), o envio segue pelo próximo do
+  `send_by`, e a duplicata possível passa a ser por dois provedores. É o que o `resend` aceita; quem não aceita usa
+  o `skip`. O destinatário pode receber duas cópias: pelo SMTP, com o mesmo Message-ID, que alguns provedores juntam; pelo SES, com ids
   diferentes, porque o SES troca o Message-ID. Um `warn` registra a duplicata possível;
 - `on_uncertain = "skip"`: grava `uncertain` e o job termina como morto, sem mandar; o gancho chama o `failed`
   com `maybe_delivered()` (seção 9). Para o que não pode sair duas vezes: um código de uso único que a segunda
@@ -862,7 +903,10 @@ mandar.
 **A reconciliação.** Algumas saídas de um job não passam pelo `run` nem pelo gancho: o `rwfw jobs cancel`, a
 morte sem gancho do R19 (args que não decodificam, um escopo que não se restaura, um nome que ficou desconhecido).
 A manutenção do worker acha, em lotes, as linhas `queued` ou `sending` cujo job está `cancelled`, morto ou sumiu,
-e grava `cancelled` (o job cancelado), `uncertain` (a linha estava `sending`) ou `failed`.
+e grava `cancelled` (o job cancelado), `uncertain` (a linha estava `sending`, ou `queued` com `uncertain_on`) ou
+`failed`, com o motivo `abandoned`. Ela pula o job morto com o gancho pendente (a condição `HOOK_PENDING` do R19):
+o gancho, que entra na fila `mail` atrás dos outros e-mails, é quem decide, e a reconciliação não lhe tira o
+"pode ter chegado".
 
 **O prazo.** A mesma manutenção (`jobs::maintenance::maintain`) apaga, em lotes, as linhas em estado final cujo
 `updated_at` tem mais de `mail.keep_days` (30) dias. O prazo conta da última mudança, não da criação: um e-mail
@@ -894,11 +938,15 @@ async fn failed(self, ctx: &MailContext, failure: MailFailure) -> Result<(), Mai
   - `sending`, ou `uncertain_on` preenchido, ou `uncertain` (o `skip`): grava `uncertain`, e o `failed` recebe
     `maybe_delivered() == true`;
   - o resto: grava `failed`.
+
+  O R19 decodifica os argumentos inteiros antes de chamar o `on_dead`. Se os dados deixaram de decodificar entre
+  a morte e o gancho (um deploy no meio), o gancho morre sem ler o livro, e a reconciliação o grava depois.
 - `MailFailure` tem:
   - `reason()`: `Attempts` (as tentativas acabaram), `Rejected` (todos os destinatários recusados, ou a mensagem
-    recusada por todos os transportes), `TooLarge`, `Expired` (o `expire`), `Uncertain` (o `skip`) ou `Lost` (o
-    job se perdeu vezes demais). Os motivos `rejected` e `too_large` o próprio `run` grava no livro antes de
-    devolver o erro fatal; o resto vem do `DeadReason` do R19;
+    recusada por todos os transportes), `TooLarge`, `Fatal` (o `MailError::fatal` do `context`), `Expired` (o
+    `expire`), `Uncertain` (o `skip`) ou `Lost` (o job se perdeu vezes demais). Os motivos `rejected`,
+    `too_large` e `fatal` o próprio `run` grava no livro antes de devolver o erro fatal; o resto vem do
+    `DeadReason` do R19;
   - `maybe_delivered()`;
   - `error()`, o motivo já limpo (seção 10);
   - `attempt()`.
@@ -907,7 +955,8 @@ async fn failed(self, ctx: &MailContext, failure: MailFailure) -> Result<(), Mai
 - Um `failed` que falha tenta de novo, pelas regras do `on_dead`; um que morre só gera log. O gancho é "pelo menos
   uma vez": o `failed` tem de ser idempotente, ou escrever só pelo `ctx.db()`.
 - **Um e-mail mandado de dentro de um `failed`** leva uma marca nos argumentos, e o `failed` dele não roda se ele
-  morrer (só um `error` no log): um aviso ao admin cujo endereço é recusado não entra em laço.
+  morrer (só um `error` no log): um aviso ao admin cujo endereço é recusado não entra em laço. O gancho põe um
+  task-local enquanto chama o `failed`, e o `send_in` o lê para pôr a marca.
 - Com `sensitive`, os dados ficam na linha do job até o gancho rodar, e saem depois.
 - Não roda com `skipped`, nem quando um nome desconhecido ou dados ilegíveis mataram o job: não há valor para
   chamar o `failed`. A reconciliação grava o livro nesses casos.
@@ -995,16 +1044,20 @@ lettrebox).
 `/dev`):
 
 - lista cada Mailable registrado: nome, tipo, templates achados, idiomas, `sensitive`;
-- `/__rwfw/mail/{nome}` monta o valor do `preview()`, roda o `context` numa transação que sempre volta atrás, e
+- `/__rwfw/mail/{nome}` monta o valor do `preview()`, roda o `context` numa transação que sempre volta atrás
+  (nos dois bancos: o `db()` do preview é aberto já dentro de um `BEGIN`, porque o `ScopedDb` do SQLite faria o
+  commit de cada statement), e
   mostra o texto, os cabeçalhos, o tamanho e o HTML num `<iframe sandbox>` que carrega
   `/__rwfw/mail/{nome}/html`. Um `context` que falha (o pedido do preview não existe no banco) mostra o erro: o
   `preview()` pode trazer nos dados o que o `context` precisa;
 - `?locale=pt-BR` renderiza num idioma;
-- um botão "Send to the dev transport" faz um POST com o token de CSRF, que enfileira o preview pelo
+- um botão "Send to the dev transport" faz um POST com o token de CSRF (do `CsrfToken` do pedido: o
+  `/__rwfw/` não passa pelas props do `View`), que enfileira o preview pelo
   `state.mail`; o Mailpit mostra o resultado. O botão só aparece quando o primeiro transporte do `send_by` não
   entrega de verdade (`log`, `memory`, ou `smtp` em loopback, o Mailpit);
 - **só responde no desenvolvimento posto e a um cliente de loopback** (pelo `ClientIp` do R21, que conhece os
-  proxies confiáveis). Fora disso, 404. Um staging posto como `development` para ter as páginas de erro de dev
+  proxies confiáveis). Um pedido com `Forwarded` ou `X-Forwarded-For` que o `ClientIp` não resolveu (um proxy na
+  mesma máquina, sem `server.trusted_proxies`) também é recusado. Fora disso, 404. Um staging posto como `development` para ter as páginas de erro de dev
   não expõe o preview de dados reais a quem chega pela rede;
 - os templates da página são do rwfw (`rwfw/dev/mail.html.j2`, na camada nova), sem depender dos layouts do app.
 
@@ -1053,9 +1106,11 @@ limits:
 | `rwfw mail retry <id> [--force]` | um envio `failed` ou `uncertain` volta à fila |
 | `rwfw mail send-test --to E [--transport T]` | seção 12 |
 
-O `retry` devolve a linha a `queued` (limpando o `uncertain_on`) e chama o `jobs:retry` do job dela. Ele só
-funciona quando os dados ainda estão na linha do job, ou seja, num Mailable com `sensitive = false` e depois de
-o gancho concluir; com os dados fora, recusa e diz por quê. Num Mailable com `failed`, pede `--force`: a
+O `retry` acha o job da linha e chama o `jobs:retry` dele. O `jobs:retry` de um job `mail:`, por este comando ou
+direto pelo `rwfw jobs retry`, devolve depois a linha do livro a `queued` (limpando o `uncertain_on`), só se o job
+voltou: sem isso, o passo 1 do worker acharia `failed` e concluiria sem mandar. Ele só funciona quando os dados
+ainda estão na linha do job, ou seja, num Mailable com `sensitive = false` e depois de o gancho concluir; com os
+dados fora, o R19 recusa e o comando diz por quê. Num Mailable com `failed`, pede `--force`: a
 compensação já rodou e não volta, e o retry manda o e-mail de algo que o app desfez. Um envio na fila se cancela
 pelo `rwfw jobs cancel <job_id>` (o `show` mostra o job), e a reconciliação leva o livro a `cancelled`.
 
@@ -1140,8 +1195,9 @@ async fn checkout_sends_the_receipt(app: TestApp) {
 
 **Os transportes do teste.** Sob o harness, cada transporte da config vira um `memory` com o mesmo nome: os nomes,
 o `send_by`, os orçamentos `rwfw.mail.<nome>` e o `fail_next` por nome continuam valendo, e nenhum teste manda SMTP
-de verdade por causa de um `mail.transports` no `default.yaml` ou de uma variável na CI. Sem `mail:`, entra um
-`memory` só, sem orçamento.
+de verdade por causa de um `mail.transports` no `default.yaml` ou de uma variável na CI. A troca vem antes das
+checagens do boot que olham o transporte (a variável da senha, a feature `ses`, o `tls: none`), então uma CI sem
+`SMTP_PASSWORD` sobe. Sem `mail:`, entra um `memory` só, chamado `memory`, sem orçamento.
 
 | Método | Faz |
 |---|---|
@@ -1203,8 +1259,7 @@ um link no HTML ou no texto.
   orçamentos, o livro, o `failed` e o `maybe_delivered()`, homologação, dev, configuração, comandos e testes. Com
   as regras práticas: o token nasce no `send_in`; um destinatário por e-mail, e auditoria num e-mail separado;
   `display: none` no preheader; o `expire` curto num código; os workers sobem antes do web num deploy que traz um
-  Mailable novo, ou o e-mail espera; duas apps num banco dividem o `keep_days` e precisam de nomes de transporte
-  distintos. Link em `crates/rwfw-core/docs/`, o tópico `mail` no `rwfw docs` e no smoke.
+  Mailable novo, ou o e-mail espera; um app por banco, como o R19 já pede. Link em `crates/rwfw-core/docs/`, o tópico `mail` no `rwfw docs` e no smoke.
 - A skill `rwfw-mail` e a regra no `block.md` do `rwfw agents`.
 - `docs/JOBS.md`: o job `mail:<nome>` e o prefixo reservado; `docs/TESTING.md`: o `app.mail()`;
   `docs/LIMITS.md`: os orçamentos `rwfw.mail.*`; `docs/DISTRIBUTION.md`: o transporte em produção, o
@@ -1220,7 +1275,7 @@ Todas em inglês, como as do resto do rwfw:
   billing/mail/receipt.txt.j2 (set #[mailable(template = "..")] to use another path)`
 - `two mailables are named \`billing.receipt\`: mod_billing::mail::Receipt and mod_billing::mail::OldReceipt`
 - `job name \`mail:billing.receipt\` is reserved for mailables (mod_billing::jobs::Receipt)`
-- `mail has no transport: set mail.transports (mail.send_by: [log] keeps the mails off the network)`
+- `mail has no transport: set mail.transports (a transport with driver: log keeps the mails off the network)`
 - `mail transport \`relay\` sends a password without TLS to smtp.example.com: use tls: starttls or tls`
 - `mail transport \`relay\` reads its password from SMTP_PASSWORD, which is not set`
 - `mail transport \`relay\` delivers for real outside production: set mail.redirect_to, mail.allow_domains, or
@@ -1255,10 +1310,13 @@ Todas em inglês, como as do resto do rwfw:
   - `dev.rs`: o `/__rwfw/mail`.
 - `crates/rwfw-core/templates/rwfw/`: a camada nova de templates do framework (`mail/layout.html.j2`,
   `mail/layout.txt.j2`, `dev/mail.html.j2`).
-- `crates/rwfw-core/src/jobs/`: o prefixo `mail:` reservado no registro; a reconciliação e o prazo do livro
-  chamados do `maintenance::maintain`.
-- `crates/rwfw-core/src/view/`: a camada do framework no `Layers` e no `template_sources`, o `absolute_url()` e o
-  `route()`/`asset()` absolutos pela variável oculta.
+- `crates/rwfw-core/src/jobs/`: o prefixo `mail:` e o construtor `JobRegistration::mailable` no registro
+  (`registry.rs`); o `runs` e o escritor da conexão de controle no `JobContext` (`context.rs`, `run.rs`); o
+  `jobs:retry` que devolve o livro (`admin.rs`); a reconciliação e o prazo do livro chamados do
+  `maintenance::maintain`.
+- `crates/rwfw-core/src/view/`: a camada do framework no `Layers` (um campo novo num `struct` público, que vai
+  no CHANGELOG) e no `template_sources`, o `absolute_url()` e o `route()`/`asset()` absolutos pela variável
+  oculta.
 - `crates/rwfw-core/src/app.rs`, no `build_app`: a config `mail:` e o registro dos Mailables antes do
   `Registry::load`; os orçamentos `rwfw.mail.*` declarados antes do `check_all` dos limites; a checagem dos
   templates, a da tabela e o `state.mail` depois da view; o `/__rwfw/mail` montado com as rotas de dev.
@@ -1335,7 +1393,8 @@ O UPGRADING, na seção 0.1.0-alpha.22 → 0.1.0-alpha.23:
 
 O CHANGELOG lista o Added (o `state.mail`, o `#[mailable]`, os transportes, o livro, o `/__rwfw/mail`, os
 comandos, o `app.mail()`, o Mailpit) e o Changed (o prefixo `mail:` reservado, a camada de templates do
-framework, o `route()` e o `asset()` absolutos no e-mail, o `lettre=error` no log, as dependências novas).
+framework e o campo novo no `Layers`, o `route()` e o `asset()` absolutos no e-mail, o `jobs:retry` de um e-mail
+que devolve o livro, o `lettre=error` no log, as dependências novas).
 
 ## Testes
 
@@ -1360,23 +1419,31 @@ framework, o `route()` e o `asset()` absolutos no e-mail, o `lettre=error` no lo
   do primeiro e o segundo aceita; "adiou" falha a tentativa sem pausar nada; "recusou o destinatário" com um de
   dois segue com o outro e grava o recusado; com o único, morre `rejected`; "recusou a mensagem" no primeiro passa
   ao segundo, e nos dois morre;
-- o orçamento: a recusa por concorrência espera pelo mesmo transporte; a pausa passa ao próximo; todos em pausa
-  e o job espera sem gastar tentativa e sem rodar o `context`; o `expire` vencido mata com `expired` e roda o
-  `failed`;
+- o orçamento: a recusa por concorrência espera pelo mesmo transporte; a pausa e o circuito aberto passam ao
+  próximo sem esperar no processo; todos em pausa e o job espera sem gastar tentativa e sem rodar o `context`; o
+  `expire` vencido mata com `expired` e roda o `failed`;
+- a cota: o `550 5.4.5` do Google no `MAIL FROM` e o `554 5.2.0 .. SubmissionQuotaExceededException` do Office 365
+  no ponto final pausam o transporte por 15 min, sem gastar tentativa e sem matar o envio;
+- "recusou a mensagem" num transporte e o outro pulado pela pausa: a tentativa falha, o envio não morre;
 - o disjuntor: cinco "não pegou" de conexão abrem o circuito; cinco "recusou o destinatário" não abrem;
 - o ambíguo com `resend`: a linha volta a `queued` com o `uncertain_on`, e a tentativa seguinte começa por esse
-  transporte, mesmo que ele não seja o primeiro do `send_by`, e espera pela recusa do orçamento dele; com `skip`:
-  `uncertain`, o job morto e o `failed` com `maybe_delivered()`;
+  transporte, mesmo que ele não seja o primeiro do `send_by`; se ele "não pegou" a cópia nova, segue pelo próximo;
+  com `skip`: `uncertain`, o job morto e o `failed` com `maybe_delivered()`;
 - `sending` no começo de uma tentativa segue a política; `sent` no começo conclui sem mandar;
 - a fence: um `sent` de uma execução antiga vence o `sending` de outra, e a outra não grava `queued` por cima;
   o gancho não chama o `failed` com a linha `sent`;
 - a falha antes do ponto sem volta (o orçamento recusa, o connect falha) deixa `queued`, e o `skip` não entra;
-- o prazo do job: com pouco tempo sobrando, a tentativa não começa outra chamada; o prazo vencido na última
-  tentativa, com a linha `sending`, grava `uncertain` e chama o `failed` com `maybe_delivered()`;
+- o prazo do job: com pouco tempo sobrando, a tentativa não começa outra chamada; com 50 destinatários a primeira
+  chamada cabe no `timeout` padrão; o prazo vencido na última tentativa, com a linha `sending`, grava `uncertain`
+  e chama o `failed` com `maybe_delivered()`;
 - o `MailError::skip` grava `skipped` e não roda o `failed`; o commit do `context` antes do transporte;
 - o `failed` que manda um e-mail que morre não chama o `failed` do segundo;
 - a reconciliação: o `rwfw jobs cancel` leva a linha a `cancelled`; dados ilegíveis e um Mailable removido levam
-  a `failed`;
+  a `failed` com `abandoned`; um job morto com o gancho pendente fica para o gancho, e a linha `queued` com
+  `uncertain_on` vira `uncertain`;
+- o `jobs:retry` de um job `mail:` com a linha `failed` devolve a linha a `queued` e o e-mail sai; recusado pelo
+  R19 (dados fora), o livro não muda;
+- o `MailError::fatal` mata na hora com o motivo `fatal` e roda o `failed`;
 - o `sensitive`: os dados saem ao concluir, ficam até o `failed` rodar, e o `#[mailable(sensitive = false)]` os
   mantém; o assunto vira `<sensitive>` no livro, salvo o `ledger_subject`;
 - a limpeza: o erro do job sem o endereço, a parte local e o nome, vindo do transporte, do `context`, da
@@ -1401,9 +1468,10 @@ framework, o `route()` e o `asset()` absolutos no e-mail, o `lettre=error` no lo
 
 **O SMTP, contra um servidor de teste em processo** (um `TcpListener` que fala o protocolo e responde o que o
 teste manda, inclusive nada): cada linha da tabela da seção 6, por fase; o servidor que não manda o 220 e o que
-trava depois do ponto (o prazo da fase vence, e o teste mede que vence); o 354 seguido do `sending` no livro; o
-recusa por tamanho no ponto final; o STARTTLS exigido e a recusa quando falta; o EHLO com o `hello_name`; vários destinatários
-com um recusado; o `QUIT` no fim.
+trava depois do ponto (o prazo da fase vence, e o teste mede que vence); a conexão que cai no meio do corpo (não
+pegou) contra a que cai depois do ponto final (ambíguo), pela marca do iterador; o 354 seguido do `sending` no
+livro; a recusa por tamanho no ponto final; o STARTTLS exigido e a recusa quando falta; o EHLO com o `hello_name`;
+vários destinatários com um recusado; o `QUIT` no fim.
 
 **O SES, contra um servidor HTTP de teste:** a assinatura SigV4 (o cabeçalho `Authorization` com a região e o
 serviço `ses`, com a hora do sistema sob o `travel`), o corpo Raw em base64, o tipo do erro pelo cabeçalho e pelo
@@ -1422,10 +1490,12 @@ do framework, `on_uncertain` fora de `resend`/`skip`, duração inválida; e o `
 
 - Um módulo declara um Mailable com `#[mailable]`, os templates em `web/templates/mail/`, e o `send_in` na
   transação manda pelo worker, com o livro e o Message-ID estável.
-- O SMTP tem prazo em cada fase, e um relay que trava passa ao próximo transporte no primeiro e-mail.
-- O failover passa ao próximo transporte só nas classes da seção 6, nenhum ambíguo passa adiante, e o orçamento
-  de cada transporte pausa e abre o circuito entre instâncias só pelo transporte doente.
-- O livro não perde nem duplica por corrida entre execuções, e o `skip` nunca marca como incerto o que não saiu.
+- O SMTP tem prazo em cada fase, e um relay que trava antes do ponto final passa ao próximo transporte no primeiro
+  e-mail; o que trava depois dele é ambíguo e segue a política.
+- O failover passa ao próximo transporte só nas classes da seção 6, nenhum ambíguo passa adiante na mesma
+  tentativa, e o orçamento de cada transporte pausa e abre o circuito entre instâncias só pelo transporte doente.
+- O livro não duplica por corrida entre execuções, e o `skip` só marca como incerto o que passou do ponto sem
+  volta (no SMTP, o 354 do `DATA`; num transporte do app, a chamada ao `send`).
 - O `failed` roda quando o envio morre, também por prazo, e sabe quando o e-mail pode ter chegado.
 - Os dados saem do log, da linha e de todo erro do job.
 - O `/__rwfw/mail` mostra cada Mailable no dev posto, e o Mailpit recebe no app gerado.
