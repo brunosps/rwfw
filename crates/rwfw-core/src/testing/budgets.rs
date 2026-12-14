@@ -38,18 +38,32 @@ impl TestBudgets {
         self.state.budgets.clone()
     }
 
-    /// The pause, the failures, the slots held and the spend of the current period of `name`.
+    /// The pause, the failures, the slots held and the spend of the current period of `name`,
+    /// once what the budgets do in the background ended (a dropped permit, an acquire dropped
+    /// part-way give back in a task of their own).
     pub async fn show(&self, name: &str) -> BudgetState {
         self.show_partition(name, "").await
     }
 
     /// [`show`](Self::show) of one partition.
     pub async fn show_partition(&self, name: &str, partition: &str) -> BudgetState {
+        self.idle().await;
         self.state
             .budgets
             .show(name, partition)
             .await
             .unwrap_or_else(|error| panic!("budget `{name}`: {error}"))
+    }
+
+    /// Wait (in real time, up to 10 s) for the budgets' background tasks to end.
+    pub async fn idle(&self) {
+        for _ in 0..1000 {
+            if self.state.budgets.idle() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the budgets' background tasks did not end in 10 s");
     }
 
     /// Pause `name` for `pause`, as the provider's `Retry-After` would.

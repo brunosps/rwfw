@@ -164,6 +164,25 @@ impl Store {
         self.settings_item("on", lock_ms)
     }
 
+    /// For a statement whose first lock comes from a data-modifying CTE (a `DELETE … RETURNING`
+    /// that the rest reads), on Postgres: the settings of [`sync_commit`](Self::sync_commit) as a
+    /// CTE of their own, `rwfw_settings`, and the condition for that `DELETE`'s `WHERE`. The
+    /// condition is an uncorrelated `EXISTS`, which the plan runs once before the scan: the
+    /// `lock_timeout` holds for the `DELETE`'s row locks, and the commit is synchronous even when
+    /// the `DELETE` finds nothing. A subselect joined in the `FROM` runs where the plan puts it,
+    /// which can be after the locks.
+    pub(crate) fn sync_gate(&self, lock_ms: u32) -> (Sql, Sql) {
+        let lock = format!("{lock_ms}ms");
+        (
+            sql!(
+                "rwfw_settings AS MATERIALIZED (
+                   SELECT set_config('synchronous_commit', 'on', true) AS commit_mode,
+                          set_config('lock_timeout', {lock}, true) AS lock_wait)"
+            ),
+            sql!("EXISTS (SELECT 1 FROM rwfw_settings)"),
+        )
+    }
+
     fn settings_item(&self, commit: &'static str, lock_ms: u32) -> Sql {
         match self.backend() {
             DatabaseBackend::Sqlite => sql!("(SELECT 1) AS rwfw_settings"),

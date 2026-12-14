@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -290,10 +290,30 @@ struct Inner {
     store: Store,
     clock: Clock,
     recent: Mutex<HashMap<String, Recent>>,
-    /// `(name, period)` of the spend limits already logged as reached.
-    spend_warned: Mutex<HashSet<(String, String)>>,
+    /// `(name, partition, period)` of the spend limits already logged as reached; cleared when
+    /// it holds 10 000.
+    spend_warned: Mutex<HashSet<(String, String, String)>>,
     reservations: AtomicU64,
     charging: AtomicBool,
+    /// The tasks of the budgets running in the background: a dropped guard or permit, a
+    /// detached step (`TestBudgets::show` waits for them).
+    in_flight: AtomicUsize,
+}
+
+/// One background task of the budgets, counted while it lives.
+struct InFlight(Arc<Inner>);
+
+impl InFlight {
+    fn of(budgets: &Budgets) -> Self {
+        budgets.inner.in_flight.fetch_add(1, Ordering::SeqCst);
+        Self(budgets.inner.clone())
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// What this instance saw of a budget lately: the refusals of the last minute and how long a
@@ -333,8 +353,14 @@ impl Budgets {
                 spend_warned: Mutex::new(HashSet::new()),
                 reservations: AtomicU64::new(0),
                 charging: AtomicBool::new(false),
+                in_flight: AtomicUsize::new(0),
             }),
         }
+    }
+
+    /// No task of the budgets runs in the background.
+    pub(crate) fn idle(&self) -> bool {
+        self.inner.in_flight.load(Ordering::SeqCst) == 0
     }
 
     /// The budget `name`. A name nobody declared is a programming error: it panics.
@@ -395,7 +421,7 @@ impl Budgets {
         } else {
             acquires.iter().filter_map(|acquire| acquire.max_wait).max()
         };
-        let deadline = max_wait.map(|wait| Instant::now() + wait);
+        let deadline = max_wait.map(deadline_of);
         loop {
             let mut taken = Vec::with_capacity(acquires.len());
             let mut refusal = None;
@@ -410,7 +436,13 @@ impl Budgets {
             }
             let Some(refused) = refusal else {
                 return Ok(Permits {
-                    permits: taken.into_iter().map(Permit::new).collect(),
+                    permits: taken
+                        .into_iter()
+                        .map(|taken| {
+                            let renewal = Renewal::start(&taken.parts);
+                            Permit::new(taken, renewal)
+                        })
+                        .collect(),
                 });
             };
             for one in taken.into_iter().rev() {
@@ -431,7 +463,8 @@ impl Budgets {
             return None;
         }
         let wait = refused.wait_from(self.inner.clock.now())?;
-        (Instant::now() + wait <= deadline).then_some(wait.max(Duration::from_millis(10)))
+        (Instant::now().checked_add(wait)? <= deadline)
+            .then_some(wait.max(Duration::from_millis(10)))
     }
 
     /// Charge the expired reservations at their estimate, a batch of 500 (`maintain`).
@@ -456,7 +489,9 @@ impl Budgets {
         };
         let budgets = self.clone();
         let clock = self.inner.clock.clone();
+        let flight = InFlight::of(self);
         handle.spawn(clock.scope(async move {
+            let _flight = flight;
             let _ = tokio::time::timeout(DEADLINE, budgets.charge_expired()).await;
             budgets.inner.charging.store(false, Ordering::Release);
         }));
@@ -621,7 +656,14 @@ impl Budget {
                 .spend_warned
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            warned.insert((self.declared.name.clone(), period.to_string()))
+            if warned.len() >= 10_000 {
+                warned.clear();
+            }
+            warned.insert((
+                self.declared.name.clone(),
+                partition.to_string(),
+                period.to_string(),
+            ))
         };
         if !first {
             return;
@@ -677,8 +719,10 @@ impl Budget {
         }
     }
 
-    /// Pause the budget for `asked`, cut to `max_pause`.
-    async fn pause(&self, partition: &str, asked: Duration) {
+    /// Pause the budget for `asked`, cut to `max_pause`. A probe that got this answer gives the
+    /// probe back: the next acquire after the pause probes again.
+    async fn pause(&self, parts: &Parts, asked: Duration) {
+        let partition = parts.partition.as_str();
         let declared = &self.declared;
         let name = &declared.name;
         let pause = asked.min(declared.max_pause);
@@ -707,6 +751,16 @@ impl Budget {
                 from_micros(until).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
                 human(asked)
             );
+        }
+        if parts.probe {
+            let _ = quiet(database::give_back(
+                store,
+                name,
+                partition,
+                None,
+                Some(parts.holder),
+            ))
+            .await;
         }
     }
 
@@ -785,7 +839,7 @@ impl Acquire {
     }
 
     /// Wait in this process up to `wait` for the rate, a pause, the circuit or a slot, instead
-    /// of a refusal. Never under a controlled clock.
+    /// of a refusal (30 days at most). Never under a controlled clock.
     pub fn max_wait(mut self, wait: Duration) -> Self {
         self.max_wait = Some(wait);
         self
@@ -808,19 +862,22 @@ impl Acquire {
         } else {
             self.max_wait
         };
-        let deadline = max_wait.map(|wait| Instant::now() + wait);
+        let deadline = max_wait.map(deadline_of);
         loop {
             let extra_us = deadline.map_or(0, |deadline| {
                 duration_micros(deadline.saturating_duration_since(Instant::now()))
             });
             match self.take_detached(extra_us).await {
                 Ok(taken) => {
+                    // The slot's lease is renewed from now: a sleep for the rate below may last
+                    // longer than it.
+                    let renewal = Renewal::start(&taken.parts);
                     if taken.ready_in > Duration::ZERO {
                         // The rate's slot is ahead, within the wait: sleep until it, holding
                         // the guard, which gives everything back if this is dropped.
                         tokio::time::sleep(taken.ready_in).await;
                     }
-                    return Ok(Permit::new(taken));
+                    return Ok(Permit::new(taken, renewal));
                 }
                 Err(refused) => match budgets.wait_within(&refused, deadline) {
                     Some(wait) => tokio::time::sleep(wait).await,
@@ -838,7 +895,9 @@ impl Acquire {
         let acquire = self.clone();
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let clock = self.budget.budgets.inner.clock.clone();
+        let flight = InFlight::of(&self.budget.budgets);
         tokio::spawn(clock.scope(async move {
+            let _flight = flight;
             let result = acquire.take(extra_us).await;
             if let Err(Ok(taken)) = sender.send(result) {
                 taken.undo().await;
@@ -910,6 +969,8 @@ impl Acquire {
                     return Err(budget.concurrency_refused(slots));
                 }
                 Err(_) => {
+                    // The statement may have taken a slot after the deadline: free it by holder.
+                    taken.parts.slot_unknown = true;
                     taken.undo().await;
                     return Err(budget.unavailable());
                 }
@@ -952,6 +1013,12 @@ impl Acquire {
                     return Err(budget.refusal(Reason::Spend, retry_at));
                 }
                 Err(_) => {
+                    // The reservation may have gone in after the deadline: give it back by id.
+                    taken.parts.reservation = Some(Reservation {
+                        id,
+                        period,
+                        estimate: amount,
+                    });
                     taken.undo().await;
                     return Err(budget.unavailable());
                 }
@@ -967,7 +1034,16 @@ impl Acquire {
             match store
                 .run(
                     DEADLINE,
-                    database::take_rate(store, name, partition, rate_of, extra_us, lease_us),
+                    database::take_rate(
+                        store,
+                        name,
+                        partition,
+                        rate_of,
+                        extra_us,
+                        lease_us,
+                        declared.circuit.is_some(),
+                        taken.parts.holder,
+                    ),
                 )
                 .await
             {
@@ -1031,11 +1107,17 @@ struct Parts {
     /// The weight, the numbers and the `tat` this acquire set.
     rate: Option<(u32, Params, i64)>,
     probe: bool,
+    /// Step 2 got no answer in time: a slot may be held by this holder.
+    slot_unknown: bool,
 }
 
 impl Parts {
     fn holds(&self) -> bool {
-        self.slot.is_some() || self.reservation.is_some() || self.rate.is_some() || self.probe
+        self.slot.is_some()
+            || self.slot_unknown
+            || self.reservation.is_some()
+            || self.rate.is_some()
+            || self.probe
     }
 
     /// Give back exactly what was taken: the part of the rate's slot still ahead of the clock
@@ -1051,7 +1133,7 @@ impl Parts {
                 name,
                 &self.partition,
                 self.rate,
-                self.probe,
+                self.probe.then_some(self.holder),
             ))
             .await;
         }
@@ -1070,7 +1152,28 @@ impl Parts {
                 self.holder,
             ))
             .await;
+        } else if self.slot_unknown {
+            let _ = quiet(database::release_holder(
+                store,
+                name,
+                &self.partition,
+                self.holder,
+            ))
+            .await;
         }
+    }
+
+    /// Run `work` in a task of its own, on the budget's clock, and wait for it: a caller dropped
+    /// part-way (a `timeout`, a job aborted, a client gone) leaves it to finish, so a slot or a
+    /// reservation is never left behind half given back.
+    async fn detached(&self, work: impl Future<Output = ()> + Send + 'static) {
+        let clock = self.budget.budgets.inner.clock.clone();
+        let flight = InFlight::of(&self.budget.budgets);
+        let _ = tokio::spawn(clock.scope(async move {
+            let _flight = flight;
+            work.await;
+        }))
+        .await;
     }
 }
 
@@ -1096,6 +1199,7 @@ impl Taken {
                 reservation: None,
                 rate: None,
                 probe: false,
+                slot_unknown: false,
             },
             ready_in: Duration::ZERO,
             armed: true,
@@ -1105,7 +1209,10 @@ impl Taken {
     async fn undo(mut self) {
         self.armed = false;
         if self.parts.holds() {
-            self.parts.give_back().await;
+            let parts = self.parts.clone();
+            self.parts
+                .detached(async move { parts.give_back().await })
+                .await;
         }
     }
 }
@@ -1120,7 +1227,11 @@ impl Drop for Taken {
         };
         let parts = self.parts.clone();
         let clock = parts.budget.budgets.inner.clock.clone();
-        handle.spawn(clock.scope(async move { parts.give_back().await }));
+        let flight = InFlight::of(&parts.budget.budgets);
+        handle.spawn(clock.scope(async move {
+            let _flight = flight;
+            parts.give_back().await;
+        }));
     }
 }
 
@@ -1134,8 +1245,7 @@ impl Drop for Taken {
 pub struct Permit {
     parts: Option<Parts>,
     spent: Option<u64>,
-    renewal: Option<tokio::task::JoinHandle<()>>,
-    lost: Arc<AtomicBool>,
+    renewal: Renewal,
     started: Instant,
 }
 
@@ -1155,16 +1265,12 @@ impl fmt::Debug for Permit {
 }
 
 impl Permit {
-    fn new(mut taken: Taken) -> Self {
+    fn new(mut taken: Taken, renewal: Renewal) -> Self {
         taken.armed = false;
-        let parts = taken.parts.clone();
-        let lost = Arc::new(AtomicBool::new(false));
-        let renewal = renew(&parts, lost.clone());
         Self {
-            parts: Some(parts),
+            parts: Some(taken.parts.clone()),
             spent: None,
             renewal,
-            lost,
             started: Instant::now(),
         }
     }
@@ -1185,12 +1291,6 @@ impl Permit {
         self
     }
 
-    fn stop_renewal(&mut self) {
-        if let Some(renewal) = self.renewal.take() {
-            renewal.abort();
-        }
-    }
-
     /// End the permit with what the provider answered: the cost is settled, `Ok` resets the
     /// failures (and closes the circuit after the probe), `Failed` counts one, `RetryAfter`
     /// pauses the budget for every instance; the slot is freed.
@@ -1198,7 +1298,37 @@ impl Permit {
         let Some(parts) = self.parts.take() else {
             return;
         };
-        self.stop_renewal();
+        self.renewal.stop();
+        let (spent, lost, started) = (self.spent, self.renewal.lost.clone(), self.started);
+        let detached = parts.clone();
+        detached
+            .detached(finish(parts, spent, lost, started, outcome))
+            .await;
+    }
+
+    /// The call did not happen: give back the slot, the reservation (if it has not expired),
+    /// the part of the rate's slot still ahead of the clock, and the probe.
+    pub async fn cancel(mut self) {
+        let Some(parts) = self.parts.take() else {
+            return;
+        };
+        self.renewal.stop();
+        let detached = parts.clone();
+        detached
+            .detached(async move { parts.give_back().await })
+            .await;
+    }
+}
+
+/// The work of [`Permit::finish`], in a task of its own.
+async fn finish(
+    parts: Parts,
+    spent: Option<u64>,
+    lost: Arc<AtomicBool>,
+    started: Instant,
+    outcome: Outcome,
+) {
+    {
         let budget = &parts.budget;
         let declared = &budget.declared;
         if !declared.enabled {
@@ -1206,11 +1336,9 @@ impl Permit {
         }
         let name = declared.name.as_str();
         let store = budget.store();
-        budget
-            .budgets
-            .held(name, self.started.elapsed().as_secs_f64());
+        budget.budgets.held(name, started.elapsed().as_secs_f64());
         if let Some(reservation) = &parts.reservation {
-            let amount = self.spent.map_or(reservation.estimate, |spent| {
+            let amount = spent.map_or(reservation.estimate, |spent| {
                 i64::try_from(spent).unwrap_or(i64::MAX)
             });
             budget.settle(&parts.partition, reservation, amount).await;
@@ -1249,7 +1377,7 @@ impl Permit {
                     .await
                         && state.failures == 0
                         && state.pause_reason.as_deref() == Some("circuit")
-                        && state.paused_until == Some(state.now + open_us)
+                        && state.paused_until >= Some(state.now + open_us)
                     {
                         if parts.probe {
                             tracing::warn!(
@@ -1270,26 +1398,16 @@ impl Permit {
                     }
                 }
             }
-            Outcome::RetryAfter(wait) => budget.pause(&parts.partition, wait).await,
-            Outcome::Throttled => budget.pause(&parts.partition, declared.default_pause).await,
+            Outcome::RetryAfter(wait) => budget.pause(&parts, wait).await,
+            Outcome::Throttled => budget.pause(&parts, declared.default_pause).await,
         }
-        budget.release(&parts, &self.lost).await;
-    }
-
-    /// The call did not happen: give back the slot, the reservation (if it has not expired),
-    /// the part of the rate's slot still ahead of the clock, and the probe.
-    pub async fn cancel(mut self) {
-        let Some(parts) = self.parts.take() else {
-            return;
-        };
-        self.stop_renewal();
-        parts.give_back().await;
+        budget.release(&parts, &lost).await;
     }
 }
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        self.stop_renewal();
+        self.renewal.stop();
         let Some(parts) = self.parts.take() else {
             return;
         };
@@ -1307,9 +1425,11 @@ impl Drop for Permit {
             return;
         };
         let spent = self.spent;
-        let lost = self.lost.clone();
+        let lost = self.renewal.lost.clone();
         let clock = parts.budget.budgets.inner.clock.clone();
+        let flight = InFlight::of(&parts.budget.budgets);
         handle.spawn(clock.scope(async move {
+            let _flight = flight;
             let budget = parts.budget.clone();
             if let Some(reservation) = &parts.reservation {
                 let amount = spent.map_or(reservation.estimate, |spent| {
@@ -1322,36 +1442,59 @@ impl Drop for Permit {
     }
 }
 
-/// Renew the slot's lease every third of it while the permit lives; a renewal that finds
-/// another holder stops and marks the lease lost.
-fn renew(parts: &Parts, lost: Arc<AtomicBool>) -> Option<tokio::task::JoinHandle<()>> {
-    let slot = parts.slot?;
-    let handle = tokio::runtime::Handle::try_current().ok()?;
-    let budget = parts.budget.clone();
-    let partition = parts.partition.clone();
-    let holder = parts.holder;
-    let lease = budget.declared.lease;
-    let every = (lease / 3).max(Duration::from_millis(100));
-    let clock = budget.budgets.inner.clock.clone();
-    Some(handle.spawn(clock.scope(async move {
-        let lease_us = duration_micros(lease);
-        loop {
-            tokio::time::sleep(every).await;
-            let renewed = quiet(database::renew_slot(
-                budget.store(),
-                budget.name(),
-                &partition,
-                slot,
-                holder,
-                lease_us,
-            ))
-            .await;
-            if let Some(Ok(false)) = renewed {
-                lost.store(true, Ordering::Release);
-                return;
-            }
+/// The renewal of a slot's lease, every third of it, from the acquire to the end of the permit;
+/// a renewal that finds another holder stops and marks the lease lost. Dropped, it stops.
+struct Renewal {
+    handle: Option<tokio::task::JoinHandle<()>>,
+    lost: Arc<AtomicBool>,
+}
+
+impl Renewal {
+    fn start(parts: &Parts) -> Self {
+        let lost = Arc::new(AtomicBool::new(false));
+        let handle = parts.slot.and_then(|slot| {
+            let handle = tokio::runtime::Handle::try_current().ok()?;
+            let budget = parts.budget.clone();
+            let partition = parts.partition.clone();
+            let holder = parts.holder;
+            let lease = budget.declared.lease;
+            let every = (lease / 3).max(Duration::from_millis(100));
+            let clock = budget.budgets.inner.clock.clone();
+            let lost = lost.clone();
+            Some(handle.spawn(clock.scope(async move {
+                let lease_us = duration_micros(lease);
+                loop {
+                    tokio::time::sleep(every).await;
+                    let renewed = quiet(database::renew_slot(
+                        budget.store(),
+                        budget.name(),
+                        &partition,
+                        slot,
+                        holder,
+                        lease_us,
+                    ))
+                    .await;
+                    if let Some(Ok(false)) = renewed {
+                        lost.store(true, Ordering::Release);
+                        return;
+                    }
+                }
+            })))
+        });
+        Self { handle, lost }
+    }
+
+    fn stop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
         }
-    })))
+    }
+}
+
+impl Drop for Renewal {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 /// The permits of [`Budgets::acquire_all`]: what is done to them is done to each.
@@ -1370,15 +1513,21 @@ impl Permits {
     }
 
     pub async fn finish(self, outcome: Outcome) {
-        for permit in self.permits {
-            permit.finish(outcome).await;
-        }
+        let _ = tokio::spawn(async move {
+            for permit in self.permits {
+                permit.finish(outcome).await;
+            }
+        })
+        .await;
     }
 
     pub async fn cancel(self) {
-        for permit in self.permits.into_iter().rev() {
-            permit.cancel().await;
-        }
+        let _ = tokio::spawn(async move {
+            for permit in self.permits.into_iter().rev() {
+                permit.cancel().await;
+            }
+        })
+        .await;
     }
 
     /// Each permit, in the order of the budgets' names: when the answer of one does not hold
@@ -1659,6 +1808,12 @@ fn is_deadlock(error: &DbErr) -> bool {
     text.contains("40P01") || text.contains("deadlock detected")
 }
 
+/// The deadline of a `max_wait`, 30 days at most (so `Duration::MAX` waits long, without
+/// overflowing the instant).
+fn deadline_of(wait: Duration) -> Instant {
+    Instant::now() + wait.min(Duration::from_secs(30 * 24 * 3600))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1901,6 +2056,52 @@ mod tests {
             .unwrap_err();
         assert_eq!(refused.reason(), Reason::Paused);
         assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    /// The slot's lease is renewed while a `max_wait` sleeps for the rate: no one else takes the
+    /// slot of `concurrency(1)` meanwhile.
+    #[tokio::test]
+    async fn the_lease_holds_while_max_wait_sleeps_for_the_rate() {
+        let budgets = on_the_system_clock(|l| {
+            l.budget("slow")
+                .rate(1, Duration::from_secs(3))
+                .concurrency(1)
+                .lease(Duration::from_secs(1));
+        })
+        .await;
+        let budget = budgets.get("slow");
+        budget.acquire().await.unwrap().finish(Outcome::Ok).await;
+        let waiting = tokio::spawn({
+            let budget = budget.clone();
+            async move {
+                budget
+                    .acquire()
+                    .max_wait(Duration::from_secs(5))
+                    .await
+                    .unwrap()
+            }
+        });
+        // Past one lease and past two, the slot is still the waiting acquire's.
+        for _ in 0..2 {
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            assert_eq!(budgets.show("slow", "").await.unwrap().slots_taken, 1);
+        }
+        waiting.await.unwrap().finish(Outcome::Ok).await;
+    }
+
+    #[tokio::test]
+    async fn a_max_wait_of_duration_max_does_not_overflow() {
+        let budgets = on_the_system_clock(|l| {
+            l.budget("free").concurrency(1);
+        })
+        .await;
+        let permit = budgets
+            .get("free")
+            .acquire()
+            .max_wait(Duration::MAX)
+            .await
+            .unwrap();
+        permit.finish(Outcome::Ok).await;
     }
 
     #[test]

@@ -42,6 +42,7 @@ CREATE TABLE public.rwfw_budgets (
     paused_until TIMESTAMPTZ,
     pause_reason TEXT,
     probe_until  TIMESTAMPTZ,
+    probe_holder UUID,
     failures     INTEGER NOT NULL DEFAULT 0,
     failed_at    TIMESTAMPTZ,
     PRIMARY KEY (name, partition),

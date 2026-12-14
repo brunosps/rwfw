@@ -57,11 +57,13 @@ impl From<anyhow::Error> for AppError {
             Ok(app) => return app,
             Err(error) => error,
         };
-        if let Some(limited) = error.downcast_ref::<crate::limits::Limited>() {
-            return limited.clone().into();
-        }
-        if let Some(refused) = error.downcast_ref::<crate::budget::Refused>() {
-            return refused.clone().into();
+        for cause in error.chain() {
+            if let Some(limited) = cause.downcast_ref::<crate::limits::Limited>() {
+                return limited.clone().into();
+            }
+            if let Some(refused) = cause.downcast_ref::<crate::budget::Refused>() {
+                return refused.clone().into();
+            }
         }
         AppError::Internal(error)
     }

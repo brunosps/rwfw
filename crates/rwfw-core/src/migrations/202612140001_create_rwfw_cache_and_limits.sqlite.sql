@@ -29,6 +29,7 @@ CREATE TABLE rwfw_budgets (
     paused_until INTEGER,
     pause_reason TEXT,
     probe_until  INTEGER,
+    probe_holder TEXT,
     failures     INTEGER NOT NULL DEFAULT 0,
     failed_at    INTEGER,
     PRIMARY KEY (name, partition),

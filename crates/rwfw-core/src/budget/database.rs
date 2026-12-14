@@ -217,6 +217,29 @@ pub(crate) async fn release_slot(
     Ok(changed > 0)
 }
 
+/// Free any slot `holder` holds: after a step 2 whose answer did not come (a timeout), the
+/// statement may still have taken one.
+pub(crate) async fn release_holder(
+    store: &Store,
+    name: &str,
+    partition: &str,
+    holder: Uuid,
+) -> Result<bool, DbErr> {
+    let backend = store.backend();
+    let slots = table(backend, "slots");
+    let long_ago = epoch(backend);
+    let settings = store.async_commit(200);
+    let holder = id_sql(backend, holder);
+    let changed = sql!(
+        "UPDATE {slots} SET holder = NULL, lease_until = {long_ago}
+          WHERE (name, partition) IN (SELECT {name}, {partition}{settings})
+            AND holder = {holder}"
+    )
+    .execute(store.db())
+    .await?;
+    Ok(changed > 0)
+}
+
 /// Step 3: reserve `amount` of the period's `cap`, durably. It goes in when
 /// `spent + reserved + amount ≤ cap` and `spent + reserved < cap`; the insert of the period's
 /// first reservation checks the same.
@@ -331,13 +354,14 @@ pub(crate) async fn settle(store: &Store, id: Uuid, spent: i64) -> Result<bool, 
         txn.commit().await?;
         return Ok(true);
     }
-    let settings = store.sync_item(LOCK_MS);
+    let (settings, first) = store.sync_gate(LOCK_MS);
     let row = sql!(
-        "WITH r AS (
-           DELETE FROM {reservations} WHERE id = {id}
+        "WITH {settings},
+         r AS (
+           DELETE FROM {reservations} WHERE id = {id} AND {first}
            RETURNING name, partition, period_start, amount)
          UPDATE {spend} AS s SET reserved = s.reserved - r.amount, spent = s.spent + {spent}
-           FROM r, {settings}
+           FROM r
           WHERE s.name = r.name AND s.partition = r.partition AND s.period_start = r.period_start
          RETURNING 1 AS one"
     )
@@ -405,17 +429,19 @@ pub(crate) async fn charge_expired(store: &Store) -> Result<u64, DbErr> {
         txn.commit().await?;
         return Ok(gone.len() as u64);
     }
-    let settings = store.sync_item(LOCK_MS);
+    let (settings, first) = store.sync_gate(LOCK_MS);
     sql!(
-        "WITH d AS (
+        "WITH {settings},
+         d AS (
            DELETE FROM {reservations}
             WHERE id IN (SELECT id FROM {reservations} WHERE expires_at <= {now} LIMIT 500)
+              AND {first}
            RETURNING name, partition, period_start, amount),
          sums AS (
            SELECT name, partition, period_start, sum(amount) AS amount FROM d
             GROUP BY name, partition, period_start)
          UPDATE {spend} AS t SET reserved = t.reserved - sums.amount, spent = t.spent + sums.amount
-           FROM sums, {settings}
+           FROM sums
           WHERE t.name = sums.name AND t.partition = sums.partition
             AND t.period_start = sums.period_start"
     )
@@ -434,6 +460,7 @@ pub(crate) struct Taken {
 /// budget is neither paused nor probed by another permit. When the pause that ended was the
 /// circuit's, this acquire becomes the probe: `probe_until` is set in the same statement.
 /// `extra_us` widens the rate's tolerance for a `max_wait`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn take_rate(
     store: &Store,
     name: &str,
@@ -441,6 +468,8 @@ pub(crate) async fn take_rate(
     rate: Option<(u32, Params)>,
     extra_us: i64,
     lease_us: i64,
+    circuit: bool,
+    holder: Uuid,
 ) -> Result<Taken, DbErr> {
     let backend = store.backend();
     let budgets = table(backend, "budgets");
@@ -452,11 +481,17 @@ pub(crate) async fn take_rate(
         _ => sql!("TRUE"),
     };
     let lease = plus(backend, lease_us);
-    let free = sql!(
-        "(rwfw_budgets.paused_until IS NULL OR rwfw_budgets.paused_until <= {now})
-         AND NOT (COALESCE(rwfw_budgets.pause_reason, '') = 'circuit'
-                  AND rwfw_budgets.probe_until IS NOT NULL AND rwfw_budgets.probe_until > {now})"
-    );
+    // Without a circuit declared, a row the circuit left (the declaration changed) only pauses.
+    let free = if circuit {
+        sql!(
+            "(rwfw_budgets.paused_until IS NULL OR rwfw_budgets.paused_until <= {now})
+             AND NOT (COALESCE(rwfw_budgets.pause_reason, '') = 'circuit'
+                      AND rwfw_budgets.probe_until IS NOT NULL
+                      AND rwfw_budgets.probe_until > {now})"
+        )
+    } else {
+        sql!("(rwfw_budgets.paused_until IS NULL OR rwfw_budgets.paused_until <= {now})")
+    };
     let (ok, next, first) = match rate {
         Some((n, params)) => {
             let cost = plus(backend, params.cost(n));
@@ -469,15 +504,24 @@ pub(crate) async fn take_rate(
         }
         None => (sql!("({free})"), sql!("rwfw_budgets.tat"), epoch(backend)),
     };
+    let probe = if circuit {
+        let probes = sql!("{ok} AND COALESCE(rwfw_budgets.pause_reason, '') = 'circuit'");
+        let holder = id_sql(backend, holder);
+        sql!(
+            ",
+           probe_until = CASE WHEN {probes} THEN {now}{lease} ELSE rwfw_budgets.probe_until END,
+           probe_holder = CASE WHEN {probes} THEN {holder} ELSE rwfw_budgets.probe_holder END"
+        )
+    } else {
+        Sql::new()
+    };
     let row = sql!(
         "INSERT INTO {budgets} (name, partition, tat, allowed)
          SELECT {name}, {partition}, {first}, {yes}{settings}
           WHERE true
          ON CONFLICT (name, partition) DO UPDATE SET
            allowed = {ok},
-           tat = CASE WHEN {ok} THEN {next} ELSE rwfw_budgets.tat END,
-           probe_until = CASE WHEN {ok} AND COALESCE(rwfw_budgets.pause_reason, '') = 'circuit'
-                              THEN {now}{lease} ELSE rwfw_budgets.probe_until END
+           tat = CASE WHEN {ok} THEN {next} ELSE rwfw_budgets.tat END{probe}
          RETURNING allowed, tat, paused_until, pause_reason, probe_until, failures, {now} AS now_at"
     )
     .one(store.db())
@@ -495,7 +539,7 @@ pub(crate) async fn give_back(
     name: &str,
     partition: &str,
     rate: Option<(u32, Params, i64)>,
-    probe: bool,
+    probe: Option<Uuid>,
 ) -> Result<(), DbErr> {
     let backend = store.backend();
     let budgets = table(backend, "budgets");
@@ -518,10 +562,14 @@ pub(crate) async fn give_back(
             }
         });
     }
-    if probe {
+    // Only this permit's probe: a probe that ran past its lease lets another one out, whose
+    // probe a late give-back must not end.
+    if let Some(holder) = probe {
+        let holder = id_sql(backend, holder);
         sets.push(sql!(
-            "probe_until = CASE WHEN COALESCE(pause_reason, '') = 'circuit' THEN NULL
-                                ELSE probe_until END"
+            "probe_until = CASE WHEN COALESCE(pause_reason, '') = 'circuit'
+                                     AND probe_holder = {holder}
+                                THEN NULL ELSE probe_until END"
         ));
     }
     if sets.is_empty() {
@@ -538,7 +586,7 @@ pub(crate) async fn give_back(
 }
 
 /// Pause the budget until `now + pause_us`, never shortening a longer pause; the instant it is
-/// paused until.
+/// paused until. A pause of the circuit stays the circuit's, only longer: a probe still follows it.
 pub(crate) async fn pause(
     store: &Store,
     name: &str,
@@ -558,7 +606,9 @@ pub(crate) async fn pause(
          SELECT {name}, {partition}, {now}{until}, 'retry_after'{settings}
           WHERE true
          ON CONFLICT (name, partition) DO UPDATE SET
-           pause_reason = CASE WHEN {longer} THEN 'retry_after' ELSE rwfw_budgets.pause_reason END,
+           pause_reason = CASE WHEN {longer}
+                                    AND COALESCE(rwfw_budgets.pause_reason, '') <> 'circuit'
+                               THEN 'retry_after' ELSE rwfw_budgets.pause_reason END,
            paused_until = CASE WHEN {longer} THEN excluded.paused_until
                                ELSE rwfw_budgets.paused_until END
          RETURNING paused_until"
@@ -608,7 +658,7 @@ pub(crate) async fn succeed(
 
 /// An `Outcome::Failed` of a budget with a circuit: one more failure in a row (counted from
 /// the first within `within_us`); the `failures`-th, or the probe's, opens the circuit for
-/// `open_us`. The row as it is now.
+/// `open_us`, or for the longer pause the provider asked for. The row as it is now.
 pub(crate) async fn fail(
     store: &Store,
     name: &str,
@@ -625,6 +675,7 @@ pub(crate) async fn fail(
     let ago = plus(backend, -within_us);
     let open_for = plus(backend, open_us);
     let failures = i64::from(failures);
+    let max = greatest(backend);
     let restart = sql!("(rwfw_budgets.failed_at IS NULL OR rwfw_budgets.failed_at <= {now}{ago})");
     let count = sql!("(CASE WHEN {restart} THEN 1 ELSE rwfw_budgets.failures + 1 END)");
     let opens = sql!("({count} >= {failures} OR {probe})");
@@ -652,7 +703,10 @@ pub(crate) async fn fail(
            failures = CASE WHEN {opens} THEN 0 ELSE {count} END,
            failed_at = CASE WHEN {opens} THEN NULL WHEN {restart} THEN {now}
                             ELSE rwfw_budgets.failed_at END,
-           paused_until = CASE WHEN {opens} THEN {now}{open_for} ELSE rwfw_budgets.paused_until END,
+           paused_until = CASE WHEN {opens}
+                               THEN {max}(COALESCE(rwfw_budgets.paused_until, {now}{open_for}),
+                                          {now}{open_for})
+                               ELSE rwfw_budgets.paused_until END,
            pause_reason = CASE WHEN {opens} THEN 'circuit' ELSE rwfw_budgets.pause_reason END,
            probe_until = CASE WHEN {opens} THEN NULL ELSE rwfw_budgets.probe_until END
          RETURNING tat, paused_until, pause_reason, probe_until, failures, {now} AS now_at"

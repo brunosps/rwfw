@@ -781,8 +781,8 @@ impl Runner {
 
     /// Retry after the backoff (or `delay`), or dead when no attempt is left.
     /// A wait for a budget or a rate limit: back at its time with the attempt given back, unless
-    /// the job already waited `jobs.max_waits` times. A schema without `waits` (the `migrate`
-    /// that did not run) makes it a plain failure, with the way out.
+    /// the job already waited `jobs.max_waits` times. When `waits` cannot be read, a plain
+    /// failure: on a schema without the column (the `migrate` that did not run), with the way out.
     fn wait_or_dead(
         &self,
         claimed: &Claimed,
@@ -797,19 +797,18 @@ impl Runner {
         let waited = match waits {
             Some(Ok(waited)) => waited,
             Some(Err(error)) => {
-                tracing::error!(
-                    target: TARGET,
-                    "job #{} cannot wait: {error}; the rwfw_jobs table is older than this rwfw: \
-                     run `migrate`",
-                    claimed.id
-                );
-                return self.retry_or_dead(
-                    claimed,
-                    options,
-                    None,
-                    "the rwfw_jobs table is older than this rwfw: run `migrate`".to_string(),
-                    hook,
-                );
+                let text = error.to_string();
+                let old = text.contains("waits")
+                    && (text.contains("does not exist")
+                        || text.contains("no such column")
+                        || text.contains("has no column"));
+                let message = if old {
+                    "the rwfw_jobs table is older than this rwfw: run `migrate`".to_string()
+                } else {
+                    format!("could not read how many times the job waited: {text}")
+                };
+                tracing::error!(target: TARGET, "job #{} cannot wait: {message}", claimed.id);
+                return self.retry_or_dead(claimed, options, None, message, hook);
             }
             None => 0,
         };

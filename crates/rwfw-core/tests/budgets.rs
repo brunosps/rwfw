@@ -465,6 +465,169 @@ async fn the_circuit_opens_and_one_probe_decides(app: TestApp) {
     assert_eq!(budgets.show("test.breaker").await.failures, 0);
 }
 
+/// A circuit that opens while the provider's longer pause runs keeps the longer pause.
+#[rwfw_macros::test(app = boot)]
+async fn opening_the_circuit_never_shortens_a_longer_pause(app: TestApp) {
+    let budgets = app.budgets();
+    let budget = budgets.get("test.breaker");
+    let first = budget.acquire().await.unwrap();
+    let second = budget.acquire().await.unwrap();
+    let third = budget.acquire().await.unwrap();
+    first
+        .finish(Outcome::RetryAfter(Duration::from_secs(600)))
+        .await;
+    second.finish(Outcome::Failed).await;
+    third.finish(Outcome::Failed).await;
+    let state = budgets.show("test.breaker").await;
+    assert_eq!(state.paused_until, Some(at("2026-12-14T10:10:00Z")));
+    assert_eq!(state.pause_reason.as_deref(), Some("circuit"));
+    // After it, a probe decides.
+    app.travel(chrono::Duration::minutes(10));
+    let probe = budget.acquire().await.unwrap();
+    assert!(probe.is_probe());
+    assert_eq!(refusal(budget.acquire().await).reason(), Reason::Circuit);
+    probe.finish(Outcome::Ok).await;
+}
+
+/// A Retry-After to the probe, or a longer one while the circuit is open, stays the circuit's:
+/// after it, one probe again, not everyone at once.
+#[rwfw_macros::test(app = boot)]
+async fn a_retry_after_keeps_the_circuit_and_its_probe(app: TestApp) {
+    let budgets = app.budgets();
+    let budget = budgets.get("test.breaker");
+    for _ in 0..2 {
+        budget
+            .acquire()
+            .await
+            .unwrap()
+            .finish(Outcome::Failed)
+            .await;
+    }
+    app.travel(chrono::Duration::seconds(30));
+    let probe = budget.acquire().await.unwrap();
+    assert!(probe.is_probe());
+    probe
+        .finish(Outcome::RetryAfter(Duration::from_secs(5)))
+        .await;
+    assert_eq!(refusal(budget.acquire().await).reason(), Reason::Circuit);
+    app.travel(chrono::Duration::seconds(5));
+    let probe = budget.acquire().await.unwrap();
+    assert!(probe.is_probe());
+    assert_eq!(refusal(budget.acquire().await).reason(), Reason::Circuit);
+    probe.finish(Outcome::Ok).await;
+}
+
+/// A probe that ran past its lease lets another one out; its late cancel does not end the new
+/// probe.
+#[rwfw_macros::test(app = boot)]
+async fn a_late_probe_never_ends_the_next_one(app: TestApp) {
+    let budget = app.budgets().get("test.breaker");
+    for _ in 0..2 {
+        budget
+            .acquire()
+            .await
+            .unwrap()
+            .finish(Outcome::Failed)
+            .await;
+    }
+    app.travel(chrono::Duration::seconds(30));
+    let late = budget.acquire().await.unwrap();
+    assert!(late.is_probe());
+    // Past the lease (2 min by default), another probe.
+    app.travel(chrono::Duration::seconds(121));
+    let probe = budget.acquire().await.unwrap();
+    assert!(probe.is_probe());
+    late.cancel().await;
+    assert_eq!(refusal(budget.acquire().await).reason(), Reason::Circuit);
+    probe.finish(Outcome::Ok).await;
+}
+
+/// `finish` and `cancel` dropped part-way (a `timeout`, a job aborted) still end: the slot is
+/// free and the cost settled or given back.
+#[rwfw_macros::test(app = boot)]
+async fn finish_and_cancel_end_even_when_dropped_part_way(app: TestApp) {
+    let budgets = app.budgets();
+    let budget = budgets.get("test.mixed");
+    for polls in 1..=4 {
+        let permit = budget.acquire().cost(10).await.unwrap();
+        let mut finish = Box::pin(permit.finish(Outcome::Ok));
+        if poll_times(&mut finish, polls).await.is_none() {
+            drop(finish);
+        }
+        settles(|| async {
+            let state = budgets.show("test.mixed").await;
+            (state.slots_taken, state.reserved) == (0, 0)
+        })
+        .await;
+        // One call a second.
+        app.travel(chrono::Duration::seconds(1));
+        let permit = budget.acquire().cost(10).await.unwrap();
+        let mut cancel = Box::pin(permit.cancel());
+        if poll_times(&mut cancel, polls).await.is_none() {
+            drop(cancel);
+        }
+        settles(|| async {
+            let state = budgets.show("test.mixed").await;
+            (state.slots_taken, state.reserved) == (0, 0)
+        })
+        .await;
+    }
+    // Four settled at the estimate; the cancels gave theirs back.
+    assert_eq!(budgets.show("test.mixed").await.spent, 40);
+}
+
+/// A row a circuit left (the declaration dropped it) only pauses: no probe, no throttling.
+#[rwfw_macros::test(app = boot)]
+async fn a_budget_without_a_circuit_ignores_the_probe_a_circuit_left(app: TestApp) {
+    let probe_until = start() + chrono::Duration::hours(1);
+    let insert = if on_postgres(&app) {
+        format!(
+            "INSERT INTO public.rwfw_budgets (name, partition, pause_reason, probe_until)
+             VALUES ('test.paced', '', 'circuit', '{}')",
+            probe_until.to_rfc3339()
+        )
+    } else {
+        format!(
+            "INSERT INTO rwfw_budgets (name, partition, pause_reason, probe_until)
+             VALUES ('test.paced', '', 'circuit', {})",
+            probe_until.timestamp_micros()
+        )
+    };
+    app.db().execute_unprepared(&insert).await.unwrap();
+    let budget = app.budgets().get("test.paced");
+    budget.acquire().await.unwrap().finish(Outcome::Ok).await;
+    app.travel(chrono::Duration::seconds(1));
+    budget.acquire().await.unwrap().finish(Outcome::Ok).await;
+}
+
+/// The settlement keeps its 1 s `lock_timeout`: a reservation row locked by another
+/// transaction fails it in about a second, not the 5 s deadline that would hold a connection of
+/// the services' pool.
+#[rwfw_macros::test(app = boot)]
+async fn a_locked_reservation_fails_the_settlement_within_the_lock_timeout(app: TestApp) {
+    use sea_orm::TransactionTrait;
+    if !on_postgres(&app) {
+        return;
+    }
+    let budgets = app.budgets();
+    let permit = budgets.get("test.money").acquire().cost(10).await.unwrap();
+    let txn = app.db().begin().await.unwrap();
+    txn.execute_unprepared("SELECT 1 FROM public.rwfw_budget_reservations FOR UPDATE")
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    permit.spent(7).finish(Outcome::Ok).await;
+    assert!(
+        started.elapsed() < Duration::from_millis(2500),
+        "{:?}",
+        started.elapsed()
+    );
+    txn.rollback().await.unwrap();
+    // The reservation stays, charged at its estimate when it expires.
+    let state = budgets.show("test.money").await;
+    assert_eq!((state.spent, state.reserved), (0, 10));
+}
+
 #[rwfw_macros::test(app = boot)]
 async fn a_dropped_permit_leaves_the_circuit_alone(app: TestApp) {
     let budgets = app.budgets();

@@ -1394,7 +1394,7 @@ pub(crate) async fn retry(
     let changed = sql!(
         "UPDATE rwfw_jobs
             SET state = 'available', run_at = {run_at}, attempt = 0, losses = 0, snoozes = 0,
-                releases = 0, decode_failures = 0, cancel_requested_at = NULL,
+                releases = 0, waits = 0, decode_failures = 0, cancel_requested_at = NULL,
                 dead_reason = NULL, finished_at = NULL, worker_id = NULL, lease_until = NULL,
                 last_error = NULL, expires_at = {expires_at},
                 expire_after_ms = CASE WHEN {keep} = 1 THEN expire_after_ms ELSE NULL END
