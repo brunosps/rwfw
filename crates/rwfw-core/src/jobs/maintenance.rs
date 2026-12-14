@@ -139,6 +139,7 @@ async fn reap_one(
         error: Some(error.clone()),
         give_back: false,
         snooze: false,
+        wait: false,
         release: false,
         decode_failure: false,
     };

@@ -12,6 +12,7 @@
 //!
 //! The guide is `docs/TESTING.md` (`rwfw docs testing`).
 
+mod budgets;
 mod bus;
 mod cache;
 mod database;
@@ -41,6 +42,7 @@ use crate::config::AppConfig;
 use crate::migration::MigrationReport;
 use crate::sql::{Sql, sql};
 
+pub use budgets::TestBudgets;
 pub use bus::TestBus;
 pub use cache::{TestCache, TestLimits};
 pub use database::{KEEP_DATABASE, TEST_DATABASE_URL};

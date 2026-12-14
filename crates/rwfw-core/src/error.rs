@@ -48,12 +48,16 @@ impl AppError {
     }
 }
 
-/// Any error is an internal one, but a rate limit's refusal found in its chain, which keeps its
-/// own answer: with `?` on an `anyhow::Result` the refusal is still a 429, not a 500.
+/// Any error is an internal one, but a rate limit's or a budget's refusal found in its chain,
+/// which keeps its own answer: with `?` on an `anyhow::Result` the refusal is still a 429 or a
+/// 503, not a 500.
 impl From<anyhow::Error> for AppError {
     fn from(error: anyhow::Error) -> Self {
         if let Some(limited) = error.downcast_ref::<crate::limits::Limited>() {
             return limited.clone().into();
+        }
+        if let Some(refused) = error.downcast_ref::<crate::budget::Refused>() {
+            return refused.clone().into();
         }
         AppError::Internal(error)
     }
@@ -69,6 +73,19 @@ impl From<crate::limits::Limited> for AppError {
             };
         }
         AppError::too_many_requests(limited.retry_after())
+    }
+}
+
+/// A refusal of a budget: 503 with `Retry-After` (without it when the database failed), or a
+/// 500 when the call never passes, which is a programming error.
+impl From<crate::budget::Refused> for AppError {
+    fn from(refused: crate::budget::Refused) -> Self {
+        match refused.reason() {
+            crate::budget::Reason::Impossible => AppError::Internal(anyhow::Error::new(refused)),
+            _ => AppError::Unavailable {
+                retry_after: refused.wait_from(crate::clock::now()),
+            },
+        }
     }
 }
 

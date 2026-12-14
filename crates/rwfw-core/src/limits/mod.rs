@@ -20,7 +20,7 @@
 
 pub mod config;
 mod database;
-mod gcra;
+pub(crate) mod gcra;
 pub mod layer;
 mod memory;
 

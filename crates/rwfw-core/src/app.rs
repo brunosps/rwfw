@@ -49,6 +49,8 @@ pub struct AppState {
     pub cache: crate::cache::Cache,
     /// The rate limits (`docs/LIMITS.md`).
     pub limits: crate::limits::Limiter,
+    /// The outbound budgets (`docs/LIMITS.md`).
+    pub budgets: crate::budget::Budgets,
     /// The trusted proxies, for the client's address.
     pub(crate) client_ip: Arc<crate::client_ip::ClientIpSettings>,
 }
@@ -342,6 +344,11 @@ impl RwfwApp {
         }
         crate::limits::check_all(&limits, &limits_config)?;
         let rates = crate::limits::check(std::mem::take(&mut limits.rates), &limits_config, false)?;
+        let budgets = crate::budget::check(
+            std::mem::take(&mut limits.budgets),
+            &limits_config,
+            schedule_config.timezone.as_deref(),
+        )?;
         let secret_key = self.config.secret_key();
         if secret_key.is_none()
             && !self.config.is_development()
@@ -369,6 +376,8 @@ impl RwfwApp {
             crate::clock::Clock::current(),
             secret_key.as_deref(),
         );
+        let budgets =
+            crate::budget::Budgets::new(budgets, &service_db, crate::clock::Clock::current());
 
         if !crate::flash::table_ready(&db).await {
             tracing::error!(
@@ -524,6 +533,7 @@ impl RwfwApp {
             on_worker: Arc::new(self.on_worker),
             cache,
             limits: limiter,
+            budgets,
             client_ip,
         };
 
@@ -766,6 +776,7 @@ async fn health_handler(
         "client_ip": state.client_ip.counts(),
         "cache": state.cache.health(),
         "limits": state.limits.health(),
+        "budgets": state.budgets.health(),
     }))
 }
 

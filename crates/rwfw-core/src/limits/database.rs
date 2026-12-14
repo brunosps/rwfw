@@ -5,7 +5,7 @@
 use sea_orm::{DatabaseBackend, DbErr};
 
 use super::gcra::Params;
-use crate::services::{Store, get_micros, get_micros_required, plus, time_sql};
+use crate::services::{Store, get_bool, get_micros, get_micros_required, plus, time_sql};
 use crate::sql::{Sql, sql};
 
 /// The table, with the schema on Postgres.
@@ -135,11 +135,4 @@ pub(crate) async fn reset(store: &Store, name: &str, key: Option<&str>) -> Resul
     sql!("DELETE FROM {table} WHERE name IN (SELECT {name}{settings}){only}")
         .execute(store.db())
         .await
-}
-
-fn get_bool(row: &sea_orm::QueryResult, column: &str) -> Result<bool, DbErr> {
-    if let Ok(value) = row.try_get::<bool>("", column) {
-        return Ok(value);
-    }
-    Ok(row.try_get::<i64>("", column)? != 0)
 }

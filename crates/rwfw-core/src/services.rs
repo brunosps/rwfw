@@ -8,7 +8,8 @@
 //!   connection, under the same deadline.
 //! - **The deadline.** An operation that takes longer than its deadline is a failure of the
 //!   database: "an error is a miss" only helps when the error comes fast. The statements also
-//!   carry `lock_timeout` (see [`Store::async_commit`]).
+//!   carry `lock_timeout` (see [`Store::async_commit`]). A cold pool, which must open its first
+//!   connection, has 5 s.
 //! - **The breaker.** After a failure, the service leaves the database alone for 5 s: the cache
 //!   misses, the limits follow their `on_error`, the budgets refuse. `/health` shows it.
 
@@ -22,6 +23,10 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr};
 use crate::clock::Clock;
 use crate::sql::{Sql, sql};
 
+/// How long a cold pool (at its first use, or after its connections idled out) has to open a
+/// connection: a loaded database, or one that wakes up (Neon), takes longer than an operation's
+/// deadline to accept one.
+const CONNECT: Duration = Duration::from_secs(5);
 /// How long a service leaves the database alone after a failure.
 const BREAK: Duration = Duration::from_secs(5);
 /// The most often a service logs that the database fails.
@@ -48,6 +53,8 @@ pub(crate) struct Store {
     /// What the service does while the database fails, for the log.
     consequence: &'static str,
     state: Mutex<BreakerState>,
+    /// An operation succeeded since the last failure: the pool has connected.
+    warm: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
@@ -69,12 +76,9 @@ impl std::fmt::Debug for Store {
 pub(crate) fn service_pool(db: &DatabaseConnection, size: Option<u32>) -> DatabaseConnection {
     match db.get_database_backend() {
         #[cfg(feature = "postgres")]
-        DatabaseBackend::Postgres => crate::jobs::worker::pools::make(
-            db,
-            "rwfw_services",
-            size.unwrap_or(4).max(1),
-            Duration::from_secs(1),
-        ),
+        DatabaseBackend::Postgres => {
+            crate::jobs::worker::pools::make(db, "rwfw_services", size.unwrap_or(4).max(1), CONNECT)
+        }
         _ => {
             let _ = size;
             db.clone()
@@ -95,6 +99,7 @@ impl Store {
             service,
             consequence,
             state: Mutex::new(BreakerState::default()),
+            warm: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -145,13 +150,28 @@ impl Store {
     }
 
     fn commit_settings(&self, commit: &'static str, lock_ms: u32) -> Sql {
+        let item = self.settings_item(commit, lock_ms);
+        sql!(" FROM {item}")
+    }
+
+    /// The subselect of [`async_commit`](Self::async_commit) alone, to join with another `FROM`.
+    pub(crate) fn async_item(&self, lock_ms: u32) -> Sql {
+        self.settings_item("off", lock_ms)
+    }
+
+    /// The subselect of [`sync_commit`](Self::sync_commit) alone, to join with another `FROM`.
+    pub(crate) fn sync_item(&self, lock_ms: u32) -> Sql {
+        self.settings_item("on", lock_ms)
+    }
+
+    fn settings_item(&self, commit: &'static str, lock_ms: u32) -> Sql {
         match self.backend() {
-            DatabaseBackend::Sqlite => sql!(" FROM (SELECT 1) AS rwfw_settings"),
+            DatabaseBackend::Sqlite => sql!("(SELECT 1) AS rwfw_settings"),
             _ => {
                 let lock = format!("{lock_ms}ms");
                 sql!(
-                    " FROM (SELECT set_config('synchronous_commit', {commit}, true),
-                                   set_config('lock_timeout', {lock}, true)) AS rwfw_settings"
+                    "(SELECT set_config('synchronous_commit', {commit}, true),
+                             set_config('lock_timeout', {lock}, true)) AS rwfw_settings"
                 )
             }
         }
@@ -172,8 +192,16 @@ impl Store {
         if self.failing() {
             return Err(StoreError::Skipped);
         }
+        let deadline = if self.cold() {
+            deadline.max(CONNECT)
+        } else {
+            deadline
+        };
         let result = match tokio::time::timeout(deadline, operation).await {
-            Ok(Ok(value)) => return Ok(value),
+            Ok(Ok(value)) => {
+                self.warm.store(true, std::sync::atomic::Ordering::Relaxed);
+                return Ok(value);
+            }
             Ok(Err(error)) => StoreError::Database(error),
             Err(_) => StoreError::Timeout(deadline),
         };
@@ -181,7 +209,20 @@ impl Store {
         Err(result)
     }
 
+    /// Whether the next operation may have to open the pool's first connection.
+    fn cold(&self) -> bool {
+        if !self.warm.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+        match self.backend() {
+            #[cfg(feature = "postgres")]
+            DatabaseBackend::Postgres => self.db.get_postgres_connection_pool().size() == 0,
+            _ => false,
+        }
+    }
+
     fn failed(&self, error: &StoreError) {
+        self.warm.store(false, std::sync::atomic::Ordering::Relaxed);
         let now = Instant::now();
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.open_until = Some(now + BREAK);
@@ -262,6 +303,38 @@ pub(crate) fn get_micros(row: &sea_orm::QueryResult, column: &str) -> Result<Opt
 /// `get_micros` of a column that is never NULL.
 pub(crate) fn get_micros_required(row: &sea_orm::QueryResult, column: &str) -> Result<i64, DbErr> {
     get_micros(row, column)?.ok_or_else(|| DbErr::Custom(format!("{column} is NULL")))
+}
+
+/// "Long ago": `'epoch'` on Postgres, `0` on SQLite.
+pub(crate) fn epoch(backend: DatabaseBackend) -> Sql {
+    match backend {
+        DatabaseBackend::Sqlite => sql!("0"),
+        _ => sql!("'epoch'::timestamptz"),
+    }
+}
+
+/// `GREATEST` on Postgres, `max` on SQLite.
+pub(crate) fn greatest(backend: DatabaseBackend) -> Sql {
+    match backend {
+        DatabaseBackend::Sqlite => sql!("max"),
+        _ => sql!("GREATEST"),
+    }
+}
+
+/// `LEAST` on Postgres, `min` on SQLite.
+pub(crate) fn least(backend: DatabaseBackend) -> Sql {
+    match backend {
+        DatabaseBackend::Sqlite => sql!("min"),
+        _ => sql!("LEAST"),
+    }
+}
+
+/// A boolean column as read: `bool` on Postgres, an integer on SQLite.
+pub(crate) fn get_bool(row: &sea_orm::QueryResult, column: &str) -> Result<bool, DbErr> {
+    if let Ok(value) = row.try_get::<bool>("", column) {
+        return Ok(value);
+    }
+    Ok(row.try_get::<i64>("", column)? != 0)
 }
 
 /// A time for a statement: `timestamptz` on Postgres, microseconds on SQLite.

@@ -697,6 +697,13 @@ impl Performed {
         self.expect("to snooze", self.settled == Settled::Snoozed)
     }
 
+    /// It waits for a budget or a rate limit (`JobError::wait_until`), without spending an
+    /// attempt.
+    #[track_caller]
+    pub fn assert_waiting(&self) -> &Self {
+        self.expect("to wait", self.settled == Settled::Waiting)
+    }
+
     #[track_caller]
     pub fn assert_cancelled(&self) -> &Self {
         self.expect("to be cancelled", self.settled == Settled::Cancelled)
@@ -722,6 +729,7 @@ fn settled_name(settled: &Settled) -> String {
         Settled::Completed => "completed".into(),
         Settled::Retrying => "failed and will retry".into(),
         Settled::Snoozed => "snoozed".into(),
+        Settled::Waiting => "waits for a budget or a rate limit".into(),
         Settled::Released => "was given back".into(),
         Settled::Cancelled => "was cancelled".into(),
         Settled::Dead(reason) => format!("is dead ({reason})"),

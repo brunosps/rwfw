@@ -786,8 +786,8 @@ pela config de cada instância: num deploy rolante, uma pode usar `slot < 2` e a
 ### 7. Conexões, prazos e o banco fora
 
 - **Um pool próprio.** O cache, os limites e os orçamentos usam um pool só deles:
-  - no Postgres, `database.service_connections`, 4 por padrão, aberto na primeira vez que é usado e com
-    `acquire_timeout` de 1 s, feito pelo mesmo `pools::make` do worker (o mesmo papel e as mesmas opções);
+  - no Postgres, `database.service_connections`, 4 por padrão, aberto na primeira vez que é usado, feito
+    pelo mesmo `pools::make` do worker (o mesmo papel e as mesmas opções);
   - o código do app nunca recebe esse pool. Um `BEGIN` ou um `SET` que o app deixe numa conexão do pool dele
     não chega ao cache, e uma chave quente esgota este pool, não o do app;
   - num pool compartilhado, 16 pedidos dentro de `state.db.begin()` chamando o cache seguravam uma conexão cada
@@ -797,7 +797,11 @@ pela config de cada instância: num deploy rolante, uma pode usar `slot < 2` e a
   - `lock_timeout` de 200 ms no mesmo `FROM` do `set_config` do commit;
   - prazo total de 1 s no cache e nos limites, e de 5 s nos orçamentos, com `lock_timeout` de 1 s;
   - passar do prazo é uma falha do banco. "Erro do banco é ausente" só ajuda se o erro chega rápido; sem prazo,
-    cada `hit` esperaria os 8 s do pool.
+    cada `hit` esperaria os 8 s do pool;
+  - **o pool frio** (o primeiro uso, ou depois de as conexões vencerem por ociosidade) tem 5 s, porque precisa
+    abrir a conexão. Um banco carregado, ou um Neon que acorda, leva mais de 1 s para aceitá-la, e com o prazo
+    curto o primeiro login depois do deploy cairia na memória. Visto na implementação: com duas suítes do
+    Postgres ao mesmo tempo, o `ConnectionAcquire(Timeout)` de 1 s derrubava os limites para a memória.
 - **Um disjuntor local.** Depois de uma falha, o serviço não tenta o banco por 5 s:
   - o cache dá ausente;
   - os limites seguem o `Fail` de cada um;
