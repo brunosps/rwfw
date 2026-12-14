@@ -153,11 +153,9 @@ it says whether an email has an account. The limits give that a cost (10 sign-up
 live checks a minute per address); they do not close it. An app for which that matters turns
 `auth.registration` off and signs people up another way, such as an invite.
 
-**`security.rate_limit` is deprecated.** With `enabled: true` it is now the limit `rwfw.security.auth`
-(`max_requests` per `window_secs`) on every request to `/auth/*`, pages and live validation included, by
-the client's address and shared by the instances, with a JSON 429 and `Retry-After`; the boot warns.
-It goes away in 0.1.0-alpha.23. Remove the block: mod-auth's limits replace it, and another route gets a
-limit of its own ([LIMITS.md](LIMITS.md)).
+**`security.rate_limit` is gone** (0.1.0-alpha.23): with `enabled: true` left in the config, the boot
+stops; with `enabled: false`, it warns. Remove the block: mod-auth's limits replace it, and another route
+gets a limit of its own ([LIMITS.md](LIMITS.md)).
 
 ## Who may send a form: `authorize`
 

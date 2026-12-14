@@ -469,6 +469,7 @@ mod tests {
                 "frontend",
                 "jobs",
                 "limits",
+                "mail",
                 "modules",
                 "reactive",
                 "schedule",

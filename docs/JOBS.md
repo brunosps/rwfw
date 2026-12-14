@@ -51,7 +51,7 @@ key at compile time, and registers the type so the worker of the binary runs it.
 
 | Key | Default | What it is |
 |---|---|---|
-| `name` | required | the stable name stored in each row: `[a-z0-9_.:-]`, 1 to 100 bytes, `<module>.<job>` by convention. Moving the type does not change it. `rwfw.` belongs to the framework |
+| `name` | required | the stable name stored in each row: `[a-z0-9_.:-]`, 1 to 100 bytes, `<module>.<job>` by convention. Moving the type does not change it. `rwfw.` belongs to the framework, and `mail:` to the Mailables ([MAIL.md](MAIL.md)) |
 | `queue` | `"default"` | `[a-z0-9_.-]`, 1 to 64 bytes |
 | `priority` | `0` | an `i16`; **higher runs first**, within the queue |
 | `attempts` | `10` | runs in all, at least 1. There is no "forever" |
@@ -396,7 +396,17 @@ The same code runs on SQLite: one writer at a time, so the worker's claims, the 
 writes take turns. A job that writes through `ctx.db()` holds the write lock until it ends: keep such jobs
 short there. A desktop app calls
 `rwfw_tauri::desktop::attach_app(app, config, build_app)`, which starts the worker; closing the window gives
-the running jobs 2 s and puts the rest back for the next start.
+the running jobs 2 s and puts the rest back for the next start. A binary with a Mailable is refused there: mail
+is not supported on desktop yet.
+
+## Mail
+
+Each Mailable is a job named `mail:<name>`, in the queue `mail` by default, with the Mailable's attempts,
+timeout, `expire` and `sensitive` ([MAIL.md](MAIL.md)). `rwfw jobs list --name mail:billing.receipt` shows one
+mail's queue, and `rwfw jobs cancel` cancels a queued mail (the ledger follows). Give the queue its own
+slots, `jobs.queues: { mail: 2 }`, so a burst of mail does not take the `default` queue's. `rwfw mail retry`
+retries a mail by its ledger id; a `rwfw jobs retry` of a `mail:` job also puts its ledger row back in the
+queue.
 
 ## Testing
 

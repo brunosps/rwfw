@@ -18,6 +18,7 @@ crates/modules/blog/
 │   │   └── admin/posts/[id]/edit.rs
 │   ├── schedule.rs             # the module's schedules (SCHEDULE.md)
 │   ├── limits.rs               # the module's rate limits and outbound budgets (LIMITS.md)
+│   ├── mail.rs                 # the module's Mailables (MAIL.md)
 │   ├── migrations/
 │   │   ├── mod.rs              # the ordered list of migrations
 │   │   ├── 20260101000000_create_posts_table.sql
@@ -28,7 +29,8 @@ crates/modules/blog/
 │   └── use_cases/              # validation and writes
 └── web/templates/              # MiniJinja pages, namespaced by the module name
     ├── index.html.j2           # rendered as "blog/index"
-    └── posts/show.html.j2      # rendered as "blog/posts/show"
+    ├── posts/show.html.j2      # rendered as "blog/posts/show"
+    └── mail/                   # the Mailables' templates: blog.new_comment → mail/new_comment.html.j2
 ```
 
 `models/`, `repositories/`, `use_cases/` and `factories/` are a convention that `rwfw generate` follows, not something
@@ -353,6 +355,14 @@ state.limits.rate("blog.comments.user").hit(&user.id.to_string()).await?;   // 4
 - A limit on every request of a route is a layer on the module's router:
   `.route_layer(limits::layer("blog.search.ip", By::Ip))`, with `use rwfw_core::limits::{self, By}`.
 
+## Mail
+
+A module declares its Mailables in `src/mail.rs`, with `#[mailable(name = "<module>.<mail>")]`
+(`rwfw docs mail`), and their templates in `web/templates/mail/`: `blog.new_comment` renders
+`blog/mail/new_comment.html.j2` and `.txt.j2`. Like the jobs, they are registered by `inventory`, so the
+`extern crate mod_x;` line links them. A Mailable is a job `mail:<name>`: an app with one runs the worker,
+and the boot needs `app.url` and a mail transport.
+
 ## Permissions
 
 A module declares its permissions in `permissions()`:
@@ -413,6 +423,7 @@ It creates `crates/modules/billing/` with:
 - an empty `src/migrations/mod.rs`;
 - `src/schedule.rs` with an empty `declare`, called by `Module::schedule`;
 - `src/limits.rs` with an empty `declare`, called by `Module::limits`;
+- `src/mail.rs` with a Mailable in a comment, and `web/templates/mail/` (with a `.gitkeep`);
 - `src/routes/index.rs` and `web/templates/index.html.j2`, the page at `/billing`.
 
 It also adds the crate to the workspace members, to the app's `Cargo.toml` and to the `extern crate` list in

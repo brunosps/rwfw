@@ -705,6 +705,32 @@ count. A test that posts it many times gives the requests their own `.from_ip(..
 `app.limits().reset_all()`, or turns the limit off in its app's factory:
 `.config("limits.rates.auth.login.ip.enabled", false)`.
 
+## Mail
+
+Under the test harness every transport of the config is a `memory` transport with the same name, and
+without `mail:` there is one named `memory`. `app.mail()` reads the ledger and those transports
+([MAIL.md](MAIL.md), "Tests"):
+
+```rust
+#[rwfw_macros::test]
+async fn checkout_sends_the_receipt(app: TestApp) {
+    app.post("/checkout").form(&input).await.assert_redirect("/orders/1");
+
+    app.mail().assert_queued::<Receipt>(|m| m.to.email() == "ana@example.com").await;
+    app.jobs().run_due().await;
+
+    let mail = app.mail().last_to("ana@example.com");
+    assert_eq!(mail.subject(), "Your receipt");
+    let link = mail.link_containing("/orders/").unwrap();
+}
+```
+
+- `assert_queued` reads the job's data: check it before `run_due()`, since a sensitive mail's data leave
+  the job once it is sent.
+- `app.mail().render(value).await` renders a mail without sending it; `fail_next(MailFault::..)` and
+  `transport(name).fail_next(..)` make the next send fail with a class, for failover tests.
+- `app.url` is `http://localhost`, and the real templates are used: a missing one stops the boot.
+
 ## Without the attribute
 
 `TestApp::boot(build_router, run_migrations).await` and `TestApp::builder()` work in any async test.
@@ -713,5 +739,5 @@ there with `app.now()`.
 
 ## What is not here yet
 
-- Fakes for mail, storage and outside HTTP come with each of those services. Until then, a service of
-  the app is swapped with `TestApp::builder().provide(..)` ([Jobs](#jobs)).
+- Fakes for storage and outside HTTP come with each of those services. Until then, a service of the
+  app is swapped with `TestApp::builder().provide(..)` ([Jobs](#jobs)).

@@ -122,6 +122,31 @@ services:
   time runs once across them ([SCHEDULE.md](SCHEDULE.md)). A `web`-only deploy runs no schedule, and the
   watcher's alarm says so.
 
+## Mail in production
+
+With a Mailable, the app needs `app.url` (the links in a mail are absolute) and a transport
+([MAIL.md](MAIL.md)):
+
+```yaml
+app:
+  url: https://app.example.com
+mail:
+  from: "My App <noreply@example.com>"
+  transports:
+    relay: { driver: smtp, host: smtp.example.com, username: apikey, password_env: SMTP_PASSWORD }
+```
+
+- The password goes in the variable `password_env` names, set on the services that run the worker (`worker`
+  and `all`); the `web` role boots without it. `rwfw mail send-test --to you@example.com` checks host, port,
+  TLS and credentials from the server before the first real mail.
+- **Staging** sends to real mailboxes only by saying so: outside `production`, a transport that delivers needs
+  `mail.redirect_to`, `mail.allow_domains` or `mail.deliver: true`, or the boot stops. A staging with a copy of
+  production's database sets `redirect_to`.
+- **Deploy the workers before the web** when a release brings a Mailable: a worker takes only the mails of the
+  Mailables it knows, so the new mail waits for a new worker.
+- **Migrate before the version serves**, as always: without `rwfw_mails`, every send is refused.
+- Development uses Mailpit, in the generated `compose.dev.yaml`; the production `compose.yaml` has none.
+
 ## Behind a proxy
 
 The rate limits count by the client's address, and mod-auth limits sign-in by it from the start
