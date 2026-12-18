@@ -26,6 +26,7 @@ impl<M: Mailable> Job for MailJob<M> {
     const NAME: &'static str = M::JOB_NAME;
     /// Always: the hook writes the ledger even without a `failed`.
     const HAS_ON_DEAD: bool = true;
+    const WHEN: Option<fn(&crate::config::AppConfig) -> bool> = M::WHEN;
 
     fn options() -> JobOptions {
         job_options(&M::options())
@@ -64,6 +65,7 @@ pub struct MailableRegistration {
     pub(crate) module_path: &'static str,
     pub(crate) options: fn() -> MailOptions,
     pub(crate) has_failed: bool,
+    pub(crate) when: Option<fn(&crate::config::AppConfig) -> bool>,
     pub(crate) preview: super::preview::PreviewFn,
     pub(crate) send_preview: super::preview::SendFn,
 }
@@ -76,9 +78,15 @@ impl MailableRegistration {
             module_path,
             options: M::options,
             has_failed: M::HAS_FAILED,
+            when: M::WHEN,
             preview: super::preview::preview_erased::<M>,
             send_preview: super::preview::send_erased::<M>,
         }
+    }
+
+    /// Whether the mail is on in the app of `config`.
+    pub(crate) fn is_on(&self, config: &crate::config::AppConfig) -> bool {
+        self.when.is_none_or(|when| when(config))
     }
 
     /// `mod_billing::mail::Receipt`.
@@ -94,11 +102,30 @@ impl MailableRegistration {
 
 inventory::collect!(MailableRegistration);
 
-/// The Mailables of the binary, by name.
-pub(crate) fn registered() -> Vec<&'static MailableRegistration> {
+/// Every Mailable the binary links, on or off, by name.
+pub(crate) fn linked() -> Vec<&'static MailableRegistration> {
     let mut all: Vec<&'static MailableRegistration> = inventory::iter::<MailableRegistration>
         .into_iter()
         .collect();
     all.sort_by_key(|registration| registration.name);
     all
+}
+
+/// The Mailables that are on in the app of `config` (their `when`), by name.
+pub(crate) fn registered(config: &crate::config::AppConfig) -> Vec<&'static MailableRegistration> {
+    linked()
+        .into_iter()
+        .filter(|registration| registration.is_on(config))
+        .collect()
+}
+
+/// The names of the Mailables that are off in the app of `config`.
+pub(crate) fn off_names(
+    config: &crate::config::AppConfig,
+) -> std::collections::BTreeSet<&'static str> {
+    linked()
+        .into_iter()
+        .filter(|registration| !registration.is_on(config))
+        .map(|registration| registration.name)
+        .collect()
 }

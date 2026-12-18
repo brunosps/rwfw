@@ -66,7 +66,8 @@ async fn run_on(
                 anyhow::bail!("`schedule:list` takes no argument");
             }
             let disabled = config.schedule()?.disabled;
-            list(db, &disabled, out).await
+            let off = Registry::load(config)?.off_names();
+            list(db, &disabled, &off, out).await
         }
         "schedule:show" => show(db, name()?, out).await,
         "schedule:run" => run_by_hand(db, config, name()?, out).await,
@@ -143,6 +144,7 @@ fn ago(now: DateTime<Utc>, at: DateTime<Utc>) -> String {
 async fn list(
     db: &DatabaseConnection,
     disabled: &[String],
+    off: &[&str],
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
     let rows = dispatch!(db, rows(db, None))?;
@@ -163,6 +165,12 @@ async fn list(
         writeln!(out, "{}  ({})  {described}", row.name, row.job)?;
         if disabled.contains(&row.name) {
             writeln!(out, "    disabled by config here (schedule.disabled)")?;
+        }
+        if off.contains(&row.job.as_str()) {
+            writeln!(
+                out,
+                "    off: its job's `when` is false for this app's config"
+            )?;
         }
         if let Some(paused) = row.paused_at {
             writeln!(
@@ -319,7 +327,7 @@ async fn run_by_hand(
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
     let jobs_config = config.jobs()?;
-    let registry = Arc::new(Registry::load(&jobs_config)?);
+    let registry = Arc::new(Registry::load(config)?);
     let bus = crate::bus::Bus::start(config, db).await?;
     let jobs = Jobs::new(db.clone(), bus, Clock::current(), jobs_config, registry);
     let result = super::scheduler::run_now(&jobs, db, name).await;

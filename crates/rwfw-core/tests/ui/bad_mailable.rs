@@ -17,7 +17,7 @@ macro_rules! mails {
     };
 }
 
-mails!(UnknownKey, BadName, RwfwPrefix, BadUncertain, BadDuration, BadTemplate, NoPreview);
+mails!(UnknownKey, BadName, RwfwPrefix, BadUncertain, BadDuration, BadTemplate, NoPreview, BadWhen);
 
 macro_rules! body {
     () => {
@@ -74,6 +74,11 @@ impl Mailable for NoPreview {
     async fn context(&self, _ctx: &mut MailContext) -> Result<Value, MailError> {
         Ok(context! {})
     }
+}
+
+#[mailable(name = "billing.receipt", when = "billing_on")]
+impl Mailable for BadWhen {
+    body!();
 }
 
 #[derive(Serialize, Deserialize)]

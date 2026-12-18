@@ -218,6 +218,8 @@ pub(crate) struct Declared {
     pub(crate) overlap: Overlap,
     /// In `schedule.disabled`: registered, never fired here.
     pub(crate) disabled: bool,
+    /// Its job is off in this app (its `when`): registered, never fired here.
+    pub(crate) off: bool,
 }
 
 /// The checked schedules of the app, and its `schedule:` section.
@@ -237,7 +239,7 @@ impl Declarations {
     pub(crate) fn active(&self) -> Vec<&Declared> {
         self.list
             .iter()
-            .filter(|declared| !declared.disabled)
+            .filter(|declared| !declared.disabled && !declared.off)
             .collect()
     }
 
@@ -319,12 +321,20 @@ pub(crate) fn check(
         if seen.insert(name.clone(), ()).is_some() {
             anyhow::bail!("schedule `{name}` is declared twice");
         }
-        let Some(job_type) = registry.get(entry.job) else {
+        let Some(job_type) = registry.linked(entry.job) else {
             anyhow::bail!(
                 "schedule `{name}`: job `{}` is not registered: use #[job] or register!",
                 entry.type_name
             );
         };
+        let off = registry.is_off(entry.job);
+        if off {
+            tracing::debug!(
+                target: TARGET,
+                "schedule `{name}` does not fire here: job `{}` is off in this app (its `when`)",
+                entry.job
+            );
+        }
         let args = match &entry.args {
             Ok(args) => args.clone(),
             Err(error) => {
@@ -390,6 +400,7 @@ pub(crate) fn check(
             missed: entry.missed,
             overlap: entry.overlap,
             disabled,
+            off,
         });
     }
     for disabled in &config.disabled {

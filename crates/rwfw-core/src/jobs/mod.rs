@@ -50,11 +50,13 @@ pub use registry::JobRegistration;
 /// `#[job(name = "..", ..)]` on an `impl Job for T` block: see [`Job`].
 pub use rwfw_macros::job;
 
-/// The names of the jobs the binary registers: what `rwfw_tauri::desktop::attach` refuses.
+/// The names of the jobs that are on in the app of `config` (their `when`): what
+/// `rwfw_tauri::desktop::attach` refuses.
 #[doc(hidden)]
-pub fn __registered_jobs() -> Vec<&'static str> {
+pub fn __registered_jobs(config: &crate::config::AppConfig) -> Vec<&'static str> {
     inventory::iter::<JobRegistration>
         .into_iter()
+        .filter(|registration| registration.when.is_none_or(|when| when(config)))
         .map(|registration| registration.name)
         .collect()
 }
@@ -99,6 +101,10 @@ pub trait Job: Serialize + DeserializeOwned + Send + Sync + 'static {
     const NAME: &'static str;
     /// Whether a dead job of this type enqueues the hook that runs [`on_dead`](Job::on_dead).
     const HAS_ON_DEAD: bool = true;
+    /// Whether the type is on in an app, from its config (`#[job(when = path::to::fn)]`): an
+    /// off type is not in the app's registry, its worker, its checks nor `enqueue_in`
+    /// (`QueueError::Off`). `None`: always on.
+    const WHEN: Option<fn(&crate::config::AppConfig) -> bool> = None;
 
     fn options() -> JobOptions {
         JobOptions::default()
@@ -596,7 +602,8 @@ impl JobInfo {
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
     }
-    /// `exhausted`, `fatal`, `expired`, `lost_too_often`, `undecodable` or `unknown_kind`.
+    /// `exhausted`, `fatal`, `expired`, `lost_too_often`, `undecodable`, `unknown_kind` or
+    /// `off` (a type its `when` turns off).
     pub fn dead_reason(&self) -> Option<&str> {
         self.dead_reason.as_deref()
     }
@@ -922,6 +929,8 @@ pub enum QueueError {
          crate the binary links"
     )]
     NotRegistered(&'static str),
+    #[error("job `{name}` is off in this app: its `when` is false for the app's config")]
+    Off { name: &'static str },
     #[error("job `{0}` is not registered in this binary")]
     UnknownJob(String),
     #[error("job args do not serialize: {0}")]

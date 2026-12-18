@@ -518,6 +518,7 @@ mod tests {
         module_path: "mod_shop::mail",
         options: receipt_options,
         has_failed: false,
+        when: None,
         preview: no_preview,
         send_preview: no_send,
     };

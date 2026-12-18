@@ -19,6 +19,9 @@ use crate::scope::Scope;
 pub struct Mail {
     /// `None` in an app without mail transports.
     pub(crate) inner: Option<Arc<Inner>>,
+    /// The Mailables the binary links whose `when` is false in this app: `send_in` refuses
+    /// them before anything else, with or without transports.
+    pub(crate) off: Arc<std::collections::BTreeSet<&'static str>>,
 }
 
 pub(crate) struct Inner {
@@ -110,13 +113,22 @@ pub enum MailSendError {
     Queue(#[from] QueueError),
     #[error("the mail ledger: {0}")]
     Database(#[from] DbErr),
+    #[error("mail `{name}` is off in this app: its `when` is false for the app's config")]
+    Off { name: &'static str },
 }
 
 impl Mail {
     pub(crate) fn new(inner: Inner) -> Self {
         Self {
             inner: Some(Arc::new(inner)),
+            off: Arc::default(),
         }
+    }
+
+    /// The names of the Mailables that are off in this app.
+    pub(crate) fn with_off(mut self, off: std::collections::BTreeSet<&'static str>) -> Self {
+        self.off = Arc::new(off);
+        self
     }
 
     /// Whether the app has mail transports.
@@ -141,6 +153,9 @@ impl Mail {
         conn: &C,
         mail: impl Into<Delivery<M>>,
     ) -> Result<MailId, MailSendError> {
+        if self.off.contains(M::NAME) {
+            return Err(MailSendError::Off { name: M::NAME });
+        }
         let inner = self.inner()?;
         let delivery = mail.into();
         let options = M::options();

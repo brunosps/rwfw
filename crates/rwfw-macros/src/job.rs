@@ -13,7 +13,7 @@ pub(crate) const FRAMEWORK_CRATES: [&str; 4] =
 
 const KEYS: &str = "name, queue, priority, attempts, backoff, backoff_max, timeout, unique, \
                     debounce, max_wait, throttle, throttle_drop, after_dead, key, expire_after, \
-                    sensitive, unscoped, max_snoozes";
+                    sensitive, unscoped, max_snoozes, when";
 
 pub fn job_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
     let item = parse_macro_input!(item as ItemImpl);
@@ -43,6 +43,7 @@ struct Attributes {
     sensitive: bool,
     unscoped: Option<LitStr>,
     max_snoozes: Option<u32>,
+    when: Option<syn::Path>,
 }
 
 fn expand(attr: proc_macro2::TokenStream, item: ItemImpl) -> syn::Result<proc_macro2::TokenStream> {
@@ -125,6 +126,7 @@ fn expand(attr: proc_macro2::TokenStream, item: ItemImpl) -> syn::Result<proc_ma
                 }
                 attributes.unscoped = Some(value);
             }
+            "when" => attributes.when = Some(when_path(&meta)?),
             _ => {
                 return Err(
                     meta.error(format!("#[job] does not know `{key}`; its keys are {KEYS}"))
@@ -187,7 +189,7 @@ fn expand(attr: proc_macro2::TokenStream, item: ItemImpl) -> syn::Result<proc_ma
             _ => false,
         })
     };
-    for reserved in ["NAME", "HAS_ON_DEAD", "options"] {
+    for reserved in ["NAME", "HAS_ON_DEAD", "WHEN", "options"] {
         let clash = item.items.iter().any(|item| match item {
             ImplItem::Const(constant) => constant.ident == reserved,
             ImplItem::Fn(function) => function.sig.ident == reserved,
@@ -275,6 +277,7 @@ fn expand(attr: proc_macro2::TokenStream, item: ItemImpl) -> syn::Result<proc_ma
         None => quote! {},
     };
     let has_on_dead = has_fn("on_dead");
+    let when = when_const(attributes.when.as_ref());
     let self_ty = &item.self_ty;
     let (impl_generics, _, where_clause) = item.generics.split_for_impl();
     let attrs = &item.attrs;
@@ -285,6 +288,7 @@ fn expand(attr: proc_macro2::TokenStream, item: ItemImpl) -> syn::Result<proc_ma
         #unsafety impl #impl_generics #trait_path for #self_ty #where_clause {
             const NAME: &'static str = #name;
             const HAS_ON_DEAD: bool = #has_on_dead;
+            #when
 
             fn options() -> ::rwfw_core::jobs::JobOptions {
                 #options
@@ -302,6 +306,29 @@ fn expand(attr: proc_macro2::TokenStream, item: ItemImpl) -> syn::Result<proc_ma
             )
         }
     })
+}
+
+/// `when = path::to::fn`: a path to a `fn(&AppConfig) -> bool`, nothing else.
+pub(crate) fn when_path(meta: &syn::meta::ParseNestedMeta) -> syn::Result<syn::Path> {
+    let value: syn::Expr = meta.value()?.parse()?;
+    match value {
+        syn::Expr::Path(path) if path.qself.is_none() => Ok(path.path),
+        other => Err(syn::Error::new_spanned(
+            other,
+            "when is the path to a `fn(&AppConfig) -> bool`: when = crate::config::feature_on",
+        )),
+    }
+}
+
+/// The `WHEN` constant: `None` without the key.
+pub(crate) fn when_const(when: Option<&syn::Path>) -> proc_macro2::TokenStream {
+    match when {
+        Some(path) => quote! {
+            const WHEN: ::core::option::Option<fn(&::rwfw_core::config::AppConfig) -> bool> =
+                ::core::option::Option::Some(#path);
+        },
+        None => quote! {},
+    }
 }
 
 /// The `JobOptions` the attribute sets, on top of the defaults.

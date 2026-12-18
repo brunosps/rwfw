@@ -51,8 +51,8 @@ fn not_found() -> Response {
     StatusCode::NOT_FOUND.into_response()
 }
 
-fn find(name: &str) -> Option<&'static MailableRegistration> {
-    registered()
+fn find(state: &AppState, name: &str) -> Option<&'static MailableRegistration> {
+    registered(&state.config)
         .into_iter()
         .find(|registration| registration.name == name)
 }
@@ -98,7 +98,7 @@ async fn index(State(state): State<AppState>, client: ClientIp, headers: HeaderM
     if !allowed(&state, &client, &headers) {
         return not_found();
     }
-    let mails: Vec<minijinja::Value> = registered()
+    let mails: Vec<minijinja::Value> = registered(&state.config)
         .into_iter()
         .map(|registration| {
             let options = (registration.options)();
@@ -127,7 +127,7 @@ async fn show(
     if !allowed(&state, &client, &headers) {
         return not_found();
     }
-    let Some(registration) = find(&name) else {
+    let Some(registration) = find(&state, &name) else {
         return not_found();
     };
     let options = (registration.options)();
@@ -184,7 +184,7 @@ async fn html(
     if !allowed(&state, &client, &headers) {
         return not_found();
     }
-    let Some(registration) = find(&name) else {
+    let Some(registration) = find(&state, &name) else {
         return not_found();
     };
     let locale = query.locale.as_deref().and_then(render::locale_tag);
@@ -214,7 +214,7 @@ async fn send(
     if !allowed(&state, &client, &headers) {
         return not_found();
     }
-    let Some(registration) = find(&name) else {
+    let Some(registration) = find(&state, &name) else {
         return not_found();
     };
     match (registration.send_preview)(state.clone()).await {

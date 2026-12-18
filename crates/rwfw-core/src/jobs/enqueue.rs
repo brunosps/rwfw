@@ -566,6 +566,9 @@ impl Jobs {
         enqueue: &Enqueue<X>,
     ) -> Result<Prepared, QueueError> {
         let registry = &self.inner.registry;
+        if registry.is_off(name) {
+            return Err(QueueError::Off { name });
+        }
         let Some(job_type) = registry.get(name) else {
             return Err(QueueError::NotRegistered(name));
         };

@@ -291,7 +291,7 @@ impl RwfwApp {
         crate::scope::role::prepare(&self.config).await?;
         let role = self.config.role()?;
         // Mail: the transports and the app's URL, checked before anything connects.
-        let mailables = crate::mail::job::registered();
+        let mailables = crate::mail::job::registered(&self.config);
         let mail_config = crate::mail::boot::setup(&self.config, &mailables, role)?;
         let app_url = crate::mail::boot::app_url(&self.config, !mailables.is_empty())?;
         let db = crate::db::connect_runtime(&self.config).await?;
@@ -312,7 +312,7 @@ impl RwfwApp {
         // The bus, on the app's pool: the boot refuses a `bus:` section that would not work.
         let bus = crate::bus::Bus::start(&self.config, &db).await?;
         let jobs_config = self.config.jobs()?;
-        let registry = Arc::new(crate::jobs::registry::Registry::load(&jobs_config)?);
+        let registry = Arc::new(crate::jobs::registry::Registry::load(&self.config)?);
         // The schedules of the modules and of the app, checked before anything runs.
         let schedule_config = self.config.schedule()?;
         let mut schedule = crate::schedule::Schedule::new();
@@ -558,7 +558,8 @@ impl RwfwApp {
                 })
             }
             None => crate::mail::Mail::default(),
-        };
+        }
+        .with_off(crate::mail::job::off_names(&self.config));
 
         let shared_data = Arc::new(SharedData::default());
         let (dev_reload, _dev_rx) = tokio::sync::broadcast::channel::<String>(16);

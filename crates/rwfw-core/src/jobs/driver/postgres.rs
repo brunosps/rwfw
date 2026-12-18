@@ -1048,6 +1048,19 @@ pub(crate) async fn front(
         .collect()
 }
 
+/// The ids of the waiting jobs of `name`, in every queue: a type turned off by its `when`.
+pub(crate) async fn waiting_of(db: &impl ConnectionTrait, name: &str) -> Result<Vec<i64>, DbErr> {
+    let name = name.to_string();
+    let rows = sql!(
+        "SELECT id FROM public.rwfw_jobs
+          WHERE state IN ('scheduled', 'available') AND name = {name}
+          ORDER BY id LIMIT 1000"
+    )
+    .all(db)
+    .await?;
+    rows.iter().map(|row| get_int(row, "id")).collect()
+}
+
 /// The ids of the waiting jobs of `name` in `queue` older than `secs`.
 pub(crate) async fn orphans(
     db: &impl ConnectionTrait,

@@ -210,7 +210,7 @@ async fn retry(
     let Some(job) = row.job_id else {
         anyhow::bail!("mail {} has no job to retry", row.id);
     };
-    let has_failed = super::job::registered()
+    let has_failed = super::job::linked()
         .iter()
         .find(|registration| registration.name == row.mailable)
         .is_some_and(|registration| registration.has_failed);
