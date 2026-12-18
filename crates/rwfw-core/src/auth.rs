@@ -358,7 +358,7 @@ pub async fn find_user_id_by_email_key(
 }
 
 /// Every account whose email has the canonical form of `email`, with its stored email.
-pub(crate) async fn users_with_email_key(
+pub async fn users_with_email_key(
     db: &impl ConnectionTrait,
     email: &str,
 ) -> anyhow::Result<Vec<(uuid::Uuid, String)>> {

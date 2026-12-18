@@ -1,0 +1,8 @@
+{% extends "rwfw/mail/layout.txt.j2" %}
+{% block content %}Confirm your new email
+
+Someone asked to use this email for an account on {{ app_title }}. The change happens when you open this link, signed in to that account. It works for {{ works_for }}:
+
+{{ absolute_url(link) }}
+
+If you did not ask for this, ignore this email: nothing changes.{% endblock %}

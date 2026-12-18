@@ -48,7 +48,7 @@ async fn get(
     };
 
     let repo = OauthRepository::new(state.db.clone());
-    let return_to = query.get("return_to").and_then(|value| safe_return_to(value));
+    let return_to = query.get("return_to").and_then(|value| rwfw_core::flash::local_path(value));
     if let Err(error) = repo
         .save_login_state(CreateLoginState {
             provider: provider.clone(),
@@ -70,12 +70,4 @@ async fn get(
 fn callback_url(base_url: Option<&str>, provider: &str) -> String {
     let base_url = base_url.unwrap_or("http://localhost:3000").trim_end_matches('/');
     format!("{base_url}/auth/sso/{provider}/callback")
-}
-
-fn safe_return_to(value: &str) -> Option<String> {
-    if value.starts_with('/') && !value.starts_with("//") {
-        Some(value.to_string())
-    } else {
-        None
-    }
 }

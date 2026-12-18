@@ -1,10 +1,15 @@
+pub mod accounts;
 pub mod config;
+pub mod jobs;
 pub mod limits;
+pub mod links;
+pub mod mail;
 pub mod middleware;
 pub mod migrations;
 pub mod models;
 pub mod repositories;
 pub mod strategies;
+pub mod tokens;
 pub mod use_cases;
 
 use axum::Router;
@@ -48,6 +53,22 @@ impl Module for AuthModule {
 
     fn limits(&self, limits: &mut rwfw_core::limits::Limits) {
         crate::limits::declare(limits);
+    }
+
+    /// The `auth:` section reads, its times are in range and its links are valid; in
+    /// production, a feature that mails asks for `RWFW_SECRET_KEY`.
+    fn check(&self, config: &rwfw_core::config::AppConfig) -> anyhow::Result<()> {
+        config::AuthConfig::check(config)
+    }
+
+    /// The section, read once: `AuthConfig::from_state`.
+    fn provide(
+        &self,
+        config: &rwfw_core::config::AppConfig,
+        services: &mut rwfw_core::module::ModuleServices,
+    ) -> anyhow::Result<()> {
+        services.insert(config::AuthConfig::read(config)?);
+        Ok(())
     }
 
     fn web_root(&self) -> Option<std::path::PathBuf> {

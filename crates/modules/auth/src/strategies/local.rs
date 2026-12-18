@@ -1,5 +1,4 @@
 use super::{AuthError, AuthRequest, AuthResult, AuthStrategy};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 pub struct LocalAuthStrategy;
 
@@ -31,11 +30,8 @@ impl AuthStrategy for LocalAuthStrategy {
         db: &sea_orm::DatabaseConnection,
         req: &AuthRequest,
     ) -> Result<AuthResult, AuthError> {
-        use crate::models::user::{Column, Entity as UserEntity};
-
-        let user = UserEntity::find()
-            .filter(Column::Email.eq(&req.email))
-            .one(db)
+        let user = crate::repositories::user_repo::UserRepository::new(db.clone())
+            .find_by_email(&req.email)
             .await?;
         let hash = user
             .as_ref()

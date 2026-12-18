@@ -1,0 +1,12 @@
+{% extends "rwfw/mail/layout.txt.j2" %}
+{% block content %}You already have an account
+
+{% if signup %}Someone tried to sign up on {{ app_title }} with this email.{% else %}Someone asked to change the email of another account on {{ app_title }} to this one.{% endif %} This email already has an account, so nothing changed.
+{% if providers and not has_password %}
+Your account signs in with {{ providers }}.
+{% endif %}
+Sign in at {{ route('/auth/login') }}
+{% if reset %}
+Forgot your password? Reset it at {{ route('/auth/password/forgot') }}
+{% endif %}
+If it was not you, ignore this email.{% endblock %}

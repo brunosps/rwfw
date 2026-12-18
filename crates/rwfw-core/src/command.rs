@@ -159,6 +159,7 @@ async fn run_module_command(
             .check(config)
             .map_err(|error| anyhow::anyhow!("module `{}`: {error:#}", module.name()))?;
     }
+    let services = crate::module::ModuleServices::of(modules, config)?;
     let db = crate::db::connect(config).await?;
     let registry = std::sync::Arc::new(crate::jobs::registry::Registry::load(config)?);
     let bus = crate::bus::Bus::start(config, &db).await?;
@@ -170,6 +171,7 @@ async fn run_module_command(
         registry,
     );
     let mut context = crate::module::CommandContext {
+        services,
         config: config.clone(),
         db: db.clone(),
         jobs: jobs.clone(),

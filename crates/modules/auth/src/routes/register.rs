@@ -22,7 +22,7 @@ async fn get(
     Query(query): Query<HashMap<String, String>>,
     v: View,
 ) -> Response {
-    let return_to = query.get("return_to").and_then(|value| safe_return_to(value));
+    let return_to = query.get("return_to").and_then(|value| rwfw_core::flash::local_path(value));
     // The email typed on the login page, unless a failed sign-up left `old` input.
     let email = query.get("email").cloned().unwrap_or_default();
     let config = AuthConfig::from_state(&state);
@@ -52,7 +52,7 @@ async fn post(
         .await
         .map(|count| count == 0)
         .unwrap_or(false);
-    let return_to = input.return_to.as_deref().and_then(safe_return_to);
+    let return_to = input.return_to.as_deref().and_then(rwfw_core::flash::local_path);
     let target = return_to.as_deref().unwrap_or("/home").to_string();
 
     let output = RegisterUserUseCase.execute(&repo, input).await?;
@@ -72,13 +72,4 @@ async fn post(
         rwfw_core::auth::session_cookie(&token, ttl, !state.config.is_development()),
     );
     Ok(response)
-}
-
-fn safe_return_to(value: &str) -> Option<String> {
-    let value = value.trim();
-    if value.starts_with('/') && !value.starts_with("//") && !value.contains("://") {
-        Some(value.to_string())
-    } else {
-        None
-    }
 }

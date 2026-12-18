@@ -316,6 +316,11 @@ impl RwfwApp {
                 }
             }
         }
+        // What the modules built from the config; the app's own `provide` wins.
+        for (type_id, value) in crate::module::ModuleServices::of(&self.modules, &self.config)?.map
+        {
+            self.services.entry(type_id).or_insert(value);
+        }
         // The mode of the email confirmation changes the `CurrentUser`; mod-auth makes the pages.
         let email_confirmation = self.config.email_confirmation()?;
         if email_confirmation != crate::auth::EmailConfirmation::Off

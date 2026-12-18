@@ -30,6 +30,28 @@ pub const REGISTER_IP: &str = "auth.register.ip";
 pub const REGISTER_CHECK_IP: &str = "auth.register.check.ip";
 /// The start of an SSO sign-in, and a callback with an invalid `state`, by address.
 pub const SSO_IP: &str = "auth.sso.ip";
+/// Every "Forgot your password?" sent, by address.
+pub const FORGOT_IP: &str = "auth.password.forgot.ip";
+/// Every "Forgot your password?" sent, by the email typed (its canonical form), with an account
+/// or not.
+pub const FORGOT_EMAIL: &str = "auth.password.forgot.email";
+/// Every new password sent from a link, by address.
+pub const RESET_IP: &str = "auth.password.reset.ip";
+/// Every sign-up with the confirmation on, by the email.
+pub const REGISTER_EMAIL: &str = "auth.register.email";
+/// Every confirmation sent from a link, by address.
+pub const CONFIRM_IP: &str = "auth.email.confirm.ip";
+/// Every "Send me a link" of the confirmation, by address.
+pub const RESEND_IP: &str = "auth.email.resend.ip";
+/// Every "Send me a link" of the confirmation, by the email.
+pub const RESEND_EMAIL: &str = "auth.email.resend.email";
+/// Every change of email asked for, by the user: it checks the password, so it fails closed.
+pub const CHANGE_USER: &str = "auth.email.change.user";
+/// Every undo of a change of email sent, by address.
+pub const REVERT_IP: &str = "auth.email.revert.ip";
+/// Every mail someone not signed in asked for, by its recipient, in the worker: the flood of one
+/// mailbox through every route together.
+pub const MAIL_TO: &str = "auth.mail.to";
 
 /// The declaration, from `Module::limits`.
 pub fn declare(limits: &mut Limits) {
@@ -45,6 +67,19 @@ pub fn declare(limits: &mut Limits) {
     limits.rate(REGISTER_IP, 10, 15.minutes()).sensitive();
     limits.rate(REGISTER_CHECK_IP, 60, 1.minutes()).sensitive();
     limits.rate(SSO_IP, 30, 1.minutes()).sensitive();
+    limits.rate(FORGOT_IP, 10, 15.minutes()).sensitive();
+    limits.rate(FORGOT_EMAIL, 5, 1.hours()).sensitive();
+    limits.rate(RESET_IP, 20, 15.minutes()).sensitive();
+    limits.rate(REGISTER_EMAIL, 5, 1.hours()).sensitive();
+    limits.rate(CONFIRM_IP, 30, 1.minutes()).sensitive();
+    limits.rate(RESEND_IP, 10, 15.minutes()).sensitive();
+    limits.rate(RESEND_EMAIL, 3, 1.hours()).sensitive();
+    limits
+        .rate(CHANGE_USER, 5, 1.hours())
+        .on_error(Fail::Closed)
+        .sensitive();
+    limits.rate(REVERT_IP, 10, 15.minutes()).sensitive();
+    limits.rate(MAIL_TO, 5, 1.hours()).sensitive();
 }
 
 /// What a refusal is about, for its message.
@@ -52,13 +87,28 @@ pub fn declare(limits: &mut Limits) {
 pub(crate) enum Attempts {
     SignIn,
     SignUp,
+    /// "Forgot your password?"
+    Reset,
+    /// A new password from a link.
+    NewPassword,
+    Confirm,
+    Resend,
+    Change,
+    Revert,
 }
 
 impl Attempts {
+    /// What is too many, and what is unavailable.
     fn noun(self) -> (&'static str, &'static str) {
         match self {
-            Attempts::SignIn => ("sign-in", "Sign-in"),
-            Attempts::SignUp => ("sign-up", "Sign-up"),
+            Attempts::SignIn => ("sign-in attempts", "Sign-in"),
+            Attempts::SignUp => ("sign-up attempts", "Sign-up"),
+            Attempts::Reset => ("reset requests", "Password reset"),
+            Attempts::NewPassword => ("password attempts", "Password reset"),
+            Attempts::Confirm => ("confirmation attempts", "Email confirmation"),
+            Attempts::Resend => ("link requests", "Sending links"),
+            Attempts::Change => ("email change requests", "Changing the email"),
+            Attempts::Revert => ("undo attempts", "Undoing the change"),
         }
     }
 }
@@ -68,7 +118,7 @@ impl Attempts {
 pub(crate) fn too_many(attempts: Attempts, wait: Option<Duration>) -> String {
     let (noun, _) = attempts.noun();
     let Some(wait) = wait else {
-        return format!("Too many {noun} attempts.");
+        return format!("Too many {noun}.");
     };
     let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
     let (n, unit) = if secs < 60 {
@@ -77,7 +127,7 @@ pub(crate) fn too_many(attempts: Attempts, wait: Option<Duration>) -> String {
         (secs.div_ceil(60), "minute")
     };
     let plural = if n == 1 { "" } else { "s" };
-    format!("Too many {noun} attempts. Try again in {n} {unit}{plural}.")
+    format!("Too many {noun}. Try again in {n} {unit}{plural}.")
 }
 
 /// The message of a refusal, as the page shows it.
@@ -94,7 +144,12 @@ pub(crate) fn message(limited: &Limited, attempts: Attempts) -> String {
 /// redirect back to the page for a form posted from one, as a wrong password; other requests keep
 /// the JSON.
 pub(crate) fn refused(limited: Limited, attempts: Attempts) -> Response {
-    let errors = HashMap::from([("email".to_string(), vec![message(&limited, attempts)])]);
+    refused_on(limited, attempts, "email")
+}
+
+/// [`refused`] with the message on `field`.
+pub(crate) fn refused_on(limited: Limited, attempts: Attempts, field: &str) -> Response {
+    let errors = HashMap::from([(field.to_string(), vec![message(&limited, attempts)])]);
     if limited.is_unavailable() {
         let mut response = AppError::from(limited).into_response();
         response.extensions_mut().insert(ValidationFailed(errors));
@@ -125,13 +180,24 @@ impl SignIn {
         ip: &ClientIp,
         email: &str,
     ) -> Result<Self, Response> {
-        let limits = &state.limits;
-        let email = email.to_lowercase();
-        limits
+        state
+            .limits
             .rate(LOGIN_IP)
             .hit_ip(ip)
             .await
             .map_err(|limited| refused(limited, Attempts::SignIn))?;
+        Self::for_account(state, ip, email).await
+    }
+
+    /// The two limits of the account, without the address's: a password typed on a link's page
+    /// (the confirmation) counts as a sign-in of the account.
+    pub(crate) async fn for_account(
+        state: &AppState,
+        ip: &ClientIp,
+        email: &str,
+    ) -> Result<Self, Response> {
+        let limits = &state.limits;
+        let email = rwfw_core::auth::email_key(email);
         let pair = limits
             .rate(LOGIN_EMAIL_IP)
             .hit_with_ip(&email, ip)
@@ -170,6 +236,53 @@ impl SignIn {
         self.pair.undo().await;
         self.account.undo().await;
     }
+}
+
+/// A link's form was sent: the email's sign-in limits start over for this address, as after the
+/// right password. Who proved the mailbox is not left locked out.
+pub(crate) async fn reset_sign_in(state: &AppState, ip: &ClientIp, email: &str) {
+    let email = rwfw_core::auth::email_key(email);
+    state
+        .limits
+        .rate(LOGIN_EMAIL_IP)
+        .reset_with_ip(&email, ip)
+        .await;
+    state.limits.rate(LOGIN_EMAIL).reset(&email).await;
+}
+
+/// Count `name` by the client's address: the refusal is the form's answer, with the message on
+/// `field`.
+pub(crate) async fn by_ip(
+    state: &AppState,
+    ip: &ClientIp,
+    name: &str,
+    attempts: Attempts,
+    field: &str,
+) -> Result<(), Response> {
+    state
+        .limits
+        .rate(name)
+        .hit_ip(ip)
+        .await
+        .map(|_| ())
+        .map_err(|limited| refused_on(limited, attempts, field))
+}
+
+/// Count `name` by an email's canonical form.
+pub(crate) async fn by_email(
+    state: &AppState,
+    email: &str,
+    name: &str,
+    attempts: Attempts,
+    field: &str,
+) -> Result<(), Response> {
+    state
+        .limits
+        .rate(name)
+        .hit(&rwfw_core::auth::email_key(email))
+        .await
+        .map(|_| ())
+        .map_err(|limited| refused_on(limited, attempts, field))
 }
 
 /// Extractor of `POST /auth/register`, before the form's input: it counts every sign-up sent in
@@ -229,6 +342,10 @@ mod tests {
         assert_eq!(
             too_many(Attempts::SignUp, None),
             "Too many sign-up attempts."
+        );
+        assert_eq!(
+            too_many(Attempts::Reset, Some(Duration::from_secs(700))),
+            "Too many reset requests. Try again in 12 minutes."
         );
     }
 }

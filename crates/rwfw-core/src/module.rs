@@ -93,6 +93,14 @@ pub trait Module: Send + Sync {
         let _ = config;
         Ok(())
     }
+    /// What the module's handlers, jobs and commands get with `state.get::<T>()`, `ctx.get::<T>()`
+    /// and a command's `ctx.get::<T>()`, built once from the config after [`check`](Self::check):
+    /// `services.insert(AuthConfig::read(config)?)`. A service of the same type the app gave
+    /// with `RwfwApp::provide` wins.
+    fn provide(&self, config: &AppConfig, services: &mut ModuleServices) -> anyhow::Result<()> {
+        let _ = (config, services);
+        Ok(())
+    }
     /// Runs in every process that builds the app, once the state is ready: the module looks at
     /// `state.role()` to choose what it does. An error stops the boot.
     async fn boot(&self, state: &AppState) -> anyhow::Result<()> {
@@ -155,9 +163,41 @@ impl std::fmt::Debug for ModuleCommand {
     }
 }
 
+/// What a module gives in [`Module::provide`], by exact type.
+#[derive(Default)]
+pub struct ModuleServices {
+    pub(crate) map: std::collections::HashMap<
+        std::any::TypeId,
+        std::sync::Arc<dyn std::any::Any + Send + Sync>,
+    >,
+}
+
+impl ModuleServices {
+    /// Give a value: the last `insert` of a type wins.
+    pub fn insert<T: Send + Sync + 'static>(&mut self, value: T) {
+        self.map
+            .insert(std::any::TypeId::of::<T>(), std::sync::Arc::new(value));
+    }
+
+    /// Every module's services, after every module's `check`.
+    pub(crate) fn of(
+        modules: &[Box<dyn Module>],
+        config: &AppConfig,
+    ) -> anyhow::Result<ModuleServices> {
+        let mut services = ModuleServices::default();
+        for module in modules {
+            module
+                .provide(config, &mut services)
+                .map_err(|error| anyhow::anyhow!("module `{}`: {error:#}", module.name()))?;
+        }
+        Ok(services)
+    }
+}
+
 /// What a [`ModuleCommand`] gets: the app's config, a connection to its database, the queue to
 /// enqueue in, its arguments and where it writes.
 pub struct CommandContext {
+    pub(crate) services: ModuleServices,
     pub(crate) config: AppConfig,
     pub(crate) db: sea_orm::DatabaseConnection,
     pub(crate) jobs: crate::jobs::Jobs,
@@ -179,6 +219,19 @@ impl CommandContext {
     /// workers take the job.
     pub fn jobs(&self) -> &crate::jobs::Jobs {
         &self.jobs
+    }
+
+    /// A service a module gave in [`Module::provide`].
+    pub fn get<T: Send + Sync + 'static>(
+        &self,
+    ) -> Result<std::sync::Arc<T>, crate::jobs::MissingService> {
+        self.services
+            .map
+            .get(&std::any::TypeId::of::<T>())
+            .and_then(|service| service.clone().downcast::<T>().ok())
+            .ok_or(crate::jobs::MissingService {
+                type_name: std::any::type_name::<T>(),
+            })
     }
 
     /// The arguments after the command's name.
