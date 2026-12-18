@@ -1,0 +1,39 @@
+{% extends "layouts/auth.html.j2" %}
+{% block title %}Change your email{% endblock %}
+{% block content %}
+{#- `shown`: "confirm" (the owner's session: the button), "sign_in" (no session), "other" (another
+    account's session, with `message`) or "taken". `action` is the page's own path. #}
+<div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
+{% if shown == "other" %}
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">Another account is signed in</h2>
+    <p class="text-sm text-slate-600">{{ message }}</p>
+  </div>
+  <form method="post" action="{{ route('/auth/logout') }}" data-turbo="false">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <button type="submit" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">Sign out</button>
+  </form>
+{% elif shown == "sign_in" %}
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">Sign in first</h2>
+    <p class="text-sm text-slate-600">Sign in, then open the link again.</p>
+  </div>
+  <a href="{{ route('/auth/login') }}" class="block w-full text-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">Sign in</a>
+{% elif shown == "taken" %}
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">This email is already in use</h2>
+    <p class="text-sm text-slate-600">Another account uses it, so yours keeps its email.</p>
+  </div>
+  <a href="/home" class="block w-full text-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">Continue</a>
+{% else %}
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">Change your email</h2>
+    <p class="text-sm text-slate-600">Your account will sign in with {{ new_email }}.</p>
+  </div>
+  <form method="post" action="{{ action }}" data-turbo="false">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <button type="submit" data-turbo-submits-with="Changing..." class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">Use {{ new_email }}</button>
+  </form>
+{% endif %}
+</div>
+{% endblock %}

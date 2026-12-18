@@ -43,6 +43,12 @@ impl UserRepository {
         }
     }
 
+    /// Whether an account holds the email's canonical form, or a live undo of a change of email
+    /// reserves it (`crate::tokens::reserved`).
+    pub async fn email_taken(&self, email: &str) -> anyhow::Result<bool> {
+        crate::accounts::key_taken(&self.db, &rwfw_core::auth::email_key(email)).await
+    }
+
     pub async fn create(&self, data: CreateUser) -> anyhow::Result<user::Model> {
         let password_hash = rwfw_core::auth::hash_password_async(&data.password).await?;
         let now = rwfw_core::clock::now().fixed_offset();

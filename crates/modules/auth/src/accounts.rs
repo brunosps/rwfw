@@ -225,6 +225,29 @@ pub async fn set_password(
     Ok(())
 }
 
+/// Give the account `email` (its domain in the canonical form), proved now: a change of email,
+/// or the undo of one. Who calls holds the account's lock and the key's.
+pub async fn set_email(db: &impl ConnectionTrait, user_id: Uuid, email: &str) -> Result<(), DbErr> {
+    let email = email_to_store(email);
+    let now = Sql::now();
+    sql!(
+        "UPDATE auth_users SET email = {email}, email_verified_at = {now}, updated_at = {now} \
+         WHERE id = {user_id}"
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Take every SSO identity of the account out: the undo of a change of email, since who changed
+/// it may have linked a provider of their own.
+pub async fn forget_identities(db: &impl ConnectionTrait, user_id: Uuid) -> Result<(), DbErr> {
+    sql!("DELETE FROM auth_oauth_identities WHERE user_id = {user_id}")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// What else goes when an account proves its mailbox: the identities whose provider did not
 /// confirm the email, and the other sessions.
 #[derive(Debug, Clone, Copy, Default)]

@@ -57,10 +57,9 @@ async fn email_is_free(
     }
     let repo = UserRepository::new(auth.state().db.clone());
     if repo
-        .find_by_email(&input.email)
+        .email_taken(&input.email)
         .await
         .map_err(AppError::Internal)?
-        .is_some()
     {
         return Err(email_taken());
     }
@@ -96,10 +95,9 @@ impl RegisterUserUseCase {
         // `email_is_free` checked the email for the route; this covers a sign-up with the same
         // email that got in between, and a caller that skips the route.
         if repo
-            .find_by_email(&input.email)
+            .email_taken(&input.email)
             .await
             .map_err(AppError::Internal)?
-            .is_some()
         {
             return Err(email_taken());
         }

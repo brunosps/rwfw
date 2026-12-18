@@ -1,0 +1,47 @@
+{% extends "layouts/auth.html.j2" %}
+{% block title %}Change your email{% endblock %}
+{% block content %}
+{#- `offer`: "form", "confirm_first" (no mark yet), "sso" (the provider owns the email) or
+    "password_first" (an invite not used yet). `pending` and `reset` say which pages exist. #}
+<div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
+{% if offer == "confirm_first" %}
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">Confirm your email first</h2>
+    <p class="text-sm text-slate-600">The email can change once {{ email }} is confirmed.</p>
+  </div>
+  {% if pending %}<a href="{{ route('/auth/email/pending') }}" class="block w-full text-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">Confirm my email</a>{% endif %}
+{% elif offer == "sso" %}
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">Change your email</h2>
+    <p class="text-sm text-slate-600">Your account signs in with SSO; its email comes from the provider.</p>
+  </div>
+{% elif offer == "password_first" %}
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">Set your password first</h2>
+    <p class="text-sm text-slate-600">The email can change once the account has a password.</p>
+  </div>
+  {% if reset %}<a href="{{ route('/auth/password/forgot') }}" class="block w-full text-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">Set my password</a>{% endif %}
+{% else %}
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">Change your email</h2>
+    <p class="text-sm text-slate-600">Now {{ email }}. We send a link to the new address; the change happens when you open it.</p>
+  </div>
+  <form method="post" action="{{ route('/auth/email/change') }}" data-turbo="false" class="space-y-6">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <div>
+      <label for="email" class="block text-sm font-medium text-slate-700">New email</label>
+      <input id="email" name="email" type="email" autocomplete="email" value="{{ old.email | default('') }}"
+             class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 shadow-sm transition placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20" required>
+      {% if errors.email %}<p class="mt-1.5 text-sm text-red-600">{{ errors.email }}</p>{% endif %}
+    </div>
+    <div>
+      <label for="password" class="block text-sm font-medium text-slate-700">Current password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 shadow-sm transition placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20" required>
+      {% if errors.password %}<p class="mt-1.5 text-sm text-red-600">{{ errors.password }}</p>{% endif %}
+    </div>
+    <button type="submit" data-turbo-submits-with="Sending..." class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">Send the link</button>
+  </form>
+{% endif %}
+  <p class="text-center text-sm text-slate-600"><a href="/home" class="font-medium text-slate-900 underline-offset-4 hover:underline">Back</a></p>
+</div>
+{% endblock %}
