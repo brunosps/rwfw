@@ -353,6 +353,20 @@ impl TestApp {
         }
     }
 
+    /// The app's state, for a function of the app or of a module that takes it
+    /// (`mod_auth::links::send_invite(app.state(), ..)`). Fails the test when the router did not
+    /// come from `RwfwApp::build`.
+    #[track_caller]
+    pub fn state(&self) -> &crate::app::AppState {
+        match self.inner.state.as_ref() {
+            Some(state) => state,
+            None => panic!(
+                "{}: the app has no state: its router did not come from RwfwApp::build",
+                Location::caller()
+            ),
+        }
+    }
+
     /// A pool on the test's database, for the test to read and write.
     pub fn db(&self) -> &DatabaseConnection {
         &self.inner.db

@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod config;
+pub mod forms;
 pub mod jobs;
 pub mod limits;
 pub mod links;
@@ -7,6 +8,7 @@ pub mod mail;
 pub mod middleware;
 pub mod migrations;
 pub mod models;
+pub mod pages;
 pub mod repositories;
 pub mod strategies;
 pub mod tokens;

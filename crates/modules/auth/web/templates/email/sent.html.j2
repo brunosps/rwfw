@@ -1,0 +1,22 @@
+{% extends "layouts/auth.html.j2" %}
+{% block title %}Check your email{% endblock %}
+{% block content %}
+{#- After a sign-up with the confirmation on: the flash above says where the link went. #}
+<div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">Check your email</h2>
+    <p class="text-sm text-slate-600">Open the link we sent to continue. It may take a minute to arrive.</p>
+  </div>
+  <form method="post" action="{{ route('/auth/email/resend') }}" data-turbo="false" class="space-y-4">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <div>
+      <label for="email" class="block text-sm font-medium text-slate-700">Didn't get it? Send it again to</label>
+      <input id="email" name="email" type="email" autocomplete="email" value="{{ old.email | default('') }}"
+             class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 shadow-sm transition placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20" required>
+      {% if errors.email %}<p class="mt-1.5 text-sm text-red-600">{{ errors.email }}</p>{% endif %}
+    </div>
+    <button type="submit" data-turbo-submits-with="Sending..." class="w-full rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50">Send me a link</button>
+  </form>
+  <p class="text-center text-sm text-slate-600"><a href="{{ route('/auth/login') }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">Back to sign in</a></p>
+</div>
+{% endblock %}

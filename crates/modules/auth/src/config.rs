@@ -510,6 +510,53 @@ impl axum::extract::FromRequestParts<AppState> for RegistrationOpen {
     }
 }
 
+/// An extractor that answers 404 with no body when a feature of the `auth:` config is off, the
+/// same as a route that does not exist. It goes before the form's input in the handler, so the
+/// body is not read.
+macro_rules! feature_on {
+    ($(#[$doc:meta])* $name:ident, |$config:ident| $on:expr) => {
+        $(#[$doc])*
+        pub struct $name;
+
+        impl axum::extract::FromRequestParts<AppState> for $name {
+            type Rejection = axum::http::StatusCode;
+
+            async fn from_request_parts(
+                _parts: &mut axum::http::request::Parts,
+                state: &AppState,
+            ) -> Result<Self, Self::Rejection> {
+                let $config = AuthConfig::from_state(state);
+                if $on {
+                    Ok(Self)
+                } else {
+                    Err(axum::http::StatusCode::NOT_FOUND)
+                }
+            }
+        }
+    };
+}
+
+feature_on!(
+    /// `/auth/password/forgot`: `auth.password_reset`.
+    PasswordResetOn,
+    |config| config.password_reset
+);
+feature_on!(
+    /// The page of a new password: the reset, the invite or the end of an undo.
+    PasswordPageOn,
+    |config| config.password_page_on()
+);
+feature_on!(
+    /// The routes of the confirmation: `auth.email_confirmation` other than `off`.
+    ConfirmationOn,
+    |config| config.confirmation_on()
+);
+feature_on!(
+    /// `/auth/email/change*` and `/auth/email/revert/*`: `auth.email_change`.
+    EmailChangeOn,
+    |config| config.email_change
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,6 +594,81 @@ mod tests {
     }
 
     #[test]
+    fn os_recursos_novos_vem_desligados_e_os_prazos_tem_faixa() {
+        let auth = AuthConfig::read(&config()).unwrap();
+        assert!(!auth.password_reset && !auth.invites && !auth.email_change);
+        assert!(!auth.sends_mail());
+        let longo = config()
+            .with_override("auth.password_reset_ttl", 90_000)
+            .unwrap();
+        let erro = AuthConfig::read(&longo).unwrap_err().to_string();
+        assert_eq!(
+            erro,
+            "auth.password_reset_ttl is 90000: it goes from 300 to 86400 seconds"
+        );
+        let invalida = config().with_override("auth.invites", "talvez").unwrap();
+        assert!(
+            AuthConfig::read(&invalida)
+                .unwrap_err()
+                .to_string()
+                .starts_with("the `auth` section does not read"),
+        );
+    }
+
+    #[test]
+    fn sem_login_por_senha_os_links_ficam_desligados() {
+        let config = config()
+            .with_override("auth.password_login", false)
+            .and_then(|c| c.with_override("auth.password_reset", true))
+            .and_then(|c| c.with_override("auth.email_change", true))
+            .unwrap();
+        let auth = AuthConfig::read(&config).unwrap();
+        assert!(!auth.password_reset && !auth.email_change);
+        assert!(AuthConfig::check(&config).is_ok());
+    }
+
+    #[test]
+    fn os_links_pedem_o_token_uma_vez_e_um_caminho_ou_https() {
+        let with = |link: &str| {
+            config()
+                .with_override("auth.links.password_reset", link)
+                .map(|config| AuthConfig::read(&config))
+                .unwrap()
+        };
+        let auth = with("/reset?t={token}").unwrap();
+        assert_eq!(auth.link(LinkKind::PasswordReset, "abc"), "/reset?t=abc");
+        assert_eq!(
+            auth.link(LinkKind::EmailRevert, "abc"),
+            "/auth/email/revert/abc"
+        );
+        assert!(with("https://app.example.com/r/{token}").is_ok());
+        assert_eq!(
+            with("/reset").unwrap_err().to_string(),
+            "auth.links.password_reset is `/reset`: it carries `{token}` exactly once"
+        );
+        assert!(with("/a/{token}/{token}").is_err());
+        assert!(with("//evil.example/{token}").is_err());
+        assert!(with("javascript:{token}").is_err());
+    }
+
+    #[test]
+    fn em_producao_um_recurso_que_manda_email_pede_a_chave() {
+        let config = config()
+            .with_override("env", "production")
+            .and_then(|c| c.with_override("secret_key", ""))
+            .and_then(|c| c.with_override("auth.password_reset", true))
+            .unwrap();
+        assert!(
+            AuthConfig::check(&config)
+                .unwrap_err()
+                .to_string()
+                .contains("need RWFW_SECRET_KEY in production")
+        );
+        let com_chave = config.with_override("secret_key", "s3cret").unwrap();
+        assert!(AuthConfig::check(&com_chave).is_ok());
+    }
+
+    #[test]
     fn sso_desligado_esconde_os_provedores() {
         let provider = OidcProviderConfig {
             provider: "oidc".into(),
@@ -559,7 +681,7 @@ mod tests {
         };
         let mut auth = AuthConfig::default();
         auth.oidc.providers.insert("acme-id".into(), provider);
-        assert_eq!(auth.clone().login_providers().len(), 1);
+        assert_eq!(auth.login_providers().len(), 1);
         auth.sso = false;
         assert!(auth.login_providers().is_empty());
     }

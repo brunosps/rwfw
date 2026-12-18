@@ -1,0 +1,141 @@
+//! What the pages of mod-auth's links share (R22a): the headers of a page with a token in its
+//! URL, the page of a link that does not work, and the JSON the same routes answer.
+
+use axum::extract::{FromRequestParts, Request};
+use axum::http::header::{CACHE_CONTROL, REFERRER_POLICY};
+use axum::http::request::Parts;
+use axum::http::{HeaderValue, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use rwfw_core::app::AppState;
+use rwfw_core::view::View;
+use serde_json::json;
+
+/// The layer of a page with a token in its URL, and of its JSON: `Referrer-Policy: no-referrer`
+/// (the token does not leave in a `Referer`), `Cache-Control: no-store` and no Turbo snapshot
+/// (`view::Sensitive`).
+pub async fn token_page(mut request: Request, next: Next) -> Response {
+    request.extensions_mut().insert(rwfw_core::view::Sensitive);
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    response
+}
+
+/// The request's path, under the app (the module's router sees it without `/auth`), and
+/// whether it wants JSON back (`rwfw_core::view::wants_json`).
+pub struct Asked {
+    pub path: String,
+    pub json: bool,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Asked {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let path = parts
+            .extensions
+            .get::<axum::extract::OriginalUri>()
+            .map(|uri| uri.0.path().to_string())
+            .unwrap_or_else(|| parts.uri.path().to_string());
+        let json = rwfw_core::view::wants_json(&path, &parts.headers);
+        Ok(Asked { path, json })
+    }
+}
+
+/// JSON with a status.
+pub fn json(status: StatusCode, value: serde_json::Value) -> Response {
+    (status, axum::Json(value)).into_response()
+}
+
+/// `{"error": code}` with a status.
+pub fn error(status: StatusCode, code: &str) -> Response {
+    json(status, json!({ "error": code }))
+}
+
+/// Where a link that does not work sends to ask for another.
+#[derive(Debug, Clone, Copy)]
+pub enum Again {
+    /// "Forgot your password?", when it is on.
+    Reset,
+    /// "Send me a link" of the confirmation.
+    Confirmation,
+    /// Nothing to ask for: the change or the undo of an email.
+    Nothing,
+}
+
+/// "This link is invalid or has expired. If you just used it, sign in.": a 404, the page or
+/// `{"error": "invalid_token", "hint": "sign_in_if_used"}`.
+pub fn invalid_link(state: &AppState, v: View, json: bool, again: Again) -> Response {
+    if json {
+        return self::json(
+            StatusCode::NOT_FOUND,
+            json!({ "error": "invalid_token", "hint": "sign_in_if_used" }),
+        );
+    }
+    let config = crate::config::AuthConfig::from_state(state);
+    let again = match again {
+        Again::Reset if config.password_reset => "reset",
+        Again::Confirmation if config.confirmation_on() => "confirmation",
+        _ => "",
+    };
+    let page = v.render("auth/link_invalid", json!({ "again": again }));
+    (StatusCode::NOT_FOUND, page).into_response()
+}
+
+/// A page with a status other than 200.
+pub fn page(status: StatusCode, v: View, name: &str, context: serde_json::Value) -> Response {
+    (status, v.render(name, context)).into_response()
+}
+
+/// Who is signed in, a pending user included (`SignedIn` of the core), and the session's token:
+/// `None` when nobody is.
+pub struct Session(pub Option<(rwfw_core::auth::CurrentUser, Option<String>)>);
+
+impl<S: Send + Sync> FromRequestParts<S> for Session {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let user = parts
+            .extensions
+            .get::<rwfw_core::auth::CurrentUser>()
+            .cloned()
+            .or_else(|| {
+                parts
+                    .extensions
+                    .get::<rwfw_core::auth::PendingUser>()
+                    .map(|pending| pending.0.clone())
+            });
+        let token = rwfw_core::auth::extract_session_token(&parts.headers);
+        Ok(Session(user.map(|user| (user, token))))
+    }
+}
+
+impl Session {
+    pub fn user(&self) -> Option<&rwfw_core::auth::CurrentUser> {
+        self.0.as_ref().map(|(user, _)| user)
+    }
+
+    pub fn token(&self) -> Option<&str> {
+        self.0.as_ref().and_then(|(_, token)| token.as_deref())
+    }
+}
+
+/// Nobody is signed in where a session is needed: the login page, or a 401 in JSON.
+pub fn sign_in_first(json: bool) -> Response {
+    if json {
+        return error(StatusCode::UNAUTHORIZED, "unauthenticated");
+    }
+    axum::response::Redirect::to(&rwfw_macros::route!("/auth/login")).into_response()
+}
+
+/// The session cookie of a session just made, on `response`.
+pub fn signed_in(state: &AppState, mut response: Response, token: &str) -> Response {
+    let ttl = crate::config::AuthConfig::from_state(state).session_ttl;
+    rwfw_core::auth::append_set_cookie(
+        &mut response,
+        rwfw_core::auth::session_cookie(token, ttl, !state.config.is_development()),
+    );
+    response
+}

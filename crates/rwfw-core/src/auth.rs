@@ -193,11 +193,13 @@ pub(crate) fn admit_in(
     }
 }
 
-/// Where a pending user goes instead of the page: the confirmation's page, or a 403
-/// `{"error": "email_not_confirmed"}` to a request that wants JSON.
+/// Where a pending user goes instead of the page.
 pub(crate) const PENDING_PATH: &str = "/auth/email/pending";
 
-pub(crate) fn pending_refusal(path: &str, headers: &axum::http::HeaderMap, json: bool) -> Response {
+/// The answer to a pending user ([`PendingUser`]) where a confirmed one is needed: a 303 to the
+/// confirmation's page, or a 403 `{"error": "email_not_confirmed"}` to a request that wants JSON
+/// (or `json`: a precognitive one). For a guard of the app's own.
+pub fn pending_refusal(path: &str, headers: &axum::http::HeaderMap, json: bool) -> Response {
     if json || crate::flash::wants_json(path, headers) {
         return (
             axum::http::StatusCode::FORBIDDEN,

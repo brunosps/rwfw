@@ -285,6 +285,52 @@ pub(crate) async fn by_email(
         .map_err(|limited| refused_on(limited, attempts, field))
 }
 
+/// An extractor that counts a POST in a limit by address before its form is read: the refusal
+/// goes back to the page with the message on a field.
+macro_rules! counted_by_ip {
+    ($(#[$doc:meta])* $name:ident, $limit:expr, $attempts:expr, $field:expr) => {
+        $(#[$doc])*
+        pub struct $name;
+
+        impl FromRequestParts<AppState> for $name {
+            type Rejection = Response;
+
+            async fn from_request_parts(
+                parts: &mut Parts,
+                state: &AppState,
+            ) -> Result<Self, Response> {
+                let ip = ClientIp::from_request_parts(parts, state)
+                    .await
+                    .map_err(IntoResponse::into_response)?;
+                by_ip(state, &ip, $limit, $attempts, $field).await?;
+                Ok(Self)
+            }
+        }
+    };
+}
+
+counted_by_ip!(
+    /// `POST /auth/password/reset/{token}`: `auth.password.reset.ip`.
+    NewPasswordCounted,
+    RESET_IP,
+    Attempts::NewPassword,
+    "password"
+);
+counted_by_ip!(
+    /// `POST /auth/email/confirm/{token}`: `auth.email.confirm.ip`.
+    ConfirmCounted,
+    CONFIRM_IP,
+    Attempts::Confirm,
+    "password"
+);
+counted_by_ip!(
+    /// `POST /auth/email/revert/{token}`: `auth.email.revert.ip`.
+    RevertCounted,
+    REVERT_IP,
+    Attempts::Revert,
+    "email"
+);
+
 /// Extractor of `POST /auth/register`, before the form's input: it counts every sign-up sent in
 /// `auth.register.ip`, the form that does not validate included (the taken email answers from
 /// inside the form's extractor, before the handler). A live validation goes through without

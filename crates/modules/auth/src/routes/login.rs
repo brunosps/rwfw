@@ -28,6 +28,7 @@ async fn get(
         "auth/login",
         serde_json::json!({
             "passwordLogin": config.password_login,
+            "passwordReset": config.password_reset,
             "registration": config.registration,
             "ssoProviders": config.login_providers(),
             "return_to": return_to

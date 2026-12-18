@@ -1,5 +1,9 @@
 use crate::config::{AuthConfig, RegistrationOpen};
-use crate::limits::SignUpCounted;
+use crate::jobs::{LinkRequest, Request};
+use crate::limits::{self, Attempts, SignUpCounted};
+use crate::pages::Asked;
+use rwfw_core::auth::EmailConfirmation;
+use rwfw_core::view::RedirectExt;
 use crate::repositories::user_repo::UserRepository;
 use crate::use_cases::register_user::{RegisterUserInput, RegisterUserUseCase};
 use axum::extract::{Query, State};
@@ -44,8 +48,12 @@ async fn post(
     _open: RegistrationOpen,
     _counted: SignUpCounted,
     State(state): State<AppState>,
+    asked: Asked,
     input: RegisterUserInput,
 ) -> Result<Response, AppError> {
+    if state.email_confirmation() != EmailConfirmation::Off {
+        return confirmed_later(&state, &asked, input).await;
+    }
     let config = AuthConfig::from_state(&state);
     let repo = UserRepository::new(state.db.clone());
     let should_assign_admin = rwfw_core::auth::user_count(&state.db)
@@ -72,4 +80,49 @@ async fn post(
         rwfw_core::auth::session_cookie(&token, ttl, !state.config.is_development()),
     );
     Ok(response)
+}
+
+/// A sign-up with the confirmation on: count the email, hash the password here, and let the
+/// worker decide (`auth.link_request`). Nobody signs in, the answer is the same with and
+/// without an account, and the owner of an address that has one gets a mail instead.
+async fn confirmed_later(
+    state: &AppState,
+    asked: &Asked,
+    input: RegisterUserInput,
+) -> Result<Response, AppError> {
+    if let Err(refused) = limits::by_email(
+        state,
+        &input.email,
+        limits::REGISTER_EMAIL,
+        Attempts::SignUp,
+        "email",
+    )
+    .await
+    {
+        return Ok(refused);
+    }
+    let password_hash = rwfw_core::auth::hash_password_async(&input.password).await?;
+    let email = input.email.trim().to_string();
+    let request = LinkRequest::new(
+        &state.config,
+        Request::Signup {
+            email: email.clone(),
+            name: input.name,
+            password_hash,
+        },
+    );
+    state
+        .jobs
+        .enqueue(request)
+        .await
+        .map_err(|error| AppError::Internal(error.into()))?;
+    if asked.json {
+        return Ok(crate::pages::json(
+            axum::http::StatusCode::ACCEPTED,
+            serde_json::json!({ "status": "check_email" }),
+        ));
+    }
+    Ok(Redirect::to(&rwfw_macros::route!("/auth/email/sent")).with_success(format!(
+        "Check your email: we sent a link to {email} to continue."
+    )))
 }
