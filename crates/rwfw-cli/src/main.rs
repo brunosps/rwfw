@@ -310,6 +310,10 @@ enum AuthCommands {
         #[arg(long)]
         update_password: bool,
     },
+    /// Queue a password reset link to an account (the worker sends it; nobody sees the password)
+    SendReset { email: String },
+    /// Confirm an account's email, for whom the link does not reach; signs it out
+    ConfirmEmail { email: String },
     /// Manage SSO/OIDC providers
     Sso {
         #[command(subcommand)]
@@ -504,6 +508,12 @@ async fn main() -> anyhow::Result<()> {
             } => {
                 commands::auth::create_admin(&name, &email, password.as_deref(), update_password)
                     .await?
+            }
+            AuthCommands::SendReset { email } => {
+                commands::migrate::run(&["auth:send-reset".to_string(), email]).await?
+            }
+            AuthCommands::ConfirmEmail { email } => {
+                commands::migrate::run(&["auth:confirm-email".to_string(), email]).await?
             }
             AuthCommands::Sso { what } => match what {
                 SsoCommands::Add {

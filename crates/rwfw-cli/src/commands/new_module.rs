@@ -37,6 +37,7 @@ pub async fn run(name: &str) -> anyhow::Result<()> {
     fs::write(module_dir.join("src/limits.rs"), limits_rs(&module))?;
     fs::write(module_dir.join("src/mail.rs"), mail_rs(&module))?;
     fs::write(module_dir.join("web/templates/mail/.gitkeep"), "")?;
+    fs::write(module_dir.join("build.rs"), build_rs())?;
     fs::write(
         module_dir.join("src/routes/index.rs"),
         index_route_rs(&module, &title),
@@ -227,6 +228,12 @@ impl Module for {pascal}Module {{
         Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web"))
     }}
 
+    /// The pages and mails in the binary, under `{module}/`: a file of the same name under the
+    /// app's `web/templates/{module}/` overrides one.
+    fn templates(&self) -> &'static [(&'static str, &'static str)] {{
+        rwfw_macros::embed_templates!("web/templates")
+    }}
+
     fn schedule(&self, s: &mut rwfw_core::schedule::Schedule) {{
         schedule::declare(s)
     }}
@@ -241,6 +248,18 @@ inventory::submit! {{
 }}
 "#
     )
+}
+
+/// `embed_templates!` compiles `web/templates` in, and `include_str!` tracks only the files it
+/// already holds: a new template must rebuild the crate too.
+fn build_rs() -> String {
+    r#"// `embed_templates!` compiles `web/templates` into the module, and `include_str!` tracks only the
+// files it already holds: a new template must rebuild the crate too.
+fn main() {
+    println!("cargo:rerun-if-changed=web/templates");
+}
+"#
+    .to_string()
 }
 
 fn schedule_rs() -> String {
