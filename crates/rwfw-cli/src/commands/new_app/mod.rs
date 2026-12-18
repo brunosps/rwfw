@@ -696,6 +696,9 @@ const BOOT_JS: &str = include_str!("../../../template-assets/rwfw-app/web/assets
 const REACTIVE_JS: &str = include_str!("../../../template-assets/rwfw-app/web/assets/reactive.js");
 const LAZY_JS: &str = include_str!("../../../template-assets/rwfw-app/web/assets/lazy.js");
 const POLL_JS: &str = include_str!("../../../template-assets/rwfw-app/web/assets/poll.js");
+/// The window icon of the desktop shell: `tauri::generate_context!` does not build without
+/// `src-tauri/icons/icon.png`. A plain 32x32 square, to replace with the app's own.
+const TAURI_ICON: &[u8] = include_bytes!("../../../template-assets/tauri/icon.png");
 const PRECOGNITION_JS: &str =
     include_str!("../../../template-assets/rwfw-app/web/assets/precognition.js");
 const BASE_LAYOUT_TEMPLATE: &str =
@@ -1383,6 +1386,8 @@ fn write_tauri_shell(app_dir: &Path, context: &AppTemplateContext) -> anyhow::Re
         &app_dir.join("src-tauri/tauri.conf.json"),
         tauri_conf_json(context),
     )?;
+    fs::create_dir_all(app_dir.join("src-tauri/icons"))?;
+    fs::write(app_dir.join("src-tauri/icons/icon.png"), TAURI_ICON)?;
     Ok(())
 }
 

@@ -137,6 +137,8 @@ cargo check
     grep -q "with_override(\"auth.$feature\", false)" src-tauri/src/main.rs
   done
   grep -q 'with_override("auth.email_confirmation", "off")' src-tauri/src/main.rs
+  # `tauri::generate_context!` does not build without the window's icon.
+  test -f src-tauri/icons/icon.png
   if pkg-config --exists webkit2gtk-4.1 2>/dev/null; then
     cargo check -p "$APP_NAME-tauri-desktop"
   else
