@@ -19,6 +19,11 @@ security:
 
 auth:
   session_ttl: 86400
+  # R22a: "Forgot your password?", invites, the confirmation of the email and its change.
+  password_reset: true
+  invites: true
+  email_confirmation: required
+  email_change: true
   oidc:
     redirect_base_url: "http://localhost:3000"
     providers: {}

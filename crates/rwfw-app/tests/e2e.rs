@@ -1878,3 +1878,211 @@ async fn count_value(page: &chromiumoxide::Page) -> i64 {
         .into_value()
         .expect("count")
 }
+
+// --- R22a: the password reset and the confirmed sign-up, in the browser -----------------------
+
+/// The harness of `rwfw_core::testing`, served on a port: it has the worker and the `memory`
+/// mail transport, so the link comes from the mail the worker sent.
+async fn served(
+    builder: rwfw_core::testing::TestAppBuilder,
+) -> (rwfw_core::testing::TestApp, String) {
+    let app = builder
+        .config(
+            "security.content_security_policy",
+            STRICT_CONTENT_SECURITY_POLICY,
+        )
+        .boot(rwfw_app::build_router, rwfw_app::run_migrations)
+        .await;
+    let base = app.serve().await;
+    (app, base)
+}
+
+/// The path of the link with `fragment` in the last mail to `email`.
+fn mailed_path(app: &rwfw_core::testing::TestApp, email: &str, fragment: &str) -> String {
+    let link = app
+        .mail()
+        .last_to(email)
+        .link_containing(fragment)
+        .unwrap_or_else(|| panic!("no link with {fragment} in the mail to {email}"));
+    let at = link.find(fragment).expect("the fragment");
+    link[at..].to_string()
+}
+
+async fn click(page: &chromiumoxide::Page, selector: &str) {
+    page.find_element(selector)
+        .await
+        .unwrap_or_else(|error| panic!("{selector}: {error}"))
+        .click()
+        .await
+        .unwrap_or_else(|error| panic!("click {selector}: {error}"));
+}
+
+#[rwfw_macros::test]
+async fn a_password_reset_in_the_browser() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let (app, base) =
+        served(rwfw_core::testing::TestApp::builder().config("auth.password_reset", true)).await;
+    rwfw_core::testing::UserFactory::new()
+        .email("ana@example.com")
+        .password("supersecret123")
+        .create(&app)
+        .await;
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+
+    // From the login page to the request.
+    page.goto(format!("{base}/auth/login"))
+        .await
+        .expect("goto login");
+    page.wait_for_navigation().await.expect("login loaded");
+    wait_until(
+        &page,
+        "!!window.Turbo && !!document.querySelector('#email')",
+    )
+    .await;
+    click(&page, "a[href='/auth/password/forgot']").await;
+    wait_until(&page, "location.pathname === '/auth/password/forgot'").await;
+    page.evaluate("document.querySelector('#email').value = 'ana@example.com'")
+        .await
+        .expect("type the email");
+    click(
+        &page,
+        "form[action='/auth/password/forgot'] button[type=submit]",
+    )
+    .await;
+    wait_until(
+        &page,
+        "document.body.innerText.includes('If an account uses this email, we sent a link')",
+    )
+    .await;
+
+    // The worker sends the mail; its link opens the page.
+    app.jobs().drain().await.assert_all_completed();
+    let path = mailed_path(&app, "ana@example.com", "/auth/password/reset/");
+    page.goto(format!("{base}{path}"))
+        .await
+        .expect("goto the link");
+    page.wait_for_navigation().await.expect("reset page loaded");
+    wait_until(&page, "!!document.querySelector('#password')").await;
+
+    // A short password goes back to the same page, which sends no Referer: by `_back`.
+    page.evaluate(
+        "for (const id of ['password', 'password_confirmation']) {
+           const field = document.querySelector('#' + id);
+           field.removeAttribute('minlength');
+           field.value = 'short';
+         }",
+    )
+    .await
+    .expect("type a short password");
+    click(&page, "form button[type=submit]").await;
+    wait_until(
+        &page,
+        "document.body.innerText.includes('Password must be at least 8 characters')",
+    )
+    .await;
+    let back = eval(&page, "location.pathname").await;
+    assert_eq!(back, path.as_str());
+
+    // The new password, then the sign-in with it.
+    page.evaluate(
+        "for (const id of ['password', 'password_confirmation']) {
+           document.querySelector('#' + id).value = 'a-brand-new-one-42';
+         }",
+    )
+    .await
+    .expect("type the new password");
+    click(&page, "form button[type=submit]").await;
+    wait_until(
+        &page,
+        "location.pathname === '/auth/login'
+         && document.body.innerText.includes('Your password was changed')",
+    )
+    .await;
+    page.evaluate(
+        "document.querySelector('#email').value = 'ana@example.com';
+         document.querySelector('#password').value = 'a-brand-new-one-42';",
+    )
+    .await
+    .expect("fill the login");
+    click(&page, "form[action='/auth/login'] button[type=submit]").await;
+    wait_until(
+        &page,
+        "location.pathname === '/home' && !!document.querySelector(\"form[action='/auth/logout']\")",
+    )
+    .await;
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn a_sign_up_confirmed_by_its_link_in_the_browser() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let (app, base) = served(
+        rwfw_core::testing::TestApp::builder().config("auth.email_confirmation", "required"),
+    )
+    .await;
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+
+    page.goto(format!("{base}/auth/register"))
+        .await
+        .expect("goto register");
+    page.wait_for_navigation().await.expect("register loaded");
+    wait_until(
+        &page,
+        "!!window.Turbo && !!document.querySelector('#email')",
+    )
+    .await;
+    page.evaluate(
+        "document.querySelector('#name').value = 'Bea';
+         document.querySelector('#email').value = 'bea@example.com';
+         document.querySelector('#password').value = 'supersecret123';
+         document.querySelector('#password_confirmation').value = 'supersecret123';",
+    )
+    .await
+    .expect("fill the sign-up");
+    click(&page, "form[action='/auth/register'] button[type=submit]").await;
+    wait_until(
+        &page,
+        "location.pathname === '/auth/email/sent'
+         && document.body.innerText.includes('we sent a link to bea@example.com')",
+    )
+    .await;
+
+    // The account is made by the link, with the password chosen.
+    app.jobs().drain().await.assert_all_completed();
+    let path = mailed_path(&app, "bea@example.com", "/auth/email/confirm/");
+    page.goto(format!("{base}{path}"))
+        .await
+        .expect("goto the link");
+    page.wait_for_navigation()
+        .await
+        .expect("confirm page loaded");
+    wait_until(&page, "!!document.querySelector('#password')").await;
+    page.evaluate("document.querySelector('#password').value = 'supersecret123'")
+        .await
+        .expect("type the password");
+    click(&page, "form button[type=submit]").await;
+    wait_until(
+        &page,
+        "location.pathname === '/home'
+         && document.body.innerText.includes('Your account is ready.')
+         && !!document.querySelector(\"form[action='/auth/logout']\")",
+    )
+    .await;
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}

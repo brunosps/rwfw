@@ -17,9 +17,10 @@ fn main() {
     rerun(&app_web.join("templates"));
 
     // Module templates -> "<module>/" prefix. Keep in sync with workspace
-    // members / the `extern crate` list in src/lib.rs.
+    // members / the `extern crate` list in src/lib.rs. mod-auth embeds its own
+    // (`Module::templates`), so its pages go through that layer, as in an app.
     let modules_dir = manifest.join("..").join("modules");
-    for m in ["home", "auth", "blog", "demo"] {
+    for m in ["home", "blog", "demo"] {
         let src = modules_dir.join(m).join("web").join("templates");
         if src.is_dir() {
             copy_tree(&src, &tdst.join(m));
