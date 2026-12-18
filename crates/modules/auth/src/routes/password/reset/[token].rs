@@ -91,6 +91,7 @@ async fn get(
 /// the account locked: spend the token, set the password, the mark when it had none, every
 /// session and every token of the account out (not its undo), `credentials_changed_at`, the
 /// event, and the notice to an account that had a password. Then to the login page.
+#[allow(clippy::too_many_arguments)]
 async fn post(
     _on: PasswordPageOn,
     _counted: NewPasswordCounted,

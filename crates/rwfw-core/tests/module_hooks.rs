@@ -66,7 +66,7 @@ async fn echo(ctx: &mut CommandContext) -> anyhow::Result<()> {
     if ctx.args().is_empty() {
         anyhow::bail!("usage: kit:echo <words>");
     }
-    let one: i64 = sql!("SELECT 1 AS one")
+    let one: i64 = sql!("SELECT CAST(1 AS BIGINT) AS one")
         .one(ctx.db())
         .await?
         .try_get("", "one")?;

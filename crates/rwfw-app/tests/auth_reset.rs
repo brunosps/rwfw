@@ -629,23 +629,25 @@ async fn a_link_of_the_app_goes_in_the_mail(app: TestApp) {
 
 #[rwfw_macros::test]
 async fn an_invalid_auth_section_stops_the_boot() {
-    let without_token = TestApp::builder()
+    let Err(without_token) = TestApp::builder()
         .config("auth.links.password_reset", "/reset")
         .try_boot(rwfw_app::build_router, rwfw_app::run_migrations)
         .await
-        .err()
-        .expect("the boot stops");
+    else {
+        panic!("the boot took auth.links.password_reset");
+    };
     assert!(
         format!("{without_token:#}")
             .contains("auth.links.password_reset is `/reset`: it carries `{token}` exactly once"),
         "{without_token:#}"
     );
-    let out_of_range = TestApp::builder()
+    let Err(out_of_range) = TestApp::builder()
         .config("auth.password_reset_ttl", 90_000)
         .try_boot(rwfw_app::build_router, rwfw_app::run_migrations)
         .await
-        .err()
-        .expect("the boot stops");
+    else {
+        panic!("the boot took auth.password_reset_ttl");
+    };
     assert!(
         format!("{out_of_range:#}")
             .contains("auth.password_reset_ttl is 90000: it goes from 300 to 86400 seconds"),
