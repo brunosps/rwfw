@@ -595,3 +595,60 @@ async fn a_return_to_outside_the_app_goes_home(app: TestApp) {
         app.sign_out().await;
     }
 }
+
+// --- auth.links and the boot -----------------------------------------------------------------
+
+async fn own_links() -> TestApp {
+    boot_with(
+        TestApp::builder()
+            .config("auth.password_reset", true)
+            .config(
+                "auth.links.password_reset",
+                "https://app.example.com/reset?t={token}",
+            ),
+    )
+    .await
+}
+
+#[rwfw_macros::test(app = own_links)]
+async fn a_link_of_the_app_goes_in_the_mail(app: TestApp) {
+    ana(&app).await;
+    forgot(&app, "ana@example.com").await;
+    app.jobs().drain().await;
+    let link = app
+        .mail()
+        .last_to("ana@example.com")
+        .link_containing("https://app.example.com/reset?t=")
+        .expect("the app's own link");
+    // The token of that link also opens the module's page.
+    let token = link.rsplit("t=").next().unwrap();
+    app.get(&format!("/auth/password/reset/{token}"))
+        .await
+        .assert_ok();
+}
+
+#[rwfw_macros::test]
+async fn an_invalid_auth_section_stops_the_boot() {
+    let without_token = TestApp::builder()
+        .config("auth.links.password_reset", "/reset")
+        .try_boot(rwfw_app::build_router, rwfw_app::run_migrations)
+        .await
+        .err()
+        .expect("the boot stops");
+    assert!(
+        format!("{without_token:#}")
+            .contains("auth.links.password_reset is `/reset`: it carries `{token}` exactly once"),
+        "{without_token:#}"
+    );
+    let out_of_range = TestApp::builder()
+        .config("auth.password_reset_ttl", 90_000)
+        .try_boot(rwfw_app::build_router, rwfw_app::run_migrations)
+        .await
+        .err()
+        .expect("the boot stops");
+    assert!(
+        format!("{out_of_range:#}")
+            .contains("auth.password_reset_ttl is 90000: it goes from 300 to 86400 seconds"),
+        "{out_of_range:#}"
+    );
+}

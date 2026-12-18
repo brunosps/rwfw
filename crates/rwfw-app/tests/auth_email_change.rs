@@ -511,6 +511,9 @@ async fn a_reset_cancels_a_pending_change_but_not_the_undo(app: TestApp) {
     app.get(&pending).await.assert_not_found();
     app.sign_out().await;
     app.get(&undo).await.assert_ok();
+    // After two changes and a reset by the new address, the undo gives back the first one.
+    app.post(&undo).await;
+    assert_eq!(email_of(&app, user.id).await, OLD);
 }
 
 #[rwfw_macros::test]
@@ -524,4 +527,68 @@ async fn with_the_change_off_its_routes_do_not_exist(app: TestApp) {
         .assert_not_found();
     app.get("/auth/email/change/x").await.assert_not_found();
     app.get("/auth/email/revert/x").await.assert_not_found();
+}
+
+#[rwfw_macros::test(app = changes)]
+async fn a_wrong_password_counts_in_the_limit(app: TestApp) {
+    let user = ana(&app).await;
+    app.sign_in(user.id).await;
+    for _ in 0..5 {
+        ask(&app, NEW, "not-the-one-1")
+            .await
+            .assert_errors(&["password"]);
+    }
+    ask(&app, NEW, PASSWORD)
+        .await
+        .assert_redirect("/auth/email/change")
+        .assert_errors(&["email"]);
+    app.jobs().drain().await;
+    app.mail().assert_nothing_sent();
+}
+
+#[rwfw_macros::test(app = changes)]
+async fn the_notice_to_the_current_address_is_not_limited(app: TestApp) {
+    let user = ana(&app).await;
+    let key = rwfw_core::auth::email_key(OLD);
+    for _ in 0..5 {
+        app.state()
+            .limits
+            .rate("auth.mail.to")
+            .hit(&key)
+            .await
+            .unwrap();
+    }
+    app.sign_in(user.id).await;
+    ask(&app, NEW, PASSWORD).await.assert_no_errors();
+    app.jobs().run_due().await;
+    app.mail()
+        .assert_queued::<EmailChangeRequested>(|mail| mail.to.email() == OLD)
+        .await;
+}
+
+#[rwfw_macros::test(app = changes)]
+async fn an_address_the_undo_reserves_is_no_destination(app: TestApp) {
+    let user = ana(&app).await;
+    changed(&app, &user).await;
+    let to_old = |app: &TestApp| {
+        app.mail()
+            .sent()
+            .iter()
+            .filter(|mail| mail.is_to(OLD))
+            .count()
+    };
+    let before = to_old(&app);
+    let bea = UserFactory::new()
+        .email("bea@example.com")
+        .password(PASSWORD)
+        .create(&app)
+        .await;
+    app.sign_in(bea.id).await;
+    ask(&app, OLD, PASSWORD).await.assert_no_errors();
+    app.jobs().drain().await.assert_all_completed();
+    assert_eq!(to_old(&app), before, "nothing goes to the reserved address");
+    assert_eq!(
+        app.mail().last_to("bea@example.com").mailable(),
+        EmailChangeRequested::NAME
+    );
 }

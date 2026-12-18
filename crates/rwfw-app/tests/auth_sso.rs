@@ -343,3 +343,98 @@ async fn a_known_identity_marks_an_sso_only_account_of_its_email() {
     // In `required`, it is not stuck on the pending page.
     app.get("/blog/posts/create").await.assert_ok();
 }
+
+#[rwfw_macros::test]
+async fn two_accounts_in_the_key_make_no_link() {
+    let (idp, app) = sso().await;
+    UserFactory::new().email(EMAIL).create(&app).await;
+    // A duplicate from before the canonical form.
+    let id = uuid::Uuid::new_v4();
+    let now = rwfw_core::sql::Sql::now();
+    sql!(
+        "INSERT INTO auth_users (id, name, email, email_verified_at, created_at, updated_at) \
+         VALUES ({id}, 'Old', 'SSO@example.com', {now}, {now}, {now})"
+    )
+    .execute(app.db())
+    .await
+    .unwrap();
+    sign_in_with_sso(&app, &idp)
+        .await
+        .assert_redirect("/auth/login")
+        .assert_flash(
+            "error",
+            "An account already uses this email. Sign in with your usual method.",
+        );
+    assert_eq!(identities(&app).await, 0);
+}
+
+#[rwfw_macros::test]
+async fn in_required_a_pending_user_signed_in_links_the_provider() {
+    let idp = Idp::spawn(key("a")).await;
+    let app = boot_with(
+        &idp,
+        TestApp::builder().config("auth.email_confirmation", "required"),
+    )
+    .await;
+    UserFactory::new()
+        .email(EMAIL)
+        .password(PASSWORD)
+        .unverified()
+        .create(&app)
+        .await;
+    app.post("/auth/login")
+        .from("/auth/login")
+        .form(&[("email", EMAIL), ("password", PASSWORD)])
+        .await
+        .assert_redirect("/home");
+    app.get("/blog/posts/create")
+        .await
+        .assert_redirect("/auth/email/pending");
+    sign_in_with_sso(&app, &idp).await.assert_redirect("/home");
+    assert_eq!(identities(&app).await, 1);
+    assert!(account(&app).await.unwrap().email_verified);
+    app.get("/blog/posts/create").await.assert_ok();
+}
+
+/// `<app> __rwfw <args>`, on the app's clock.
+async fn command(app: &TestApp, args: &[&str]) -> anyhow::Result<()> {
+    let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    let config = app.config().clone();
+    app.clock()
+        .scope(rwfw_core::command::run_with(
+            &args,
+            &config,
+            rwfw_app::run_migrations,
+            rwfw_app::registered_modules,
+            &mut Vec::new(),
+        ))
+        .await
+}
+
+#[rwfw_macros::test]
+async fn in_an_sso_only_app_confirm_email_lets_a_stuck_account_in() {
+    let idp = Idp::spawn(key("a")).await;
+    let app = boot_with(
+        &idp,
+        TestApp::builder()
+            .config("auth.password_login", false)
+            .config("auth.email_confirmation", "required")
+            .config(
+                &format!("auth.oidc.providers.{PROVIDER}.require_verified_email"),
+                false,
+            ),
+    )
+    .await;
+    idp.signs_in(unconfirmed());
+    sign_in_with_sso(&app, &idp).await.assert_redirect("/home");
+    app.get("/blog/posts/create")
+        .await
+        .assert_redirect("/auth/email/pending");
+    command(&app, &["auth:confirm-email", EMAIL]).await.unwrap();
+    // Its sessions went; the provider signs it in again, now confirmed.
+    app.get("/blog/posts/create")
+        .await
+        .assert_redirect("/auth/login");
+    sign_in_with_sso(&app, &idp).await.assert_redirect("/home");
+    app.get("/blog/posts/create").await.assert_ok();
+}

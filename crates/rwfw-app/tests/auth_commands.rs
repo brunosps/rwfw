@@ -209,3 +209,21 @@ async fn the_boot_counts_the_accounts_the_confirmation_leaves_out(app: TestApp) 
         .unwrap();
     assert_eq!(counts, (1, 1));
 }
+
+#[rwfw_macros::test(app = resets)]
+async fn send_reset_sets_a_password_and_passes_the_spent_slots(app: TestApp) {
+    let user = UserFactory::new().email(EMAIL).create(&app).await;
+    without_password(&app, user.id).await;
+    let key = rwfw_core::auth::email_key(EMAIL);
+    for _ in 0..5 {
+        app.state()
+            .limits
+            .rate("auth.mail.to")
+            .hit(&key)
+            .await
+            .unwrap();
+    }
+    command(&app, &["auth:send-reset", EMAIL]).await.unwrap();
+    app.jobs().drain().await.assert_all_completed();
+    assert_eq!(app.mail().last_to(EMAIL).subject(), "Set your password");
+}

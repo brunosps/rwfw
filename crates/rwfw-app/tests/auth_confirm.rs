@@ -506,3 +506,34 @@ async fn a_confirmation_link_works_only_for_the_address_it_was_made_for(app: Tes
     app.sign_in(user.id).await;
     app.get(&path).await.assert_not_found();
 }
+
+#[rwfw_macros::test(app = optional)]
+async fn the_resend_of_a_signed_in_user_in_json(app: TestApp) {
+    let user = UserFactory::new().unverified().create(&app).await;
+    app.sign_in(user.id).await;
+    app.post("/auth/email/resend")
+        .json(&json!({}))
+        .await
+        .assert_status(202)
+        .assert_json("/status", "accepted");
+    app.jobs().drain().await;
+    app.get("/auth/email/pending")
+        .accept_json()
+        .await
+        .assert_json("/link_sent", true)
+        .assert_json("/confirmed", false);
+}
+
+#[rwfw_macros::test(app = required)]
+async fn a_pending_user_signs_out(app: TestApp) {
+    let user = UserFactory::new().unverified().create(&app).await;
+    app.sign_in(user.id).await;
+    app.post("/auth/logout")
+        .from("/auth/email/pending")
+        .await
+        .assert_redirect("/auth/login");
+    assert!(app.cookie("rwfw_session").is_none());
+    app.get("/auth/email/pending")
+        .await
+        .assert_redirect("/auth/login");
+}
