@@ -10,6 +10,7 @@ pub mod migrations;
 pub mod models;
 pub mod pages;
 pub mod repositories;
+pub mod sso;
 pub mod strategies;
 pub mod tokens;
 pub mod use_cases;

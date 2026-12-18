@@ -1,0 +1,289 @@
+//! The SSO of R22a: the cookie that ties a sign-in to the browser that started it, and what a
+//! callback does with the identity the provider returned. It replaces the link by the email
+//! alone: an account with the same email gets the identity only when the provider confirmed the
+//! email and the account cannot be someone else's (it has the mark, or no password, or the browser
+//! is signed in to it).
+
+use axum::http::HeaderMap;
+use rwfw_core::app::AppState;
+use rwfw_core::auth::email_key;
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set, TransactionTrait,
+};
+use uuid::Uuid;
+
+use crate::accounts::{self, Account, Proof};
+use crate::models::oauth_identity::{
+    ActiveModel as IdentityActiveModel, Column as IdentityColumn, Entity as IdentityEntity,
+};
+use crate::repositories::oauth_repo::ExternalIdentity;
+use crate::tokens;
+
+/// The cookie of the sign-in under way: the OIDC `state`, set at the start and checked at the
+/// callback. Without it, whoever started a sign-in could send the provider's URL to someone else,
+/// and the callback in their browser would sign them in to the starter's account, or link their
+/// identity to it.
+pub const STATE_COOKIE: &str = "rwfw_sso_state";
+
+const STATE_TTL: i64 = 600;
+
+/// The cookie goes only to the SSO routes.
+const STATE_PATH: &str = "/auth/sso";
+
+/// `Set-Cookie` of the state, for the start's redirect.
+pub fn state_cookie(state: &str, secure: bool) -> String {
+    let secure = if secure { "; Secure" } else { "" };
+    format!(
+        "{STATE_COOKIE}={state}; Path={STATE_PATH}; HttpOnly; SameSite=Lax; Max-Age={STATE_TTL}{secure}"
+    )
+}
+
+/// `Set-Cookie` that takes the state out, on every callback.
+pub fn expired_state_cookie() -> String {
+    format!("{STATE_COOKIE}=; Path={STATE_PATH}; HttpOnly; SameSite=Lax; Max-Age=0")
+}
+
+/// Whether the request's state cookie is `state`.
+pub fn state_matches(headers: &HeaderMap, state: &str) -> bool {
+    let Some(cookies) = headers
+        .get(axum::http::header::COOKIE)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    cookies.split(';').any(|cookie| {
+        cookie
+            .trim()
+            .split_once('=')
+            .is_some_and(|(name, value)| name == STATE_COOKIE && same(value, state))
+    })
+}
+
+/// Equal in a time that does not depend on where they differ.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |diff, (x, y)| diff | (x ^ y))
+            == 0
+}
+
+/// Whether the cookies go with `Secure`: outside development, or behind an HTTPS proxy.
+pub fn secure_cookie(state: &AppState, headers: &HeaderMap) -> bool {
+    !state.config.is_development()
+        || headers
+            .get("x-forwarded-proto")
+            .and_then(|value| value.to_str().ok())
+            .map(|proto| proto.eq_ignore_ascii_case("https"))
+            .unwrap_or(false)
+}
+
+/// What the callback does with an identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    SignIn(Uuid),
+    Refused(Refusal),
+}
+
+/// Why it does not sign in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The provider did not confirm the email and `require_verified_email` is on.
+    NotVerified,
+    /// An account uses the email and the provider did not confirm it, or two accounts do, or a
+    /// live undo of a change of email reserves it: "Sign in with your usual method."
+    UsualMethod,
+    /// An account with a password and without the mark uses the email: "Sign in with its
+    /// password, then use the provider again."
+    PasswordFirst,
+    /// The same, in an app without the password sign-in: "Ask an administrator."
+    AskAdmin,
+}
+
+impl Refusal {
+    pub fn message(self, provider: &str) -> String {
+        match self {
+            Refusal::NotVerified => "SSO user is not allowed".to_string(),
+            Refusal::UsualMethod => {
+                "An account already uses this email. Sign in with your usual method.".to_string()
+            }
+            Refusal::PasswordFirst => format!(
+                "An account already uses this email. Sign in with its password, then use \
+                 {provider} again."
+            ),
+            Refusal::AskAdmin => {
+                "An account already uses this email. Ask an administrator.".to_string()
+            }
+        }
+    }
+}
+
+/// Resolve the identity to an account, in a transaction with the email's key locked.
+/// `signed_in` is the account of the callback's session (a pending one included), never a datum
+/// kept at the start.
+pub async fn resolve(
+    state: &AppState,
+    identity: &ExternalIdentity,
+    require_verified_email: bool,
+    signed_in: Option<Uuid>,
+) -> anyhow::Result<Outcome> {
+    let password_login = crate::config::AuthConfig::from_state(state).password_login;
+    let key = email_key(&identity.email);
+    let txn = state.db.begin().await?;
+    tokens::lock_key(&txn, &key).await?;
+
+    let existing = IdentityEntity::find()
+        .filter(IdentityColumn::Provider.eq(identity.provider.as_str()))
+        .filter(IdentityColumn::Subject.eq(identity.subject.as_str()))
+        .one(&txn)
+        .await?;
+    if let Some(existing) = existing {
+        let user_id = existing.user_id;
+        let mut active: IdentityActiveModel = existing.into();
+        active.email = Set(Some(identity.email.clone()));
+        active.email_verified = Set(identity.email_verified);
+        active.claims = Set(identity.claims.clone());
+        active.updated_at = Set(rwfw_core::clock::now().fixed_offset());
+        active.update(&txn).await?;
+        let Some(account) = accounts::lock(&txn, user_id).await? else {
+            anyhow::bail!("the identity's account is gone");
+        };
+        // The path of the SSO-only accounts made before the mark existed: the provider confirms
+        // the account's own email, and no password could be someone else's.
+        if identity.email_verified
+            && !account.verified
+            && !account.has_password()
+            && account.email_key() == key
+        {
+            mark(state, &txn, &account, &identity.provider).await?;
+        }
+        txn.commit().await?;
+        return Ok(Outcome::SignIn(user_id));
+    }
+
+    if require_verified_email && !identity.email_verified {
+        return Ok(Outcome::Refused(Refusal::NotVerified));
+    }
+
+    let ids: Vec<Uuid> = rwfw_core::auth::users_with_email_key(&txn, &key)
+        .await?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let account_id = match ids.as_slice() {
+        [] => None,
+        [one] => Some(*one),
+        many => match signed_in.filter(|id| many.contains(id)) {
+            Some(id) => Some(id),
+            None => return Ok(Outcome::Refused(Refusal::UsualMethod)),
+        },
+    };
+    let Some(account_id) = account_id else {
+        if tokens::reserved(&txn, &key).await? {
+            return Ok(Outcome::Refused(Refusal::UsualMethod));
+        }
+        let user_id = accounts::insert(
+            &txn,
+            &identity.name,
+            &identity.email,
+            None,
+            identity.email_verified,
+        )
+        .await?;
+        create_identity(&txn, user_id, identity).await?;
+        txn.commit().await?;
+        return Ok(Outcome::SignIn(user_id));
+    };
+    let Some(account) = accounts::lock(&txn, account_id).await? else {
+        anyhow::bail!("the account went away");
+    };
+    let here = signed_in == Some(account.id);
+    let marks = if !identity.email_verified {
+        if !here {
+            return Ok(Outcome::Refused(Refusal::UsualMethod));
+        }
+        false
+    } else if account.verified {
+        false
+    } else if !account.has_password() || here {
+        true
+    } else if password_login {
+        return Ok(Outcome::Refused(Refusal::PasswordFirst));
+    } else {
+        return Ok(Outcome::Refused(Refusal::AskAdmin));
+    };
+    create_identity(&txn, account.id, identity).await?;
+    if marks {
+        mark(state, &txn, &account, &identity.provider).await?;
+    }
+    txn.commit().await?;
+    Ok(Outcome::SignIn(account.id))
+}
+
+/// The account proved its mailbox by the provider: the mark, the identities that did not confirm
+/// the email go (but this provider's), the sessions go and the event leaves.
+async fn mark(
+    state: &AppState,
+    db: &impl ConnectionTrait,
+    account: &Account,
+    provider: &str,
+) -> anyhow::Result<()> {
+    accounts::proved(
+        db,
+        account.id,
+        Proof {
+            keep_session: None,
+            keep_provider: Some(provider),
+        },
+    )
+    .await?;
+    accounts::sessions_revoked(&state.bus, db, account.id).await?;
+    tracing::info!(user_id = %account.id, provider, "Email confirmed by the SSO provider");
+    Ok(())
+}
+
+async fn create_identity(
+    db: &impl ConnectionTrait,
+    user_id: Uuid,
+    identity: &ExternalIdentity,
+) -> anyhow::Result<()> {
+    let now = rwfw_core::clock::now().fixed_offset();
+    IdentityActiveModel {
+        id: Set(Uuid::new_v4()),
+        user_id: Set(user_id),
+        provider: Set(identity.provider.clone()),
+        issuer: Set(identity.issuer.clone()),
+        subject: Set(identity.subject.clone()),
+        email: Set(Some(identity.email.clone())),
+        email_verified: Set(identity.email_verified),
+        claims: Set(identity.claims.clone()),
+        created_at: Set(now),
+        updated_at: Set(now),
+    }
+    .insert(db)
+    .await?;
+    Ok(())
+}
+
+/// `/auth/login?return_to=<path>`.
+pub fn login_then(path: &str) -> String {
+    rwfw_macros::route!("/auth/login", return_to = path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_state_cookie_matches_only_its_value() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::COOKIE,
+            "a=1; rwfw_sso_state=abc; b=2".parse().unwrap(),
+        );
+        assert!(state_matches(&headers, "abc"));
+        assert!(!state_matches(&headers, "abd"));
+        assert!(!state_matches(&headers, "ab"));
+        assert!(!state_matches(&HeaderMap::new(), "abc"));
+    }
+}

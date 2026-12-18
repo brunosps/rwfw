@@ -1,9 +1,10 @@
 use crate::config::AuthConfig;
 use crate::limits;
+use crate::sso;
 use crate::repositories::oauth_repo::{CreateLoginState, OauthRepository};
 use crate::strategies::oidc;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
@@ -24,6 +25,7 @@ async fn get(
     State(state): State<AppState>,
     Path(provider): Path<String>,
     ip: ClientIp,
+    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let config = AuthConfig::from_state(&state);
@@ -49,6 +51,7 @@ async fn get(
 
     let repo = OauthRepository::new(state.db.clone());
     let return_to = query.get("return_to").and_then(|value| rwfw_core::flash::local_path(value));
+    let cookie = sso::state_cookie(&auth.state, sso::secure_cookie(&state, &headers));
     if let Err(error) = repo
         .save_login_state(CreateLoginState {
             provider: provider.clone(),
@@ -64,7 +67,9 @@ async fn get(
         return Redirect::to(&route!("/auth/login")).with_error("Failed to start SSO login");
     }
 
-    axum::response::Redirect::to(&auth.authorization_url).into_response()
+    let mut response = axum::response::Redirect::to(&auth.authorization_url).into_response();
+    rwfw_core::auth::append_set_cookie(&mut response, cookie);
+    response
 }
 
 fn callback_url(base_url: Option<&str>, provider: &str) -> String {

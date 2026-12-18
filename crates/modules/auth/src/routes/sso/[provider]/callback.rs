@@ -1,4 +1,6 @@
 use crate::config::AuthConfig;
+use crate::pages::Session;
+use crate::sso;
 use crate::repositories::oauth_repo::OauthRepository;
 use crate::strategies::oidc;
 use axum::extract::{Path, Query, State};
@@ -23,12 +25,27 @@ struct CallbackQuery {
     error_description: Option<String>,
 }
 
+/// Every answer takes the state cookie out.
 async fn get(
     State(state): State<AppState>,
     Path(provider): Path<String>,
     headers: HeaderMap,
     ip: ClientIp,
+    session: Session,
     Query(query): Query<CallbackQuery>,
+) -> Response {
+    let mut response = callback(state, provider, headers, ip, session, query).await;
+    rwfw_core::auth::append_set_cookie(&mut response, sso::expired_state_cookie());
+    response
+}
+
+async fn callback(
+    state: AppState,
+    provider: String,
+    headers: HeaderMap,
+    ip: ClientIp,
+    session: Session,
+    query: CallbackQuery,
 ) -> Response {
     let config = AuthConfig::from_state(&state);
     if !config.sso {
@@ -54,6 +71,12 @@ async fn get(
     let Some(provider_config) = config.oidc.providers.get(&provider) else {
         return Redirect::to(&route!("/auth/login")).with_error("Unknown SSO provider");
     };
+
+    // The browser that started the sign-in finishes it.
+    if !sso::state_matches(&headers, &returned_state) {
+        let _ = state.limits.rate(crate::limits::SSO_IP).hit_ip(&ip).await;
+        return Redirect::to(&route!("/auth/login")).with_error("Expired or invalid SSO login state");
+    }
 
     let repo = OauthRepository::new(state.db.clone());
     let Some(saved_state) = (match repo.take_login_state(&provider, &returned_state).await {
@@ -88,11 +111,20 @@ async fn get(
         }
     };
 
-    let user_id = match repo
-        .resolve_or_create_user(identity, provider_config.require_verified_email)
-        .await
-    {
-        Ok(user_id) => user_id,
+    let signed_in = session.user().map(|user| user.id);
+    let user_id = match sso::resolve(&state, &identity, provider_config.require_verified_email, signed_in).await {
+        Ok(sso::Outcome::SignIn(user_id)) => user_id,
+        Ok(sso::Outcome::Refused(refusal)) => {
+            tracing::info!(provider = %provider, ?refusal, "SSO sign-in refused");
+            let message = refusal.message(&provider_config.display_name(&provider));
+            let to = match refusal {
+                sso::Refusal::PasswordFirst => {
+                    sso::login_then(&route!("/auth/sso/{provider}/start", provider = provider))
+                }
+                _ => route!("/auth/login"),
+            };
+            return Redirect::to(&to).with_error(message);
+        }
         Err(error) => {
             tracing::warn!(error = %error, provider = %provider, "Failed to resolve OIDC user");
             return Redirect::to(&route!("/auth/login")).with_error("SSO user is not allowed");
@@ -120,7 +152,7 @@ async fn get(
     let mut response = Redirect::to(target).with_success("Signed in with SSO");
     rwfw_core::auth::append_set_cookie(
         &mut response,
-        rwfw_core::auth::session_cookie(&token, ttl, secure_cookie(&state, &headers)),
+        rwfw_core::auth::session_cookie(&token, ttl, sso::secure_cookie(&state, &headers)),
     );
     response
 }
@@ -128,13 +160,4 @@ async fn get(
 fn callback_url(base_url: Option<&str>, provider: &str) -> String {
     let base_url = base_url.unwrap_or("http://localhost:3000").trim_end_matches('/');
     format!("{base_url}/auth/sso/{provider}/callback")
-}
-
-fn secure_cookie(state: &AppState, headers: &HeaderMap) -> bool {
-    !state.config.is_development()
-        || headers
-            .get("x-forwarded-proto")
-            .and_then(|value| value.to_str().ok())
-            .map(|proto| proto.eq_ignore_ascii_case("https"))
-            .unwrap_or(false)
 }
