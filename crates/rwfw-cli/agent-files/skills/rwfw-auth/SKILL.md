@@ -27,8 +27,26 @@ description: "Work on sign-in, registration, sessions, users, roles and permissi
      address (the `rwfw-limits` skill);
    - code of the app that checks or hashes a password calls `rwfw_core::auth::verify_password_async` or
      `hash_password_async`, never the Argon2 functions on the async runtime;
+   - password reset, invites, the confirmation of the email and its change come from mod-auth, turned on
+     in `auth:` (`password_reset`, `invites`, `email_confirmation: off | optional | required`,
+     `email_change`; section "Links by mail" of the auth guide). They need a mail transport, `app.url`,
+     `RWFW_SECRET_KEY` in production and a worker on the `mail` queue. Never write a reset or a
+     confirmation flow of the app's own: an account the app makes for someone goes through
+     `mod_auth::accounts::create_without_password` and `mod_auth::links::send_invite`;
+   - a route that needs a confirmed email takes `rwfw_core::auth::Verified` (not with
+     `email_confirmation: off`); a page a user who has not confirmed yet must reach takes `SignedIn`. A
+     user the app builds itself (a device token, an API key) goes through `rwfw_core::auth::admit`, and
+     the app refuses its own tokens issued before `credentials_changed_at`. `CurrentUser` is built with
+     `CurrentUser::new`;
+   - an app's own login template keeps the "Forgot your password?" link (`passwordReset`), and its copy of
+     a link page keeps the hidden `_back` and `data-turbo="false"`. The text of a mail changes by a file
+     of the same name under `crates/app/web/templates/auth/mail/`;
+   - someone stuck without the mail is helped with `rwfw auth send-reset <email>` or `rwfw auth
+     confirm-email <email>`, never by setting a password for them;
    - a logout form and an SSO button in the app's own templates carry `data-turbo="false"`, because
      their answer can redirect to the identity provider, which Turbo cannot follow; so do the login and
      sign-up forms, whose pages reload on a Turbo visit (section "SSO buttons and the logout form" of
      the auth guide).
-3. Verify: `cargo test --workspace`, then sign in, sign out and hit a protected page under `rwfw dev`.
+3. Verify: `cargo test --workspace`, then sign in, sign out and hit a protected page under `rwfw dev`. A
+   flow that mails is tested through the worker: `app.jobs().run_due()`, then the link from
+   `app.mail().last_to(..)` (`rwfw docs testing`).

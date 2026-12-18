@@ -9,6 +9,7 @@ the app crate only composes the modules it links. The examples below come from t
 ```text
 crates/modules/blog/
 ├── Cargo.toml                  # package `mod-blog`, a member of the app workspace
+├── build.rs                    # rebuilds the crate when a template is added (see "Templates")
 ├── src/
 │   ├── lib.rs                  # the Module impl and its inventory registration
 │   ├── routes/                 # one file per URL (see "Routes")
@@ -111,6 +112,10 @@ Optional methods:
   `api_prefix()` to version an API (`/api/v1`); it must start with `/api/`, because that prefix is what
   exempts API calls from the CSRF check, and two modules cannot share one.
 - `nav_items()` feeds the navigation the app layout renders.
+- `templates()` compiles the module's templates into its crate ("Templates").
+- `check()`, `provide()` and `boot()` read the module's section of the config, build its services and start
+  it ("The module's config, services and start"); `commands()` gives it commands of its own ("Commands").
+  Both came in 0.1.0-alpha.24.
 
 ## Routes
 
@@ -309,7 +314,9 @@ A module declares its jobs next to the code that enqueues them, with `#[job(name
 (`rwfw docs jobs`). The macro registers each type with `inventory`, as `ModuleRegistration` does, so the
 `extern crate mod_x;` line in the app's `lib.rs` that links the module also links its jobs. Name them
 after the module: the name is stored in every row and outlives a move of the type. A module's jobs share
-the app's queues and worker; a queue of its own is `queue = "<module>"` on the job.
+the app's queues and worker; a queue of its own is `queue = "<module>"` on the job. A job that only some apps
+want takes `when = crate::config::feature_on`, a function of the config: with it false, the app does not have
+the job (`rwfw docs jobs`, "On by the config").
 
 A job on a timer is declared in the module's `src/schedule.rs`, which `Module::schedule` calls
 (`rwfw docs schedule`):
@@ -363,6 +370,109 @@ A module declares its Mailables in `src/mail.rs`, with `#[mailable(name = "<modu
 `extern crate mod_x;` line links them. A Mailable is a job `mail:<name>`: an app with one runs the worker,
 and the boot needs `app.url` and a mail transport.
 
+A Mailable that only some apps want goes behind the config:
+`#[mailable(.., when = crate::config::feature_on)]` (`rwfw docs mail`, "On by the config"). With the feature
+off, the app has neither the mail nor its job: it boots without a transport, `app.url` or worker for it, and
+the desktop shell (`rwfw_tauri`) starts. mod-auth puts each of its mails behind a feature of its `auth:`
+section, all off by default.
+
+## The module's config, services and start
+
+A module with a section of its own in the config (`billing:`) reads it with three hooks. They run in every
+process that builds the app (the `web`, `worker` and `all` roles, and each test app), in this order:
+
+| Hook | When | What it does |
+|---|---|---|
+| `check(&self, config)` | first in `build_app`, before anything connects, and before a command of any module runs | checks the section. An error stops the boot, with the module's name: ``module `billing`: ..`` |
+| `provide(&self, config, services)` | after every module's `check` | builds, once, what the handlers, jobs and commands read: `services.insert(BillingConfig::read(config)?)` |
+| `boot(&self, state)` | at the end of `build_app`, with the state ready | starts what the module needs. `state.role()` says what the process does. An error stops the boot |
+
+```rust
+use rwfw_core::config::AppConfig;
+use rwfw_core::module::ModuleServices;
+
+#[async_trait::async_trait]
+impl Module for BillingModule {
+    // name(), routes() ..
+
+    fn check(&self, config: &AppConfig) -> anyhow::Result<()> {
+        BillingConfig::read(config).map(|_| ())
+    }
+
+    fn provide(&self, config: &AppConfig, services: &mut ModuleServices) -> anyhow::Result<()> {
+        services.insert(BillingConfig::read(config)?);
+        Ok(())
+    }
+
+    async fn boot(&self, state: &AppState) -> anyhow::Result<()> {
+        if state.role().runs_jobs() {
+            let config = state.get::<BillingConfig>()?;
+            tracing::info!(currency = %config.currency, "billing is on");
+        }
+        Ok(())
+    }
+}
+```
+
+- **`check` runs before the registries of Mailables and jobs**, whose `when` may read the module's section
+  (MAIL.md and JOBS.md, "On by the config"). A `check` that refuses a section that does not read stops the
+  boot there, where a feature would otherwise turn off in silence; mod-auth's names the key's path.
+- **A service** is found by its exact type: `state.get::<BillingConfig>()` in a handler, `ctx.get::<T>()` in a
+  job, a Mailable's `context` and a command. A service of the same type the app gives with
+  `RwfwApp::provide` wins over the module's, and a test swaps it with `TestApp::builder().provide(..)`.
+- **`boot`** runs once each time the app is built, after the routes and the state and before the app serves.
+  A module that should do something only where the worker runs looks at `state.role().runs_jobs()`; mod-auth
+  counts there the accounts the email confirmation leaves out.
+
+## Commands
+
+A module gives commands of its own, run inside the app's binary with the app's config and database, as
+`rwfw migrate` and `rwfw jobs` are:
+
+```rust
+use std::io::Write;
+
+use rwfw_core::module::{CommandContext, ModuleCommand};
+
+// in `impl Module for BillingModule`
+fn commands(&self) -> Vec<ModuleCommand> {
+    vec![ModuleCommand {
+        name: "close-month",
+        usage: "<yyyy-mm>",
+        about: "Queue the invoices of a month",
+        run: |ctx| Box::pin(close_month(ctx)),
+    }]
+}
+
+async fn close_month(ctx: &mut CommandContext) -> anyhow::Result<()> {
+    let month = match ctx.args() {
+        [month] => month.clone(),
+        _ => anyhow::bail!("usage: billing:close-month <yyyy-mm>"),
+    };
+    ctx.jobs().enqueue_in(ctx.db(), CloseMonth { month: month.clone() }).await?;
+    writeln!(ctx.out(), "Queued the invoices of {month}; the worker makes them.")?;
+    Ok(())
+}
+```
+
+- **It runs as `__rwfw <module>:<command>`** with the binary: `cargo run -p <app package> -- __rwfw
+  billing:close-month 2026-11` from the checkout, `rwfw-app __rwfw billing:close-month 2026-11` in the image.
+  The `rwfw` CLI names only mod-auth's: `rwfw auth send-reset <email>` and `rwfw auth confirm-email <email>`.
+- **The name** is `[a-z0-9-]`, 1 to 64 bytes, once per module: another name stops the boot. An unknown
+  command lists the module's.
+- **Before it runs**, every module's `check` and `provide` run: a command sees the config the boot would
+  take.
+- **`CommandContext`** has `config()`, `db()` (the app's pool, as the role of the migrations, which sees every
+  tenant), `jobs()` (the queue, to enqueue in), `get::<T>()` (a service a module gave in `provide`; the app's
+  own `RwfwApp::provide` is not built here), `args()` (after the command's name) and `out()` (what it
+  prints, written when the command ends).
+- **It builds no `AppState`**: no listener, worker, watcher nor `state.mail`. Work the app does goes through
+  the queue, and the app's workers run it: mod-auth's `send-reset` enqueues the job that mails the link. A
+  job enqueued on `ctx.db()` runs without a tenant or a user, and one whose `when` is false is refused with
+  `QueueError::Off`.
+
+A test runs a command with `rwfw_core::command::run_with(..)` ([TESTING.md](TESTING.md), "Commands").
+
 ## Permissions
 
 A module declares its permissions in `permissions()`:
@@ -401,13 +511,76 @@ Templates live in the module's `web/templates/` and are rendered by logical name
 `crates/modules/blog/web/templates/posts/show.html.j2`. Pages extend a layout from the app
 (`{% extends "layouts/app.html.j2" %}`).
 
-Lookup order, first match wins:
+### In the binary
 
-1. the app's `crates/app/web/templates/`, under the full name: `crates/app/web/templates/blog/posts/show.html.j2`;
-2. each module's `web/templates/`, for names under that module's namespace.
+`web_root()` points at the module's folder on disk, by the path where the crate was built. For a module from
+crates.io or git that path is in Cargo's cache on the build machine, which the app's image does not copy, and
+a binary shipped alone has no folder at all. `templates()` compiles the folder into the module's crate
+(0.1.0-alpha.24):
 
-So the app overrides any module page by placing a file at the same name, without touching the module. That
-is how generated apps restyle the login page (`crates/app/web/templates/auth/login.html.j2`).
+```rust
+fn templates(&self) -> &'static [(&'static str, &'static str)] {
+    rwfw_macros::embed_templates!("web/templates")
+}
+```
+
+- `embed_templates!` takes a folder under the crate and lists each file in it that ends in `.j2` or `.html`,
+  as `("posts/show.html.j2", include_str!(..))`, sorted. Files and folders whose name starts with `.` are
+  left out. A folder that is empty or missing gives an empty list.
+- `include_str!` makes Cargo rebuild the crate when one of those files changes, not when a new one appears.
+  A `build.rs` at the root of the module's crate covers that:
+
+  ```rust
+  // build.rs
+  fn main() {
+      println!("cargo:rerun-if-changed=web/templates");
+  }
+  ```
+
+  Cargo looks at the whole folder, so a new template rebuilds the crate. `rwfw new module` writes both.
+- The templates answer under the module's namespace, as on disk: `posts/show.html.j2` of `blog` is
+  `blog/posts/show`.
+- Only templates go in. The component tags (`<x-..>`) and the assets of a module are still read from disk.
+
+### Lookup order
+
+First match wins:
+
+1. `web/templates/` next to the executable, when a `web/` folder is there: a fix on one installation
+   without a rebuild;
+2. the app's `crates/app/web/templates/` on disk, under the full name:
+   `crates/app/web/templates/blog/posts/show.html.j2`;
+3. each module's `web/templates/` on disk (`web_root()`), for names under its namespace. Under `rwfw dev` an
+   edit there reloads;
+4. the templates the app compiles into its binary (`RwfwApp::template_embed`), when it has them;
+5. each module's `templates()`, for names under its namespace;
+6. the framework's own, `rwfw/..` (such as `rwfw/mail/layout.html.j2`).
+
+The boot's checks (the `route('..')` in the templates, the templates of the Mailables) read every layer.
+
+So the app overrides any module page by placing a file at the same name, without touching the module:
+`crates/app/web/templates/auth/login.html.j2` replaces mod-auth's login page, and
+`crates/app/web/templates/auth/mail/password_reset.html.j2` the text of its reset mail. Start from the
+module's own file, in its crate's `web/templates/` (for a crate from crates.io, under
+`~/.cargo/registry/src/`). An app made by `rwfw new app` before 0.1.0-alpha.24 has copies of mod-auth's
+login and sign-up pages in `crates/app/web/templates/auth/`, and keeps using them until it deletes them; a
+new app has none.
+
+### The layout of a module's pages
+
+A module's pages extend the app's layouts by name, so the layouts are part of the module's contract with the
+app. mod-auth's pages extend `layouts/auth.html.j2` and fill `{% block title %}` and
+`{% block content %}`. They also need:
+
+- the flash in `layouts/auth.html.j2`, `<x-flash :flash="flash" />`: the pages of the links say what
+  happened through it;
+- in the `<head>` of the layout it extends (`layouts/base.html.j2`),
+  `{% if sensitive %}<meta name="turbo-cache-control" content="no-cache">{% endif %}`: a page with a token in
+  its URL is sensitive, and Turbo must keep no copy of it ([FRONTEND.md](FRONTEND.md), "Navigation policy").
+
+The layouts of `rwfw new app` have both. The new pages use only the classes of the login and sign-up pages,
+so an app's compiled `app.css` styles them. The boot does not check an `extends`: a missing layout shows when
+the page renders.
 
 ## Creating a module
 
@@ -424,7 +597,9 @@ It creates `crates/modules/billing/` with:
 - `src/schedule.rs` with an empty `declare`, called by `Module::schedule`;
 - `src/limits.rs` with an empty `declare`, called by `Module::limits`;
 - `src/mail.rs` with a Mailable in a comment, and `web/templates/mail/` (with a `.gitkeep`);
-- `src/routes/index.rs` and `web/templates/index.html.j2`, the page at `/billing`.
+- `src/routes/index.rs` and `web/templates/index.html.j2`, the page at `/billing`;
+- `fn templates()` with `embed_templates!("web/templates")`, and the `build.rs` that rebuilds the crate when
+  a template is added ("Templates").
 
 It also adds the crate to the workspace members, to the app's `Cargo.toml` and to the `extern crate` list in
 the app's `lib.rs`. Run it from the app root (where `rwfw.toml` is).

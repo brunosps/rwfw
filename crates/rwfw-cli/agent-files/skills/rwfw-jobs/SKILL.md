@@ -11,6 +11,9 @@ description: "Add or change background work in an RWFW app: a job (#[job]), an e
      cannot be read into takes a new name;
    - enqueue in the request's transaction, `state.jobs.enqueue_in(&db, job)` with the handler's
      `ScopedDb`, so a failed request leaves no job. `enqueue(job)` commits on its own;
+   - a module's job that only some apps want takes `when = crate::config::<feature>_on`, a
+     `fn(&AppConfig) -> bool`: with it false the worker does not run it, `enqueue_in` returns
+     `QueueError::Off` and the waiting ones die at the next maintenance;
    - the job runs with the tenant and user that enqueued it. Write through `ctx.db()`: it commits with the
      job's completion. Get the app's services with `ctx.get::<T>()`, given by `RwfwApp::provide`;
    - a job may run more than once: make what it does outside `ctx.db()` idempotent, and pass

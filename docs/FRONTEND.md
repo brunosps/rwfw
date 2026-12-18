@@ -288,6 +288,8 @@ async fn email_is_free(input: &RegisterUserInput, auth: &mut Authorize<'_>) -> R
   A `check` that costs (a query, a call to another service) skips that field.
 - **The handler runs only when `check` passes.** Two sign-ups with the same email at the same time both pass
   it, so the use case still handles the race (the unique index decides).
+- mod-auth's own sign-up skips this check when `auth.email_confirmation` is on, where neither the form nor
+  the live check may say whether an email has an account ([AUTH.md](AUTH.md), "Email confirmation").
 - `Authorize` is the one of `authorize`: `user()`, `can(..)`, `state()`, `parts()`, `path::<T>().await`.
 
 ### The order: authorize, read, validate, check
@@ -863,7 +865,8 @@ Every response of those routes (pages, redirects, JSON) gets `Cache-Control: no-
 does not store it. The `View` also passes `sensitive: true` to the template, whatever the handler passes
 under that name, and the base layout then renders `<meta name="turbo-cache-control" content="no-cache">`:
 Turbo keeps no snapshot of the page to show as a preview when the user comes back to it. The cost is that
-coming back fetches the page again. No rwfw page is sensitive by default; mark the ones with personal data.
+coming back fetches the page again. mod-auth's pages with a token in the URL are sensitive (the reset, the
+confirmation, the change of email and its undo); no other rwfw page is, so mark the ones with personal data.
 
 **Leaving Turbo.** Some links and forms need a normal browser navigation, which `data-turbo="false"` gives:
 

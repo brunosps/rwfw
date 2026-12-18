@@ -66,6 +66,7 @@ key at compile time, and registers the type so the worker of the binary runs it.
 | `sensitive` | `false` | the args never show in logs nor in `rwfw jobs`, and leave the row when the job ends |
 | `unscoped` | none | `unscoped = "billing: the accounts to charge"`: the job runs with `Scope::unscoped(reason)` |
 | `max_snoozes` | `100` | snoozes before a snooze counts as a failure |
+| `when` | none | the path to a `fn(&AppConfig) -> bool`: the type exists in an app only when it returns `true` ([On by the config](#on-by-the-config-when)) |
 
 Durations are `"500ms"`, `"15s"`, `"5m"`, `"1h"` or `"7d"`. One dedupe rule per type, and an enqueue may
 change the key, never the rule.
@@ -80,7 +81,50 @@ With `unique`, give an explicit `key`: without one the key is the hash of the ar
 
 **The trait by hand.** `rwfw_core::jobs::register!(SendReceipt)` registers a type whose `impl Job` is
 written without the macro. Its `HAS_ON_DEAD` is `true` unless it says otherwise, so a dead job of it enqueues
-the hook even with the default `on_dead`.
+the hook even with the default `on_dead`. Its `WHEN` is `None`, always on, unless it sets
+`const WHEN: Option<fn(&AppConfig) -> bool> = Some(path::to::fn);`.
+
+### On by the config: `when`
+
+A module's job that only some apps want names a function of the config (0.1.0-alpha.24). mod-auth's
+`auth.link_request` exists only in an app that turns on the password reset, the confirmation of the email or
+its change:
+
+```rust
+use rwfw_core::config::AppConfig;
+
+/// `billing.reminders: true` turns the reminders on.
+pub fn reminders_on(config: &AppConfig) -> bool {
+    config.module_config::<bool>("billing.reminders").unwrap_or(false)
+}
+
+#[job(name = "billing.remind", queue = "mail", when = crate::config::reminders_on)]
+impl Job for Remind { .. }
+```
+
+`when` takes a path, not a closure. The boot calls the function with the app's config, and the answer belongs
+to that app: two `TestApp`s with different configs in one test process each see their own. When it returns
+`false`, the app does not have the type:
+
+- its worker does not run it, and an app whose every job type (Mailables included) is off starts no worker;
+- `enqueue_in`, `enqueue` and `enqueue_many_in` refuse it with `QueueError::Off { name }`, before any SQL,
+  so the caller's transaction is still good. Keep the code that enqueues it
+  behind the same switch; the error catches the code that is not;
+- a schedule that names it stays registered and never fires: `rwfw schedule list` says `off`, and the
+  scheduler's start line counts it ([SCHEDULE.md](SCHEDULE.md));
+- `rwfw_tauri::desktop::attach` does not count it;
+- the boot still checks its name against every other job and Mailable, on or off: a change of config never
+  changes what the boot refuses.
+
+**What was already in the queue.** A job of the type that waits (`available` or `scheduled`) when the app
+boots with the type off dies at the next round of the worker's maintenance: `dead` with the reason `off`,
+without `on_dead`, and without its args when it is `sensitive`. It does not wait `jobs.unknown_dead_hours`,
+since the name is known. A running job finishes. The maintenance runs in the worker, so in an app with no
+type on, the rows wait until `rwfw jobs cancel --name <name>` or a version that turns the type on.
+
+The boot calls a module's `check` before any `when` ([MODULES.md](MODULES.md)), so the function may trust a
+section the `check` validated. `rwfw jobs` and `rwfw schedule` call it without the `check`: return `false`,
+never panic, on a section that does not read.
 
 ## Enqueueing
 
@@ -265,9 +309,9 @@ end: dropping it stops the worker.
 `RwfwApp::on_worker(|state| async move { .. })` runs once when the worker starts, in the `worker` and `all`
 roles, never in a test unless the test starts a worker.
 
-**The boot refuses** an app with registered jobs, a role other than `web`, and a `main.rs` that drops the
-state (`RwfwApp::build()` or `App::into_router()`): nothing would run the jobs. Set `role: web` where another
-process runs them.
+**The boot refuses** an app with registered jobs that are on, a role other than `web`, and a `main.rs` that
+drops the state (`RwfwApp::build()` or `App::into_router()`): nothing would run the jobs. Set `role: web`
+where another process runs them.
 
 **SIGTERM** (or Ctrl-C):
 
@@ -314,7 +358,8 @@ app served its queues in the last 2 minutes.
 
 A job on a timer is a schedule: `s.job(Reconcile::default()).every(15.minutes())` in the module's
 `schedule.rs`, or `.cron("0 3 * * *").tz("America/Sao_Paulo")`. The worker enqueues it once per time across
-every instance: `docs/SCHEDULE.md`.
+every instance: `docs/SCHEDULE.md`. The schedule of a job whose `when` is false stays registered and does not
+fire.
 
 A job that enqueues its own next run is for an interval that depends on the data, such as the next send of a
 report whose time a user picked:
@@ -354,7 +399,8 @@ dead job's `on_dead` waits.
 **Retention.** The maintenance (every `maintenance_secs`) deletes completed and cancelled jobs after
 `retention.completed_hours` and `cancelled_hours` (24 h), and dead ones after `retention.dead_days` (14). It
 expires waiting jobs past `expire_after`, and makes `dead(unknown_kind)` the waiting jobs whose name no binary
-knew for `unknown_dead_hours` (a warning after `unknown_warn_mins`).
+knew for `unknown_dead_hours` (a warning after `unknown_warn_mins`). The waiting jobs of a type whose `when` is
+false in this app become `dead(off)` at once, with a `warn` ([On by the config](#on-by-the-config-when)).
 
 ### Runaway
 
@@ -396,8 +442,11 @@ The same code runs on SQLite: one writer at a time, so the worker's claims, the 
 writes take turns. A job that writes through `ctx.db()` holds the write lock until it ends: keep such jobs
 short there. A desktop app calls
 `rwfw_tauri::desktop::attach_app(app, config, build_app)`, which starts the worker; closing the window gives
-the running jobs 2 s and puts the rest back for the next start. A binary with a Mailable is refused there: mail
-is not supported on desktop yet.
+the running jobs 2 s and puts the rest back for the next start. A binary with a Mailable that is on in the
+config it gets is refused there: mail is not supported on desktop yet. `rwfw_tauri::desktop::attach`, which
+starts no worker, refuses a job that is on. A Mailable or job whose `when` is false does not count: the
+`main.rs` of `rwfw new app --tauri` turns mod-auth's mail features off with `config.with_override(..)`
+before it builds the app, since the desktop reads the server's `config/*.yaml`.
 
 ## Mail
 
@@ -407,6 +456,10 @@ mail's queue, and `rwfw jobs cancel` cancels a queued mail (the ledger follows).
 slots, `jobs.queues: { mail: 2 }`, so a burst of mail does not take the `default` queue's. `rwfw mail retry`
 retries a mail by its ledger id; a `rwfw jobs retry` of a `mail:` job also puts its ledger row back in the
 queue.
+
+The Mailable's `expire` is its job's `expire_after`; `Delivery::new(mail).expire_after(d)` sets another for
+one mail, as `Enqueue::expire_after` does for a job. A Mailable's `when` is its job's: an off Mailable has no
+job `mail:<name>` in the app, and `send_in` refuses it with `MailSendError::Off`.
 
 ## Testing
 
@@ -424,7 +477,9 @@ async fn paying_sends_the_receipt(app: TestApp) {
 ```
 
 `run_due()`, `drain()`, `perform(job).attempt(n)`, `maintain()`, `watch_once()`, `start_worker()` and
-`wait_idle()`, the asserts, and `TestApp::builder().provide(..)` for fakes: `docs/TESTING.md`.
+`wait_idle()`, the asserts, and `TestApp::builder().provide(..)` for fakes: `docs/TESTING.md`. A type whose
+`when` is false in the test's config is refused with `QueueError::Off`: the test's factory turns its feature
+on with `TestApp::builder().config(..)`.
 
 ## Configuration
 

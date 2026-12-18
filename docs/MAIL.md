@@ -95,6 +95,7 @@ the sender's transaction, not in `context`.
 | `expire` | `"24h"` | a mail not sent within this, counted from its `run_at`, dies with `expired` and runs `failed` |
 | `on_uncertain` | `"resend"` | `"resend"` or `"skip"`: what to do when the mail may have been delivered |
 | `unscoped` | none | as in `#[job(unscoped = "..")]`: the mail runs without a scope, for the reason given |
+| `when` | none | the path to a `fn(&AppConfig) -> bool`: the mail exists in an app only when it returns `true` (["On by the config"](#on-by-the-config-when)) |
 
 **A Mailable is a job type.** `#[mailable]` registers the job `mail:<name>` (`mail:billing.receipt`), with the
 options above. So:
@@ -114,6 +115,48 @@ name: it waits `jobs.unknown_dead_hours` and dies. In both cases the ledger row 
 **The size:** the data go in the job, up to `jobs.max_args_bytes` (64 KB). A PDF does not go in the data: its
 id does, and `context` builds the attachment.
 
+### On by the config: `when`
+
+A module's mail that only some apps want, such as mod-auth's password reset, names a function of the config
+(0.1.0-alpha.24):
+
+```rust
+// crates/modules/billing/src/config.rs
+use rwfw_core::config::AppConfig;
+
+/// `billing.reminders: true` turns the reminders on.
+pub fn reminders_on(config: &AppConfig) -> bool {
+    config.module_config::<bool>("billing.reminders").unwrap_or(false)
+}
+```
+
+```rust
+#[mailable(name = "billing.overdue", when = crate::config::reminders_on)]
+impl Mailable for Overdue { .. }
+```
+
+`when` takes a path, not a closure. The boot calls the function with the app's config, and the answer belongs
+to that app: two `TestApp`s with different configs in one test process each see their own. When it returns
+`false`, the app does not have the mail:
+
+- no job `mail:<name>` in its worker, and the boot asks no transport, `app.url` or template for it. An app
+  whose every Mailable is off boots without `mail.transports`;
+- `/__rwfw/mail` does not list it, and `rwfw_tauri::desktop::attach_app` does not count it;
+- `send_in` and `send` refuse it with `MailSendError::Off { name }`, before anything else and before any SQL,
+  so the sender's transaction is still good. Keep the code that sends the mail behind the same switch; the
+  error catches the code that is not;
+- the boot still checks its name against every other Mailable and job, on or off: a change of config never
+  changes what the boot refuses;
+- its mails already in the queue die at the next round of the worker's maintenance, without being sent and
+  without waiting `jobs.unknown_dead_hours`: the job becomes `dead` with the reason `off`, the data of a
+  `sensitive` mail leave its row, and `failed` does not run. The reconciliation then writes `failed`, with
+  the reason `abandoned`, in the ledger.
+
+The boot calls a module's `check` before any `when` ([MODULES.md](MODULES.md)), so the function may trust a
+section the `check` validated. `rwfw jobs` and `rwfw schedule` call it without the `check`: return `false`,
+never panic, on a section that does not read. It runs a few times at the boot and in the commands; keep it a
+read of the config.
+
 ## Templates
 
 **The names.** The first segment of the Mailable's name is the module; the rest, with `.` as `/`, is the file
@@ -129,6 +172,10 @@ under `mail/`:
 `crates/modules/billing/web/templates/mail/`. A Mailable of the app's own crate, outside a module, uses its name
 as a path from the app's template root (`app.welcome` → `web/templates/app/mail/welcome.html.j2`).
 `#[mailable(template = "..")]` sets another path, without the extension.
+
+A module may compile its templates into its crate (`Module::templates`, [MODULES.md](MODULES.md),
+"Templates"), as mod-auth does. The app still changes one with a file of the same name in its template root:
+`crates/app/web/templates/auth/mail/password_reset.html.j2` replaces the text of mod-auth's reset mail.
 
 **What exists decides the parts:**
 
@@ -178,7 +225,7 @@ URL, and `absolute_url(path)` does the same for any path. The base is the `app_u
 with a domain per tenant puts its own `app_url` in `context`; otherwise it is the config's `app.url`. In a page,
 `route()` and `asset()` stay relative.
 
-`app.url` is required when the binary has a Mailable. The declared development defaults to
+`app.url` is required when the binary has a Mailable that is on. The declared development defaults to
 `http://localhost:{server.port}`, and the tests to `http://localhost`. A server without `RWFW_ENV` does not send
 links to `localhost`: the boot stops.
 
@@ -194,9 +241,9 @@ the value and may pick the text by its language.
 stay in a `<style>`. Nothing remote is fetched: a `<link rel="stylesheet">` leaves the message, and the boot
 warns about a mail template that has one.
 
-**The boot checks** that each Mailable has at least one of its two base templates (the language ones are
-optional), and that the literal `route('..')` and `asset('..')` in them exist, as it does for the pages. A
-missing template stops the boot in every environment.
+**The boot checks** that each Mailable that is on has at least one of its two base templates (the language
+ones are optional), and that the literal `route('..')` and `asset('..')` in them exist, as it does for the
+pages. A missing template stops the boot in every environment.
 
 ## Sending
 
@@ -204,7 +251,12 @@ missing template stops the boot in every environment.
 |---|---|
 | `state.mail.send_in(&conn, m)` | enqueues in `conn`'s transaction (`ScopedDb`, `ScopedTransaction`, `DatabaseTransaction`, like `enqueue_in`) and writes the ledger row in the same transaction |
 | `state.mail.send(m)` | the same, on the pool, without a scope (but a `Delivery`'s) |
-| `send_in(&conn, Delivery::new(m).delay(d))` | with `delay`, `run_at` or `scope`, like an `Enqueue` |
+| `send_in(&conn, Delivery::new(m).delay(d))` | with `delay`, `run_at`, `scope` or `expire_after`, like an `Enqueue` |
+
+`Delivery::expire_after(d)` replaces the Mailable's `expire` for one mail: still waiting `d` past its time, it
+dies without being sent, with the reason `expired`, and `failed` runs. A link that works for an hour is better
+not delivered than delivered dead, so mod-auth sends each link with half of its life
+(`Delivery::new(reset).expire_after(Duration::from_secs(ttl / 2))`).
 
 Both return the `MailId`, a UUIDv7. On Postgres a rollback takes the job and the ledger row together. On SQLite,
 which has no transaction per request, they are two commits unless the sender opens one (`db.begin()`); a
@@ -221,7 +273,8 @@ whole transaction. A `MailSendError` comes back to the sender for:
 - the sender: the envelope's, or `mail.from`;
 - the data's size, against `jobs.max_args_bytes`;
 - the table `rwfw_mails` missing: the boot logs an `error`, and `send_in` refuses without touching the
-  sender's transaction.
+  sender's transaction;
+- a Mailable whose `when` is false in this app: `MailSendError::Off`.
 
 **One recipient per mail.** When one of several recipients is refused, the mail still goes to the others and
 the refusal goes to the ledger; but a copy for audit is clearer as a mail of its own, with its own row, retry
@@ -393,7 +446,9 @@ before it calls `send`, since it cannot know where the transport's point of no r
 
 - in the declared development, one `log` transport;
 - in the tests, one `memory` transport, named `memory`;
-- anywhere else, with a Mailable in the binary, the boot stops: `mail has no transport`. That includes the
+- anywhere else, with a Mailable that is on, the boot stops with the names of the mails, up to four of them:
+  `mail has no transport: auth.password_reset and auth.email_confirmation send mail; set mail.transports or
+  turn them off (a transport with driver: log keeps the mails off the network)`. That includes the
   development by lack of config: a production server without `RWFW_ENV` does not send its mail to the log.
 
 ## Failover
@@ -623,7 +678,7 @@ Its web UI is on <http://localhost:8025>. To change Mailpit's ports (two apps on
 `RWFW__MAIL__TRANSPORTS__MAILPIT__PORT` for the app: they go together. A SQLite app has no compose, and its
 mail goes to the `log` transport.
 
-**`/__rwfw/mail`** lists each Mailable (name, type, templates found, languages, `sensitive`).
+**`/__rwfw/mail`** lists each Mailable that is on (name, type, templates found, languages, `sensitive`).
 `/__rwfw/mail/{name}` builds the `preview()` value, runs `context` in a transaction that always rolls back,
 and shows the subject, headers, size, text, and the HTML in a sandboxed `<iframe>`. `?locale=pt-BR` renders a
 language. A `context` that fails (the preview's order is not in the database) shows the error: `preview()` may
@@ -646,7 +701,7 @@ and `memory` (which would end with the command) are refused.
 
 ```yaml
 app:
-  url: https://app.example.com      # required with a Mailable, outside the declared development and tests
+  url: https://app.example.com      # required with a Mailable on, outside the declared development and tests
 mail:
   from: "Example <noreply@example.com>"
   reply_to: "support@example.com"   # optional
@@ -749,6 +804,11 @@ async fn checkout_sends_the_receipt(app: TestApp) {
 `envelope_recipients()` and `link_containing(fragment)`.
 
 - The real templates are used: a missing template stops the test's boot, as in production.
+- A mail that a job sends, as mod-auth's links (the request enqueues `auth.link_request`, which enqueues the
+  mail), takes two passes: `run_due()` runs the job, `assert_queued` checks the mail, and a second
+  `run_due()` sends it. The recipe is in [TESTING.md](TESTING.md), "A link from a mail a job sends".
+- A Mailable whose `when` is false in the test's config is refused with `MailSendError::Off`: turn its feature
+  on with `TestApp::builder().config(..)`.
 - `app.url` is `http://localhost`.
 - `app.travel(..)` applies to the ledger, the `expire` and the budgets.
 - A failover test declares two transports in the test's config and uses
@@ -762,7 +822,10 @@ async fn checkout_sends_the_receipt(app: TestApp) {
 - Create a link's token in the sender's transaction and pass it in the data; never in `context`, which runs
   again on each attempt.
 - One recipient per mail. An audit copy goes as a mail of its own.
-- A short `expire` for a code that expires: a sign-in code that arrives an hour late is worse than none.
+- A short `expire` for a code that expires: a sign-in code that arrives an hour late is worse than none. For
+  a link with a life of its own, `Delivery::new(m).expire_after(..)` shorter than the link.
+- A module's mail that only some apps want takes `when`: an app with the feature off then needs no
+  transport, `app.url` or worker for it.
 - `on_uncertain = "skip"` for what must not arrive twice; `failed` then knows from `maybe_delivered()`.
 - Deploy the workers before the web when a release brings a Mailable, or its mail waits for them.
 - One app per database.

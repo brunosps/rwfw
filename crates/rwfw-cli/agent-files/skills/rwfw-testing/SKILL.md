@@ -17,6 +17,13 @@ description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, 
      `UserFactory::new().role("editor")`), not with SQL or with requests that are not under test. A
      module's factories live in its `src/factories/`, behind its `testing` feature; a unique column
      uses `n`, never a counter of the test's own;
+   - `UserFactory` users have a confirmed email; `.unverified()` makes one who has not confirmed. A
+     `CurrentUser` built by hand comes from `CurrentUser::new(id, name, email)`, never a struct literal;
+   - a link mod-auth mails (reset, confirmation, change) comes from the mail the worker sent: turn the
+     feature on with `TestApp::builder().config("auth.password_reset", true)`, then `app.jobs().run_due()`
+     runs `auth.link_request`, `app.mail().assert_queued::<T>(..)` checks the mail, a second `run_due()`
+     sends it, and `app.mail().last_to(..).link_containing(..)` gives the link. A module's command runs
+     with `rwfw_core::command::run_with(..)`;
    - check pages with the asserts (`assert_redirect`, `assert_errors`, `assert_flash`,
      `assert_select`, `assert_see_text`, `assert_turbo_stream`, `app.assert_database_has`), not with
      `contains` on the body: a CSS selector does not break when a class changes;

@@ -4,6 +4,9 @@ The `auth` module signs people in with email and password, with registration, or
 ([SSO.md](SSO.md)). Every path ends the same way: RWFW creates a session and sets the `rwfw_session`
 cookie (`HttpOnly`, `SameSite=Lax`, `Secure` outside development).
 
+It also mails links (0.1.0-alpha.24): "Forgot your password?", invites, the confirmation of the email and
+its change, each turned on in the `auth:` config ("Links by mail" below).
+
 ## What the database keeps
 
 `auth_sessions.token` stores the SHA-256 of the cookie value, in lowercase hex. The cookie value
@@ -31,6 +34,17 @@ let stored = rwfw_core::auth::session_token_hash(&token);
 A row that stores the token in clear text is never found: the cookie goes through the hash before the
 lookup.
 
+The links mod-auth mails work the same way: `auth_tokens.token_hash` is the SHA-256 of the token in the
+link. Two columns of `auth_users` come with them:
+
+- `email_verified_at`, **the mark**: when the account proved it reads its mailbox (a link, a provider that
+  confirmed the email, a support command). `CurrentUser::email_verified` reads it.
+- `credentials_changed_at`: when a flow last signed the account out for safety ("Sessions, the event and
+  your own tokens" below).
+
+Every email is stored with its domain in canonical form (punycode, lowercase), and every search goes by
+`rwfw_core::auth::email_key`, so `Ana@Example.COM` and `ana@example.com` are one account.
+
 ## Turning sign-in routes off
 
 An app that signs people in some other way (its own login with a second factor, an invite-only
@@ -52,15 +66,416 @@ auth:
 - `sso: false` turns the SSO routes off even when `oidc.providers` lists providers.
 - Logout (`POST /auth/logout`) stays on.
 
-An `auth:` section that does not parse (for example `session_ttl: "one day"`) logs
-`Invalid auth config` and turns all three routes off until it is fixed. A typo must not turn back on a
-route the app meant to disable. An app with no `auth:` section gets the defaults.
+An `auth:` section that does not read (for example `session_ttl: "one day"`) stops the boot, with the
+key in the message (0.1.0-alpha.24; it used to turn the routes off and log). An app with no `auth:`
+section gets the defaults.
+
+## Links by mail: reset, invites, confirmation and change
+
+Four switches of the `auth:` config, all off in mod-auth and all on in the config of a new app
+(`rwfw new app`, 0.1.0-alpha.24):
+
+```yaml
+auth:
+  password_reset: true            # "Forgot your password?"
+  invites: true                   # the app mails "set your password" to accounts it made
+  email_confirmation: required    # off | optional | required
+  email_change: true              # an account changes its email by a link to the new address
+  password_reset_for_sso: false   # an account that signs in only by SSO may get a password by a reset
+  password_reset_ttl: 3600        # seconds a link works: 300 to 86400
+  invite_ttl: 259200              # 3600 to 604800
+  email_confirmation_ttl: 86400   # 3600 to 604800, the link of a sign-up included
+  email_change_ttl: 86400         # 600 to 86400
+```
+
+Each switch turns on its routes:
+
+| Switch | Routes |
+|---|---|
+| `password_reset` | `/auth/password/forgot` |
+| `password_reset`, `invites` or `email_change` | `/auth/password/reset/{token}`: the reset, the invite and the end of an undo set the password there |
+| `email_confirmation` other than `off` | `/auth/email/pending`, `/auth/email/sent`, `/auth/email/resend`, `/auth/email/confirm/{token}` |
+| `email_change` | `/auth/email/change`, `/auth/email/change/{token}`, `/auth/email/revert/{token}` |
+
+A route that is off answers 404, as the switches of sign-in do. `password_reset`, `invites` and
+`email_change` need `password_login`: with it off they stay off, and the boot warns. A time out of its
+range stops the boot, with the range in the message.
+
+**What they need.** With any of the four on:
+
+- **A mail transport** (`mail.transports`, [MAIL.md](MAIL.md)). In production without one the boot stops
+  with "mail has no transport", naming the mails, and "set mail.transports or turn them off". In
+  development the mail goes to the log.
+- **`app.url`.** Every link is absolute, made from `app.url` (or from `auth.links`, below), never from the
+  request's `Host`, so a forged header cannot point a link elsewhere.
+- **`RWFW_SECRET_KEY` in production.** The boot stops without it: it keys the limits and the throttle of
+  the requests, whose keys are emails.
+- **A worker that serves the `mail` queue.** Every request from a form that mails (forgot, sign-up,
+  resend, change) only validates, counts its limits and enqueues the job `auth.link_request`; the worker
+  looks the account up and decides what to mail. The answer and its time are then the same with and
+  without an account. `rwfw dev` and the role `all` run a worker; a `web` process alone does not
+  ([JOBS.md](JOBS.md)). A request that waited 15 minutes dies instead of mailing a link late. The job
+  keeps one request a minute per address and purpose (`throttle = "60s"`), and its arguments are
+  `sensitive`: the password hash of a sign-up leaves them when the job ends.
+
+The desktop shell of `rwfw new app --tauri` turns the four off with `with_override` before it builds the
+app: it reads the same `config/*.yaml` and sends no mail. A switch turned off kills its mails still in the
+queue (`when`, [MAIL.md](MAIL.md)).
+
+### Password reset
+
+The login page shows "Forgot your password?" when `passwordReset` is in its context. An app with its own
+`auth/login` template adds the link:
+
+```jinja
+{% if passwordReset %}<a href="{{ route('/auth/password/forgot') }}">Forgot your password?</a>{% endif %}
+```
+
+1. `POST /auth/password/forgot` answers the same for any email: "If an account uses this email, we sent a
+   link to reset its password. The link works for 60 minutes."
+2. The worker mails `auth.password_reset` to an account with a password, or with neither a password nor an
+   SSO identity. An account that signs in only by SSO gets `auth.sso_only`, which names its providers,
+   unless `password_reset_for_sso` is on. An email without an account gets nothing.
+3. `GET /auth/password/reset/{token}` checks the token without spending it, because mail scanners open
+   links. An invalid, expired or used token shows "This link is invalid or has expired. If you just used
+   it, sign in.", with the way to ask for another. A valid one shows the form, with the account's email in
+   a read-only field so the password manager saves the right pair; its title is "Set your password" for an
+   account without one.
+4. `POST /auth/password/reset/{token}` checks the new password (8 characters at least, and the
+   confirmation) before it spends the token, so a mistake comes back to the same page. Then, in one
+   transaction: it spends the token, writes the hash, writes the mark if the account had none (the link
+   proved the mailbox), signs every session out, deletes the account's links (a pending change of email
+   too, but not the undo of one), writes `credentials_changed_at` and publishes `auth.sessions_revoked`.
+   An account that had a password gets `auth.password_changed`.
+5. The sign-in limits of the email start over from this address, and the login page says "Your password
+   was changed. Sign in with the new one." (or "Your password is set. Sign in with it.").
+
+### Invites
+
+An account that someone else creates (an admin, an invite) is made without a password and gets a link to
+set one, with `invites: true`:
+
+```rust
+let txn = state.db.begin().await?;
+let user_id = mod_auth::accounts::create_without_password(&txn, "Ana", "ana@example.com").await?;
+mod_auth::links::send_invite(&state, &txn, user_id).await?;
+txn.commit().await?;
+```
+
+- `create_without_password` refuses an email that an account already uses, by its canonical form
+  (`AccountError::EmailTaken`), and one that is not an address.
+- `send_invite` makes the token (`invite_ttl`) and sends `auth.invite` in the caller's transaction: a
+  rollback takes both. It refuses with `invites` off (`LinkError::Off`), an account with a password
+  (`LinkError::HasPassword`: send a reset) and one with an SSO identity (`LinkError::SsoAccount`).
+- The link opens the reset page, titled "Set your password". Setting it confirms the email.
+- `links::send_password_reset(&state, &conn, user_id)` and `links::send_email_confirmation(&state, &conn,
+  user_id)` send the other two links the same way, for an app's own flows. These three mail at once, from
+  the caller's transaction, without the limits of the forms.
+
+### Email confirmation
+
+`auth.email_confirmation` has three modes:
+
+| Mode | Sign-up | A user without the mark |
+|---|---|---|
+| `off` (default) | as before: signs in at once; "Email already taken" | a `CurrentUser` like any other |
+| `optional` | mails a link; the worker makes the account, without the mark | a `CurrentUser` with `email_verified: false`; `Verified` refuses it |
+| `required` | mails a link; the account is made when the link is opened | signs in, and is a `PendingUser`: the request has no `CurrentUser` |
+
+In every mode the mark is written by whatever proves the mailbox: a reset, an invite, a confirmation, a
+change of email, a provider that confirmed the email ([SSO.md](SSO.md)) and `rwfw auth confirm-email`.
+
+**The extractors** (`rwfw_core::auth`):
+
+| Extractor | Takes | Without it |
+|---|---|---|
+| `CurrentUser` | a signed-in user; in `required`, a confirmed one | the login page; a pending user goes to `/auth/email/pending` |
+| `Verified` | a signed-in user with the mark, in any mode | `/auth/email/pending`, or 403 `{"error": "email_not_confirmed"}` in JSON |
+| `SignedIn` | any signed-in user, pending or not | the login page |
+
+`Verified` in `off` answers 403 without a page to go to: do not use it there. `SignedIn` is for pages a
+pending user must reach, as the confirmation's and the logout.
+
+**How `required` works.** A user without the mark is put in the request as `PendingUser(CurrentUser)`,
+not as `CurrentUser`. Everything that reads `CurrentUser` sees nobody, without a change: the extractor,
+the rules of `#[input]` (the app's too), `Authorize::user()`, the scope and `ScopedDb`, the limits
+`By::User`, `require_auth` and the app's own code. Only the places that answer a refusal look at the
+pending user and send it to `/auth/email/pending` instead of the login page, or answer 403
+`{"error": "email_not_confirmed"}` to JSON and to live validation. The shared props of the layout carry
+`auth.user.email_verified`.
+
+**A user the app builds itself** (a device token, an API key, `find_user_by_id`) goes through the same
+rule:
+
+```rust
+let Some(user) = rwfw_core::auth::find_user_by_id(&state.db, user_id).await? else {
+    return Err(AppError::Unauthorized("unauthenticated".into()));
+};
+let user = match rwfw_core::auth::admit(user, &state) {
+    Ok(user) => user,
+    Err(_pending) => return Ok(rwfw_core::auth::pending_refusal(path, &headers, true)),
+};
+```
+
+`CurrentUser` is `#[non_exhaustive]`: code that builds one calls `CurrentUser::new(id, name, email)`, which
+is confirmed, and `.verified(false)`, `.roles(..)` or `.permissions(..)`.
+
+**Sign-up with the confirmation on.** `POST /auth/register` validates, counts `auth.register.ip` and
+`auth.register.email`, hashes the password and enqueues the request. It answers 303 to `/auth/email/sent`:
+"Check your email: we sent a link to ana@example.com to continue." Nobody signs in, and neither the
+answer nor the live check says whether the email has an account. The worker mails the owner of an
+email that has one `auth.account_exists`, with the links to sign in and to reset. Without an account:
+
+- in `required`, the link carries the name and the password hash, and **the account is made when it is
+  opened**. Whoever signs up with someone else's email cannot sign in to learn whether the account existed,
+  cannot hold the email, and cannot become the first admin;
+- in `optional`, the worker makes the account without the mark (the first account becomes admin) and
+  mails the link.
+
+**The link.** `GET /auth/email/confirm/{token}` spends nothing. For a sign-up it asks for the password
+chosen and shows "Create my account": the account is made with the mark, signed in, and the home page says
+"Your account is ready." (or "This email already has an account. Sign in." if one took the email
+meanwhile). For an account that exists:
+
+- signed in as its owner: a button, and "Your email is confirmed.";
+- not signed in, and the account has a password: the password, then "Confirm and sign in". Holding the
+  mailbox does not confirm an account whose password someone else chose, and a mail scanner confirms
+  nothing. The password counts in the sign-in limits of the email;
+- not signed in, and the account has no password: "Sign in, then open the link again.";
+- signed in as someone else: "You are signed in as x@example.com. Sign out to confirm the other account.";
+- confirmed already: "Your email is already confirmed."
+
+Confirming signs the account's other sessions out and applies the rule of the identities ("SSO and the
+mark" below).
+
+**The pending page.** `/auth/email/pending` says "Confirm your email" with the address masked
+(`a***@example.com`) when a link is alive, or shows "Send me a link". Its GET never mails, because Turbo
+prefetches links. `POST /auth/email/resend` takes the email from the session, or from a field when
+nobody is signed in (on `/auth/email/sent`), and answers "If this email needs confirming, we sent a new
+link." Someone stuck there without the mail is confirmed by `rwfw auth confirm-email <email>`.
+
+**Accounts made before 0.1.0-alpha.24** have no mark: the migration does not guess. In `required`, those
+with a password are pending at their next sign-in, until they open a link. The process that runs the
+worker warns once per boot, "12 accounts with a password have no confirmed email: see UPGRADING", where
+the SQL to mark them is.
+
+### Change of email and its undo
+
+With `email_change: true`, an account changes its email at `/auth/email/change`. **The change needs the
+mark**: an account that never proved its mailbox would mail links to any address, and accounts are free.
+The page shows the form only to an account with the mark and a password. An account without the mark gets
+"Confirm your email first", one that signs in only by SSO gets "Your account signs in with SSO; its email
+comes from the provider.", and one without a password and an identity (an invite not yet used) gets "Set
+your password first".
+
+1. `POST /auth/email/change` takes the new email and the current password, counts
+   `auth.email.change.user` and answers "We sent a link to the new address. The change happens when you
+   open it." The worker mails the new address in every case: `auth.email_change` with the link when it is
+   free, `auth.account_exists` to its owner when an account uses it. So neither the answer nor its time
+   says whether the address has an account. The current address gets `auth.email_change_requested`.
+2. `GET /auth/email/change/{token}` needs the session of the account that asked. Without one it says "Sign
+   in, then open the link again." (without a `return_to`, which would carry the token into the login
+   page's URL); with someone else's, it asks to sign out.
+3. `POST /auth/email/change/{token}`, in one transaction, spends the token, checks that the new address is
+   still free ("This email is already in use" when it is not), changes the email, writes the mark, deletes
+   the account's other links, signs the other sessions out and publishes the event. The home page says
+   "Your email is now n@example.com."
+4. The old address gets `auth.email_changed`, with **a link to undo the change, which works for 7 days**.
+
+**The undo belongs to the old address.** While it lives, the old email stays reserved: no sign-up, SSO
+or change takes it, and a second change, or a reset through the new address, does not cancel it. A
+second change mails the old address a notice without a new link: the undo that counts is the first
+address's.
+
+`GET /auth/email/revert/{token}` asks "Undo the change of your account's email to n***@example.com? This
+signs out every device and asks for a new password." Its `POST` puts the old email back, whatever the
+email is now, and **deletes the password, every session, every link and every SSO identity** of the
+account: whoever changed the email may have linked a provider of their own. It writes
+`credentials_changed_at`, publishes the event, and opens the reset page to set a new password. A reset
+cancels a pending change (its link stops working), not an undo.
+
+### SSO and the mark
+
+An SSO sign-in no longer links an identity to an account by the email alone. The rules, with the cookie
+that ties a sign-in to the browser that started it, are in "User Policy" of [SSO.md](SSO.md). In short: the
+provider must have confirmed the email, and the account must not be someone else's (it has the mark, or
+no password, or the browser is signed in to it). Otherwise the callback answers "An account already uses
+this email. Sign in with its password, then use Google again." (or "Sign in with your usual method.", or
+"Ask an administrator." in an app without the password sign-in).
+
+When an account gets the mark, by any path:
+
+- its SSO identities whose provider did not confirm the email are deleted, but the identity of the
+  provider that confirmed it. An identity that is the only way in (no password, no other identity) stays,
+  marked as confirmed;
+- its other sessions are signed out, `credentials_changed_at` is written and the event is published. A
+  session that signed in by an identity someone planted does not outlive it.
+
+### Sessions, the event and the app's own tokens
+
+| Function (`rwfw_core::auth`) | Does |
+|---|---|
+| `revoke_sessions(db, user_id, keep)` | deletes the user's rows of `auth_sessions`, but the one of the token `keep` |
+| `mark_credentials_changed(db, user_id)` | writes `credentials_changed_at = now`, in the caller's transaction |
+| `credentials_changed_at(db, user_id)` | reads it |
+
+Every flow that signs an account out for safety writes `credentials_changed_at` in its transaction: a
+reset, a confirmation by link, a change of email and its undo, a mark from SSO, the support commands. An
+app that issues its own credentials (a device token, an API key) refuses those issued before it:
+
+```rust
+if let Some(changed) = rwfw_core::auth::credentials_changed_at(&state.db, key.user_id).await? {
+    if key.issued_at < changed {
+        return Err(AppError::Unauthorized("revoked".into()));
+    }
+}
+```
+
+The flows also publish `auth.sessions_revoked` on the bus (`publish_in`, the user's id as payload), so a
+process can close what it holds open, such as a socket of that user. The bus delivers at most once, and on
+SQLite only in the process: the column is the truth, the event a hint. The commands below have no bus and
+only write the column.
+
+### Support commands
+
+| Command | Does |
+|---|---|
+| `rwfw auth send-reset <email>` | enqueues a reset link for the account: "Queued a reset link for a***@example.com (job ..); the worker sends it." It refuses an email without an account, an SSO-only account (unless `password_reset_for_sso`) and an app with `password_reset` off. The admin never picks or sees the password, and the user's own requests do not hold it back. |
+| `rwfw auth confirm-email <email>` | writes the mark, signs the account out and applies the rule of the identities: the way out for someone stuck on the pending page without the mail |
+| `rwfw auth create-admin --update-password` | also signs the admin's sessions out and writes `credentials_changed_at`; the account it creates, or promotes with a new password, gets the mark |
+
+They run in the app's binary (`__rwfw auth:send-reset ..`), so use the CLI of the app's version.
+
+### The mails
+
+Nine Mailables, all `sensitive`, each on while its switch is:
+
+| Name | To | Sent when |
+|---|---|---|
+| `auth.password_reset` | the account | a reset is asked |
+| `auth.sso_only` | the account | a reset is asked for an account that signs in only by SSO |
+| `auth.password_changed` | the account | a reset changed a password the account had |
+| `auth.invite` | the account | `links::send_invite` |
+| `auth.email_confirmation` | the account, or the address of a sign-up | a sign-up, a resend |
+| `auth.account_exists` | the owner of the address | a sign-up or a change of email to an address that has an account |
+| `auth.email_change` | the new address | a change is asked |
+| `auth.email_change_requested` | the current address | a change is asked |
+| `auth.email_changed` | the old address | a change was made; it carries the undo |
+
+- Each mail's text is `auth/mail/<name>.html.j2` and `.txt.j2`, in English, in mod-auth's crate. To
+  change the text or the language, put a file of the same name under `crates/app/web/templates/auth/mail/`
+  ([MODULES.md](MODULES.md)). `/__rwfw/mail` in development previews each one.
+- A mail with a link expires in the queue after half the link's time, and the text says how long the link
+  still works when the mail is made, so a late mail does not promise an hour it no longer has. A link
+  whose mail failed is deleted.
+- No text typed by someone else goes to an address nobody proved: the confirmation, the change and
+  `account_exists` carry no name, so a name with a URL in it cannot ride the app's DKIM. The invite
+  carries the name the app stored.
+- An address in a mail or a page is masked as `n***@example.com`.
+- `auth.mail.to` counts the mails asked by anybody per recipient (5 an hour): a mailbox cannot be flooded
+  through the sum of the forms. Over it, the mail is dropped and logged at `info`. The security notices
+  (`auth.password_changed`, `auth.email_change_requested`, `auth.email_changed`), the support command and
+  the `links::*` functions do not count, so whoever fills the slots of a mailbox does not silence them.
+
+### The pages, their headers and JSON
+
+The pages of a link are `auth/link_invalid`, `auth/password/forgot`, `auth/password/reset` and
+`auth/email/{pending,sent,confirm,change,change_link,revert}`; an app overrides one as it overrides the
+login. They and their JSON answers carry `Referrer-Policy: no-referrer` and `Cache-Control: no-store`, and
+Turbo keeps no snapshot of them. Their forms post with `data-turbo="false"` and a hidden `_back` with
+their own path, because without a `Referer` an error would go back to `/`: an app's copy keeps both. Drop
+`/auth/password/reset/*`, `/auth/email/confirm/*`, `/auth/email/change/*` and `/auth/email/revert/*`
+from the proxy's logs: the path carries the token.
+
+The same routes answer JSON to a request with `Content-Type: application/json` (or `Accept:
+application/json` on a GET), without redirects:
+
+| Route | Success | Errors |
+|---|---|---|
+| `POST /auth/password/forgot` | 202 `{"status": "accepted"}` | 422, 429 |
+| `GET /auth/password/reset/{token}` | 200 `{"purpose", "email", "expires_at"}` | 404 `{"error": "invalid_token", "hint": "sign_in_if_used"}` |
+| `POST /auth/password/reset/{token}` | 200 `{"status": "password_changed"}` | 404, 422, 429 |
+| `POST /auth/register`, confirmation on | 202 `{"status": "check_email"}` | 422, 429 |
+| `GET /auth/email/pending` | 200 `{"email", "confirmed", "link_sent"}` | 401 |
+| `POST /auth/email/resend` | 202 `{"status": "accepted"}` | 422 (no email and no session), 429 |
+| `GET /auth/email/confirm/{token}` | 200 `{"purpose", "needs_password", "needs_sign_in", "confirmed"}` | 403 `other_session`, 404 |
+| `POST /auth/email/confirm/{token}` | 200 `{"status": "confirmed"}` or `{"status": "created"}`, with the session cookie when it signs in | 401 `invalid_password` or `sign_in_first`, 403 `other_session`, 404, 409 `account_exists`, 429, 503 |
+| `GET /auth/email/change` | 200 `{"email", "offer"}`, `offer` one of `form`, `confirm_first`, `sso`, `password_first` | 401 |
+| `POST /auth/email/change` | 202 `{"status": "accepted"}` | 401 `invalid_password`, 403 `email_not_confirmed` or `no_password`, 422, 429, 503 |
+| `GET /auth/email/change/{token}` | 200 `{"new_email"}`, masked | 401 `sign_in_first`, 403 `other_session`, 404 |
+| `POST /auth/email/change/{token}` | 200 `{"status": "changed", "email"}` | 401, 403, 404, 409 `email_taken` |
+| `GET /auth/email/revert/{token}` | 200 `{"new_email"}`, masked | 404 |
+| `POST /auth/email/revert/{token}` | 200 `{"status": "reverted", "set_password": "<url>"}` | 404, 409 `email_taken`, 429 |
+| any protected route, in `required` | | 403 `{"error": "email_not_confirmed"}` |
+
+The JSON requests are exempt from CSRF, as the others of the app. That holds because RWFW has no CORS
+layer: a preflight from another origin always fails, so these routes serve **a SPA on the same origin or
+a native app**. A front on another origin cannot call them from the browser, and the `SameSite=Lax` cookie
+would not go with a cross-site `fetch`. Turning on CORS with credentials one day would make the exemption
+unsafe.
+
+**`auth.links`** points the links of the mails at another front, such as a native app's screens:
+
+```yaml
+auth:
+  links:
+    password_reset: "https://app.example.com/reset/{token}"
+    email_confirmation: /welcome/{token}      # a path: app.url goes in front
+    email_change: /account/email/{token}
+    email_revert: /account/undo/{token}
+```
+
+Each value is a path that starts with `/` or an `https://` URL (`http://` outside production), with
+`{token}` exactly once; anything else stops the boot. The screen then calls the JSON routes above with the
+token.
+
+### Their limits
+
+| Name | Counts | Default |
+|---|---|---|
+| `auth.password.forgot.ip` | every reset request, by address | 10 per 15 minutes |
+| `auth.password.forgot.email` | every reset request, by the email typed | 5 an hour |
+| `auth.password.reset.ip` | every new password sent | 20 per 15 minutes |
+| `auth.register.email` | every sign-up with the confirmation on, by email | 5 an hour |
+| `auth.email.confirm.ip` | every confirmation sent | 30 a minute |
+| `auth.email.resend.ip` | every resend, by address | 10 per 15 minutes |
+| `auth.email.resend.email` | every resend, by email | 3 an hour |
+| `auth.email.change.user` | every change asked, by account; refuses (503) while its database fails | 5 an hour |
+| `auth.email.revert.ip` | every undo sent | 10 per 15 minutes |
+| `auth.mail.to` | every mail asked by anybody, by recipient, in the worker | 5 an hour |
+
+The others count in memory while their database fails. The limits by email count with and without an
+account, so a refusal ("Too many reset requests. Try again in 12 minutes.") says only that the address was
+asked for too often. The password of a confirmation counts in the sign-in limits of the email, as a
+sign-in does.
+
+### What still tells
+
+- **`optional` makes the account at the sign-up.** Whoever signs up with someone else's email and a
+  password of their own learns, at sign-in, whether the account existed: it costs a mail in the victim's
+  mailbox and a slot of two limits. The first account becomes admin with an address nobody proved. Use
+  `required` where that matters.
+- **A provider that does not confirm emails** (`require_verified_email: false`) makes accounts without a
+  proof in every mode, and its refusal, "An account already uses this email", says the account exists.
+  With the confirmation on, keep `require_verified_email: true`.
+- **The provider's `email_verified` is trusted as it comes** ([SSO.md](SSO.md)).
+- **A change of email tells the owner of the new address** which kind of mail came, so that person
+  learns whether it has an account.
+- **Three times pass the 24 hours that NIST SP 800-63B-4 gives recovery codes by email**: the 7 days at
+  most of a confirmation link (24 hours by default), the sign-up's link, which keeps the password hash as
+  long, and the 7 days of an undo. A confirmation proves an address and recovers no account; an undo needs
+  the time for its owner to see the notice.
+- **There is no global ceiling on mod-auth's mails.** `auth.mail.to` and the limits by address hold the
+  flood of a mailbox; a global ceiling would drop the real resets during a flood. An app that needs more
+  puts a CAPTCHA on `POST /auth/password/forgot`, `/auth/register` and `/auth/email/resend`: in front of
+  them (a proxy rule or a layer of its own), with the widget in its copy of their templates.
 
 ## Rate limits on sign-in, sign-up and SSO
 
-mod-auth declares six rate limits in its `Module::limits`, on by default. Each counts by its key: a limit
-of N per period lets N through at once, then one every period ÷ N. The limits themselves, the client's
-address and the config are in [LIMITS.md](LIMITS.md) (`rwfw docs limits`).
+mod-auth declares sixteen rate limits in its `Module::limits`, on by default: the six of sign-in, sign-up
+and SSO below, and ten for the links by mail ("Their limits" under "Links by mail"). Each counts by its
+key: a limit of N per period lets N through at once, then one every period ÷ N. The limits themselves, the
+client's address and the config are in [LIMITS.md](LIMITS.md) (`rwfw docs limits`).
 
 | Name | Counts | Default | While its database fails |
 |---|---|---|---|
@@ -71,7 +486,7 @@ address and the config are in [LIMITS.md](LIMITS.md) (`rwfw docs limits`).
 | `auth.register.check.ip` | the live check of the sign-up email (`Precognition`), by address | 60 a minute | counts in memory |
 | `auth.sso.ip` | the start of `/auth/sso/*`, and a callback with an invalid `state`, by address | 30 a minute | counts in memory |
 
-All six are sensitive: the stored key is an HMAC of the address or the email, keyed from the app's
+All sixteen are sensitive: the stored key is an HMAC of the address or the email, keyed from the app's
 `secret_key` (`RWFW_SECRET_KEY`), never the address or the email as they are. Without `secret_key` the
 key is a plain SHA-256, which a list of emails reverses, and the boot warns in production.
 
@@ -148,10 +563,12 @@ any email. With more than 4 × CPUs waiting, sign-in answers 503 with `Retry-Aft
 without end. Code of the app that checks or hashes a password calls `verify_password_async` and
 `hash_password_async` the same way.
 
-**What sign-up still tells.** Sign-up answers "Email already taken", on submit and in the live check, so
-it says whether an email has an account. The limits give that a cost (10 sign-ups per 15 minutes and 60
-live checks a minute per address); they do not close it. An app for which that matters turns
-`auth.registration` off and signs people up another way, such as an invite.
+**What sign-up still tells.** With `email_confirmation: off`, sign-up answers "Email already taken", on
+submit and in the live check, so it says whether an email has an account. The limits give that a cost (10
+sign-ups per 15 minutes and 60 live checks a minute per address); they do not close it. With the
+confirmation on, sign-up answers the same with and without an account and mails the owner instead ("Sign-up
+with the confirmation on" below). An app that needs neither turns `auth.registration` off and signs people
+up another way, such as an invite.
 
 **`security.rate_limit` is gone** (0.1.0-alpha.23): with `enabled: true` left in the config, the boot
 stops; with `enabled: false`, it warns. Remove the block: mod-auth's limits replace it, and another route

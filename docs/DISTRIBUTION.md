@@ -85,6 +85,26 @@ Without `oidc`, the `/auth/sso/*` routes answer with an error redirect to the lo
 only the local session; the OIDC tables are still migrated. A database URL whose driver was left out
 fails at connect with a message naming the missing feature.
 
+## Templates in the binary
+
+A module reads its templates from its crate's folder (`web_root()`), by the path where the crate was built.
+For a crate from crates.io or git that path is in Cargo's cache on the build machine, and the generated
+`Dockerfile.prod` copies only the app's own `crates/`. Since 0.1.0-alpha.24, mod-auth also compiles its pages
+and mails into its crate (`Module::templates`, [MODULES.md](MODULES.md), "Templates"), so the image serves
+them without a copy in the app:
+
+- `rwfw new app` no longer copies `auth/login.html.j2` and `auth/register.html.j2` into
+  `crates/app/web/templates/`.
+- An app changes one of mod-auth's templates with a file of the same name under
+  `crates/app/web/templates/auth/` (`auth/login.html.j2`, `auth/mail/password_reset.html.j2`): the app's
+  templates come before the module's.
+- An app with the copy an older `rwfw new app` wrote keeps using it, and misses what the module's pages have
+  now, such as the "Forgot your password?" link on the login page. Delete the copy to take the module's, or
+  bring the link into it (`rwfw docs upgrading`).
+- The modules in the app's workspace (`crates/modules/*`) are in the image's `crates/` and are read from disk
+  there, as before. A module made by `rwfw new module` compiles its templates in as well.
+- Only templates go in: a module's components (`<x-..>` tags) and assets still come from its folder on disk.
+
 ## Deploying the roles
 
 A generated app's binary (`rwfw-app` in its image) runs the role its first argument names (`web`,
@@ -124,7 +144,7 @@ services:
 
 ## Mail in production
 
-With a Mailable, the app needs `app.url` (the links in a mail are absolute) and a transport
+With a Mailable that is on, the app needs `app.url` (the links in a mail are absolute) and a transport
 ([MAIL.md](MAIL.md)):
 
 ```yaml
@@ -146,6 +166,33 @@ mail:
   Mailables it knows, so the new mail waits for a new worker.
 - **Migrate before the version serves**, as always: without `rwfw_mails`, every send is refused.
 - Development uses Mailpit, in the generated `compose.dev.yaml`; the production `compose.yaml` has none.
+
+**mod-auth's mail.** `auth.password_reset`, `auth.invites`, `auth.email_confirmation` (`optional` or
+`required`) and `auth.email_change` send mail, and each turns its Mailables on (`when`, [MAIL.md](MAIL.md)).
+Since 0.1.0-alpha.24 `rwfw new app` turns the four on in `config/development.yaml` and
+`config/production.yaml`, so a new app's production boot needs:
+
+- `mail.transports`, or it stops with `mail has no transport: .. send mail; set mail.transports or turn them
+  off`;
+- `app.url`, the start of the links in the mails;
+- `RWFW_SECRET_KEY`, which keys mod-auth's limits on the requests that send mail.
+
+The requests of those features (the reset, the sign-up with the confirmation on, the change of email) go
+through the worker, as the job `auth.link_request` in the queue `mail`: a deploy with only the `web` role
+needs a worker elsewhere. An app that sends no mail turns the four off in `config/production.yaml`, and
+mod-auth then asks for none of the three.
+
+**The desktop.** The `src-tauri` shell of `rwfw new app --tauri` reads the same `config/*.yaml` as the server,
+and `rwfw_tauri::desktop::attach_app` refuses a Mailable that is on. Its `main.rs` turns the four off before it
+builds the app:
+
+```rust
+let config = AppConfig::load()?
+    .with_override("auth.password_reset", false)?
+    .with_override("auth.invites", false)?
+    .with_override("auth.email_confirmation", "off")?
+    .with_override("auth.email_change", false)?;
+```
 
 ## Behind a proxy
 
@@ -274,8 +321,9 @@ through symlinks, and `cargo package` stores the file each link points at:
   of `rwfw-core` carries the guides of that release, and `rwfw docs` serves them from the version an app
   has in `Cargo.lock`. A new guide meant for apps gets a link there (`ln -sr docs/NEW.md
   crates/rwfw-core/docs/NEW.md`). The roadmap, the specs and `FRONTEND_NPM_FREE.md` stay out.
-- `crates/rwfw-cli/template-assets/` links to the dogfood layouts, components, auth templates and vendored
-  JS that `rwfw new app` embeds.
+- `crates/rwfw-cli/template-assets/` links to the dogfood layouts, components and vendored JS that
+  `rwfw new app` embeds, and holds the icon of the `--tauri` shell. mod-auth's templates are no longer among them (0.1.0-alpha.24): mod-auth carries its
+  own `web/templates/`, which `cargo package` includes as files of the crate.
 
 Tests check that every link resolves to a non-empty file. On Windows, a Git clone without
 `core.symlinks` turns each link into a text file holding the path, and those builds break; the crates on
