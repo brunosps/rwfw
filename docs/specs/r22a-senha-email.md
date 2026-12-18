@@ -1,7 +1,8 @@
 # R22a — Redefinição de senha, confirmação e troca de e-mail no mod-auth
 
-Status: rascunho revisto de 18/12/2026, depois da revisão adversarial em três leituras (fatos, encaixe no
-código, casos de falha; 108 achados em `~/trabalho/rwfw/r22a/revisao-*.md`) e de duas entrevistas. As escolhas:
+Status: rascunho revisto de 18/12/2026, para aprovação. Passou pela revisão adversarial em três leituras (fatos,
+encaixe no código, casos de falha; 108 achados em `~/trabalho/rwfw/r22a/revisao-*.md`), por uma conferência
+independente da revisão (`conferencia.md`, 37 itens) e por duas entrevistas. As escolhas:
 
 1. **Os e-mails do mod-auth ligam pela config.** `auth.password_reset`, `auth.invites`,
    `auth.email_confirmation` e `auth.email_change` ligam as rotas e os Mailables. Desligado, um Mailable não
@@ -28,10 +29,13 @@ código, casos de falha; 108 achados em `~/trabalho/rwfw/r22a/revisao-*.md`) e d
 9. **O SSO liga pelo e-mail só com prova.**
    - Liga direto a uma conta com a marca ou sem senha.
    - A uma conta com senha e sem a marca, só se o navegador estiver logado nela ou depois de um reset.
-   - Nada se apaga. A regra vale também em `off`.
+   - Nenhuma senha se apaga. Quando a conta ganha a marca, caem as identidades de provedor que não confirma o
+     e-mail (menos a que for o único jeito de entrar) e as outras sessões.
+   - A regra vale também em `off`.
 10. **Em `required`, a conta nasce no clique do link.** O cadastro guarda o pedido, e o link pede a senha
-    escolhida para criar a conta já confirmada e logada. Em `optional`, a conta nasce no cadastro.
-11. **A troca de e-mail tem um "desfazer"** no aviso ao endereço antigo.
+    escolhida para criar a conta já confirmada e logada. Em `optional`, a conta nasce no cadastro, pelo worker.
+11. **A troca de e-mail tem um "desfazer"** no aviso ao endereço antigo. O link pertence ao dono do endereço
+    antigo: sobrevive ao reset e às trocas seguintes, uma exceção à escolha 4.
 
 A base está em `~/trabalho/rwfw/r22a/`:
 - `pesquisa-codigo.md`: o código do rwfw;
@@ -158,8 +162,8 @@ fn commands(&self) -> Vec<ModuleCommand> { vec![] }                          // 
 fn templates(&self) -> &'static [(&'static str, &'static str)] { &[] }       // seção 3
 ```
 
-- **`check`** roda no `build_app`, junto das checagens de schedule e limites, e também nos comandos. Um erro para
-  o boot com o nome do módulo.
+- **`check`** roda no começo do `build_app`, antes dos registros de Mailables e jobs (o `when` do módulo lê a
+  seção que o `check` já validou), e também nos comandos. Um erro para o boot com o nome do módulo.
 - **`boot`** roda em todo processo que monta o app, depois do estado. O módulo olha `state.role()` para decidir o
   que faz. Um erro para o boot.
 - **`commands`:** `ModuleCommand { name, usage, about, run }`. O `run` recebe um `CommandContext` com `config`,
@@ -188,7 +192,8 @@ fn templates(&self) -> &'static [(&'static str, &'static str)] { &[] }       // 
 - **As páginas do mod-auth estendem `layouts/auth.html.j2`, que é do app**, como o login de hoje. O layout precisa
   do `<x-flash>`, e o `base` precisa do `{% if sensitive %}` do `view::sensitive`. O MODULES.md e o UPGRADING
   dizem isso. As páginas novas usam só classes que o login e o cadastro já usam, porque o `app.css` dos apps
-  existentes é compilado e fixo.
+  existentes é compilado e fixo. Uma checagem do `extends` no boot fica para depois: um app sem o layout descobre
+  ao renderizar, como hoje no login.
 - **O mod-auth passa a embutir os templates dele.**
   - O `rwfw new app` deixa de copiar `auth/login.html.j2` e `auth/register.html.j2`. Saem a função
     `write_auth_templates`, as constantes dela, o teste `auth_templates_land_in_the_app_template_root` e os
@@ -207,8 +212,9 @@ só, o do app, que o `travel` dos testes controla.
 **`202612180001_auth_tokens_and_email_verified_at`:**
 
 ```sql
-SET LOCAL lock_timeout = '5s';                                   -- só Postgres
-ALTER TABLE auth_users ADD COLUMN email_verified_at TIMESTAMPTZ; -- SQLite: TEXT
+SET LOCAL lock_timeout = '5s';                                        -- só Postgres
+ALTER TABLE auth_users ADD COLUMN email_verified_at TIMESTAMPTZ;      -- SQLite: TEXT
+ALTER TABLE auth_users ADD COLUMN credentials_changed_at TIMESTAMPTZ; -- SQLite: TEXT
 
 CREATE TABLE auth_tokens (
     id          UUID PRIMARY KEY,               -- SQLite: TEXT
@@ -216,8 +222,9 @@ CREATE TABLE auth_tokens (
                                                 -- | email_change | email_revert
     token_hash  VARCHAR(64) NOT NULL UNIQUE,
     user_id     UUID REFERENCES auth_users(id) ON DELETE CASCADE,  -- vazio só em signup
-    email       VARCHAR(255) NOT NULL,          -- o endereço para o qual o token nasceu
-    email_key   VARCHAR(255) NOT NULL,          -- a forma canônica dele
+    email       VARCHAR(255) NOT NULL,          -- o e-mail da conta quando o token nasceu; no signup, o do
+                                                -- pedido; no email_revert, o endereço antigo
+    email_key   VARCHAR(255) NOT NULL,          -- a forma canônica de `email`
     data        TEXT,                           -- JSON: signup {name, password_hash},
                                                 -- email_change {new_email}, email_revert {old_email, new_email}
     created_at  TIMESTAMPTZ NOT NULL,
@@ -231,11 +238,16 @@ CREATE INDEX auth_tokens_expires_at ON auth_tokens (expires_at);
 **`202612180002_auth_users_email_lower`**, sem transação (`.without_transaction()`):
 
 ```sql
-CREATE INDEX CONCURRENTLY IF NOT EXISTS auth_users_email_lower ON auth_users (lower(email));  -- SQLite: sem CONCURRENTLY
+DROP INDEX CONCURRENTLY IF EXISTS auth_users_email_lower;                    -- só Postgres
+CREATE INDEX CONCURRENTLY auth_users_email_lower ON auth_users (lower(email)); -- SQLite: sem CONCURRENTLY
 ```
 
-Com isso, o `ALTER` não segura `auth_users` enquanto o índice é montado. Numa tabela grande, a segunda migration
-pode rodar depois do deploy. O UPGRADING diz isso.
+Com isso, o `ALTER` não segura `auth_users` enquanto o índice é montado, e o `CONCURRENTLY` não trava as
+escritas. Um índice que falhou no meio fica `INVALID`, e o `DROP` da próxima tentativa o tira. Numa tabela grande,
+o `migrate` demora; o UPGRADING diz isso.
+
+**`credentials_changed_at`** é gravada na mesma transação de todo fluxo que derruba as sessões de alguém por
+segurança (seção 15). É a verdade no banco para o app revogar as credenciais dele.
 
 **O core lê e grava a coluna nova** em `find_current_user`, `find_user_by_id`, `ensure_admin_user` e no
 `UserFactory`. Para isso, o boot confere que ela existe quando há `auth_users`. Sem ela, o boot para com "the
@@ -251,6 +263,11 @@ UPGRADING dá o `ALTER TABLE`.
   apaga o mais velho. Assim, um pedido anônimo não mata o link que acabou de chegar, e um e-mail que chega atrasado
   ainda vale.
 - **O `invite` vem só do app**, e nenhum pedido anônimo o toca.
+- **O `email_revert` pertence ao dono do endereço antigo**, não à conta. Ele fica fora de toda limpeza de "todos
+  os tokens da conta" (reset, troca, confirmação). Só o próprio uso e o prazo o tiram. Há no máximo um vivo por
+  conta: o primeiro. Uma segunda troca, enquanto ele vive, não cria outro.
+- **Um token expulso pelo quarto leva junto o e-mail que ainda está na fila**, que chega com o link morto. Isso é
+  aceito: os três mais novos continuam valendo.
 - **O uso é atômico:**
 
   ```sql
@@ -259,10 +276,11 @@ UPGRADING dá o `ALTER TABLE`.
 
   Depois do uso, os outros tokens do mesmo propósito da conta também saem.
 - **O token vale só para o endereço de agora.** O `email_key` do token precisa ser a forma canônica do e-mail
-  atual da conta. No `email_revert`, a do `new_email` dos dados. Um token nascido antes de uma troca de e-mail
-  não vale depois dela.
-- **A limpeza dos vencidos roda no job `auth.link_request`**, em lotes de 100 (`WHERE id IN (SELECT id … LIMIT
-  100)`), nunca no caminho de uma requisição. Não há schedule.
+  atual da conta. Um token nascido antes de uma troca de e-mail não vale depois dela. A exceção é o
+  `email_revert`, que devolve o endereço antigo qualquer que seja o e-mail atual (seção 11).
+- **A limpeza dos vencidos** apaga um lote de 100 (`WHERE id IN (SELECT id … LIMIT 100 FOR UPDATE SKIP LOCKED)` no
+  Postgres) pelo pool, fora da transação de quem chama. Rodam o job `auth.link_request`, o `send_invite` e as
+  funções de `links`, nunca o caminho de uma requisição. Não há schedule.
 
 **A forma canônica do e-mail.** `rwfw_core::auth::email_key(&str) -> String` é a única regra, usada em todo
 lugar:
@@ -285,8 +303,12 @@ A regra vale para:
 - o SSO;
 - os limites e o throttle (`limits.rs:129` passa a usar a chave).
 
-O `lower()` do SQLite só troca ASCII, e o do Postgres segue a collation. Por isso a decisão fica no Rust, e os dois
-bancos dão o mesmo resultado.
+O `lower()` do SQLite só troca ASCII, e o do Postgres segue a collation. Por isso a decisão fica no Rust.
+
+**O domínio é gravado na forma canônica.** A partir de agora, todo e-mail gravado (cadastro, convite, troca, SSO,
+`create-admin`) leva o domínio em punycode e minúsculas. A parte local fica como veio. Assim, a chave e o
+`lower(email)` batem para toda conta nova nos dois bancos. Uma conta antiga gravada com domínio Unicode só é achada
+pelo endereço digitado do mesmo jeito. O UPGRADING dá a consulta que lista os e-mails com caractere fora do ASCII.
 
 **O e-mail sai sempre para o endereço gravado.** Todo e-mail do mod-auth vai ao `auth_users.email` lido na
 transação que cria o token, ou ao `new_email` do token na troca, ou ao `email` do pedido no `signup`. Nunca vai ao
@@ -298,7 +320,11 @@ valor que alguém digitou para buscar a conta. Sem essa regra, `ana@exİmple.com
   `SELECT … FROM auth_users WHERE id = $1 FOR UPDATE` e relê e-mail, senha e marca depois da trava;
 - criar uma conta e trocar o e-mail tomam também uma trava pela chave: `pg_advisory_xact_lock` com 64 bits do
   SHA-256 da chave. Depois disso, conferem de novo que nenhuma conta tem aquela chave;
-- no SQLite, o pool de uma conexão já serializa as transações.
+- **enquanto um `email_revert` vive, o endereço antigo fica reservado.** A chave dele conta como "em uso" no
+  cadastro, no SSO, na troca e no `create_without_password`. Assim, quem trocou o e-mail não ocupa o endereço
+  antigo para travar o desfazer;
+- o `FOR UPDATE` e o `pg_advisory_xact_lock` são só do Postgres. No SQLite, o pool de uma conexão serializa as
+  transações. O job, cujo `ctx.db()` no SQLite não é transação, abre `state.db.begin()` para criar a conta.
 
 O `UNIQUE` antigo, exato, fica. O UPGRADING dá a consulta que acha as duplicatas e o índice único em
 `lower(email)` para quem já as limpou.
@@ -328,6 +354,12 @@ auth:
 
 - **`password_reset`, `invites` e `email_change` valem só com `password_login`.** Ligados sem ele, ficam
   desligados, com um `warn` no boot.
+- **Cada chave liga as rotas dela:**
+  - `/auth/password/forgot` vem com `password_reset`;
+  - a página de nova senha, `/auth/password/reset/{token}`, vem com `password_reset`, `invites` ou `email_change`,
+    porque serve ao reset, ao convite e ao fim do desfazer;
+  - `/auth/email/change*` e `/auth/email/revert/*` vêm com `email_change`;
+  - as rotas da confirmação vêm com `email_confirmation` diferente de `off`.
 - **O link de desfazer vale 7 dias**, um prazo fixo.
 - **O mod-auth lê a seção uma vez, no `check`.**
   - Uma seção que não lê **para o boot**, com o caminho da chave. Hoje ela desliga as rotas e loga. Isso quebra
@@ -364,9 +396,12 @@ O job:
       when = crate::config::any_mail_on)]
 ```
 
-- **A chave do throttle** é `keyed_hash(config, "auth.link_request", propósito | chave do e-mail)`. O handler
-  passa a chave por `Enqueue::key(..)`, porque o `fn key` do job não vê a `secret_key`. A chave fica em claro em
-  `rwfw_jobs`, por isso é um HMAC.
+- **A chave do throttle** é `keyed_hash(config, "auth.link_request", propósito | chave do e-mail)`. O handler a
+  calcula, porque o `fn key(&self)` do job não vê a `secret_key`, e a guarda num campo `key` dos argumentos. O
+  `fn key` do job devolve esse campo, como o macro exige com `throttle`. A chave fica em claro em `rwfw_jobs`, e
+  por isso é um HMAC.
+- **A fila é a `mail`**, a mesma dos e-mails do app, que todo worker com e-mail já serve. Uma enxurrada de pedidos
+  falsos fica presa antes, nos limites por IP e por e-mail.
 - **O core expõe `rwfw_core::auth::keyed_hash`**, com o mesmo derivador dos limites.
 - **O pedido de suporte** (seção 15) usa a chave com o prefixo `support`, e o throttle do usuário não o descarta.
 
@@ -376,19 +411,23 @@ Os argumentos, um enum:
 |---|---|---|
 | `PasswordReset` | `email` | 1. procura a conta; sem ela, termina. 2. conta com senha, ou sem senha e sem identidade de SSO: token `password_reset` e `auth.password_reset`. 3. conta só de SSO: `auth.sso_only` ("your account signs in with Google"), salvo com `password_reset_for_sso`, quando segue como a conta com senha |
 | `Signup` | `email`, `name`, `password_hash` | 1. conta com essa chave: `auth.account_exists { reason: signup }` ao dono. 2. sem conta, em `required`: token `signup` com nome e hash, e `auth.email_confirmation`. 3. sem conta, em `optional`: cria a conta sem a marca (o primeiro usuário vira admin), token `email_confirmation` e `auth.email_confirmation` |
-| `EmailConfirmation` | `email` | 1. conta sem a marca: token `email_confirmation` e o e-mail. 2. sem conta, com um `signup` vivo para a chave: outro `signup` com os mesmos dados e o e-mail. 3. senão, termina |
+| `EmailConfirmation` | `email` | 1. conta sem a marca: token `email_confirmation` e o e-mail. 2. senão, termina. Um cadastro em `required` que perdeu o link cadastra de novo: o reenvio não copia os dados de um `signup`, que podem ser os de outra pessoa |
 | `EmailChange` | `user_id`, `new_email` | 1. trava a conta. 2. o novo endereço livre: token `email_change` e `auth.email_change` ao novo. 3. em uso: `auth.account_exists { reason: email_change }` ao dono dele. 4. a conta com a marca: `auth.email_change_requested` ao endereço atual, nos dois casos |
 
 - **O token nasce na transação do job**, junto do `send_in`, como pede o R22, e nunca entra nos argumentos. Ele vai
   nos dados do Mailable, que são `sensitive`.
 - **O hash da senha do cadastro vai nos argumentos**, que também são `sensitive`, e sai deles quando o job termina.
   O Argon2 roda na requisição, nos dois casos.
-- **No SQLite, o `ctx.db()` do job não é uma transação.** Os passos fazem commit um a um. Uma nova tentativa depois
-  de uma queda pode deixar um token a mais, e o limite de 3 vivos absorve isso.
+- **No SQLite, o `ctx.db()` do job não é uma transação.** Os passos de um token fazem commit um a um, e uma nova
+  tentativa depois de uma queda pode deixar um token a mais, que o limite de 3 vivos absorve. A criação de uma conta
+  (`Signup` em `optional`) abre `state.db.begin()` (seção 4).
 - **O `expire_after` de 15 min** mata o pedido velho em vez de mandar o link horas depois. O reset, a confirmação e
   a troca precisam de worker, e o AUTH diz isso.
-- **Antes de cada `send_in`**, o worker conta `auth.mail.to`, a chave do destinatário. O excesso some em silêncio
-  (seção 12).
+- **Antes do `send_in` de um e-mail pedido por anônimo** (`password_reset`, `sso_only`, `email_confirmation`,
+  `account_exists` e o link de `email_change`), o worker conta `auth.mail.to` pela chave do destinatário, só na
+  primeira tentativa do job. O excesso some em silêncio, com um `info` (seção 12). Os avisos de segurança
+  (`email_change_requested`, `password_changed`, `email_changed`), o pedido de suporte e os e-mails que saem dos
+  handlers e da API `links` não contam.
 
 ### 7. A redefinição de senha
 
@@ -424,9 +463,10 @@ o `old` do flash.
 4. Numa transação, com a conta travada:
    - gasta o token (`password_reset` ou `invite`) e confere a chave;
    - grava o hash e preenche `email_verified_at` se estava vazio, porque o link provou a caixa;
-   - derruba todas as sessões, apaga todos os tokens da conta (a troca pendente inclusive) e as identidades de SSO
-     cujo provedor não confirmou o e-mail;
-   - publica `auth.sessions_revoked`;
+   - derruba todas as sessões e apaga os tokens da conta, a troca pendente inclusive. O `email_revert` fica,
+     porque é do dono do endereço antigo (seção 4);
+   - se a conta ganhou a marca agora, aplica a regra das identidades (seção 9);
+   - grava `credentials_changed_at` e publica `auth.sessions_revoked` (seção 15);
    - manda `auth.password_changed` se a conta já tinha senha.
 5. Depois do commit, zera `auth.login.email` e `auth.login.email_ip` dessa chave com o IP atual. Quem provou a
    caixa não continua travado.
@@ -477,17 +517,31 @@ confirmou" quer dizer `email_verified` verdadeiro na resposta dele.
 | com a marca | sim | liga, como hoje |
 | sem senha (convite, ou só de outro provedor) | sim | liga e grava a marca |
 | com senha e sem a marca, navegador logado nela | sim | liga e grava a marca: quem está ali tem a senha e o provedor |
-| com senha e sem a marca, sem essa sessão | sim | recusa: "An account already uses this email. Sign in with its password, then use Google again.", com o link do login e `return_to` para o início do SSO. O reset também resolve, porque dá a marca |
+| com senha e sem a marca, sem essa sessão | sim | recusa: "An account already uses this email. Sign in with its password, then use Google again.", com o link do login e `return_to` para o início do SSO. O reset também resolve, porque dá a marca. Com `password_login: false`: "An account already uses this email. Ask an administrator." |
+| qualquer, navegador logado nela | não | liga, sem gravar a marca: quem está ali já entra na conta |
 
 Com isso, o Classic-Federated Merge fecha também em `off`, e nenhuma senha é apagada.
 
-**Sem identidade e sem conta:** cria a conta como hoje, com `email_verified_at` quando o provedor confirmou. Com
-duas ou mais contas na chave, recusa em vez de criar uma terceira.
+**"Navegador logado nela" é a sessão da requisição do callback**, lida pelo `SignedIn` (em `required`, quem não tem
+a marca é um `PendingUser`), nunca um dado guardado na partida. O `state` do OIDC passa a se amarrar ao navegador
+por um cookie curto (`HttpOnly`, `SameSite=Lax`, `Path=/auth/sso`, 10 min), gravado na partida e conferido no
+callback. Sem ele, o atacante logado na conta que pré-cadastrou começaria o SSO e mandaria a URL do provedor à
+vítima, e o callback no navegador dela ligaria a identidade dela à conta dele. O cookie fecha também o login CSRF
+pelo SSO de hoje.
 
-**Quando uma conta ganha a marca**, por qualquer caminho (link, SSO, comando), as identidades dela cujo provedor
-não confirmou o e-mail caem, menos a do provedor da sessão que confirmou. Um provedor que não confirma e-mail
-(`require_verified_email: false`) cria a conta sem a marca, e em `required` a pessoa confirma pelo link com a
-sessão aberta.
+**Sem identidade e sem conta:** cria a conta como hoje, com `email_verified_at` quando o provedor confirmou e o
+domínio gravado na forma canônica. Com duas ou mais contas na chave, ou com a chave reservada por um
+`email_revert`, recusa em vez de criar.
+
+**Quando uma conta ganha a marca**, por qualquer caminho (link, SSO, troca, comando):
+- as identidades dela cujo provedor não confirmou o e-mail caem, menos a do provedor da sessão que confirmou;
+- se uma dessas identidades é o único jeito de entrar (a conta não tem senha nem outra identidade), ela fica, e o
+  `email_verified` dela passa a verdadeiro, porque a caixa foi provada por outro caminho;
+- as outras sessões caem, `credentials_changed_at` é gravado e o evento sai. A sessão de quem plantou uma identidade
+  não sobrevive à identidade.
+
+Um provedor que não confirma e-mail (`require_verified_email: false`) cria a conta sem a marca. Em `required`, a
+pessoa confirma pelo link com a sessão aberta.
 
 Sai também o `safe_return_to` do início do SSO, trocado pelo `flash::local_path` (seção 17).
 
@@ -504,10 +558,14 @@ métodos `.roles(..)`, `.permissions(..)` e `.verified(false)`. As props compart
   com e-mail confirmado (seção 9), troca de e-mail e o comando de suporte.
 - **`optional`:**
   - o cadastro passa pelo worker e responde igual com e sem conta (seção 6). A conta nasce no job, sem a marca, e
-    a pessoa recebe o link;
+    a pessoa recebe o link. A Precognition deixa de dizer que o e-mail está em uso, como no `required`;
   - o login entra normal;
   - o extrator `rwfw_core::auth::Verified` recusa quem não tem a marca: 303 para a pendência, ou 403
     `{"error": "email_not_confirmed"}`.
+
+O extrator não vê o estado, então o `shared_props_middleware` põe o modo numa extension. Em `off`, as rotas da
+confirmação não existem, e o `Verified` responde 403 sem redirecionar. O AUTH diz para não usar o `Verified` com
+`off`.
 - **`required`:**
   - o cadastro guarda o pedido, e a conta nasce no link (abaixo);
   - quem já tem conta e não tem a marca (contas antigas, SSO sem e-mail confirmado) entra, mas o core o trata como
@@ -573,15 +631,16 @@ conta e não vira o primeiro admin.
     admin), cria a sessão e redireciona à home com "Your account is ready.";
 - **`email_confirmation`:** numa transação, com a conta travada:
   - gasta o token, confere a chave e grava `email_verified_at`;
-  - apaga os outros `email_confirmation` da conta e as identidades de SSO não confirmadas (seção 9);
-  - derruba as outras sessões e publica `auth.sessions_revoked`; sem sessão, cria uma;
-  - redireciona à home com "Your email is confirmed."
+  - apaga os outros `email_confirmation` da conta e aplica a regra das identidades e das sessões (seção 9); sem
+    sessão, cria uma;
+  - redireciona à home com "Your email is confirmed." Voltar ao `return_to` de quem foi mandado à pendência fica
+    para depois.
 
 **A pendência e o reenvio.** `GET /auth/email/pending` (`SignedIn`) mostra "Confirm your email". Com um token
 `email_confirmation` vivo, diz "we sent a link to a***@x.com". Sem ele, mostra o botão "Send me a link". O GET nunca
 manda nada, porque o prefetch do Turbo dispararia e-mails. A página leva
 `<meta name="turbo-visit-control" content="reload">`, porque um frame que recebe o 303 mostraria "Content missing".
-Ela também traz a troca de e-mail (se ligada) e o logout.
+Ela também traz o logout. A troca de e-mail não aparece: ela pede a marca (seção 11).
 
 `POST /auth/email/resend`:
 - logado, o e-mail vem da sessão, e nunca de um campo; sem sessão (na página `/auth/email/sent`), vem de um campo;
@@ -591,15 +650,18 @@ Ela também traz a troca de e-mail (se ligada) e o logout.
 
 ### 11. A troca de e-mail e o desfazer
 
-Com `auth.email_change: true`:
+Com `auth.email_change: true`. **A troca pede a conta com a marca.** Uma conta não provada mandaria links a
+qualquer endereço, e contas são de graça. Quem errou o endereço no cadastro cadastra de novo: em `required`, a conta
+só nasce no link; em `optional`, a conta errada fica sem a marca.
 
 - **`GET /auth/email/change`** (`SignedIn`) mostra o e-mail novo e a senha atual.
+  - A conta sem a marca recebe "Confirm your email first", com o caminho da pendência.
   - A conta com identidade de SSO e sem senha recebe "Your account signs in with SSO; its email comes from the
     provider", e nenhum formulário.
   - A conta sem senha e sem identidade (um convite pendente) recebe "Set your password first".
 - **`POST /auth/email/change`:**
   - conta `auth.email.change.user` (`Closed`, porque confere a senha);
-  - confere a senha atual e recusa um endereço com a mesma chave do atual;
+  - confere a marca, a senha atual e recusa um endereço com a mesma chave do atual;
   - enfileira `auth.link_request { EmailChange }`;
   - responde sempre "We sent a link to the new address. The change happens when you open it."
 
@@ -612,29 +674,33 @@ Com `auth.email_change: true`:
   - Com a sessão do dono: o botão "Use n***@x.com".
 - **`POST /auth/email/change/{token}`**, numa transação, com a conta travada e a trava da chave nova:
   1. gasta o token (o `user_id` precisa ser o da sessão) e confere que o e-mail atual ainda é o do token;
-  2. confere que o novo continua livre. Se não estiver, mostra "This email is already in use": aqui a pessoa já
-     provou o endereço novo;
-  3. troca o e-mail, grava `email_verified_at` e apaga todos os tokens da conta;
-  4. derruba as outras sessões e publica `auth.sessions_revoked`;
-  5. cria o token `email_revert` (7 dias, com `old_email` e `new_email`) e manda `auth.email_changed` ao endereço
-     antigo, com o link de desfazer;
+  2. confere que o novo continua livre e não reservado. Se não estiver, mostra "This email is already in use": aqui
+     a pessoa já provou o endereço novo;
+  3. troca o e-mail (com o domínio na forma canônica), grava `email_verified_at` e apaga os tokens da conta, menos
+     um `email_revert` vivo;
+  4. aplica a regra das identidades e das sessões (seção 9): as outras sessões caem, e o evento sai;
+  5. se não há `email_revert` vivo, cria um (7 dias, com `old_email` e `new_email`), amarrado à conta e ao endereço
+     antigo, e manda `auth.email_changed` ao endereço antigo com o link de desfazer. Com um vivo, manda só o aviso,
+     sem link novo: o desfazer que vale é o do primeiro endereço;
   6. redireciona à home com "Your email is now n@x.com."
+- **O desfazer pertence ao endereço antigo.** Ele nasce só de uma conta que tinha a marca, então o endereço antigo
+  foi provado. Nenhuma limpeza de tokens o tira (seção 4), e enquanto ele vive a chave antiga fica reservada. Quem
+  trocou o e-mail não o mata com uma segunda troca, com um reset pelo endereço novo nem ocupando o endereço antigo.
 - **`GET /auth/email/revert/{token}`**, sem sessão, mostra "Undo the change of your account's email to n***@x.com?
   This signs out every device and asks for a new password.", com um botão.
 - **`POST /auth/email/revert/{token}`:**
   1. conta `auth.email.revert.ip`;
-  2. numa transação, com a conta travada e a trava da chave antiga, gasta o token e confere que o e-mail atual
-     ainda é o `new_email` dele;
-  3. se o endereço antigo passou a outra conta, mostra "The old address now belongs to another account. Contact
-     support.";
-  4. senão:
-     - devolve o e-mail antigo e grava a marca;
-     - **apaga a senha, todas as sessões, todos os tokens e todas as identidades de SSO**. Quem trocou o e-mail
-       pode ter ligado o próprio provedor;
-     - publica `auth.sessions_revoked`;
-     - cria um token `password_reset`;
-     - redireciona à página dele, "Set your password".
-- **A redefinição de senha cancela a troca pendente** (seção 7).
+  2. numa transação, com a conta travada e a trava da chave antiga, gasta o token. O e-mail atual da conta não
+     importa: o desfazer devolve o endereço antigo depois de qualquer número de trocas;
+  3. devolve o e-mail antigo e grava a marca;
+  4. **apaga a senha, todas as sessões, todos os tokens e todas as identidades de SSO**. Quem trocou o e-mail pode
+     ter ligado o próprio provedor;
+  5. grava `credentials_changed_at` e publica o evento;
+  6. cria um token `password_reset` e redireciona à página dele, "Set your password". A página existe sempre que
+     `email_change` está ligado (seção 5).
+- **A redefinição de senha cancela a troca pendente** (seção 7), mas não o desfazer.
+- **Um "Cancel this change" no aviso ao endereço atual fica de fora.** Quem pede a troca prova o endereço novo em
+  segundos, e o desfazer cobre o depois.
 
 ### 12. Os limites
 
@@ -652,11 +718,12 @@ Ficam declarados no `limits.rs` do mod-auth, sempre. Um limite declarado não pe
 | `auth.email.resend.email` | 3 por hora | Open | todo reenvio, pela chave |
 | `auth.email.change.user` | 5 por hora | Closed | todo pedido de troca, pelo usuário |
 | `auth.email.revert.ip` | 10 por 15 min | Open | todo POST de desfazer |
-| `auth.mail.to` | 5 por hora | Open | todo e-mail do mod-auth, pela chave do destinatário, no worker |
+| `auth.mail.to` | 5 por hora | Open | todo e-mail pedido por anônimo, pela chave do destinatário, no worker (seção 6) |
 
 - As chaves de e-mail contam com ou sem conta. Uma recusa diz só que aquele endereço foi pedido demais.
 - **`auth.mail.to`** segura a inundação de uma caixa pela soma das rotas: cadastro, "esqueci", reenvio e troca. O
-  excesso é descartado em silêncio, com um `info`.
+  excesso é descartado em silêncio, com um `info`. Os avisos de segurança e o pedido de suporte não contam, então
+  quem gasta os slots de uma caixa não cala o aviso nem o admin.
 - O throttle de 60 s do `auth.link_request` segura os cliques repetidos.
 - `Attempts` ganha as mensagens dos limites novos: "Too many reset requests. Try again in 12 minutes.", e assim por
   diante.
@@ -680,7 +747,8 @@ Nove Mailables no `mail.rs` do mod-auth, todos `unscoped = "the sign-in tables b
 
 - **Os que levam link** têm o `expire` do envio em metade do prazo do token. O texto calcula o tempo que resta na
   hora de montar o e-mail, a partir de `expires_at`: o `context` roda a cada tentativa, e a frase "works for 60
-  minutes" de um e-mail que saiu atrasado não mente. O `failed` apaga o token que não chegou. Os avisos usam o
+  minutes" de um e-mail que saiu atrasado não mente. O `failed` apaga o token que não chegou. O
+  `auth.email_changed` leva o link de desfazer e segue a mesma regra (metade dos 7 dias). Os outros avisos usam o
   `expire` padrão.
 - **Nenhum texto digitado por terceiros vai a um endereço não provado.** O `auth.email_confirmation`, o
   `auth.email_change` e o `auth.account_exists` não levam nome. Um nome de cadastro com uma URL faria do app um
@@ -699,11 +767,12 @@ Nove Mailables no `mail.rs` do mod-auth, todos `unscoped = "the sign-in tables b
 
 **Os cabeçalhos.** Todas as páginas de token, e as respostas em JSON delas, levam `Referrer-Policy: no-referrer`
 e o `view::sensitive`, que dá `Cache-Control: no-store` e tira o snapshot do Turbo. Os formulários vão com
-`data-turbo="false"`. O AUTH recomenda tirar `/auth/password/reset/*`, `/auth/email/*/` e `/auth/email/revert/*`
+`data-turbo="false"`. O AUTH recomenda tirar `/auth/password/reset/*`, `/auth/email/confirm/*`, `/auth/email/change/*`
+e `/auth/email/revert/*`
 dos logs do proxy.
 
 **O JSON.** As mesmas rotas aceitam `Content-Type: application/json` e respondem JSON, sem redirecionar. O core
-expõe `rwfw_core::view::wants_json(&Parts)`, que hoje é o `pub(crate)` do flash.
+expõe `rwfw_core::view::wants_json(path, &HeaderMap)`, que hoje é o `flash::wants_json`, `pub(crate)`.
 
 | Rota | Sucesso | Erros |
 |---|---|---|
@@ -711,12 +780,15 @@ expõe `rwfw_core::view::wants_json(&Parts)`, que hoje é o `pub(crate)` do flas
 | `GET /auth/password/reset/{token}` (`Accept: application/json`) | 200 `{"purpose", "email", "expires_at"}` | 404 `{"error": "invalid_token", "hint": "sign_in_if_used"}` |
 | `POST /auth/password/reset/{token}` | 200 `{"status": "password_changed"}` | 422 (senha), 404 (token), 429 |
 | `POST /auth/register` (confirmação ligada) | 202 `{"status": "check_email"}` | 422, 429 |
-| `GET /auth/email/confirm/{token}` | 200 `{"purpose", "needs_password"}` | 404 |
-| `POST /auth/email/confirm/{token}` | 200 `{"status": "confirmed"}`, ou `"created"`, com o cookie da sessão quando entrou | 401 (senha), 403 (outra sessão), 404, 409 (o cadastro achou conta), 429, 503 (limite `Closed` sem banco) |
+| `GET /auth/email/confirm/{token}` | 200 `{"purpose", "needs_password", "needs_sign_in"}` | 403 (outra sessão), 404 |
+| `GET /auth/email/pending` | 200 `{"email", "link_sent"}` | 401 (sem sessão) |
+| `POST /auth/email/confirm/{token}` | 200 `{"status": "confirmed"}`, ou `"created"`, com o cookie da sessão quando entrou | 401 (senha, ou conta sem senha e sem sessão), 403 (outra sessão), 404, 409 (o cadastro achou conta), 429, 503 (limite `Closed` sem banco) |
 | `POST /auth/email/resend` | 202 `{"status": "accepted"}` | 422 (sem e-mail e sem sessão), 429 |
-| `POST /auth/email/change` | 202 `{"status": "accepted"}` | 401 (senha), 403 (conta sem senha), 422, 429, 503 |
+| `POST /auth/email/change` | 202 `{"status": "accepted"}` | 401 (senha), 403 (conta sem senha ou sem a marca), 422, 429, 503 |
+| `GET /auth/email/change/{token}` | 200 `{"new_email"}` (mascarado) | 401 (sem sessão), 403 (outra sessão), 404 |
 | `POST /auth/email/change/{token}` | 200 `{"status": "changed", "email"}` | 401 (sem sessão), 403 (outra sessão), 404, 409 (em uso) |
-| `POST /auth/email/revert/{token}` | 200 `{"status": "reverted", "set_password": "<url>"}` | 404, 409 (o antigo em uso), 429 |
+| `GET /auth/email/revert/{token}` | 200 `{"new_email"}` (mascarado) | 404 |
+| `POST /auth/email/revert/{token}` | 200 `{"status": "reverted", "set_password": "<url>"}` | 404, 429 |
 | qualquer rota protegida, em `required` | — | 403 `{"error": "email_not_confirmed"}` |
 
 O JSON segue a isenção de CSRF que já existe. Ela é segura porque o rwfw não tem camada de CORS: o preflight de
@@ -729,10 +801,14 @@ para as próprias telas com `auth.links`.
 
 - **`rwfw_core::auth::revoke_sessions(db: &impl ConnectionTrait, user_id, keep: Option<&str>) ->
   anyhow::Result<u64>`** apaga as sessões do usuário, menos a do token `keep`. Ela cobre só `auth_sessions`.
-- **O evento.** Todo fluxo que revoga sessões publica `auth.sessions_revoked { user_id, reason }` no bus, com
-  `publish_in` na mesma transação. Os motivos: `password_reset`, `email_confirmed`, `email_changed`,
-  `email_reverted`, `support`. O AUTH manda o app revogar nesse evento as credenciais próprias dele (tokens de
-  dispositivo, chaves de API, conexões abertas).
+- **A revogação das credenciais do app.** O bus entrega no máximo uma vez, e no SQLite fica no processo, então a
+  verdade fica no banco:
+  - todo fluxo que derruba sessões por segurança grava `auth_users.credentials_changed_at` na mesma transação: o
+    reset, a confirmação pelo link, a troca, o desfazer, a marca ganha pelo SSO e os comandos de suporte;
+  - `rwfw_core::auth::credentials_changed_at(db, user_id)` a lê. O app compara com a data de emissão dos tokens de
+    dispositivo e das chaves de API dele e recusa os anteriores. O AUTH mostra como;
+  - como dica, para fechar conexões abertas, o fluxo publica no bus `Message::new("auth.sessions_revoked",
+    user_id)` com `publish_in`, na mesma transação. Os comandos, que não têm bus, só gravam a coluna.
 - **As funções de sessão e de usuário do core passam a `db: &impl ConnectionTrait`:**
   - `create_session`;
   - `delete_session`;
@@ -742,9 +818,14 @@ para as próprias telas com `auth.links`.
   - `user_count`.
 
   Quem passa `&DatabaseConnection` continua compilando, e os fluxos rodam numa transação.
-- **`rwfw auth create-admin`:** cria o admin com a marca. A conta que já existe e é promovida também ganha a marca.
-  `--update-password` derruba as sessões dele. O comando continua no binário do CLI, e o UPGRADING pede o CLI da
-  mesma versão do app.
+- **`rwfw auth create-admin`:**
+  - procura a conta pela chave (o `ensure_admin_user` passa a usar `email_key`) e recusa quando há duas;
+  - cria o admin com a marca e o domínio na forma canônica;
+  - a conta que já existe e é promovida ganha a marca só com `--update-password`, que troca a senha. Sem ele, uma
+    conta pré-cadastrada com a senha de outra pessoa viraria admin confirmado;
+  - `--update-password` derruba as sessões e grava `credentials_changed_at`. A revogação fica no comando, não no
+    `ensure_admin_user`, para o `seed_user` dos e2e não derrubar sessões;
+  - o comando continua no binário do CLI, e o UPGRADING pede o CLI da mesma versão do app.
 - **`rwfw auth send-reset <e-mail>`** (`__rwfw auth:send-reset`):
   - procura a conta pela chave;
   - recusa o e-mail sem conta, a conta só de SSO (salvo `password_reset_for_sso`) e o app com `password_reset`
@@ -753,15 +834,19 @@ para as próprias telas com `auth.links`.
   - imprime "Queued a reset link for a***@x.com (job <id>); the worker sends it."
 
   O admin nunca escolhe nem vê a senha.
-- **`rwfw auth confirm-email <e-mail>`** (`__rwfw auth:confirm-email`) grava a marca, tira as identidades não
-  confirmadas e publica o evento. É a saída de suporte para quem está preso na pendência sem receber e-mail.
+- **`rwfw auth confirm-email <e-mail>`** (`__rwfw auth:confirm-email`) grava a marca e aplica a regra das
+  identidades e das sessões (seção 9): a identidade que é o único jeito de entrar fica e passa a confirmada, as
+  sessões caem e `credentials_changed_at` é gravado. É a saída de suporte para quem está preso na pendência sem
+  receber e-mail.
 
 ### 16. Os apps que atualizam
 
 - **A migration não preenche `email_verified_at`.**
 - **O boot avisa quando a confirmação está ligada.** No processo que roda o worker, uma vez por boot, ele conta as
   contas com senha, sem a marca e sem um `email_confirmation` vivo, com `LIMIT 10001`: "12 accounts with a password
-  have no confirmed email: see UPGRADING". Ou "more than 10000".
+  have no confirmed email: see UPGRADING". Ou "more than 10000". Conta à parte as contas sem senha e sem a marca
+  que entram só por um provedor que não confirma e-mail: "3 accounts sign in only through a provider that does not
+  confirm email".
 - **O UPGRADING dá o SQL de cada caso:**
   - marcar as contas antigas como confirmadas (`email_verified_at = created_at`);
   - marcar as de SSO cujo provedor confirmou;
@@ -776,7 +861,11 @@ para as próprias telas com `auth.links`.
     with its password" (seção 9);
   - que o lettrebox troca as contas manuais, que têm um hash aleatório, por `create_without_password`, e dá o SQL
     que zera o hash das que nunca foram usadas;
-  - que o api-broker, e quem mais tiver cópia do mod-auth, acrescenta a coluna nova;
+  - que o api-broker, e quem mais tiver cópia do mod-auth, acrescenta as duas colunas novas;
+  - que quem monta o usuário por conta própria (`find_user_by_id`, token de dispositivo, chave de API) chama
+    `rwfw_core::auth::admit` e compara com `credentials_changed_at`;
+  - que os apps só de SSO marcam as contas antigas pelo SQL, porque nelas a recusa do SSO não tem a senha como
+    saída;
   - que, ao desligar um recurso, os e-mails dele na fila morrem (seção 1).
 
 ### 17. O `return_to`
@@ -799,8 +888,8 @@ continuar" a partir de um e-mail, e com isso um redirecionamento aberto vira isc
 
 - **O app novo** sai com `password_reset: true`, `invites: true`, `email_confirmation: required` e
   `email_change: true` no `development.yaml` e no `production.yaml`.
-  - Com isso ele tem Mailables, e o boot de produção pede o transporte e o `app.url`, que o `production.yaml` já
-    traz comentados.
+  - Com isso ele tem Mailables, e o boot de produção pede o transporte, o `app.url` e o `RWFW_SECRET_KEY`. O
+    `production.yaml` e o README gerados citam os três.
   - A mensagem do boot diz quais recursos pedem o e-mail: "mail has no transport: auth.password_reset and
     auth.email_confirmation send mail; set mail.transports or turn them off". Para isso, o `mail::boot::setup`
     passa a receber os nomes.
@@ -809,7 +898,7 @@ continuar" a partir de um e-mail, e com isso um redirecionamento aberto vira isc
   `auth.password_reset: false`, `auth.invites: false`, `auth.email_confirmation: off` e
   `auth.email_change: false` antes de montar o app. O desktop lê os mesmos `config/*.yaml` do servidor, e o
   `attach_app` recusaria os Mailables ligados. O smoke gera `--tauri` com Postgres.
-- **O dogfood liga os três recursos** no `development.yaml` e no `production.yaml`.
+- **O dogfood liga os quatro recursos** no `development.yaml` e no `production.yaml`.
   - O `config/test.yaml`, lido por todos os testes do workspace, fica com os padrões.
   - Os testes de fluxo ligam o que querem por `TestApp::builder().config(..)`.
   - Os testes que mudam: os de `/auth/register` em `tests/auth.rs`, que esperam "Email already taken", e o e2e do
@@ -824,10 +913,10 @@ continuar" a partir de um e-mail, e com isso um redirecionamento aberto vira isc
   Mailable entra na fila:
 
   ```rust
-  app.jobs().run_due().await;                       // roda o auth.link_request
-  app.mail().assert_queued::<PasswordReset>();      // antes do envio, enquanto os dados existem
-  app.jobs().run_due().await;                       // manda o e-mail
-  let link = app.mail().last_to("ana@x.com").link_containing("/auth/password/reset/");
+  app.jobs().run_due().await;                                 // roda o auth.link_request
+  app.mail().assert_queued::<PasswordReset>(|_| true).await;  // antes do envio, enquanto os dados existem
+  app.jobs().run_due().await;                                 // manda o e-mail
+  let link = app.mail().last_to("ana@x.com").link_containing("/auth/password/reset/").unwrap();
   ```
 - **Os limites e o relógio do teste** valem como no R21 (`from_ip`, `travel`, `assert_limited`).
 - **`TestRequest::from(..)` põe o `Referer` à mão.** Os testes das páginas de token rodam sem ele, como o
@@ -851,9 +940,20 @@ continuar" a partir de um e-mail, e com isso um redirecionamento aberto vira isc
 
 ## O que fica aberto
 
-- **No `optional`, a conta nasce no cadastro.** Quem cadastra o e-mail de outra pessoa com uma senha própria
-  descobre, ao entrar, se a conta existia. Isso custa a ele um e-mail na caixa da vítima e um slot de dois limites.
-  O AUTH diz isso, e quem precisa fechar usa `required`.
+- **No `optional`, a conta nasce no cadastro, pelo worker.** Quem cadastra o e-mail de outra pessoa com uma senha
+  própria descobre, ao entrar, se a conta existia. Isso custa a ele um e-mail na caixa da vítima e um slot de dois
+  limites. O primeiro usuário vira admin com um endereço não provado. O AUTH diz isso, e quem precisa fechar usa
+  `required`.
+- **Um provedor que não confirma e-mail** (`require_verified_email: false`) cria contas sem prova em qualquer modo, e
+  a recusa "An account already uses this email" diz que a conta existe. O AUTH recomenda `require_verified_email:
+  true` com a confirmação ligada.
+- **O `email_verified` do provedor é confiado como vem.** Um provedor que o declara sem provar a caixa (o caso nOAuth
+  do Entra) liga contas que não deveria. O SSO.md diz quais provedores merecem a confiança; uma chave por provedor
+  fica para depois.
+- **Três prazos passam das 24 h do NIST SP 800-63B-4** para códigos de recuperação por e-mail: o teto de 7 dias da
+  confirmação (o padrão é 24 h), o `signup`, que guarda o hash da senha pelo mesmo prazo, e o desfazer de 7 dias.
+  A confirmação prova um endereço e não recupera conta; o desfazer é a volta de quem perdeu a conta, e precisa de
+  tempo para a pessoa notar o aviso.
 - **A troca de e-mail conta como sinal para quem tem conta.** O endereço novo recebe sempre um e-mail, mas o dono do
   endereço vê de qual tipo.
 - **O `rwfw auth create-admin` continua no binário do CLI**, com o core da versão dele.
@@ -880,8 +980,9 @@ continuar" a partir de um e-mail, e com isso um redirecionamento aberto vira isc
 | troca pedida | We sent a link to the new address. The change happens when you open it. |
 | troca feita | Your email is now n@x.com. |
 | desfazer | Undo the change of your account's email to n***@x.com? This signs out every device and asks for a new password. |
-| desfazer com o antigo em uso | The old address now belongs to another account. Contact support. |
 | conta só de SSO na troca | Your account signs in with SSO; its email comes from the provider. |
+| troca sem a marca | Confirm your email first. |
+| SSO em app sem senha local | An account already uses this email. Ask an administrator. |
 | SSO sobre conta com senha não confirmada | An account already uses this email. Sign in with its password, then use Google again. |
 | SSO sem e-mail confirmado sobre conta existente | An account already uses this email. Sign in with your usual method. |
 | limite | Too many reset requests. Try again in 12 minutes. |
@@ -903,11 +1004,11 @@ continuar" a partir de um e-mail, e com isso um redirecionamento aberto vira isc
   - `input.rs` e `precognition.rs`: as recusas;
   - `auth.rs`:
     - `CurrentUser`, `PendingUser`, `SignedIn`, `Verified` e `admit`;
-    - `revoke_sessions`, `random_token`, `token_hash`, `keyed_hash` e `email_key`;
+    - `revoke_sessions`, `credentials_changed_at`, `random_token`, `token_hash`, `keyed_hash` e `email_key`;
     - as assinaturas em `ConnectionTrait`;
     - a coluna nova;
   - `config.rs`: `email_confirmation()`;
-  - `flash.rs`: `wants_json` público;
+  - `view/mod.rs`: `wants_json` público;
   - `testing/user.rs`: o `.unverified()`.
 - **rwfw-macros:** a chave `when` em `mailable.rs` e `job.rs`; o `embed_templates!`.
 - **mod-auth:**
@@ -916,7 +1017,8 @@ continuar" a partir de um e-mail, e com isso um redirecionamento aberto vira isc
   - `jobs.rs` (`auth.link_request`) e `tokens.rs` (criar, conferir, gastar, limpar, travar);
   - `links.rs` e `accounts.rs` (a API pública) e `commands.rs`;
   - as rotas em `routes/password/` e `routes/email/`, mais o `register.rs`;
-  - `repositories/oauth_repo.rs` (seção 9), `middleware.rs` e os três `safe_return_to`;
+  - `repositories/oauth_repo.rs` e o cookie do `state` em `routes/sso/` (seção 9), `middleware.rs` e os três
+    `safe_return_to`;
   - as duas migrations, o `build.rs` e `web/templates/{password,email,mail}/`.
 - **rwfw-cli:**
   - `new_app`: a config nova, sem a cópia dos templates, e o override do desktop;
@@ -975,16 +1077,19 @@ Para a 0.1.0-alpha.24. Quebra compatibilidade:
 - `CurrentUser` ganha `email_verified` e passa a `#[non_exhaustive]`; quem o monta usa `CurrentUser::new`. O JSON
   dele e o `SharedAuthUser` ganham o campo.
 - Em `required`, o usuário sem a marca deixa de estar nas extensions como `CurrentUser`.
-- O core lê e grava `auth_users.email_verified_at`, e o boot para sem a coluna: `migrate` antes de servir, e as
-  cópias do mod-auth acrescentam a coluna.
+- O core lê e grava `auth_users.email_verified_at` e `credentials_changed_at`, e o boot para sem elas: `migrate`
+  antes de servir, e as cópias do mod-auth acrescentam as colunas.
+- Todo e-mail gravado leva o domínio na forma canônica (punycode, minúsculas).
 - O login, o cadastro, o reset e o SSO procuram o e-mail pela forma canônica.
 - O SSO deixa de ligar pelo e-mail a uma conta existente quando o provedor não confirmou o e-mail, e a uma conta com
-  senha e sem a marca sem a sessão dela (seção 9).
+  senha e sem a marca sem a sessão dela (seção 9). O `state` do OIDC passa a pedir o cookie da partida: um login
+  SSO começado antes do deploy falha uma vez.
 - Uma seção `auth:` que não lê para o boot.
 - O `rwfw new app` deixa de copiar os templates do mod-auth, e o `main.rs` do desktop desliga os recursos.
 - Com a confirmação ligada, o cadastro passa pelo worker, deixa de entrar logado e de dizer "Email already taken".
   Em `required`, a conta nasce no link.
-- `rwfw auth create-admin` grava a marca, e `--update-password` derruba as sessões.
+- `rwfw auth create-admin` procura pela chave, grava a marca na conta que cria (e na promovida com
+  `--update-password`), e `--update-password` derruba as sessões.
 - As funções de sessão e de usuário do core recebem `&impl ConnectionTrait`.
 - `Layers` passa a `#[non_exhaustive]`, com `Layers::new`.
 - Mudam no mod-auth:
@@ -1018,7 +1123,7 @@ Para a 0.1.0-alpha.24. Quebra compatibilidade:
   - o `SignedIn` aceita;
   - o `Verified` recusa sem a marca em `optional`;
   - o `admit` aplica a regra.
-- **O `revoke_sessions`** com e sem `keep`.
+- **O `revoke_sessions`** com e sem `keep`; o `credentials_changed_at` gravado em cada fluxo da seção 15.
 - **O `email_key`:** maiúsculas, espaços, domínio IDN, `İ` e duplicatas.
 - **O `Delivery::expire_after`.**
 - **O boot sem a coluna para, e o boot com modo diferente de `off` sem o mod-auth também.**
@@ -1043,9 +1148,11 @@ Para a 0.1.0-alpha.24. Quebra compatibilidade:
 - **Os limites e o throttle:**
   - os limites do pedido contam com e sem conta;
   - o throttle de 60 s descarta o segundo pedido, e o pedido de suporte passa;
-  - o `auth.mail.to` descarta o sexto e-mail da hora para um endereço.
+  - o `auth.mail.to` descarta o sexto e-mail da hora para um endereço, e não descarta o aviso de troca nem o
+    pedido de suporte.
 - **O convite:**
   - `send_invite` manda o link, e o "esqueci" anônimo não apaga o convite;
+  - com `password_reset: false` e `invites: true`, a página do convite abre;
   - a conta com senha recebe `HasPassword`, e com `invites` desligado, `Off`.
 - **O cadastro com `required`:**
   - a resposta, o corpo e a ausência de `Set-Cookie` são iguais com e sem conta;
@@ -1074,20 +1181,29 @@ Para a 0.1.0-alpha.24. Quebra compatibilidade:
   - a senha errada falha e conta no limite;
   - o e-mail em uso responde igual e manda `account_exists` ao dono dele;
   - o link precisa da sessão do dono, e sem sessão não leva `return_to`;
+  - a conta sem a marca não troca;
   - a troca grava a marca, derruba as outras sessões e avisa o antigo com o link de desfazer;
-  - o reset cancela a troca pendente.
+  - uma segunda troca não cria outro desfazer;
+  - o reset cancela a troca pendente e não o desfazer.
 - **O desfazer:**
-  - devolve o e-mail;
-  - apaga a senha, as sessões, os tokens e as identidades;
-  - leva à página de definir senha;
-  - o antigo em uso dá 409.
+  - devolve o e-mail antigo depois de duas trocas e de um reset pelo endereço novo;
+  - apaga a senha, as sessões, os tokens e as identidades, e grava `credentials_changed_at`;
+  - leva à página de definir senha, também com `password_reset: false`;
+  - enquanto vive, o endereço antigo não se cadastra, não entra por SSO e não é destino de troca.
 - **O SSO:** cada linha da tabela da seção 9, mais:
   - o usuário novo com e-mail confirmado nasce confirmado;
   - duas contas na chave: recusa;
-  - ganhar a marca tira as identidades não confirmadas, menos a da sessão.
+  - ganhar a marca tira as identidades não confirmadas, menos a da sessão e a que é o único jeito de entrar, e
+    derruba as outras sessões: a sessão de quem plantou a identidade não vale mais (X-I4 completo);
+  - a partida do SSO logada num navegador e o callback em outro não ligam (o cookie do `state`);
+  - em `required`, quem tem senha e não tem a marca entra, inicia o SSO logado e liga;
+  - app só de SSO, provedor sem `email_verified`, `required`: o `confirm-email` deixa a pessoa entrar de novo.
 - **O JSON:** cada linha da tabela da seção 14.
 - **O `auth.links`:** uma URL própria vai no e-mail, e um valor sem `{token}` para o boot.
-- **Os comandos:** `rwfw auth send-reset` com conta com senha, sem senha e só de SSO; `confirm-email`.
+- **Os comandos:**
+  - `rwfw auth send-reset` com conta com senha, sem senha e só de SSO, e com os slots do `auth.mail.to` gastos;
+  - `confirm-email`;
+  - `create-admin` com `ANA@x.com` acha `ana@x.com`; a promoção sem `--update-password` não grava a marca.
 - **O boot:** avisa as contas sem a marca, e uma seção `auth:` inválida para o boot.
 - **As páginas de token** levam `Referrer-Policy: no-referrer` e `Cache-Control: no-store`.
 - **O `return_to`:** `/\evil.com`, `/%09/evil.com` e `//evil.com` voltam à home.
@@ -1100,7 +1216,8 @@ Para a 0.1.0-alpha.24. Quebra compatibilidade:
 - o `--tauri` com Postgres compila, e o attach sobe.
 
 **e2e:**
-- o reset no navegador: o pedido, o e-mail no transporte `memory`, a página, a nova senha e o login;
+- o reset no navegador: o pedido, o e-mail no transporte `memory`, a página, uma senha curta que volta à mesma
+  página, a nova senha e o login;
 - o cadastro em `required` no navegador: o pedido, o link, a senha e a conta;
 - o e2e do cadastro ajustado.
 
