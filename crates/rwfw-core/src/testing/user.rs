@@ -22,13 +22,15 @@ pub const DEFAULT_PASSWORD: &str = "password";
 /// app.sign_in(editor.id).await;
 /// ```
 ///
-/// The name comes from `fake`, the e-mail is `user{n}@example.test` and the password is
-/// [`DEFAULT_PASSWORD`].
+/// The name comes from `fake`, the e-mail is `user{n}@example.test`, the password is
+/// [`DEFAULT_PASSWORD`] and the e-mail is confirmed (`.unverified()` leaves it pending).
 #[derive(Clone, Debug)]
 pub struct UserFactory {
     pub name: String,
     pub email: String,
     pub password: String,
+    /// `auth_users.email_verified_at` is set at the insert.
+    pub email_verified: bool,
 }
 
 /// The user a [`UserFactory`] wrote, with its password in clear for a sign-in form.
@@ -66,6 +68,7 @@ impl Definition for UserFactory {
             name: Name().fake_with_rng(rng),
             email: format!("user{n}@example.test"),
             password: DEFAULT_PASSWORD.to_string(),
+            email_verified: true,
         }
     }
 }
@@ -104,6 +107,11 @@ impl UserFactoryBuilder {
     pub fn password(self, password: impl Into<String>) -> Self {
         let password = password.into();
         self.state(move |user| user.password = password.clone())
+    }
+
+    /// A user who has not confirmed the e-mail: `email_verified_at` stays empty.
+    pub fn unverified(self) -> Self {
+        self.state(|user| user.email_verified = false)
     }
 
     /// Change the row after the defaults, in the order of the calls.
@@ -207,9 +215,11 @@ async fn insert(
     let name = &user.name;
     let email = &user.email;
     let password_hash = password_hash(&user.password)?;
+    let verified_at = user.email_verified.then_some(now);
     crate::sql!(
-        "INSERT INTO auth_users (id, name, email, password_hash, created_at, updated_at) \
-         VALUES ({id}, {name}, {email}, {password_hash}, {now}, {now})"
+        "INSERT INTO auth_users \
+             (id, name, email, password_hash, created_at, updated_at, email_verified_at) \
+         VALUES ({id}, {name}, {email}, {password_hash}, {now}, {now}, {verified_at})"
     )
     .execute(db)
     .await?;

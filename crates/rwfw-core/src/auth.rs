@@ -79,16 +79,52 @@ pub struct EnsureAdminUserInput<'a> {
     pub update_password: bool,
 }
 
+/// The signed-in user, as the request sees it. In `auth.email_confirmation: required`, a user
+/// without a confirmed email is not a `CurrentUser` but a [`PendingUser`].
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct CurrentUser {
     pub id: uuid::Uuid,
     pub name: String,
     pub email: String,
     pub roles: Vec<String>,
     pub permissions: Vec<String>,
+    /// `auth_users.email_verified_at` is set: someone proved the mailbox.
+    pub email_verified: bool,
 }
 
 impl CurrentUser {
+    /// A user with a confirmed email, no roles and no permissions: for tests and for code that
+    /// builds the user itself (then [`admit`] it).
+    pub fn new(id: uuid::Uuid, name: impl Into<String>, email: impl Into<String>) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            email: email.into(),
+            roles: Vec::new(),
+            permissions: Vec::new(),
+            email_verified: true,
+        }
+    }
+
+    pub fn roles<S: Into<String>>(mut self, roles: impl IntoIterator<Item = S>) -> Self {
+        self.roles = roles.into_iter().map(Into::into).collect();
+        self
+    }
+
+    pub fn permissions<S: Into<String>>(
+        mut self,
+        permissions: impl IntoIterator<Item = S>,
+    ) -> Self {
+        self.permissions = permissions.into_iter().map(Into::into).collect();
+        self
+    }
+
+    pub fn verified(mut self, verified: bool) -> Self {
+        self.email_verified = verified;
+        self
+    }
+
     pub fn can(&self, permission: &str) -> bool {
         self.roles.iter().any(|role| role == "admin")
             || self
@@ -100,6 +136,332 @@ impl CurrentUser {
     pub fn has_role(&self, role: &str) -> bool {
         self.roles.iter().any(|existing| existing == role)
     }
+}
+
+/// A signed-in user who still has to confirm the email, in `auth.email_confirmation:
+/// required`: the request has no [`CurrentUser`], so everything that reads one sees nobody.
+/// The pages of the confirmation take [`SignedIn`].
+#[derive(Debug, Clone)]
+pub struct PendingUser(pub CurrentUser);
+
+/// `auth.email_confirmation`: what a user without a confirmed email may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmailConfirmation {
+    /// Sign-in and sign-up as before; the mark is still written by whoever proves the mailbox.
+    #[default]
+    Off,
+    /// Sign-up sends a link; [`Verified`] refuses who has not opened it.
+    Optional,
+    /// The account is created by the link, and a user without the mark is a [`PendingUser`].
+    Required,
+}
+
+impl EmailConfirmation {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "off" | "false" => Some(Self::Off),
+            "optional" => Some(Self::Optional),
+            "required" => Some(Self::Required),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Optional => "optional",
+            Self::Required => "required",
+        }
+    }
+}
+
+/// The rule of `auth.email_confirmation` for a user that code built itself (a device token, an
+/// API key, [`find_user_by_id`]): in `required`, a user without a confirmed email is pending.
+pub fn admit(user: CurrentUser, state: &crate::app::AppState) -> Result<CurrentUser, PendingUser> {
+    admit_in(user, state.email_confirmation())
+}
+
+pub(crate) fn admit_in(
+    user: CurrentUser,
+    mode: EmailConfirmation,
+) -> Result<CurrentUser, PendingUser> {
+    if mode == EmailConfirmation::Required && !user.email_verified {
+        Err(PendingUser(user))
+    } else {
+        Ok(user)
+    }
+}
+
+/// Where a pending user goes instead of the page: the confirmation's page, or a 403
+/// `{"error": "email_not_confirmed"}` to a request that wants JSON.
+pub(crate) const PENDING_PATH: &str = "/auth/email/pending";
+
+pub(crate) fn pending_refusal(path: &str, headers: &axum::http::HeaderMap, json: bool) -> Response {
+    if json || crate::flash::wants_json(path, headers) {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({ "error": "email_not_confirmed" })),
+        )
+            .into_response();
+    }
+    axum::http::Response::builder()
+        .status(axum::http::StatusCode::SEE_OTHER)
+        .header(axum::http::header::LOCATION, PENDING_PATH)
+        .body(axum::body::Body::empty())
+        .map(IntoResponse::into_response)
+        .unwrap_or_else(|_| Redirect::to(PENDING_PATH).into_response())
+}
+
+/// Any signed-in user, with or without a confirmed email: the pages of the confirmation, of the
+/// change of email, and the logout.
+#[derive(Debug, Clone)]
+pub struct SignedIn(pub CurrentUser);
+
+impl<S> axum::extract::FromRequestParts<S> for SignedIn
+where
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        if let Some(user) = parts.extensions.get::<CurrentUser>() {
+            return Ok(SignedIn(user.clone()));
+        }
+        if let Some(PendingUser(user)) = parts.extensions.get::<PendingUser>() {
+            return Ok(SignedIn(user.clone()));
+        }
+        Err(Redirect::to("/auth/login").into_response())
+    }
+}
+
+/// A signed-in user with a confirmed email. Without the mark, in `optional` or `required`, a
+/// 303 to the confirmation's page (or a 403 `email_not_confirmed` in JSON); in `off`, where that
+/// page does not exist, a 403. Do not use it with `off`.
+#[derive(Debug, Clone)]
+pub struct Verified(pub CurrentUser);
+
+impl<S> axum::extract::FromRequestParts<S> for Verified
+where
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let mode = parts
+            .extensions
+            .get::<EmailConfirmation>()
+            .copied()
+            .unwrap_or_default();
+        let user = match parts.extensions.get::<CurrentUser>() {
+            Some(user) => user.clone(),
+            None if parts.extensions.get::<PendingUser>().is_some() => {
+                return Err(pending_refusal(parts.uri.path(), &parts.headers, false));
+            }
+            None => return Err(Redirect::to("/auth/login").into_response()),
+        };
+        if user.email_verified {
+            return Ok(Verified(user));
+        }
+        if mode == EmailConfirmation::Off {
+            return Err((
+                axum::http::StatusCode::FORBIDDEN,
+                axum::Json(serde_json::json!({ "error": "email_not_confirmed" })),
+            )
+                .into_response());
+        }
+        Err(pending_refusal(parts.uri.path(), &parts.headers, false))
+    }
+}
+
+/// A new secret for a link: 32 bytes of the system's generator, base64url without padding (43
+/// characters). Store only its [`token_hash`].
+pub fn random_token() -> String {
+    use argon2::password_hash::rand_core::RngCore;
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, bytes)
+}
+
+/// What the database keeps of a [`random_token`]: its SHA-256 in lowercase hex.
+pub fn token_hash(token: &str) -> String {
+    session_token_hash(token)
+}
+
+/// A keyed digest of `value` under `name`, as the rate limits store their sensitive keys: the
+/// HMAC of a subkey of `RWFW_SECRET_KEY` (its SHA-256 without one), base64url. What a job
+/// keeps in the clear, such as a throttle key of an email, goes through it.
+pub fn keyed_hash(config: &crate::config::AppConfig, name: &str, value: &str) -> String {
+    let subkey = config
+        .secret_key()
+        .map(|secret| crate::limits::subkey(&secret));
+    crate::limits::stored_key(name, value, true, subkey.as_ref())
+}
+
+/// The canonical form of an email, the one rule for finding an account by its address: the
+/// ends trimmed, the domain in ASCII by IDNA (punycode), then ASCII lower case.
+///
+/// ```
+/// use rwfw_core::auth::email_key;
+/// assert_eq!(email_key("  Ana@Example.COM "), "ana@example.com");
+/// assert_eq!(email_key("ana@bücher.de"), "ana@xn--bcher-kva.de");
+/// ```
+pub fn email_key(email: &str) -> String {
+    let email = email.trim();
+    let canonical = match email.rsplit_once('@') {
+        Some((local, domain)) => match idna::domain_to_ascii(domain) {
+            Ok(ascii) if !ascii.is_empty() => format!("{local}@{ascii}"),
+            _ => email.to_string(),
+        },
+        None => email.to_string(),
+    };
+    canonical.to_ascii_lowercase()
+}
+
+/// The email as it is stored: the ends trimmed, the domain in its canonical form (ASCII by
+/// IDNA, lower case) and the local part as typed.
+pub fn email_to_store(email: &str) -> String {
+    let email = email.trim();
+    match email.rsplit_once('@') {
+        Some((local, domain)) => match idna::domain_to_ascii(domain) {
+            Ok(ascii) if !ascii.is_empty() => format!("{local}@{}", ascii.to_ascii_lowercase()),
+            _ => email.to_string(),
+        },
+        None => email.to_string(),
+    }
+}
+
+/// The accounts whose email has the canonical form of `email`: the SQL finds the candidates by
+/// `lower(email)`, through its index, and the key decides. With more than one, only the one
+/// whose email is exactly `email`; without it, none, with a `warn`.
+pub async fn find_user_id_by_email_key(
+    db: &impl ConnectionTrait,
+    email: &str,
+) -> anyhow::Result<Option<uuid::Uuid>> {
+    let typed = email.trim().to_string();
+    let matching = users_with_email_key(db, &typed).await?;
+    match matching.len() {
+        0 => Ok(None),
+        1 => Ok(Some(matching[0].0)),
+        _ => {
+            if let Some((id, _)) = matching.iter().find(|(_, stored)| *stored == typed) {
+                return Ok(Some(*id));
+            }
+            tracing::warn!(
+                accounts = matching.len(),
+                "two or more accounts have the same email in its canonical form and none is the \
+                 address as typed: none is used (see UPGRADING for the query that finds them)"
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// Every account whose email has the canonical form of `email`, with its stored email.
+pub(crate) async fn users_with_email_key(
+    db: &impl ConnectionTrait,
+    email: &str,
+) -> anyhow::Result<Vec<(uuid::Uuid, String)>> {
+    let typed = email.trim().to_string();
+    let key = email_key(&typed);
+    let rows = sql!(
+        "SELECT id, email FROM auth_users \
+         WHERE lower(email) = lower({typed}) OR lower(email) = {key}"
+    )
+    .all(db)
+    .await?;
+    let mut matching = Vec::new();
+    for row in rows {
+        let id: uuid::Uuid = row.try_get("", "id")?;
+        let stored: String = row.try_get("", "email")?;
+        if email_key(&stored) == key {
+            matching.push((id, stored));
+        }
+    }
+    Ok(matching)
+}
+
+/// Sign out every session of `user_id` but the one of the token `keep` (a session cookie's
+/// value): the rows of `auth_sessions`. The number deleted.
+pub async fn revoke_sessions(
+    db: &impl ConnectionTrait,
+    user_id: uuid::Uuid,
+    keep: Option<&str>,
+) -> anyhow::Result<u64> {
+    let result = match keep {
+        Some(token) => {
+            let kept = session_token_hash(token);
+            sql!("DELETE FROM auth_sessions WHERE user_id = {user_id} AND token <> {kept}")
+                .execute(db)
+                .await?
+        }
+        None => {
+            sql!("DELETE FROM auth_sessions WHERE user_id = {user_id}")
+                .execute(db)
+                .await?
+        }
+    };
+    Ok(result)
+}
+
+/// When the user's credentials last changed for safety (a reset, a confirmation, a change of
+/// email, its undo, a mark from SSO, a support command): an app that issues its own tokens
+/// refuses those issued before. `None`: never, or no such user.
+pub async fn credentials_changed_at(
+    db: &impl ConnectionTrait,
+    user_id: uuid::Uuid,
+) -> anyhow::Result<Option<chrono::DateTime<chrono::Utc>>> {
+    let Some(row) = sql!("SELECT credentials_changed_at FROM auth_users WHERE id = {user_id}")
+        .optional(db)
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(crate::jobs::driver::get_time(
+        &row,
+        "credentials_changed_at",
+    )?)
+}
+
+/// The boot's check: with `auth_users`, the core reads `email_verified_at`, which mod-auth's
+/// migration 202612180001 adds. Without it every session would fail to load.
+pub(crate) async fn check_columns(db: &DatabaseConnection) -> anyhow::Result<()> {
+    if !table_exists(db, "auth", "users").await? {
+        return Ok(());
+    }
+    let column = "email_verified_at";
+    let found = match db.get_database_backend() {
+        sea_orm::DatabaseBackend::Sqlite => {
+            sql!("SELECT 1 FROM pragma_table_info('auth_users') WHERE name = {column}")
+        }
+        _ => sql!(
+            "SELECT 1 FROM information_schema.columns \
+             WHERE table_name = 'auth_users' AND column_name = {column} \
+               AND table_schema = ANY (current_schemas(false))"
+        ),
+    }
+    .optional(db)
+    .await?
+    .is_some();
+    if !found {
+        anyhow::bail!(
+            "the column auth_users.email_verified_at is missing: run migrate (mod-auth \
+             202612180001)"
+        );
+    }
+    Ok(())
+}
+
+/// Write `credentials_changed_at = now` for `user_id`, in the caller's transaction.
+pub async fn mark_credentials_changed(
+    db: &impl ConnectionTrait,
+    user_id: uuid::Uuid,
+) -> anyhow::Result<()> {
+    let now = Sql::now();
+    sql!("UPDATE auth_users SET credentials_changed_at = {now} WHERE id = {user_id}")
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 pub fn hash_password(password: &str) -> anyhow::Result<String> {
@@ -195,16 +557,18 @@ where
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        parts
-            .extensions
-            .get::<CurrentUser>()
-            .cloned()
-            .ok_or_else(|| Redirect::to("/auth/login").into_response())
+        if let Some(user) = parts.extensions.get::<CurrentUser>() {
+            return Ok(user.clone());
+        }
+        if parts.extensions.get::<PendingUser>().is_some() {
+            return Err(pending_refusal(parts.uri.path(), &parts.headers, false));
+        }
+        Err(Redirect::to("/auth/login").into_response())
     }
 }
 
 pub async fn create_session(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     user_id: uuid::Uuid,
     ttl_seconds: i64,
     oidc_provider: Option<&str>,
@@ -250,7 +614,7 @@ pub async fn session_oidc(
     })
 }
 
-pub async fn delete_session(db: &DatabaseConnection, token: &str) -> anyhow::Result<()> {
+pub async fn delete_session(db: &impl ConnectionTrait, token: &str) -> anyhow::Result<()> {
     let token_hash = session_token_hash(token);
     sql!("DELETE FROM auth_sessions WHERE token = {token_hash}")
         .execute(db)
@@ -259,7 +623,7 @@ pub async fn delete_session(db: &DatabaseConnection, token: &str) -> anyhow::Res
 }
 
 pub async fn find_current_user(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     token: &str,
 ) -> anyhow::Result<Option<CurrentUser>> {
     // The session token comes from the request cookie (attacker-controlled). Only its hash is
@@ -267,7 +631,7 @@ pub async fn find_current_user(
     let token_hash = session_token_hash(token);
     let now = Sql::now();
     let row = sql!(
-        "SELECT u.id, u.name, u.email \
+        "SELECT u.id, u.name, u.email, u.email_verified_at IS NOT NULL AS email_verified \
          FROM auth_sessions s \
          JOIN auth_users u ON u.id = s.user_id \
          WHERE s.token = {token_hash} AND s.expires_at > {now} \
@@ -294,18 +658,22 @@ pub async fn find_current_user(
 /// Devolve `None` se o usuario nao existe. Autenticar e trabalho de quem chama:
 /// esta funcao nao valida credencial nenhuma, so materializa o usuario.
 pub async fn find_user_by_id(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     user_id: uuid::Uuid,
 ) -> anyhow::Result<Option<CurrentUser>> {
-    let row = sql!("SELECT u.id, u.name, u.email FROM auth_users u WHERE u.id = {user_id} LIMIT 1")
-        .optional(db)
-        .await?;
+    let row = sql!(
+        "SELECT u.id, u.name, u.email, u.email_verified_at IS NOT NULL AS email_verified \
+         FROM auth_users u WHERE u.id = {user_id} LIMIT 1"
+    )
+    .optional(db)
+    .await?;
     current_user(db, row).await
 }
 
-/// The `CurrentUser` of a row with `id`, `name` and `email`, with roles and permissions.
+/// The `CurrentUser` of a row with `id`, `name`, `email` and `email_verified`, with roles and
+/// permissions.
 async fn current_user(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     row: Option<sea_orm::QueryResult>,
 ) -> anyhow::Result<Option<CurrentUser>> {
     let Some(row) = row else {
@@ -320,6 +688,7 @@ async fn current_user(
         email: row.try_get("", "email")?,
         roles,
         permissions,
+        email_verified: crate::services::get_bool(&row, "email_verified")?,
     }))
 }
 
@@ -369,7 +738,7 @@ pub async fn ensure_permissions(
 }
 
 pub async fn ensure_role(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     role: &str,
     description: &str,
 ) -> anyhow::Result<()> {
@@ -393,12 +762,18 @@ pub async fn rbac_tables_available(db: &DatabaseConnection) -> anyhow::Result<bo
         && table_exists(db, "auth", "role_permissions").await?)
 }
 
+/// Create the admin, or promote the account with this email (by its canonical form). A new
+/// admin has a confirmed email and the domain in its canonical form; a promoted account gets
+/// the mark only with `update_password`, which sets the password: else an account someone
+/// pre-registered with a password of theirs would become a confirmed admin. Signing out the
+/// account's other sessions is the caller's (`rwfw auth create-admin` does it).
 pub async fn ensure_admin_user(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     input: EnsureAdminUserInput<'_>,
 ) -> anyhow::Result<EnsureAdminUserReport> {
     let name = input.name.trim();
-    let email = input.email.trim();
+    let email = email_to_store(input.email);
+    let email = email.as_str();
 
     if name.is_empty() {
         anyhow::bail!("Admin name is required");
@@ -413,14 +788,23 @@ pub async fn ensure_admin_user(
     ensure_role(db, "admin", "Full framework administrator").await?;
 
     let password_hash = hash_password(input.password)?;
-    let existing = find_user_id_by_email(db, email).await?;
+    let existing = match users_with_email_key(db, email).await?.as_slice() {
+        [] => None,
+        [(user_id, _)] => Some(*user_id),
+        several => anyhow::bail!(
+            "{} accounts have the email {email} in its canonical form: merge them first (see \
+             UPGRADING for the query that finds them)",
+            several.len()
+        ),
+    };
 
     let now = Sql::now();
     let (user_id, created, password_updated) = if let Some(user_id) = existing {
         if input.update_password {
             sql!(
                 "UPDATE auth_users \
-                 SET name = {name}, password_hash = {password_hash}, updated_at = {now} \
+                 SET name = {name}, password_hash = {password_hash}, updated_at = {now}, \
+                     email_verified_at = COALESCE(email_verified_at, {now}) \
                  WHERE id = {user_id}"
             )
             .execute(db)
@@ -434,8 +818,9 @@ pub async fn ensure_admin_user(
     } else {
         let user_id = uuid::Uuid::new_v4();
         sql!(
-            "INSERT INTO auth_users (id, name, email, password_hash, created_at, updated_at) \
-             VALUES ({user_id}, {name}, {email}, {password_hash}, {now}, {now})"
+            "INSERT INTO auth_users \
+                 (id, name, email, password_hash, created_at, updated_at, email_verified_at) \
+             VALUES ({user_id}, {name}, {email}, {password_hash}, {now}, {now}, {now})"
         )
         .execute(db)
         .await?;
@@ -510,7 +895,7 @@ pub async fn grant_permission_to_role(
 }
 
 pub async fn assign_role(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     user_id: uuid::Uuid,
     role: &str,
 ) -> anyhow::Result<()> {
@@ -549,7 +934,7 @@ pub async fn assign_role_by_email(
     Ok(())
 }
 
-pub async fn user_count(db: &DatabaseConnection) -> anyhow::Result<u64> {
+pub async fn user_count(db: &impl ConnectionTrait) -> anyhow::Result<u64> {
     let row = sql!("SELECT CAST(COUNT(*) AS BIGINT) AS count FROM auth_users")
         .one(db)
         .await?;
@@ -563,10 +948,12 @@ pub async fn require_permission(
     next: Next,
     permission: &'static str,
 ) -> Response {
-    let current_user = resolve_current_user(&state.db, &mut request).await;
-
-    let Some(user) = current_user else {
-        return Redirect::to("/auth/login").into_response();
+    let user = match resolve_current_user(&state, &request).await {
+        Resolved::User(user) => user,
+        Resolved::Pending => {
+            return pending_refusal(request.uri().path(), request.headers(), false);
+        }
+        Resolved::Nobody => return Redirect::to("/auth/login").into_response(),
     };
 
     if user.roles.iter().any(|role| role == "admin")
@@ -591,10 +978,12 @@ pub async fn require_auth(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let current_user = resolve_current_user(&state.db, &mut request).await;
-
-    let Some(user) = current_user else {
-        return Redirect::to("/auth/login").into_response();
+    let user = match resolve_current_user(&state, &request).await {
+        Resolved::User(user) => user,
+        Resolved::Pending => {
+            return pending_refusal(request.uri().path(), request.headers(), false);
+        }
+        Resolved::Nobody => return Redirect::to("/auth/login").into_response(),
     };
 
     request.extensions_mut().insert(user);
@@ -633,7 +1022,7 @@ pub fn append_set_cookie(response: &mut axum::response::Response, cookie: String
     }
 }
 
-async fn load_roles(db: &DatabaseConnection, user_id: uuid::Uuid) -> anyhow::Result<Vec<String>> {
+async fn load_roles(db: &impl ConnectionTrait, user_id: uuid::Uuid) -> anyhow::Result<Vec<String>> {
     let rows = sql!(
         "SELECT r.name \
          FROM auth_roles r \
@@ -657,7 +1046,7 @@ pub(crate) async fn role_exists(db: &DatabaseConnection, role: &str) -> anyhow::
 }
 
 async fn user_has_role(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     user_id: uuid::Uuid,
     role: &str,
 ) -> anyhow::Result<bool> {
@@ -692,16 +1081,6 @@ async fn permission_exists(db: &DatabaseConnection, permission: &str) -> anyhow:
     Ok(row.is_some())
 }
 
-async fn find_user_id_by_email(
-    db: &DatabaseConnection,
-    email: &str,
-) -> anyhow::Result<Option<uuid::Uuid>> {
-    let row = sql!("SELECT id FROM auth_users WHERE email = {email} LIMIT 1")
-        .optional(db)
-        .await?;
-    Ok(row.map(|row| row.try_get("", "id")).transpose()?)
-}
-
 async fn user_email_exists(db: &DatabaseConnection, email: &str) -> anyhow::Result<bool> {
     let row = sql!("SELECT 1 FROM auth_users WHERE email = {email} LIMIT 1")
         .optional(db)
@@ -709,29 +1088,39 @@ async fn user_email_exists(db: &DatabaseConnection, email: &str) -> anyhow::Resu
     Ok(row.is_some())
 }
 
-async fn resolve_current_user(
-    db: &DatabaseConnection,
-    request: &mut Request,
-) -> Option<CurrentUser> {
+enum Resolved {
+    User(CurrentUser),
+    Pending,
+    Nobody,
+}
+
+/// The request's user: from the shared props' extensions, or from the session cookie with the
+/// rule of `auth.email_confirmation`.
+async fn resolve_current_user(state: &crate::app::AppState, request: &Request) -> Resolved {
     if let Some(user) = request.extensions().get::<CurrentUser>().cloned() {
-        return Some(user);
+        return Resolved::User(user);
     }
-
+    if request.extensions().get::<PendingUser>().is_some() {
+        return Resolved::Pending;
+    }
     let Some(token) = extract_session_token(request.headers()) else {
-        return None;
+        return Resolved::Nobody;
     };
-
-    match find_current_user(db, &token).await {
-        Ok(user) => user,
+    match find_current_user(&state.db, &token).await {
+        Ok(Some(user)) => match admit(user, state) {
+            Ok(user) => Resolved::User(user),
+            Err(_) => Resolved::Pending,
+        },
+        Ok(None) => Resolved::Nobody,
         Err(error) => {
             tracing::warn!(error = %error, "Failed to resolve current user");
-            None
+            Resolved::Nobody
         }
     }
 }
 
 async fn load_permissions(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     user_id: uuid::Uuid,
 ) -> anyhow::Result<Vec<String>> {
     let rows = sql!(
@@ -775,7 +1164,8 @@ mod find_user_by_id_tests {
     /// evitar do lado dos consumidores.
     const SCHEMA: &[&str] = &[
         "CREATE TABLE auth_users (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, \
-         email TEXT NOT NULL UNIQUE, password_hash TEXT)",
+         email TEXT NOT NULL UNIQUE, password_hash TEXT, email_verified_at TEXT, \
+         credentials_changed_at TEXT)",
         "CREATE TABLE auth_roles (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL UNIQUE)",
         "CREATE TABLE auth_permissions (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL UNIQUE)",
         "CREATE TABLE auth_user_roles (user_id TEXT NOT NULL, role_id TEXT NOT NULL, \
@@ -927,6 +1317,61 @@ mod find_user_by_id_tests {
         assert_eq!(por_id.permissions, por_sessao.permissions);
     }
 
+    /// R22a: a marca, a revogacao das sessoes e `credentials_changed_at`.
+    #[tokio::test]
+    async fn revoga_as_sessoes_menos_uma_e_grava_a_troca_de_credenciais() {
+        let (db, user_id) = banco_com_usuario().await;
+        db.execute_unprepared(
+            "CREATE TABLE auth_sessions (token TEXT PRIMARY KEY NOT NULL, user_id TEXT NOT NULL, \
+             expires_at TEXT NOT NULL, oidc_provider TEXT, id_token TEXT)",
+        )
+        .await
+        .expect("ddl");
+        for _ in 0..3 {
+            create_session(&db, user_id, 3600, None, None)
+                .await
+                .expect("session");
+        }
+        let kept = create_session(&db, user_id, 3600, None, None)
+            .await
+            .expect("session");
+        assert_eq!(revoke_sessions(&db, user_id, Some(&kept)).await.unwrap(), 3);
+        assert!(find_current_user(&db, &kept).await.unwrap().is_some());
+        assert_eq!(revoke_sessions(&db, user_id, None).await.unwrap(), 1);
+        assert!(find_current_user(&db, &kept).await.unwrap().is_none());
+
+        assert_eq!(credentials_changed_at(&db, user_id).await.unwrap(), None);
+        mark_credentials_changed(&db, user_id).await.unwrap();
+        assert!(
+            credentials_changed_at(&db, user_id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        let user = find_user_by_id(&db, user_id).await.unwrap().unwrap();
+        assert!(!user.email_verified);
+        let now = Sql::now();
+        sql!("UPDATE auth_users SET email_verified_at = {now} WHERE id = {user_id}")
+            .execute(&db)
+            .await
+            .unwrap();
+        let user = find_user_by_id(&db, user_id).await.unwrap().unwrap();
+        assert!(user.email_verified);
+        assert_eq!(
+            find_user_id_by_email_key(&db, " BRUNO@Example.com ")
+                .await
+                .unwrap(),
+            Some(user_id)
+        );
+        assert_eq!(
+            find_user_id_by_email_key(&db, "other@example.com")
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
     /// S01: o banco guarda so o hash do token. Quem copia a tabela e usa o valor
     /// guardado como cookie nao entra; o token do cookie entra; o logout apaga a
     /// linha pelo hash.
@@ -1004,6 +1449,150 @@ mod session_token_hash_tests {
         assert_eq!(
             session_token_hash("abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+}
+
+#[cfg(test)]
+mod r22a_tests {
+    use super::*;
+    use axum::extract::FromRequestParts;
+
+    #[test]
+    fn the_email_key_is_the_one_rule() {
+        assert_eq!(email_key(" Ana@Example.COM "), "ana@example.com");
+        assert_eq!(email_key("ana@BÜCHER.de"), "ana@xn--bcher-kva.de");
+        assert_eq!(
+            email_key("ana@bücher.de"),
+            email_key("ANA@xn--bcher-kva.DE")
+        );
+        // The local part only loses its ASCII case.
+        assert_eq!(
+            email_key("Ána@example.com"),
+            "Ána@example.com".to_ascii_lowercase()
+        );
+        assert_eq!(email_key("no-at-sign"), "no-at-sign");
+        assert_eq!(email_to_store(" Ana@BÜCHER.de "), "Ana@xn--bcher-kva.de");
+    }
+
+    #[test]
+    fn a_token_is_43_characters_and_only_its_hash_is_kept() {
+        let token = random_token();
+        assert_eq!(token.len(), 43);
+        assert!(
+            token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        );
+        assert_ne!(random_token(), token);
+        assert_eq!(token_hash(&token).len(), 64);
+        assert_eq!(token_hash(&token), session_token_hash(&token));
+    }
+
+    #[test]
+    fn the_mode_reads_its_three_values() {
+        assert_eq!(
+            EmailConfirmation::parse("off"),
+            Some(EmailConfirmation::Off)
+        );
+        assert_eq!(
+            EmailConfirmation::parse("false"),
+            Some(EmailConfirmation::Off)
+        );
+        assert_eq!(
+            EmailConfirmation::parse("optional"),
+            Some(EmailConfirmation::Optional)
+        );
+        assert_eq!(
+            EmailConfirmation::parse("required"),
+            Some(EmailConfirmation::Required)
+        );
+        assert_eq!(EmailConfirmation::parse("yes"), None);
+    }
+
+    #[test]
+    fn admit_makes_a_user_without_the_mark_pending_only_in_required() {
+        let ana = CurrentUser::new(uuid::Uuid::nil(), "Ana", "ana@example.com").verified(false);
+        assert!(admit_in(ana.clone(), EmailConfirmation::Off).is_ok());
+        assert!(admit_in(ana.clone(), EmailConfirmation::Optional).is_ok());
+        assert!(admit_in(ana.clone(), EmailConfirmation::Required).is_err());
+        assert!(admit_in(ana.verified(true), EmailConfirmation::Required).is_ok());
+    }
+
+    fn parts(path: &str, json: bool) -> Parts {
+        let mut request = axum::http::Request::builder().uri(path);
+        if json {
+            request = request.header(axum::http::header::ACCEPT, "application/json");
+        }
+        request.body(()).unwrap().into_parts().0
+    }
+
+    fn location(response: &Response) -> Option<&str> {
+        response
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+    }
+
+    #[tokio::test]
+    async fn a_pending_user_is_nobody_but_to_signed_in() {
+        let ana = CurrentUser::new(uuid::Uuid::nil(), "Ana", "ana@example.com").verified(false);
+        let mut page = parts("/blog", false);
+        page.extensions.insert(PendingUser(ana.clone()));
+        let refused = CurrentUser::from_request_parts(&mut page, &())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.status(), axum::http::StatusCode::SEE_OTHER);
+        assert_eq!(location(&refused), Some(PENDING_PATH));
+        let signed_in = SignedIn::from_request_parts(&mut page, &()).await.unwrap();
+        assert_eq!(signed_in.0.id, ana.id);
+
+        let mut api = parts("/api/posts", false);
+        api.extensions.insert(PendingUser(ana));
+        let refused = Verified::from_request_parts(&mut api, &())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.status(), axum::http::StatusCode::FORBIDDEN);
+
+        let mut nobody = parts("/blog", false);
+        let refused = SignedIn::from_request_parts(&mut nobody, &())
+            .await
+            .unwrap_err();
+        assert_eq!(location(&refused), Some("/auth/login"));
+    }
+
+    #[tokio::test]
+    async fn verified_refuses_a_user_without_the_mark() {
+        let ana = CurrentUser::new(uuid::Uuid::nil(), "Ana", "ana@example.com").verified(false);
+        // `optional`: to the confirmation's page, or a 403 in JSON.
+        let mut page = parts("/billing", false);
+        page.extensions.insert(EmailConfirmation::Optional);
+        page.extensions.insert(ana.clone());
+        let refused = Verified::from_request_parts(&mut page, &())
+            .await
+            .unwrap_err();
+        assert_eq!(location(&refused), Some(PENDING_PATH));
+        let mut json = parts("/billing", true);
+        json.extensions.insert(EmailConfirmation::Optional);
+        json.extensions.insert(ana.clone());
+        let refused = Verified::from_request_parts(&mut json, &())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.status(), axum::http::StatusCode::FORBIDDEN);
+        // `off`: no such page, a 403.
+        let mut off = parts("/billing", false);
+        off.extensions.insert(ana.clone());
+        let refused = Verified::from_request_parts(&mut off, &())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.status(), axum::http::StatusCode::FORBIDDEN);
+        // With the mark.
+        let mut verified = parts("/billing", false);
+        verified.extensions.insert(ana.verified(true));
+        assert!(
+            Verified::from_request_parts(&mut verified, &())
+                .await
+                .is_ok()
         );
     }
 }

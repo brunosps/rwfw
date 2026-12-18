@@ -127,13 +127,9 @@ async fn test_user(mut request: Request, next: Next) -> Response {
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<Uuid>().ok());
     if let Some(id) = user {
-        request.extensions_mut().insert(CurrentUser {
-            id,
-            name: "Test".into(),
-            email: "test@example.test".into(),
-            roles: vec![],
-            permissions: vec![],
-        });
+        request
+            .extensions_mut()
+            .insert(CurrentUser::new(id, "Test", "test@example.test"));
     }
     next.run(request).await
 }

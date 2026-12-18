@@ -43,6 +43,8 @@ pub struct AppState {
     services: Services,
     /// What this process does: serve HTTP, run jobs, or both.
     role: crate::config::Role,
+    /// `auth.email_confirmation`, read at the boot.
+    email_confirmation: crate::auth::EmailConfirmation,
     /// What runs once when the worker starts ([`RwfwApp::on_worker`]).
     on_worker: Arc<Vec<WorkerHook>>,
     /// The cache (`docs/CACHE.md`).
@@ -98,6 +100,11 @@ impl AppState {
     /// What this process does: `web`, `worker` or `all` (`RWFW__ROLE`).
     pub fn role(&self) -> crate::config::Role {
         self.role
+    }
+
+    /// `auth.email_confirmation`: what a user without a confirmed email may do.
+    pub fn email_confirmation(&self) -> crate::auth::EmailConfirmation {
+        self.email_confirmation
     }
 
     pub(crate) fn worker_hooks(&self) -> &[WorkerHook] {
@@ -309,6 +316,17 @@ impl RwfwApp {
                 }
             }
         }
+        // The mode of the email confirmation changes the `CurrentUser`; mod-auth makes the pages.
+        let email_confirmation = self.config.email_confirmation()?;
+        if email_confirmation != crate::auth::EmailConfirmation::Off
+            && !self.modules.iter().any(|module| module.name() == "auth")
+        {
+            anyhow::bail!(
+                "auth.email_confirmation is {}, and the app has no module `auth` to confirm the \
+                 emails: register mod-auth or set it to off",
+                email_confirmation.as_str()
+            );
+        }
         // As the login: the runtime role and its grants. Then the app's pools act as the role,
         // and the boot refuses what would switch the policies off for them.
         crate::scope::role::prepare(&self.config).await?;
@@ -319,6 +337,7 @@ impl RwfwApp {
         let app_url = crate::mail::boot::app_url(&self.config, !mailables.is_empty())?;
         let db = crate::db::connect_runtime(&self.config).await?;
         crate::scope::check::check(&db).await?;
+        crate::auth::check_columns(&db).await?;
         // A worker answers no request, so it has no pool for the requests' transactions.
         let scope_pool = match db.get_database_backend() {
             sea_orm::DatabaseBackend::Postgres if role.serves_http() => {
@@ -575,7 +594,7 @@ impl RwfwApp {
                     &self.mail_transports,
                     self.config.is_development_declared(),
                 )?;
-                crate::mail::boot::check_table(&db, &mailables).await;
+                let table_seen = crate::mail::boot::check_table(&db, &mailables).await;
                 crate::mail::Mail::new(crate::mail::send::Inner {
                     config,
                     transports,
@@ -583,7 +602,7 @@ impl RwfwApp {
                     db: db.clone(),
                     app_title: self.config.app_title(),
                     app_url,
-                    table_seen: std::sync::atomic::AtomicBool::new(false),
+                    table_seen: std::sync::atomic::AtomicBool::new(table_seen),
                 })
             }
             None => crate::mail::Mail::default(),
@@ -622,6 +641,7 @@ impl RwfwApp {
             scoping,
             services: Arc::new(self.services),
             role,
+            email_confirmation,
             on_worker: Arc::new(self.on_worker),
             cache,
             limits: limiter,

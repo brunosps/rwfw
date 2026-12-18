@@ -163,7 +163,8 @@ pub async fn precognition_middleware(request: Request, next: Next) -> Response {
 }
 
 /// An answer the handler may have given, or the 415 of `Form` or `Json`. A redirect to the
-/// login page (`CurrentUser` without a session), a 401/403 or an error page is not.
+/// login page (`CurrentUser` without a session) or to the confirmation's page (a pending user),
+/// a 401/403 or an error page is not.
 fn reached_the_handler(response: &Response) -> bool {
     let status = response.status();
     if status == StatusCode::UNSUPPORTED_MEDIA_TYPE || status.is_success() {
@@ -174,7 +175,10 @@ fn reached_the_handler(response: &Response) -> bool {
             .headers()
             .get(LOCATION)
             .and_then(|value| value.to_str().ok())
-            .is_some_and(|location| location.starts_with("/auth/login"))
+            .is_some_and(|location| {
+                location.starts_with("/auth/login")
+                    || location.starts_with(crate::auth::PENDING_PATH)
+            })
 }
 
 #[cfg(test)]

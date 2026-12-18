@@ -64,10 +64,11 @@ async fn handle_action(
     }
 }
 
+/// The session's user, with the rule of `auth.email_confirmation`: a pending user is nobody.
 async fn current_user(state: &AppState, headers: &HeaderMap) -> Option<crate::auth::CurrentUser> {
     let token = crate::auth::extract_session_token(headers)?;
     match crate::auth::find_current_user(&state.db, &token).await {
-        Ok(user) => user,
+        Ok(user) => user.and_then(|user| crate::auth::admit(user, state).ok()),
         Err(error) => {
             tracing::warn!(error = %error, "failed to load current user for reactive action");
             None

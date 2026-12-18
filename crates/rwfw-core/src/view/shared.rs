@@ -45,6 +45,9 @@ pub struct SharedAuthUser {
     pub id: uuid::Uuid,
     pub name: String,
     pub email: String,
+    /// The email is confirmed. A pending user of `auth.email_confirmation: required` is here
+    /// with `false`, so a layout can offer the logout.
+    pub email_verified: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -105,8 +108,19 @@ pub async fn shared_props_middleware(
         None
     };
 
+    // The mode, for `Verified`, which does not see the state. In `required`, a user without a
+    // confirmed email is a `PendingUser`: everything that reads `CurrentUser` sees nobody.
+    let mode = state.email_confirmation();
+    request.extensions_mut().insert(mode);
     if let Some(user) = &current_user {
-        request.extensions_mut().insert(user.clone());
+        match crate::auth::admit_in(user.clone(), mode) {
+            Ok(user) => {
+                request.extensions_mut().insert(user);
+            }
+            Err(pending) => {
+                request.extensions_mut().insert(pending);
+            }
+        }
     }
 
     // A prefetch, or live validation, leaves the row for the page itself. Live validation also
@@ -274,6 +288,7 @@ fn build_shared_props(
             id: user.id,
             name: user.name,
             email: user.email,
+            email_verified: user.email_verified,
         },
         roles: user.roles,
         permissions: user.permissions,

@@ -132,13 +132,9 @@ async fn test_user(mut request: Request, next: Next) -> Response {
                 .collect::<Vec<_>>()
         });
     if let Some(permissions) = permissions {
-        request.extensions_mut().insert(CurrentUser {
-            id: uuid::Uuid::nil(),
-            name: "Ana".into(),
-            email: "ana@example.test".into(),
-            roles: vec![],
-            permissions,
-        });
+        request.extensions_mut().insert(
+            CurrentUser::new(uuid::Uuid::nil(), "Ana", "ana@example.test").permissions(permissions),
+        );
     }
     next.run(request).await
 }

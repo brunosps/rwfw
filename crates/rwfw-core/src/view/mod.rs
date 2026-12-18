@@ -21,6 +21,9 @@ pub mod shared;
 pub mod tags;
 pub mod turbo;
 
+/// A request that gets JSON back: a path under `/api/`, a JSON body, or an `Accept` that asks
+/// for JSON and not for HTML (Turbo's names HTML).
+pub use crate::flash::wants_json;
 pub use extractor::{TURBO_FRAME, View};
 pub use navigation::{SEC_PURPOSE, Sensitive, X_SEC_PURPOSE, is_prefetch, no_prefetch, sensitive};
 pub use overlay::exe_overlay_root;

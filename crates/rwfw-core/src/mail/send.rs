@@ -55,6 +55,7 @@ pub struct Delivery<M> {
     delay: Option<Duration>,
     run_at: Option<DateTime<Utc>>,
     scope: Option<Scope>,
+    expire_after: Option<Duration>,
 }
 
 impl<M: Mailable> Delivery<M> {
@@ -64,7 +65,15 @@ impl<M: Mailable> Delivery<M> {
             delay: None,
             run_at: None,
             scope: None,
+            expire_after: None,
         }
+    }
+
+    /// This mail dies, without being sent, when it is still waiting `expire_after` past its
+    /// time, instead of the Mailable's `expire`: a link that dies before the mail is old.
+    pub fn expire_after(mut self, expire_after: Duration) -> Self {
+        self.expire_after = Some(expire_after);
+        self
     }
 
     /// Send no sooner than `delay` from now.
@@ -188,6 +197,9 @@ impl Mail {
         }
         if let Some(scope) = delivery.scope {
             enqueue = enqueue.scope(scope);
+        }
+        if let Some(expire_after) = delivery.expire_after {
+            enqueue = enqueue.expire_after(expire_after);
         }
         // Everything is checked before the first statement: on Postgres an error of SQL aborts
         // the sender's whole transaction.
