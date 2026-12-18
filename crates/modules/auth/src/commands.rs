@@ -1,0 +1,188 @@
+//! The support commands of mod-auth, run as `rwfw auth <command>` (`<app> __rwfw auth:<command>`)
+//! with the app's config and database, and the boot's count of the accounts the confirmation
+//! leaves out.
+
+use std::io::Write;
+
+use rwfw_core::app::AppState;
+use rwfw_core::auth::EmailConfirmation;
+use rwfw_core::jobs::Enqueued;
+use rwfw_core::module::{CommandContext, ModuleCommand};
+use rwfw_core::sql::{Sql, sql};
+use sea_orm::{ConnectionTrait, TransactionTrait};
+
+use crate::accounts::{self, Proof};
+use crate::config::AuthConfig;
+use crate::jobs::{LinkRequest, Request};
+use crate::tokens::{self, Purpose};
+
+pub fn commands() -> Vec<ModuleCommand> {
+    vec![
+        ModuleCommand {
+            name: "send-reset",
+            usage: "<email>",
+            about: "Queue a password reset link to an account; nobody sees the password",
+            run: |ctx| Box::pin(send_reset(ctx)),
+        },
+        ModuleCommand {
+            name: "confirm-email",
+            usage: "<email>",
+            about: "Confirm an account's email, for whom the link does not reach; signs it out",
+            run: |ctx| Box::pin(confirm_email(ctx)),
+        },
+    ]
+}
+
+fn auth_config(ctx: &CommandContext) -> anyhow::Result<std::sync::Arc<AuthConfig>> {
+    match ctx.get::<AuthConfig>() {
+        Ok(config) => Ok(config),
+        Err(_) => Ok(std::sync::Arc::new(AuthConfig::read(ctx.config())?)),
+    }
+}
+
+fn one_email(ctx: &CommandContext, command: &str) -> anyhow::Result<String> {
+    match ctx.args() {
+        [email] => Ok(email.clone()),
+        _ => anyhow::bail!("usage: rwfw auth {command} <email>"),
+    }
+}
+
+/// `rwfw auth send-reset <email>`: the support request, with a key of its own and outside the
+/// limit of mails to an address.
+async fn send_reset(ctx: &mut CommandContext) -> anyhow::Result<()> {
+    let email = one_email(ctx, "send-reset")?;
+    let config = auth_config(ctx)?;
+    if !config.password_reset {
+        anyhow::bail!("auth.password_reset is off: turn it on to send reset links");
+    }
+    let Some(account) = accounts::find(ctx.db(), &email).await? else {
+        anyhow::bail!("no account uses {email}");
+    };
+    let masked = accounts::masked(&account.email);
+    if !account.has_password() && !config.password_reset_for_sso {
+        let identities = accounts::identities(ctx.db(), account.id).await?;
+        if !identities.is_empty() {
+            let providers: Vec<String> = identities
+                .into_iter()
+                .map(|identity| identity.provider)
+                .collect();
+            let names = config.provider_names(&providers).join(", ");
+            anyhow::bail!(
+                "{masked} signs in only through SSO ({names}): turn auth.password_reset_for_sso \
+                 on to give it a password"
+            );
+        }
+    }
+    let request = LinkRequest::new(
+        ctx.config(),
+        Request::PasswordReset {
+            email: account.email.clone(),
+            support: true,
+        },
+    );
+    let id = match ctx.jobs().enqueue_in(ctx.db(), request).await? {
+        Enqueued::New(id) | Enqueued::Duplicate(id) | Enqueued::Merged(id) => id,
+        Enqueued::Throttled { until } => anyhow::bail!(
+            "a reset link for {masked} was queued less than a minute ago; try again after {until}"
+        ),
+        other => anyhow::bail!("the request for {masked} did not go in: {other:?}"),
+    };
+    writeln!(
+        ctx.out(),
+        "Queued a reset link for {masked} (job {id}); the worker sends it."
+    )?;
+    Ok(())
+}
+
+/// `rwfw auth confirm-email <email>`: the mark, and the rule of the identities and of the
+/// sessions. A command has no bus: it writes `credentials_changed_at` only.
+async fn confirm_email(ctx: &mut CommandContext) -> anyhow::Result<()> {
+    let email = one_email(ctx, "confirm-email")?;
+    let Some(account) = accounts::find(ctx.db(), &email).await? else {
+        anyhow::bail!("no account uses {email}");
+    };
+    let masked = accounts::masked(&account.email);
+    if account.verified {
+        writeln!(ctx.out(), "{masked} is already confirmed; nothing changed.")?;
+        return Ok(());
+    }
+    let txn = ctx.db().begin().await?;
+    if accounts::lock(&txn, account.id).await?.is_none() {
+        anyhow::bail!("the account of {masked} went away");
+    }
+    tokens::forget_purpose(&txn, account.id, Purpose::EmailConfirmation).await?;
+    accounts::proved(&txn, account.id, Proof::default()).await?;
+    txn.commit().await?;
+    writeln!(
+        ctx.out(),
+        "Confirmed the email of {masked}; its sessions were signed out."
+    )?;
+    Ok(())
+}
+
+/// Past this many, the count says "more than".
+const COUNT_CAP: i64 = 10_000;
+
+/// With the confirmation on, in the process that runs the worker, once per boot: how many
+/// accounts the confirmation leaves out. The migration does not mark the old accounts (UPGRADING).
+pub(crate) async fn warn_unconfirmed(state: &AppState) {
+    if state.email_confirmation() == EmailConfirmation::Off || !state.role().runs_jobs() {
+        return;
+    }
+    match unconfirmed_accounts(&state.db).await {
+        Ok((with_password, sso_only)) => {
+            if with_password > 0 {
+                tracing::warn!(
+                    "{} accounts with a password have no confirmed email: see UPGRADING",
+                    counted(with_password)
+                );
+            }
+            if sso_only > 0 {
+                tracing::warn!(
+                    "{} accounts sign in only through a provider that does not confirm email",
+                    counted(sso_only)
+                );
+            }
+        }
+        Err(error) => tracing::warn!(error = %error, "Failed to count the unconfirmed accounts"),
+    }
+}
+
+fn counted(n: i64) -> String {
+    if n > COUNT_CAP {
+        format!("more than {COUNT_CAP}")
+    } else {
+        n.to_string()
+    }
+}
+
+/// What the boot counts, each up to 10 001: the accounts with a password, without the mark and
+/// without a live confirmation link; and those without a password and without the mark whose
+/// identities are all of providers that did not confirm the email.
+pub async fn unconfirmed_accounts(db: &impl ConnectionTrait) -> anyhow::Result<(i64, i64)> {
+    let now = Sql::now();
+    let cap = COUNT_CAP + 1;
+    let yes = true;
+    let with_password = sql!(
+        "SELECT COUNT(*) AS n FROM (SELECT 1 AS one FROM auth_users u \
+         WHERE u.password_hash IS NOT NULL AND u.email_verified_at IS NULL \
+         AND NOT EXISTS (SELECT 1 FROM auth_tokens t WHERE t.user_id = u.id \
+         AND t.purpose = 'email_confirmation' AND t.expires_at > {now}) \
+         LIMIT {cap}) counted"
+    )
+    .one(db)
+    .await?
+    .try_get::<i64>("", "n")?;
+    let sso_only = sql!(
+        "SELECT COUNT(*) AS n FROM (SELECT 1 AS one FROM auth_users u \
+         WHERE u.password_hash IS NULL AND u.email_verified_at IS NULL \
+         AND EXISTS (SELECT 1 FROM auth_oauth_identities i WHERE i.user_id = u.id) \
+         AND NOT EXISTS (SELECT 1 FROM auth_oauth_identities i WHERE i.user_id = u.id \
+         AND i.email_verified = {yes}) \
+         LIMIT {cap}) counted"
+    )
+    .one(db)
+    .await?
+    .try_get::<i64>("", "n")?;
+    Ok((with_password, sso_only))
+}

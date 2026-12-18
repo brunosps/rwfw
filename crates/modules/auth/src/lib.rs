@@ -1,4 +1,5 @@
 pub mod accounts;
+pub mod commands;
 pub mod config;
 pub mod forms;
 pub mod jobs;
@@ -71,6 +72,18 @@ impl Module for AuthModule {
         services: &mut rwfw_core::module::ModuleServices,
     ) -> anyhow::Result<()> {
         services.insert(config::AuthConfig::read(config)?);
+        Ok(())
+    }
+
+    /// `rwfw auth send-reset <email>` and `rwfw auth confirm-email <email>`.
+    fn commands(&self) -> Vec<rwfw_core::module::ModuleCommand> {
+        commands::commands()
+    }
+
+    /// In the process that runs the worker, with the confirmation on: how many accounts it leaves
+    /// out.
+    async fn boot(&self, state: &AppState) -> anyhow::Result<()> {
+        commands::warn_unconfirmed(state).await;
         Ok(())
     }
 
