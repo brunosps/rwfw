@@ -26,6 +26,7 @@ pub use navigation::{SEC_PURPOSE, Sensitive, X_SEC_PURPOSE, is_prefetch, no_pref
 pub use overlay::exe_overlay_root;
 pub use redirect::RedirectExt;
 pub use renderer::{
-    AssetEmbed, Layers, TemplateEmbed, TemplateRoot, ViewRenderer, safe_join, sanitize,
+    AssetEmbed, Layers, ModuleTemplates, TemplateEmbed, TemplateRoot, ViewRenderer, safe_join,
+    sanitize,
 };
 pub(crate) use renderer::{display_path, template_sources};

@@ -150,15 +150,84 @@ impl std::fmt::Debug for AssetEmbed {
     }
 }
 
+/// The templates a module compiles into the binary ([`Module::templates`]), under its
+/// namespace: `login.html.j2` of the module `auth` answers as `auth/login.html.j2`.
+///
+/// [`Module::templates`]: crate::module::Module::templates
+#[derive(Clone, Debug)]
+pub struct ModuleTemplates {
+    namespace: String,
+    files: &'static [(&'static str, &'static str)],
+}
+
+impl ModuleTemplates {
+    pub fn new(
+        namespace: impl Into<String>,
+        files: &'static [(&'static str, &'static str)],
+    ) -> Self {
+        Self {
+            namespace: namespace.into(),
+            files,
+        }
+    }
+
+    /// The source of `name`, a lookup name with the namespace.
+    fn get(&self, name: &str) -> Option<&'static str> {
+        let relative = name.strip_prefix(&self.namespace)?.strip_prefix('/')?;
+        self.files
+            .iter()
+            .find(|(path, _)| *path == relative)
+            .map(|(_, source)| *source)
+    }
+
+    /// Every lookup name, with the namespace.
+    fn names(&self) -> impl Iterator<Item = String> + '_ {
+        self.files
+            .iter()
+            .map(move |(path, _)| format!("{}/{path}", self.namespace))
+    }
+}
+
 /// Layered template sources, resolved in order:
 ///   1. disk overlay (`<overlay_root>/templates/...`) — runtime override
-///   2. the source roots (live disk) — dev; misses fall through when packaged
-///   3. the embedded baseline — always present, compiled into the binary
+///   2. the source roots (live disk: the app's, then the modules') — dev; misses fall through
+///      when packaged
+///   3. the app's embedded baseline
+///   4. the modules' embedded templates, under their namespace
+///   5. the framework's own (`rwfw/..`)
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct Layers {
     pub overlay_root: Option<PathBuf>,
     pub roots: Vec<TemplateRoot>,
     pub embed: Option<TemplateEmbed>,
+    pub modules: Vec<ModuleTemplates>,
+}
+
+impl Layers {
+    pub fn new(
+        overlay_root: Option<PathBuf>,
+        roots: Vec<TemplateRoot>,
+        embed: Option<TemplateEmbed>,
+    ) -> Self {
+        Self {
+            overlay_root,
+            roots,
+            embed,
+            modules: Vec::new(),
+        }
+    }
+
+    /// The modules' embedded templates, below the app's embed.
+    pub fn with_modules(mut self, modules: Vec<ModuleTemplates>) -> Self {
+        self.modules = modules;
+        self
+    }
+
+    /// The source of `name` in the modules' embedded templates.
+    fn module_template(&self, name: &str) -> Option<&'static str> {
+        self.modules.iter().find_map(|module| module.get(name))
+    }
 }
 
 /// Renders MiniJinja templates with dev hot-reload (via `minijinja-autoreload`)
@@ -177,11 +246,7 @@ impl ViewRenderer {
     /// Source-only renderer (no disk overlay, no embedded baseline). Used by
     /// tests and any pure-from-disk setup.
     pub fn new(roots: Vec<TemplateRoot>) -> Self {
-        Self::layered(Layers {
-            overlay_root: None,
-            roots,
-            embed: None,
-        })
+        Self::layered(Layers::new(None, roots, None))
     }
 
     /// Layered renderer: disk overlay → source roots → embedded baseline.
@@ -558,7 +623,11 @@ fn load_template_layered(layers: &Layers, name: &str) -> Result<Option<String>, 
             return Ok(Some(src));
         }
     }
-    // 4) The framework's own templates (`rwfw/..`), compiled into rwfw-core.
+    // 4) The modules' embedded templates, under their namespace.
+    if let Some(source) = layers.module_template(name) {
+        return Ok(Some(source.to_string()));
+    }
+    // 5) The framework's own templates (`rwfw/..`), compiled into rwfw-core.
     Ok(super::framework::template(name).map(str::to_string))
 }
 
@@ -638,6 +707,12 @@ fn locate_template(layers: &Layers, name: &str) -> Option<TemplateSource> {
             source: String::from_utf8_lossy(&bytes).into_owned(),
         });
     }
+    if let Some(source) = layers.module_template(name) {
+        return Some(TemplateSource {
+            location: format!("module:{name}"),
+            source: source.to_string(),
+        });
+    }
     super::framework::template(name).map(|source| TemplateSource {
         location: format!("rwfw:{name}"),
         source: source.to_string(),
@@ -673,6 +748,9 @@ fn template_names(layers: &Layers) -> BTreeSet<String> {
                 names.insert(key.into_owned());
             }
         }
+    }
+    for module in &layers.modules {
+        names.extend(module.names().filter(|name| is_template_file(name)));
     }
     names.extend(super::framework::names().map(str::to_string));
     names
@@ -817,6 +895,56 @@ mod tests {
     }
 
     #[test]
+    fn the_modules_embed_answers_below_the_disk_and_the_apps_embed() {
+        let app = temp_dir();
+        std::fs::create_dir_all(app.join("kit")).unwrap();
+        std::fs::write(app.join("kit/shadowed.html.j2"), "APP").unwrap();
+        let module = temp_dir();
+        std::fs::write(module.join("disk.html.j2"), "DISK").unwrap();
+        let embed = TemplateEmbed::new(
+            |name| (name == "kit/embedded.html.j2").then(|| Cow::Borrowed(&b"APP EMBED"[..])),
+            || vec![Cow::Borrowed("kit/embedded.html.j2")],
+        );
+        static KIT: &[(&str, &str)] = &[
+            ("page.html.j2", "MODULE"),
+            ("shadowed.html.j2", "MODULE"),
+            ("disk.html.j2", "MODULE"),
+            ("embedded.html.j2", "MODULE"),
+        ];
+        let layers = Layers::new(
+            None,
+            vec![
+                TemplateRoot::app(&app),
+                TemplateRoot::module("kit", &module),
+            ],
+            Some(embed),
+        )
+        .with_modules(vec![ModuleTemplates::new("kit", KIT)]);
+        let names = template_names(&layers);
+        assert!(names.contains("kit/page.html.j2"), "{names:?}");
+        assert!(names.contains("kit/disk.html.j2"), "{names:?}");
+        let source = locate_template(&layers, "kit/page.html.j2").unwrap();
+        assert_eq!(source.location, "module:kit/page.html.j2");
+        let renderer = ViewRenderer::layered(layers);
+        let render = |name: &str| {
+            renderer
+                .render_to_string(name, minijinja::context! {})
+                .unwrap()
+        };
+        assert_eq!(render("kit/page"), "MODULE");
+        // The app's file, the module's file on disk and the app's embed all win.
+        assert_eq!(render("kit/shadowed"), "APP");
+        assert_eq!(render("kit/disk"), "DISK");
+        assert_eq!(render("kit/embedded"), "APP EMBED");
+        // Another namespace does not see the module's files.
+        assert!(
+            renderer
+                .render_to_string("other/page", minijinja::context! {})
+                .is_err()
+        );
+    }
+
+    #[test]
     fn renders_component_with_props_content_and_attrs() {
         let dir = temp_dir();
         std::fs::create_dir_all(dir.join("components/button")).unwrap();
@@ -883,11 +1011,11 @@ mod tests {
         );
 
         // With overlay present: overlay wins.
-        let with_overlay = ViewRenderer::layered(Layers {
-            overlay_root: Some(overlay.clone()),
-            roots: vec![],
-            embed: Some(embed.clone()),
-        });
+        let with_overlay = ViewRenderer::layered(Layers::new(
+            Some(overlay.clone()),
+            vec![],
+            Some(embed.clone()),
+        ));
         assert_eq!(
             with_overlay
                 .render_to_string("page", minijinja::context! {})
@@ -896,11 +1024,7 @@ mod tests {
         );
 
         // Without overlay: embedded baseline is used.
-        let embed_only = ViewRenderer::layered(Layers {
-            overlay_root: None,
-            roots: vec![],
-            embed: Some(embed),
-        });
+        let embed_only = ViewRenderer::layered(Layers::new(None, vec![], Some(embed)));
         assert_eq!(
             embed_only
                 .render_to_string("page", minijinja::context! {})

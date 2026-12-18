@@ -25,6 +25,8 @@
 //!   (`docs/LIMITS.md`). They read the tables, not the declarations.
 //! - `mail:list`, `mail:show` and `mail:retry` look at the mail ledger and send a mail again;
 //!   `mail:send-test` sends a fixed message straight through a transport (`docs/MAIL.md`).
+//! - `<module>:<command>` runs a command a module declares in `Module::commands`, after every
+//!   module's `check` (`docs/MODULES.md`).
 //!
 //! The names carry a colon on purpose: a `main.rs` from before them reads only the first word,
 //! and would run `migrate` if `rwfw migrate rollback` sent `migrate rollback`.
@@ -116,8 +118,69 @@ where
         command if crate::mail::admin::COMMANDS.contains(&command) => {
             crate::mail::admin::run(command, rest, config, out).await
         }
-        other => anyhow::bail!("Unknown RWFW app command: {other}"),
+        other => match other.split_once(':') {
+            Some((module, name)) => {
+                run_module_command(module, name, rest, config, &modules(), out).await
+            }
+            None => anyhow::bail!("Unknown RWFW app command: {other}"),
+        },
     }
+}
+
+/// `<module>:<name>`: the command of a module, with the config checked by every module.
+async fn run_module_command(
+    module_name: &str,
+    name: &str,
+    args: &[String],
+    config: &AppConfig,
+    modules: &[Box<dyn Module>],
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
+    let Some(module) = modules.iter().find(|module| module.name() == module_name) else {
+        anyhow::bail!("Unknown RWFW app command: {module_name}:{name}");
+    };
+    let commands = module.commands();
+    let Some(command) = commands.iter().find(|command| command.name == name) else {
+        let mut known: Vec<String> = commands
+            .iter()
+            .map(|command| format!("{module_name}:{}", command.name))
+            .collect();
+        known.sort();
+        if known.is_empty() {
+            anyhow::bail!("module `{module_name}` has no commands");
+        }
+        anyhow::bail!(
+            "module `{module_name}` has no command `{name}`; its commands are {}",
+            known.join(", ")
+        );
+    };
+    for module in modules {
+        module
+            .check(config)
+            .map_err(|error| anyhow::anyhow!("module `{}`: {error:#}", module.name()))?;
+    }
+    let db = crate::db::connect(config).await?;
+    let registry = std::sync::Arc::new(crate::jobs::registry::Registry::load(config)?);
+    let bus = crate::bus::Bus::start(config, &db).await?;
+    let jobs = crate::jobs::Jobs::new(
+        db.clone(),
+        bus,
+        crate::clock::Clock::current(),
+        config.jobs()?,
+        registry,
+    );
+    let mut context = crate::module::CommandContext {
+        config: config.clone(),
+        db: db.clone(),
+        jobs: jobs.clone(),
+        args: args.to_vec(),
+        out: Vec::new(),
+    };
+    let result = (command.run)(&mut context).await;
+    out.write_all(&context.out)?;
+    jobs.bus().close();
+    let _ = db.close().await;
+    result
 }
 
 fn no_arguments(command: &str, rest: &[String]) -> anyhow::Result<()> {

@@ -53,6 +53,12 @@ impl Module for AuthModule {
     fn web_root(&self) -> Option<std::path::PathBuf> {
         Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web"))
     }
+
+    /// The pages and mails, in the binary: an app overrides one with a file of the same name
+    /// under its `web/templates/auth/`.
+    fn templates(&self) -> &'static [(&'static str, &'static str)] {
+        rwfw_macros::embed_templates!("web/templates")
+    }
 }
 
 inventory::submit! {
