@@ -347,7 +347,7 @@ navegador por um cookie. Vieram com ele o `when` nos Mailables e nos jobs, os ga
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R23 | Canais: `<x-stream>` assinado, `channels.rs` por módulo, endpoint SSE único | R18 | ⬜ | — |
+| R23 | Canais: `<x-stream>` assinado, `channels.rs` por módulo, endpoint SSE único | R18 | 🟨 | [r23-canais](specs/r23-canais.md) |
 | R24 | Eventos: `#[derive(Event)]` dispara refresh por morph (padrão) ou turbo-streams | R04, R23 | ⬜ | — |
 | R25 | WebSocket como transporte opcional | R23 | ⬜ | — |
 
