@@ -326,7 +326,7 @@ quando o envio morre e sabe se o e-mail pode ter chegado. Os dados saem do log, 
 Mailpit no compose e o `/__rwfw/mail`; na homologação, o `redirect_to` e o `allow_domains`, com a rede de
 proteção que para o boot; nos testes, o `app.mail()`. O `security.rate_limit` saiu. O guia é `rwfw docs mail`.
 
-O R22a ficou pronto para a 0.1.0-alpha.24. O mod-auth manda links por e-mail, cada recurso ligado na seção
+O R22a ficou pronto e saiu na 0.1.0-alpha.24 em 19/12/2026. O mod-auth manda links por e-mail, cada recurso ligado na seção
 `auth:`: o "esqueci a senha", o convite (`create_without_password` e `links::send_invite`), a confirmação do
 e-mail em `off`, `optional` ou `required`, e a troca de e-mail com o desfazer de 7 dias no endereço antigo. Todo
 pedido de formulário só valida, conta os limites e enfileira o `auth.link_request`; o worker decide o que mandar,
