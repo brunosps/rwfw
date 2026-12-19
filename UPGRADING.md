@@ -32,6 +32,12 @@ changes reach every app.
    identity is linked. An app that signs in only by SSO has no password to offer: mark its old accounts with
    the SQL of step 7 before it turns the confirmation on. The OIDC `state` now needs the cookie of the
    browser that started the sign-in, so a sign-in started before the deploy fails once.
+
+   **Even with the four switches off**, an old account that signs in only by SSO gets the mark at its first
+   sign-in after the deploy, when the provider confirms the email. Getting the mark signs the account's
+   other sessions out and writes `credentials_changed_at`, once: every other browser of that person, and
+   the app's own tokens compared with it (step 6), sign in again. To avoid it, run the second SQL of step 7
+   before the deploy.
 5. **The copies of mod-auth's templates.** An app made by `rwfw new app` before this version has
    `crates/app/web/templates/auth/login.html.j2` and `register.html.j2`, which win over the module's. Delete
    them if they are unchanged: the module's pages come from its crate. A login of the app's own adds the
@@ -39,6 +45,14 @@ changes reach every app.
 
    ```jinja
    {% if passwordReset %}<a href="{{ route('/auth/password/forgot') }}">Forgot your password?</a>{% endif %}
+   ```
+
+   The pages of the links extend `layouts/auth.html.j2`, which shows the flash (`<x-flash :flash="flash" />`),
+   and their URL carries a token, so the `<head>` of an app's own `layouts/base.html.j2` needs the line that
+   keeps Turbo from caching a sensitive page, as the layouts of `rwfw new app` have:
+
+   ```jinja
+   {% if sensitive %}<meta name="turbo-cache-control" content="no-cache">{% endif %}
    ```
 6. **Code that builds a `CurrentUser`** (tests, a device token, an API key) calls
    `CurrentUser::new(id, name, email)`, with `.roles(..)`, `.permissions(..)` and `.verified(..)`: the
@@ -89,7 +103,10 @@ auth:
      whoever does not get the mail.
 
    An app that ran with the confirmation `off` and turns it on later is in the same case: sign-up in `off`
-   writes no mark.
+   writes no mark. Run the SQL with the `search_path` the app uses, so `auth_users` is the app's; a table of
+   the app in a schema of its own takes the schema in front (`accounts.email_verifications`). The first
+   option also marks the addresses an open sign-up let someone take: where that matters, prefer a table that
+   recorded a real confirmation, or none.
 8. **What they need** (the boot stops without each): a mail transport in `mail.transports`, `app.url`,
    `RWFW_SECRET_KEY` in production, and a worker that serves the queue `mail` (0.1.0-alpha.23, step 6). Turn
    the four off where there is no mail, as the desktop does.
