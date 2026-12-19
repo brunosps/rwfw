@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::pin::Pin;
 
 use super::{DEAD_HOOK, Failure, Job, JobContext, JobError, JobOptions};
-use crate::config::JobsConfig;
+use crate::config::{AppConfig, JobsConfig};
 
 pub(crate) type JobFuture = Pin<Box<dyn Future<Output = Result<(), JobError>> + Send>>;
 type RunFn = fn(serde_json::Value, JobContext) -> Result<JobFuture, serde_json::Error>;
@@ -27,6 +27,8 @@ pub struct JobRegistration {
     /// The job of a Mailable (`mail:<name>`), which `#[mailable]` registers: only these may
     /// use the `mail:` prefix.
     pub(crate) mailable: bool,
+    /// [`Job::WHEN`]: whether the type is on in an app.
+    pub(crate) when: Option<fn(&crate::config::AppConfig) -> bool>,
 }
 
 impl JobRegistration {
@@ -41,6 +43,7 @@ impl JobRegistration {
             on_dead: on_dead_erased::<J>,
             key: key_erased::<J>,
             mailable: false,
+            when: J::WHEN,
         }
     }
 
@@ -82,12 +85,16 @@ pub(crate) struct JobType {
     pub(crate) options: JobOptions,
 }
 
-/// The job types of the binary, checked, and the queues this process knows.
+/// The job types of the binary that are on in the app, checked, and the queues this process
+/// knows.
 #[derive(Default)]
 pub(crate) struct Registry {
     pub(crate) types: HashMap<&'static str, JobType>,
     /// The queues the types name and those `jobs.queues` lists.
     pub(crate) queues: BTreeSet<String>,
+    /// The types the binary links that are off in this app (their `when`): checked like the
+    /// others, but not run nor enqueued.
+    pub(crate) off: HashMap<&'static str, JobType>,
 }
 
 /// The prefix of the jobs of the Mailables.
@@ -106,16 +113,32 @@ pub(crate) fn valid_job_name(name: &str) -> bool {
 }
 
 impl Registry {
-    /// Every type `inventory` found, checked against `config`: the boot's refusals.
-    pub(crate) fn load(config: &JobsConfig) -> anyhow::Result<Self> {
-        Self::from_registrations(inventory::iter::<JobRegistration>, config)
+    /// Every type `inventory` found, checked against the app's config: the boot's refusals.
+    /// The types whose `when` is false are checked and left out.
+    pub(crate) fn load(app: &AppConfig) -> anyhow::Result<Self> {
+        Self::from_registrations_in(inventory::iter::<JobRegistration>, &app.jobs()?, |job| {
+            job.when.is_none_or(|when| when(app))
+        })
     }
 
+    /// Every type on: the tests of the registry and of the schedule.
+    #[cfg(test)]
     pub(crate) fn from_registrations(
         registrations: impl IntoIterator<Item = &'static JobRegistration>,
         config: &JobsConfig,
     ) -> anyhow::Result<Self> {
+        Self::from_registrations_in(registrations, config, |_| true)
+    }
+
+    /// The registrations checked, those for which `on` is false left out of the types.
+    pub(crate) fn from_registrations_in(
+        registrations: impl IntoIterator<Item = &'static JobRegistration>,
+        config: &JobsConfig,
+        on: impl Fn(&JobRegistration) -> bool,
+    ) -> anyhow::Result<Self> {
         let mut types: HashMap<&'static str, JobType> = HashMap::new();
+        let mut off: HashMap<&'static str, JobType> = HashMap::new();
+        let mut checked: HashMap<&'static str, &'static JobRegistration> = HashMap::new();
         let mut queues: BTreeSet<String> = config.queues.keys().cloned().collect();
         let mut sorted: Vec<&'static JobRegistration> = registrations.into_iter().collect();
         sorted.sort_by_key(|registration| (registration.name, registration.type_name));
@@ -128,21 +151,21 @@ impl Registry {
                     registration.type_name
                 );
             }
-            if let Some(other) = types.get(name) {
+            if let Some(other) = checked.get(name) {
                 if let (true, true, Some(mail)) = (
-                    other.registration.mailable,
+                    other.mailable,
                     registration.mailable,
                     name.strip_prefix(MAIL_PREFIX),
                 ) {
                     anyhow::bail!(
                         "two mailables are named `{mail}`: {} and {}",
-                        qualified(other.registration),
+                        qualified(other),
                         qualified(registration)
                     );
                 }
                 anyhow::bail!(
                     "job `{name}` is declared twice: {} and {}",
-                    qualified(other.registration),
+                    qualified(other),
                     qualified(registration)
                 );
             }
@@ -181,6 +204,20 @@ impl Registry {
                     );
                 }
             }
+            if !on(registration) {
+                // Checked as the others, so a change of config never changes what the boot
+                // refuses; kept out of the types, the queues and the worker.
+                checked.insert(name, registration);
+                off.insert(
+                    name,
+                    JobType {
+                        registration,
+                        options,
+                    },
+                );
+                continue;
+            }
+            checked.insert(name, registration);
             queues.insert(options.queue.to_string());
             types.insert(
                 name,
@@ -190,7 +227,25 @@ impl Registry {
                 },
             );
         }
-        Ok(Self { types, queues })
+        Ok(Self { types, queues, off })
+    }
+
+    /// Whether the binary links this type and its `when` is false in this app.
+    pub(crate) fn is_off(&self, name: &str) -> bool {
+        self.off.contains_key(name)
+    }
+
+    /// A type the binary links, on or off: the schedule's checks, which do not change with the
+    /// config.
+    pub(crate) fn linked(&self, name: &str) -> Option<&JobType> {
+        self.types.get(name).or_else(|| self.off.get(name))
+    }
+
+    /// The names of the types that are off in this app, sorted.
+    pub(crate) fn off_names(&self) -> Vec<&'static str> {
+        let mut names: Vec<&'static str> = self.off.keys().copied().collect();
+        names.sort();
+        names
     }
 
     /// Whether the binary has no job type: then no worker, maintenance or watcher runs.
@@ -329,6 +384,38 @@ mod tests {
             error(vec![&RECEIPT, &OLD_RECEIPT]),
             "two mailables are named `billing.receipt`: mod_billing::mail::OldReceipt and \
              mod_billing::mail::Receipt"
+        );
+    }
+
+    job_named!(Sweep, "billing.sweep");
+    job_named!(OtherSweep, "billing.sweep");
+    static SWEEP: JobRegistration = JobRegistration::new::<Sweep>("Sweep", "mod_billing::jobs");
+    static OTHER_SWEEP: JobRegistration =
+        JobRegistration::new::<OtherSweep>("OtherSweep", "mod_billing::jobs");
+
+    #[test]
+    fn an_off_type_is_checked_and_left_out() {
+        let off = |registration: &JobRegistration| registration.type_name != "Sweep";
+        let registry =
+            Registry::from_registrations_in(vec![&SWEEP, &RECEIPT], &JobsConfig::default(), off)
+                .unwrap();
+        assert!(registry.get("billing.sweep").is_none());
+        assert!(registry.is_off("billing.sweep"));
+        assert!(registry.linked("billing.sweep").is_some());
+        assert_eq!(registry.off_names(), vec!["billing.sweep"]);
+        assert!(registry.get("mail:billing.receipt").is_some());
+        // The checks do not change with the config: a name declared twice is refused even
+        // when one of the two is off.
+        let refused = Registry::from_registrations_in(
+            vec![&SWEEP, &OTHER_SWEEP],
+            &JobsConfig::default(),
+            off,
+        )
+        .map(|_| ())
+        .unwrap_err();
+        assert!(
+            refused.to_string().contains("is declared twice"),
+            "{refused}"
         );
     }
 

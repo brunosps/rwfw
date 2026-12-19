@@ -142,7 +142,9 @@ copy, deleted at the end. The path in the URL is not used.
 prints its name or its file, to look at it. A kept database goes after a day, like a clone left behind.
 
 **From the test.** `app.db()` is a pool on the test's database, to prepare data or check it;
-`app.database_url()` is its URL.
+`app.database_url()` is its URL. `app.state()` is the app's `AppState`, for a function of the app or of a
+module that takes it: `mod_auth::links::send_invite(app.state(), app.db(), user_id)`. It fails the test when
+the router did not come from `RwfwApp::build`.
 
 **The runtime role.** With `database.runtime_role` in `config/test.yaml`, the app under test acts as
 that role, as in production, and the boot's checks run. `app.db()` stays the login, the owner of the
@@ -185,8 +187,15 @@ server would, and gives a `TestResponse`.
 - `app.sign_in(user_id).await` creates a session for the user and puts its cookie in the jar. It
   lasts `auth.session_ttl` seconds (a day when absent).
 - `app.sign_in_admin().await` creates the admin (`rwfw_core::testing::ADMIN_EMAIL`, with the `admin`
-  role) the first time and signs in; it returns the id.
+  role and a confirmed email) the first time and signs in; it returns the id.
 - `app.sign_out().await` deletes the session and its cookie.
+- With `auth.email_confirmation: required`, a user who has not confirmed the email is signed in but pending:
+  a protected page answers with a redirect to `/auth/email/pending` (a 403 `email_not_confirmed` to JSON).
+  The users of `UserFactory` are confirmed unless `.unverified()` ("Users" below).
+- A test of a router of its own, whose middleware puts the user in the request, builds it with
+  `CurrentUser::new(id, name, email)`: a confirmed email, no roles, no permissions, changed with
+  `.roles(..)`, `.permissions(..)` and `.verified(false)`. `CurrentUser` is `#[non_exhaustive]` since
+  0.1.0-alpha.24, so a struct literal of it no longer compiles.
 
 ## Asserts
 
@@ -401,6 +410,8 @@ app.sign_in(editor.id).await;
 
 - The name comes from `fake`, the e-mail is `user{n}@example.test` and the password is `password`.
   `.name(..)`, `.email(..)` and `.password(..)` set them.
+- The e-mail is confirmed: the row has `email_verified_at` (0.1.0-alpha.24). `.unverified()` leaves it
+  empty, for a test of the confirmation or of a user who has not confirmed.
 - `.role("editor")` gives a role, created when the app has none of that name. `.admin()` is
   `.role("admin")`.
 - `.permission("blog.posts.create")` gives a permission through a role of the user's own. A permission
@@ -445,6 +456,11 @@ a client of your own.
   calls, such as an API or an identity provider. It returns a `TestServer`; the server stops when
   that value goes. `serve_with(|url| router)` is for a stub that names its own URL in its answers,
   such as an OIDC discovery document.
+
+A browser test of a flow that mails a link serves the test app itself, `app.serve()`, so the jobs and the
+`memory` transport are the harness's: after the browser sends the form, `app.jobs().drain().await` sends the
+mail, and the link from `app.mail().last_to(..)` is opened in the browser. The browser tests of the RWFW
+repository do this for the password reset and the confirmed sign-up (`crates/rwfw-app/tests/e2e.rs`).
 
 ## The bus
 
@@ -730,6 +746,109 @@ async fn checkout_sends_the_receipt(app: TestApp) {
 - `app.mail().render(value).await` renders a mail without sending it; `fail_next(MailFault::..)` and
   `transport(name).fail_next(..)` make the next send fail with a class, for failover tests.
 - `app.url` is `http://localhost`, and the real templates are used: a missing one stops the boot.
+
+### A link from a mail a job sends
+
+mod-auth's "Forgot your password?", the sign-up with the confirmation on, the new link of a confirmation and
+the change of email answer the request at once and enqueue the job `auth.link_request`. The mail is enqueued
+only when that job runs, so a test runs the queue twice and takes the link from the mail the worker sent:
+
+```rust
+use mod_auth::mail::PasswordReset;
+use rwfw_core::testing::{TestApp, UserFactory};
+
+async fn with_resets() -> TestApp {
+    TestApp::builder()
+        .config("auth.password_reset", true)
+        .boot(myapp::build_router, myapp::run_migrations)
+        .await
+}
+
+#[rwfw_macros::test(app = with_resets)]
+async fn a_reset_from_the_mail_to_the_new_password(app: TestApp) {
+    UserFactory::new().email("ana@example.com").create(&app).await;
+    app.post("/auth/password/forgot")
+        .from("/auth/password/forgot")
+        .form(&[("email", "ana@example.com")])
+        .await
+        .assert_redirect("/auth/password/forgot");
+
+    app.jobs().run_due().await;                                  // runs auth.link_request
+    app.mail()
+        .assert_queued::<PasswordReset>(|mail| mail.to.email() == "ana@example.com")
+        .await;                                                  // before the send, while the data exist
+    app.jobs().run_due().await;                                  // sends the mail
+    let link = app.mail().last_to("ana@example.com").link_containing("/auth/password/reset/").unwrap();
+    let path = link.strip_prefix("http://localhost").unwrap();
+
+    app.post(path)
+        .form(&[
+            ("_back", path),
+            ("password", "a-new-one-42"),
+            ("password_confirmation", "a-new-one-42"),
+        ])
+        .await
+        .assert_redirect("/auth/login")
+        .assert_flash("success", "Your password was changed. Sign in with the new one.");
+}
+```
+
+- The four features of mod-auth that mail links (`auth.password_reset`, `auth.invites`,
+  `auth.email_confirmation`, `auth.email_change`) are off unless the config turns them on, and `rwfw new app`
+  turns them on only in `config/development.yaml` and `config/production.yaml`. A test turns on the one it
+  needs in its factory; with it off, the routes answer 404 and its Mailables are refused
+  (`MailSendError::Off`).
+- `app.jobs().drain().await.assert_all_completed()` runs both passes at once, for a test that does not look
+  at the queued mail.
+- A page of a link sends no `Referer` (`Referrer-Policy: no-referrer`), so its form carries its own path in
+  `_back` for an error to come back to it. The test posts `_back` instead of `.from(..)`, as the browser does.
+- `app.travel(..)` past the link's life tests its expiry; `.from_ip(..)` and `app.limits()` test the limits on
+  the requests ("The cache, rate limits and budgets").
+
+## Commands
+
+A command of `rwfw` that runs inside the app's binary (`__rwfw <command>`), a module's own included
+([MODULES.md](MODULES.md), "Commands"), runs in a test through `rwfw_core::command::run_with`, on the test's
+database and clock, and prints into a buffer:
+
+```rust
+/// `<app> __rwfw <args>`: what the command printed, or that and its error.
+async fn command(app: &TestApp, args: &[&str]) -> Result<String, String> {
+    let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    let config = app.config().clone();
+    let mut out = Vec::new();
+    let result = app
+        .clock()
+        .scope(rwfw_core::command::run_with(
+            &args,
+            &config,
+            myapp::run_migrations,
+            myapp::registered_modules,
+            &mut out,
+        ))
+        .await;
+    let text = String::from_utf8(out).unwrap();
+    match result {
+        Ok(()) => Ok(text),
+        Err(error) => Err(format!("{text}{error:#}")),
+    }
+}
+
+#[rwfw_macros::test(app = with_resets)]
+async fn send_reset_queues_a_link(app: TestApp) {
+    UserFactory::new().email("ana@example.com").create(&app).await;
+    let printed = command(&app, &["auth:send-reset", "ana@example.com"]).await.unwrap();
+    assert!(printed.starts_with("Queued a reset link for a***@example.com"), "{printed}");
+    app.jobs().drain().await.assert_all_completed();
+    assert!(app.mail().last_to("ana@example.com").link_containing("/auth/password/reset/").is_some());
+}
+```
+
+- `app.config()` carries the test database's URL, so the command connects to it, and `app.clock().scope(..)`
+  gives the command the app's clock.
+- The command enqueues; nothing runs until the test runs the queue with `app.jobs()`.
+- A module's command runs every module's `check` first, as in production: an error of the config comes back
+  as the command's error.
 
 ## Without the attribute
 

@@ -58,7 +58,7 @@ impl Admin {
             anyhow::bail!("the rwfw_jobs table is missing: run the app's `migrate` command");
         }
         let jobs_config = config.jobs()?;
-        let registry = Arc::new(Registry::load(&jobs_config)?);
+        let registry = Arc::new(Registry::load(config)?);
         let bus = crate::bus::Bus::start(config, &db).await?;
         let jobs = Jobs::new(db.clone(), bus, Clock::current(), jobs_config, registry);
         Ok(Admin { db, jobs })

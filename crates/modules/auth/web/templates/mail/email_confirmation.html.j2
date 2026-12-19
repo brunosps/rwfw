@@ -1,0 +1,15 @@
+{% extends "rwfw/mail/layout.html.j2" %}
+{% block preheader %}The link works for {{ works_for }}{% endblock %}
+{% block content %}
+{% if signup %}
+<h1>Finish signing up</h1>
+<p>Someone signed up on {{ app_title }} with this email. To create the account, open this link and type the password chosen at the sign-up. It works for {{ works_for }}.</p>
+<p><a class="button" href="{{ absolute_url(link) }}">Create my account</a></p>
+<p>If you did not sign up, ignore this email: no account is made.</p>
+{% else %}
+<h1>Confirm your email</h1>
+<p>To confirm that this email is yours, open this link. It works for {{ works_for }}.</p>
+<p><a class="button" href="{{ absolute_url(link) }}">Confirm my email</a></p>
+<p>If you do not know this account, ignore this email.</p>
+{% endif %}
+{% endblock %}

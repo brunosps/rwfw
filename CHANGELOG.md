@@ -4,6 +4,103 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.24 (2026-12-18)
+
+### Added
+
+- Password reset in mod-auth, with `auth.password_reset: true` ([docs/AUTH.md](docs/AUTH.md)):
+  `/auth/password/forgot` answers the same with and without an account, and the worker mails
+  `auth.password_reset` (or `auth.sso_only` to an account that signs in only by SSO, unless
+  `auth.password_reset_for_sso`); `/auth/password/reset/{token}` sets the password, writes the mark, signs
+  every session out and mails `auth.password_changed`. The login page links "Forgot your password?".
+  (R22a)
+- Invites, with `auth.invites: true`: `mod_auth::accounts::create_without_password` and
+  `mod_auth::links::send_invite`, and `links::send_password_reset` and `links::send_email_confirmation`
+  for an app's own flows, all in the caller's transaction. (R22a)
+- The confirmation of the email, `auth.email_confirmation: off | optional | required`. With it on, sign-up
+  goes through the worker and answers the same with and without an account; in `required` the account is
+  made when the link is opened, and a signed-in user without the mark is a `PendingUser`, sent to
+  `/auth/email/pending`. Pages `/auth/email/pending`, `/sent`, `/resend` and `/confirm/{token}`. (R22a)
+- The change of email, with `auth.email_change: true`: `/auth/email/change` mails a link to the new
+  address, and the old address gets a link that undoes the change for 7 days and asks for a new password
+  (`/auth/email/revert/{token}`). (R22a)
+- JSON answers on every route of those flows, for a SPA on the same origin or a native app, and
+  `auth.links` to point the mails' links at another front. (R22a)
+- Nine Mailables in mod-auth (`auth.password_reset`, `auth.sso_only`, `auth.password_changed`,
+  `auth.invite`, `auth.email_confirmation`, `auth.account_exists`, `auth.email_change`,
+  `auth.email_change_requested`, `auth.email_changed`) and the job `auth.link_request`, all on only while
+  their switch is. (R22a)
+- Ten rate limits in mod-auth: `auth.password.forgot.ip`, `auth.password.forgot.email`,
+  `auth.password.reset.ip`, `auth.register.email`, `auth.email.confirm.ip`, `auth.email.resend.ip`,
+  `auth.email.resend.email`, `auth.email.change.user`, `auth.email.revert.ip` and `auth.mail.to` (the
+  mails asked by anybody, per recipient). (R22a)
+- `rwfw auth send-reset <email>` and `rwfw auth confirm-email <email>`, run in the app's binary as
+  `__rwfw auth:*`. (R22a)
+- `#[mailable(when = path)]` and `#[job(when = path)]`: a `fn(&AppConfig) -> bool` that turns a type on
+  or off by the config. A type that is off is out of the worker, of the boot's demands (transport,
+  `app.url`, templates) and of the desktop's check; `send_in` answers `MailSendError::Off` and
+  `enqueue_in` `QueueError::Off`; its schedule does not fire (`schedule:list` shows `off`); the
+  maintenance kills its jobs still in the queue, with `dead_reason` `off` ([docs/MAIL.md](docs/MAIL.md),
+  [docs/JOBS.md](docs/JOBS.md)). (R22a)
+- Module hooks: `check` (before the app is built and before a command), `boot` (with the state ready),
+  `commands` (`<module>:<command>`, with `CommandContext`), `templates` and `provide` (a value in the
+  state, read by `CommandContext::get`) ([docs/MODULES.md](docs/MODULES.md)). (R22a)
+- `rwfw_macros::embed_templates!("web/templates")` compiles a module's templates into its crate. They are
+  a layer of the template lookup, under the namespace, below the app's templates (on disk and embedded)
+  and above the framework's. (R22a)
+- In `rwfw_core::auth`: the extractors `Verified` (the mark required) and `SignedIn` (a pending user too),
+  `PendingUser`, `admit`, `pending_refusal`, `EmailConfirmation`, `revoke_sessions`,
+  `credentials_changed_at`, `mark_credentials_changed`, `random_token`, `token_hash`, `keyed_hash`,
+  `email_key`, `email_to_store`, `find_user_id_by_email_key` and `users_with_email_key`. The shared props
+  gain `auth.user.email_verified`. (R22a)
+- `Delivery::expire_after(d)`, `rwfw_core::view::wants_json`, `rwfw_core::sql::{get_time, get_bool}`. (R22a)
+- Tests: `UserFactory::unverified()`, `CurrentUser::new(..)` with `.verified(..)`, `.roles(..)` and
+  `.permissions(..)`, and `TestApp::state()`. (R22a)
+
+### Changed
+
+- mod-auth's migrations `202612180001` (`auth_users.email_verified_at`, `credentials_changed_at` and the
+  table `auth_tokens`) and `202612180002` (an index on `lower(email)`, built `CONCURRENTLY` on Postgres).
+  The boot stops without `auth_users.email_verified_at`: run `migrate` before serving. (R22a)
+- `CurrentUser` gains `email_verified` and is `#[non_exhaustive]`: code that builds one calls
+  `CurrentUser::new`. Its JSON and `SharedAuthUser` gain the field. In `required`, a user without the mark
+  is no longer a `CurrentUser` in the request. (R22a)
+- Every email is stored with its domain in canonical form (punycode, lowercase), and sign-in, sign-up,
+  the reset and SSO look an email up by `email_key`. (R22a)
+- SSO no longer links an identity to an existing account by the email alone: the provider must have
+  confirmed the email, and the account must have the mark, have no password, or be the one the browser is
+  signed in to ([docs/SSO.md](docs/SSO.md)). The OIDC `state` is tied to the browser by the cookie
+  `rwfw_sso_state`: a sign-in started before the deploy fails once. (R22a)
+- An `auth:` section that does not read stops the boot, with the key; it used to turn the sign-in routes
+  off. A time out of its range, an invalid `auth.links`, and a mode of `auth.email_confirmation` other than
+  `off` without mod-auth also stop it. In production, a link feature on without `RWFW_SECRET_KEY` stops
+  it. (R22a)
+- With the confirmation on, sign-up no longer signs in at once nor says "Email already taken", on submit
+  or in the live check. (R22a)
+- `rwfw auth create-admin` looks the account up by `email_key` and refuses two; it gives the mark to the
+  account it creates, and to one it promotes with `--update-password`, which now also signs its sessions
+  out and writes `credentials_changed_at`. (R22a)
+- The session and user functions of `rwfw_core::auth` (`create_session`, `delete_session`,
+  `find_user_by_id`, `ensure_admin_user`, `assign_role`, `user_count`) take `&impl ConnectionTrait`. (R22a)
+- `Layers` is `#[non_exhaustive]`, built with `Layers::new` and `with_modules`. (R22a)
+- mod-auth: `models::user::Model` and `ActiveModel` gain `email_verified_at`; `AuthConfig` gains fields
+  and is `#[non_exhaustive]`; `UserRepository::find_by_email` and `RegisterUserUseCase::execute` go by
+  `email_key`. The three `return_to` of mod-auth go through `rwfw_core::flash::local_path`. (R22a)
+- mod-auth's pages and mails are compiled into its crate. `rwfw new app` no longer copies
+  `auth/login.html.j2` and `auth/register.html.j2` into the app, and turns on `password_reset`, `invites`,
+  `email_confirmation: required` and `email_change` in `development.yaml` and `production.yaml`; its
+  `--tauri` shell turns the four off, and now writes `src-tauri/icons/icon.png`, without which it did not
+  build. `rwfw new module` writes `build.rs` and `fn templates()`. (R22a)
+- The boot's message for mail without a transport names the Mailables; `mail::boot::check_table` remembers
+  the table it found, so a `send_in` in a transaction on SQLite no longer waits for the one connection.
+  (R22a)
+- `rwfw_tauri::desktop::attach_app` refuses only a binary with a Mailable that is on. (R22a)
+
+### Removed
+
+- `OauthRepository::resolve_or_create_user`: the callback resolves the identity in
+  `mod_auth::sso::resolve`. (R22a)
+
 ## 0.1.0-alpha.23 (2026-12-14)
 
 ### Added

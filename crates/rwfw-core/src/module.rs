@@ -1,9 +1,12 @@
 use crate::app::AppState;
 use crate::auth::Permission;
+use crate::config::AppConfig;
 use crate::migration::Migration;
 use axum::Router;
 use serde::Serialize;
 use std::any::Any;
+use std::future::Future;
+use std::pin::Pin;
 
 /// Check a module's [`Module::api_prefix`]: `/api/` plus at least one static
 /// segment, no trailing slash, no route parameters.
@@ -83,6 +86,172 @@ pub trait Module: Send + Sync {
     fn limits(&self, limits: &mut crate::limits::Limits) {
         let _ = limits;
     }
+    /// Check the module's section of the config: at the start of `build_app`, before anything
+    /// connects and before the `when` of the module's mails and jobs read the section, and
+    /// before the module's commands. An error stops the boot, with the module's name.
+    fn check(&self, config: &AppConfig) -> anyhow::Result<()> {
+        let _ = config;
+        Ok(())
+    }
+    /// What the module's handlers, jobs and commands get with `state.get::<T>()`, `ctx.get::<T>()`
+    /// and a command's `ctx.get::<T>()`, built once from the config after [`check`](Self::check):
+    /// `services.insert(AuthConfig::read(config)?)`. A service of the same type the app gave
+    /// with `RwfwApp::provide` wins.
+    fn provide(&self, config: &AppConfig, services: &mut ModuleServices) -> anyhow::Result<()> {
+        let _ = (config, services);
+        Ok(())
+    }
+    /// Runs in every process that builds the app, once the state is ready: the module looks at
+    /// `state.role()` to choose what it does. An error stops the boot.
+    async fn boot(&self, state: &AppState) -> anyhow::Result<()> {
+        let _ = state;
+        Ok(())
+    }
+    /// The module's commands, run as `<app> __rwfw <module>:<command>` (the CLI's `rwfw
+    /// <module> <command>`). A command gets the config, the database and the queue, never an
+    /// `AppState`: it starts no listener, watcher or worker.
+    fn commands(&self) -> Vec<ModuleCommand> {
+        vec![]
+    }
+    /// The module's templates compiled into the binary, as `("<path under web/templates>",
+    /// source)`: `rwfw_macros::embed_templates!("web/templates")`. They answer under the
+    /// module's namespace (`auth/login.html.j2`) below every file on disk and the app's embed,
+    /// so the app overrides one with a file of the same name.
+    fn templates(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+}
+
+/// The future of a [`ModuleCommand`].
+pub type CommandFuture<'a> = Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>>;
+
+/// A command of a module: `<app> __rwfw <module>:<name> <args>`.
+///
+/// ```ignore
+/// fn commands(&self) -> Vec<ModuleCommand> {
+///     vec![ModuleCommand {
+///         name: "send-reset",
+///         usage: "<email>",
+///         about: "Send a password reset link",
+///         run: |ctx| Box::pin(send_reset(ctx)),
+///     }]
+/// }
+///
+/// async fn send_reset(ctx: &mut CommandContext) -> anyhow::Result<()> {
+///     let [email] = ctx.args() else { anyhow::bail!("usage: auth:send-reset <email>") };
+///     writeln!(ctx.out(), "Sent to {email}.")?;
+///     Ok(())
+/// }
+/// ```
+#[derive(Clone)]
+pub struct ModuleCommand {
+    /// `[a-z0-9-]`, after the module's name and a colon.
+    pub name: &'static str,
+    /// The arguments, for the usage line: `<email> [--force]`.
+    pub usage: &'static str,
+    /// One line on what it does.
+    pub about: &'static str,
+    pub run: for<'a> fn(&'a mut CommandContext) -> CommandFuture<'a>,
+}
+
+impl std::fmt::Debug for ModuleCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModuleCommand")
+            .field("name", &self.name)
+            .field("usage", &self.usage)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a module gives in [`Module::provide`], by exact type.
+#[derive(Default)]
+pub struct ModuleServices {
+    pub(crate) map: std::collections::HashMap<
+        std::any::TypeId,
+        std::sync::Arc<dyn std::any::Any + Send + Sync>,
+    >,
+}
+
+impl ModuleServices {
+    /// Give a value: the last `insert` of a type wins.
+    pub fn insert<T: Send + Sync + 'static>(&mut self, value: T) {
+        self.map
+            .insert(std::any::TypeId::of::<T>(), std::sync::Arc::new(value));
+    }
+
+    /// Every module's services, after every module's `check`.
+    pub(crate) fn of(
+        modules: &[Box<dyn Module>],
+        config: &AppConfig,
+    ) -> anyhow::Result<ModuleServices> {
+        let mut services = ModuleServices::default();
+        for module in modules {
+            module
+                .provide(config, &mut services)
+                .map_err(|error| anyhow::anyhow!("module `{}`: {error:#}", module.name()))?;
+        }
+        Ok(services)
+    }
+}
+
+/// What a [`ModuleCommand`] gets: the app's config, a connection to its database, the queue to
+/// enqueue in, its arguments and where it writes.
+pub struct CommandContext {
+    pub(crate) services: ModuleServices,
+    pub(crate) config: AppConfig,
+    pub(crate) db: sea_orm::DatabaseConnection,
+    pub(crate) jobs: crate::jobs::Jobs,
+    pub(crate) args: Vec<String>,
+    pub(crate) out: Vec<u8>,
+}
+
+impl CommandContext {
+    pub fn config(&self) -> &AppConfig {
+        &self.config
+    }
+
+    /// The app's pool, as the role of the migrations (`rwfw jobs` uses the same).
+    pub fn db(&self) -> &sea_orm::DatabaseConnection {
+        &self.db
+    }
+
+    /// The queue: `ctx.jobs().enqueue_in(ctx.db(), job)`. Nothing runs here; the app's
+    /// workers take the job.
+    pub fn jobs(&self) -> &crate::jobs::Jobs {
+        &self.jobs
+    }
+
+    /// A service a module gave in [`Module::provide`].
+    pub fn get<T: Send + Sync + 'static>(
+        &self,
+    ) -> Result<std::sync::Arc<T>, crate::jobs::MissingService> {
+        self.services
+            .map
+            .get(&std::any::TypeId::of::<T>())
+            .and_then(|service| service.clone().downcast::<T>().ok())
+            .ok_or(crate::jobs::MissingService {
+                type_name: std::any::type_name::<T>(),
+            })
+    }
+
+    /// The arguments after the command's name.
+    pub fn args(&self) -> &[String] {
+        &self.args
+    }
+
+    /// Where the command writes what it tells the user.
+    pub fn out(&mut self) -> &mut impl std::io::Write {
+        &mut self.out
+    }
+}
+
+/// A command name: `[a-z0-9-]`, 1 to 64 bytes.
+pub(crate) fn valid_command_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 pub struct ModuleRegistration {

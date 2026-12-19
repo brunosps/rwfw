@@ -17,16 +17,18 @@ pub(crate) fn setup(
     role: Role,
 ) -> anyhow::Result<Option<MailConfig>> {
     let tests = app.is_test_harness() || app.is_test();
-    setup_with(app, !mailables.is_empty(), role, tests)
+    let names: Vec<&str> = mailables.iter().map(|mailable| mailable.name).collect();
+    setup_with(app, &names, role, tests)
 }
 
-/// [`setup`], with whether the binary has a Mailable and whether this is a test said.
+/// [`setup`], with the names of the Mailables that are on and whether this is a test said.
 fn setup_with(
     app: &AppConfig,
-    has_mailables: bool,
+    mailables: &[&str],
     role: Role,
     tests: bool,
 ) -> anyhow::Result<Option<MailConfig>> {
+    let has_mailables = !mailables.is_empty();
     let section = app.mail()?;
     let mut config = match section {
         Some(config) if !config.transports.is_empty() => config,
@@ -40,8 +42,9 @@ fn setup_with(
                 return Ok(None);
             } else {
                 anyhow::bail!(
-                    "mail has no transport: set mail.transports (a transport with driver: log \
-                     keeps the mails off the network)"
+                    "mail has no transport: {} send mail; set mail.transports or turn them off \
+                     (a transport with driver: log keeps the mails off the network)",
+                    some_names(mailables)
                 );
             }
         }
@@ -62,6 +65,16 @@ fn setup_with(
         );
     }
     Ok(Some(config))
+}
+
+/// `a`, `a and b`, `a, b, c and 4 more`.
+fn some_names(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [first @ .., last] if names.len() <= 4 => format!("{} and {last}", first.join(", ")),
+        _ => format!("{} and {} more", names[..3].join(", "), names.len() - 3),
+    }
 }
 
 /// The one transport of the framework, `memory` in the tests or `log` in the declared
@@ -180,23 +193,32 @@ pub(crate) fn declare_budgets(limits: &mut crate::limits::Limits, config: &MailC
 }
 
 /// Without `rwfw_mails`, an `error` at the boot: the enqueue refuses until `migrate` runs.
+/// Whether the table was seen: then the first `send_in` does not look again, which on SQLite
+/// would wait for the one connection a transaction of the sender holds.
 pub(crate) async fn check_table(
     db: &sea_orm::DatabaseConnection,
     mailables: &[&'static MailableRegistration],
-) {
+) -> bool {
     if mailables.is_empty() {
-        return;
+        return false;
     }
     match super::ledger::table_exists(db).await {
-        Ok(true) => {}
-        Ok(false) => tracing::error!(
-            target: super::run::TARGET,
-            "the table rwfw_mails is missing: run migrate; every mail is refused until it exists"
-        ),
-        Err(error) => tracing::warn!(
-            target: super::run::TARGET,
-            "could not look for the table rwfw_mails: {error}"
-        ),
+        Ok(true) => true,
+        Ok(false) => {
+            tracing::error!(
+                target: super::run::TARGET,
+                "the table rwfw_mails is missing: run migrate; every mail is refused until it \
+                 exists"
+            );
+            false
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: super::run::TARGET,
+                "could not look for the table rwfw_mails: {error}"
+            );
+            false
+        }
     }
 }
 
@@ -295,7 +317,7 @@ mod tests {
     }
 
     fn setup_error(entries: &[(&str, &str)], role: Role) -> String {
-        match setup_with(&config(entries), true, role, false) {
+        match setup_with(&config(entries), &["shop.receipt"], role, false) {
             Ok(_) => panic!("the boot took {entries:?}"),
             Err(error) => format!("{error:#}"),
         }
@@ -310,7 +332,7 @@ mod tests {
     fn without_a_transport() {
         // A binary without a Mailable needs no mail.
         assert!(
-            setup_with(&config(&[]), false, Role::All, false)
+            setup_with(&config(&[]), &[], Role::All, false)
                 .unwrap()
                 .is_none()
         );
@@ -323,15 +345,20 @@ mod tests {
             assert!(error.contains("mail has no transport"), "{error}");
         }
         // The declared development writes to the log; the tests keep the mails in memory.
-        let dev = setup_with(&config(&[("env", "development")]), true, Role::All, false)
-            .unwrap()
-            .unwrap();
+        let dev = setup_with(
+            &config(&[("env", "development")]),
+            &["shop.receipt"],
+            Role::All,
+            false,
+        )
+        .unwrap()
+        .unwrap();
         assert!(dev.implicit);
         assert!(matches!(
             dev.transports.get(IMPLICIT_LOG),
             Some(TransportConfig::Log)
         ));
-        let tests = setup_with(&config(&[]), true, Role::All, true)
+        let tests = setup_with(&config(&[]), &["shop.receipt"], Role::All, true)
             .unwrap()
             .unwrap();
         assert!(matches!(
@@ -352,7 +379,7 @@ mod tests {
         assert!(error.contains("tls: none with a username"), "{error}");
         // On the loopback (the Mailpit of the development), it boots.
         entries[1] = ("mail.transports.relay.host", "127.0.0.1");
-        assert!(setup_with(&config(&entries), true, Role::Web, false).is_ok());
+        assert!(setup_with(&config(&entries), &["shop.receipt"], Role::Web, false).is_ok());
     }
 
     #[test]
@@ -372,7 +399,7 @@ mod tests {
             "{error}"
         );
         // The web role sends nothing, and the secret need not be there.
-        assert!(setup_with(&config(&entries), true, Role::Web, false).is_ok());
+        assert!(setup_with(&config(&entries), &["shop.receipt"], Role::Web, false).is_ok());
     }
 
     #[test]
@@ -388,7 +415,7 @@ mod tests {
             assert!(error.contains("endpoint must be https"), "{error}");
             let mut local = entries;
             local[3] = ("mail.transports.ses.endpoint", "http://127.0.0.1:4566");
-            assert!(setup_with(&config(&local), true, Role::Web, false).is_ok());
+            assert!(setup_with(&config(&local), &["shop.receipt"], Role::Web, false).is_ok());
         } else {
             assert!(error.contains("the feature `ses`"), "{error}");
         }
@@ -410,22 +437,22 @@ mod tests {
             let mut guarded = entries.clone();
             guarded.push(guard);
             assert!(
-                setup_with(&config(&guarded), true, Role::Web, false).is_ok(),
+                setup_with(&config(&guarded), &["shop.receipt"], Role::Web, false).is_ok(),
                 "{guard:?}"
             );
         }
         let allowed = config(&entries)
             .with_override("mail.allow_domains", vec!["example.com"])
             .unwrap();
-        assert!(setup_with(&allowed, true, Role::Web, false).is_ok());
+        assert!(setup_with(&allowed, &["shop.receipt"], Role::Web, false).is_ok());
         // Production delivers; so does a transport on the loopback anywhere.
         let mut production = RELAY.to_vec();
         production.push(("env", "production"));
-        assert!(setup_with(&config(&production), true, Role::Web, false).is_ok());
+        assert!(setup_with(&config(&production), &["shop.receipt"], Role::Web, false).is_ok());
         let mut mailpit = RELAY.to_vec();
         mailpit[1] = ("mail.transports.relay.host", "localhost");
         mailpit.extend([("env", "staging"), ("mail.transports.relay.tls", "none")]);
-        assert!(setup_with(&config(&mailpit), true, Role::Web, false).is_ok());
+        assert!(setup_with(&config(&mailpit), &["shop.receipt"], Role::Web, false).is_ok());
     }
 
     #[test]
@@ -443,7 +470,7 @@ mod tests {
         for (key, value) in entries {
             harness = harness.with_override(key, value).unwrap();
         }
-        let config = setup_with(&harness, true, Role::Worker, true)
+        let config = setup_with(&harness, &["shop.receipt"], Role::Worker, true)
             .unwrap()
             .unwrap();
         assert!(matches!(
@@ -518,6 +545,7 @@ mod tests {
         module_path: "mod_shop::mail",
         options: receipt_options,
         has_failed: false,
+        when: None,
         preview: no_preview,
         send_preview: no_send,
     };

@@ -81,6 +81,16 @@ for template in factory.rs.tera test.rs.tera migration.sqlite.sql.tera migration
   test -f ".rwfw/templates/$template"
 done
 grep -q "rwfw seed admin" README.md
+# The sign-in pages and mails come from mod-auth's crate (R22a): no copy in the app, and the four
+# features that mail are on in development and in production.
+test ! -e crates/app/web/templates/auth/login.html.j2
+test ! -e crates/app/web/templates/auth/register.html.j2
+for config in config/development.yaml config/production.yaml; do
+  for line in "password_reset: true" "invites: true" "email_confirmation: required" "email_change: true"; do
+    grep -q "  $line" "$config"
+  done
+done
+grep -q "RWFW_SECRET_KEY" README.md
 
 # Agent instructions and the guides of the pinned RWFW (R02).
 for file in AGENTS.md CLAUDE.md; do
@@ -110,7 +120,31 @@ run_rwfw new module billing
 # The module declares its rate limits and budgets in an empty `limits.rs` (R21).
 test -f crates/modules/billing/src/limits.rs
 grep -q "limits::declare(l)" crates/modules/billing/src/lib.rs
+# Its templates go in the binary, and a new one rebuilds it (R22a).
+grep -q 'embed_templates!("web/templates")' crates/modules/billing/src/lib.rs
+grep -q "rerun-if-changed=web/templates" crates/modules/billing/build.rs
 cargo check
+printf '%s\n' "<p>{{ route('/billing') }}</p>" >crates/modules/billing/web/templates/added.html.j2
+cargo check
+
+# The desktop shell (R22a) turns off what sends mail, with any database. Its build needs
+# webkit2gtk, which the CI does not install: it runs where the library is.
+(
+  cd "$TMP_DIR"
+  run_rwfw new app "$APP_NAME-tauri" --tauri --rwfw-path "$ROOT_DIR"
+  cd "$TMP_DIR/$APP_NAME-tauri"
+  for feature in password_reset invites email_change; do
+    grep -q "with_override(\"auth.$feature\", false)" src-tauri/src/main.rs
+  done
+  grep -q 'with_override("auth.email_confirmation", "off")' src-tauri/src/main.rs
+  # `tauri::generate_context!` does not build without the window's icon.
+  test -f src-tauri/icons/icon.png
+  if pkg-config --exists webkit2gtk-4.1 2>/dev/null; then
+    cargo check -p "$APP_NAME-tauri-desktop"
+  else
+    echo "Skipping the desktop build: webkit2gtk-4.1 is not installed"
+  fi
+)
 
 PRODUCT_FIELDS=(
   name:string
@@ -309,5 +343,21 @@ curl -fsSI "http://localhost:${RWFW_APP_PORT}/blog/posts" | grep -qi "^content-s
 wait_for_url "http://localhost:${RWFW_MAILPIT_UI_PORT}/api/v1/messages"
 run_rwfw mail send-test --to smoke@example.com | grep -q "Sent: the transport took it"
 curl -fsS "http://localhost:${RWFW_MAILPIT_UI_PORT}/api/v1/messages" | grep -q "smoke@example.com"
+
+# Password reset (R22a): the JSON request goes through the worker of `rwfw dev`, and the link
+# lands in Mailpit. The login page, from mod-auth's crate, links to it.
+curl -fsS "http://localhost:${RWFW_APP_PORT}/auth/login" | grep -q "Forgot your password?"
+curl -fsS -X POST -H 'content-type: application/json' \
+  -d "{\"email\": \"$ADMIN_EMAIL\"}" \
+  "http://localhost:${RWFW_APP_PORT}/auth/password/forgot" | grep -q '"accepted"'
+reset_mail_arrived() {
+  curl -fsS "http://localhost:${RWFW_MAILPIT_UI_PORT}/api/v1/search?query=subject:%22Reset%20your%20password%22" \
+    | grep -q "$ADMIN_EMAIL"
+}
+for _ in $(seq 1 60); do
+  reset_mail_arrived && break
+  sleep 1
+done
+reset_mail_arrived
 
 echo "Template smoke test passed."

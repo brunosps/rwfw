@@ -1,10 +1,13 @@
 use rwfw_core::app::AppState;
+use rwfw_core::auth::EmailConfirmation;
 use rwfw_core::config::AppConfig;
 use rwfw_macros::route;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Deserialize)]
+#[non_exhaustive]
 pub struct AuthConfig {
     #[serde(default = "default_session_ttl")]
     pub session_ttl: i64,
@@ -20,9 +23,86 @@ pub struct AuthConfig {
     /// provider, even when `oidc.providers` lists some.
     #[serde(default = "enabled")]
     pub sso: bool,
+    /// "Forgot your password?": `/auth/password/forgot` and the mails of the reset. Only with
+    /// `password_login`.
+    #[serde(default)]
+    pub password_reset: bool,
+    /// The app sends links that set a password (`links::send_invite`). Only with
+    /// `password_login`.
+    #[serde(default)]
+    pub invites: bool,
+    /// `/auth/email/change` and the undo link to the old address. Only with `password_login`.
+    #[serde(default)]
+    pub email_change: bool,
+    /// An account that signs in only by SSO gets a password by "Forgot your password?".
+    #[serde(default)]
+    pub password_reset_for_sso: bool,
+    /// Seconds a reset link works: 300 to 86400.
+    #[serde(default = "default_password_reset_ttl")]
+    pub password_reset_ttl: u64,
+    /// Seconds an invite works: 3600 to 604800.
+    #[serde(default = "default_invite_ttl")]
+    pub invite_ttl: u64,
+    /// Seconds a confirmation link (and a sign-up's) works: 3600 to 604800.
+    #[serde(default = "default_email_confirmation_ttl")]
+    pub email_confirmation_ttl: u64,
+    /// Seconds the link to a new address works: 600 to 86400.
+    #[serde(default = "default_email_change_ttl")]
+    pub email_change_ttl: u64,
+    /// Where the links in the mails point, for an app with a front of its own.
+    #[serde(default)]
+    pub links: Links,
+    /// `auth.email_confirmation`, as the core reads it.
+    #[serde(skip)]
+    pub email_confirmation: EmailConfirmation,
     #[serde(default)]
     pub oidc: OidcConfig,
 }
+
+/// `auth.links`: a path that starts with `/` (after `app.url`) or an `https://` URL, with
+/// `{token}` once.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Links {
+    pub password_reset: Option<String>,
+    pub email_confirmation: Option<String>,
+    pub email_change: Option<String>,
+    pub email_revert: Option<String>,
+}
+
+/// What a link in a mail opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkKind {
+    /// The page of a new password: a reset, an invite, the end of an undo.
+    PasswordReset,
+    /// A sign-up's link and a confirmation's.
+    EmailConfirmation,
+    EmailChange,
+    EmailRevert,
+}
+
+impl LinkKind {
+    fn key(self) -> &'static str {
+        match self {
+            LinkKind::PasswordReset => "password_reset",
+            LinkKind::EmailConfirmation => "email_confirmation",
+            LinkKind::EmailChange => "email_change",
+            LinkKind::EmailRevert => "email_revert",
+        }
+    }
+
+    fn default_path(self) -> &'static str {
+        match self {
+            LinkKind::PasswordReset => "/auth/password/reset/{token}",
+            LinkKind::EmailConfirmation => "/auth/email/confirm/{token}",
+            LinkKind::EmailChange => "/auth/email/change/{token}",
+            LinkKind::EmailRevert => "/auth/email/revert/{token}",
+        }
+    }
+}
+
+/// The undo link to the old address works 7 days.
+pub const EMAIL_REVERT_TTL: u64 = 7 * 86_400;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct OidcConfig {
@@ -55,23 +135,25 @@ pub struct LoginProvider {
 }
 
 impl AuthConfig {
-    /// The `auth:` section, or the defaults when there is none.
+    /// The config mod-auth read at the boot (`Module::services`).
     ///
-    /// A section that is present but does not parse logs an error and keeps
-    /// the defaults with the sign-in routes **off**: a typo must not turn back
-    /// on a route the app meant to disable.
-    pub fn from_state(state: &AppState) -> Self {
-        Self::from_config(&state.config)
+    /// The section was checked then: one that does not read stopped the boot. A state built
+    /// without the module reads it here, with the sign-in routes **off** when it does not read.
+    pub fn from_state(state: &AppState) -> Arc<Self> {
+        match state.get::<AuthConfig>() {
+            Ok(config) => config,
+            Err(_) => Arc::new(Self::from_config(&state.config)),
+        }
     }
 
-    /// [`AuthConfig::from_state`] for code that has the config but no state.
+    /// The section for code that has the config but no state, as [`AuthConfig::read`]; one that
+    /// does not read gives the defaults with every route off.
     pub fn from_config(config: &AppConfig) -> Self {
-        match config.module_config::<AuthConfig>("auth") {
+        match Self::read(config) {
             Ok(config) => config,
-            Err(error) if is_missing(&error) => Self::default(),
             Err(error) => {
                 tracing::error!(
-                    error = %error,
+                    error = %format!("{error:#}"),
                     "Invalid `auth` config; password login, registration and SSO are off until it is fixed"
                 );
                 Self {
@@ -83,6 +165,187 @@ impl AuthConfig {
             }
         }
     }
+
+    /// The `auth:` section, or the defaults when there is none: an error when it does not read,
+    /// when a time is out of its range or a link is not valid. `password_reset`, `invites` and
+    /// `email_change` are off without `password_login`.
+    pub fn read(config: &AppConfig) -> anyhow::Result<Self> {
+        let mut auth = match config.module_config::<AuthConfig>("auth") {
+            Ok(auth) => auth,
+            Err(error) if is_missing(&error) => Self::default(),
+            Err(error) => anyhow::bail!("the `auth` section does not read: {error:#}"),
+        };
+        auth.email_confirmation = config.email_confirmation()?;
+        for (key, value, range) in [
+            ("password_reset_ttl", auth.password_reset_ttl, 300..=86_400),
+            ("invite_ttl", auth.invite_ttl, 3_600..=604_800),
+            (
+                "email_confirmation_ttl",
+                auth.email_confirmation_ttl,
+                3_600..=604_800,
+            ),
+            ("email_change_ttl", auth.email_change_ttl, 600..=86_400),
+        ] {
+            if !range.contains(&value) {
+                anyhow::bail!(
+                    "auth.{key} is {value}: it goes from {} to {} seconds",
+                    range.start(),
+                    range.end()
+                );
+            }
+        }
+        let production = config.env() == "production";
+        for kind in [
+            LinkKind::PasswordReset,
+            LinkKind::EmailConfirmation,
+            LinkKind::EmailChange,
+            LinkKind::EmailRevert,
+        ] {
+            if let Some(link) = auth.links.get(kind) {
+                check_link(kind, link, production)?;
+            }
+        }
+        if !auth.password_login {
+            auth.password_reset = false;
+            auth.invites = false;
+            auth.email_change = false;
+        }
+        Ok(auth)
+    }
+
+    /// The boot's checks: the section reads (see [`AuthConfig::read`]); a feature that sends
+    /// mail in production asks for `RWFW_SECRET_KEY`, which keys the limits and the throttle.
+    pub fn check(config: &AppConfig) -> anyhow::Result<()> {
+        let auth = Self::read(config)?;
+        if let Ok(raw) = config.module_config::<RawSwitches>("auth")
+            && !raw.password_login.unwrap_or(true)
+        {
+            for (key, on) in [
+                ("password_reset", raw.password_reset),
+                ("invites", raw.invites),
+                ("email_change", raw.email_change),
+            ] {
+                if on.unwrap_or(false) {
+                    tracing::warn!(
+                        "auth.{key} is on and auth.password_login is off: {key} stays off"
+                    );
+                }
+            }
+        }
+        if config.env() == "production" && auth.sends_mail() && config.secret_key().is_none() {
+            anyhow::bail!(
+                "auth.password_reset, auth.invites, auth.email_confirmation and auth.email_change \
+                 need RWFW_SECRET_KEY in production: it keys the limits of the requests"
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether any feature that sends mail is on.
+    pub fn sends_mail(&self) -> bool {
+        self.password_reset || self.invites || self.email_change || self.confirmation_on()
+    }
+
+    pub fn confirmation_on(&self) -> bool {
+        self.email_confirmation != EmailConfirmation::Off
+    }
+
+    /// The page of a new password: the reset, the invite and the end of an undo.
+    pub fn password_page_on(&self) -> bool {
+        self.password_reset || self.invites || self.email_change
+    }
+
+    /// The seconds a token of `purpose` works.
+    pub fn ttl(&self, purpose: crate::tokens::Purpose) -> u64 {
+        use crate::tokens::Purpose;
+        match purpose {
+            Purpose::PasswordReset => self.password_reset_ttl,
+            Purpose::Invite => self.invite_ttl,
+            Purpose::Signup | Purpose::EmailConfirmation => self.email_confirmation_ttl,
+            Purpose::EmailChange => self.email_change_ttl,
+            Purpose::EmailRevert => EMAIL_REVERT_TTL,
+        }
+    }
+
+    /// The link a mail carries: `auth.links`, or the module's page. A path goes after the
+    /// mail's `app.url` (`absolute_url(link)` in the template).
+    pub fn link(&self, kind: LinkKind, token: &str) -> String {
+        let template = self.links.get(kind).unwrap_or(kind.default_path());
+        template.replace("{token}", token)
+    }
+}
+
+impl Links {
+    fn get(&self, kind: LinkKind) -> Option<&str> {
+        match kind {
+            LinkKind::PasswordReset => self.password_reset.as_deref(),
+            LinkKind::EmailConfirmation => self.email_confirmation.as_deref(),
+            LinkKind::EmailChange => self.email_change.as_deref(),
+            LinkKind::EmailRevert => self.email_revert.as_deref(),
+        }
+    }
+}
+
+fn check_link(kind: LinkKind, link: &str, production: bool) -> anyhow::Result<()> {
+    let key = kind.key();
+    if link.matches("{token}").count() != 1 {
+        anyhow::bail!("auth.links.{key} is `{link}`: it carries `{{token}}` exactly once");
+    }
+    let path = link.starts_with('/') && !link.starts_with("//");
+    let https = link.starts_with("https://") && link.len() > "https://".len();
+    let http = !production && link.starts_with("http://") && link.len() > "http://".len();
+    if !(path || https || http) {
+        anyhow::bail!(
+            "auth.links.{key} is `{link}`: it is a path that starts with `/` or an https:// URL"
+        );
+    }
+    Ok(())
+}
+
+/// The switches as written, for the warning on the ones `password_login: false` turns off.
+#[derive(Deserialize)]
+struct RawSwitches {
+    password_login: Option<bool>,
+    password_reset: Option<bool>,
+    invites: Option<bool>,
+    email_change: Option<bool>,
+}
+
+/// `when` of `auth.password_reset`, `auth.sso_only`.
+pub fn password_reset_on(config: &AppConfig) -> bool {
+    AuthConfig::from_config(config).password_reset
+}
+
+/// `when` of `auth.invite`.
+pub fn invites_on(config: &AppConfig) -> bool {
+    AuthConfig::from_config(config).invites
+}
+
+/// `when` of `auth.password_changed`: the page of a new password exists.
+pub fn password_page_on(config: &AppConfig) -> bool {
+    AuthConfig::from_config(config).password_page_on()
+}
+
+/// `when` of `auth.email_confirmation`.
+pub fn confirmation_on(config: &AppConfig) -> bool {
+    AuthConfig::from_config(config).confirmation_on()
+}
+
+/// `when` of `auth.email_change`, `auth.email_change_requested` and `auth.email_changed`.
+pub fn email_change_on(config: &AppConfig) -> bool {
+    AuthConfig::from_config(config).email_change
+}
+
+/// `when` of `auth.account_exists`: the confirmation or the change of email.
+pub fn account_exists_on(config: &AppConfig) -> bool {
+    let auth = AuthConfig::from_config(config);
+    auth.confirmation_on() || auth.email_change
+}
+
+/// `when` of the job `auth.link_request`: a feature whose requests go by the worker.
+pub fn any_mail_on(config: &AppConfig) -> bool {
+    let auth = AuthConfig::from_config(config);
+    auth.password_reset || auth.confirmation_on() || auth.email_change
 }
 
 impl Default for AuthConfig {
@@ -92,6 +355,16 @@ impl Default for AuthConfig {
             password_login: true,
             registration: true,
             sso: true,
+            password_reset: false,
+            invites: false,
+            email_change: false,
+            password_reset_for_sso: false,
+            password_reset_ttl: default_password_reset_ttl(),
+            invite_ttl: default_invite_ttl(),
+            email_confirmation_ttl: default_email_confirmation_ttl(),
+            email_change_ttl: default_email_change_ttl(),
+            links: Links::default(),
+            email_confirmation: EmailConfirmation::Off,
             oidc: OidcConfig::default(),
         }
     }
@@ -118,17 +391,28 @@ pub fn login_providers(state: &AppState) -> Vec<LoginProvider> {
 }
 
 impl AuthConfig {
-    pub fn login_providers(self) -> Vec<LoginProvider> {
+    pub fn login_providers(&self) -> Vec<LoginProvider> {
         if !self.sso {
             return Vec::new();
         }
         self.oidc
             .providers
-            .into_iter()
+            .iter()
             .map(|(name, provider)| LoginProvider {
-                display_name: provider.display_name(&name),
+                display_name: provider.display_name(name),
                 login_url: route!("/auth/sso/{provider}/start", provider = name),
-                name,
+                name: name.clone(),
+            })
+            .collect()
+    }
+
+    /// The display names of the providers, for the mails to an account that signs in by SSO.
+    pub fn provider_names(&self, providers: &[String]) -> Vec<String> {
+        providers
+            .iter()
+            .map(|name| match self.oidc.providers.get(name) {
+                Some(provider) => provider.display_name(name),
+                None => titleize_provider_name(name),
             })
             .collect()
     }
@@ -154,6 +438,22 @@ fn default_session_ttl() -> i64 {
 
 fn enabled() -> bool {
     true
+}
+
+fn default_password_reset_ttl() -> u64 {
+    3_600
+}
+
+fn default_invite_ttl() -> u64 {
+    259_200
+}
+
+fn default_email_confirmation_ttl() -> u64 {
+    86_400
+}
+
+fn default_email_change_ttl() -> u64 {
+    86_400
 }
 
 fn default_provider_kind() -> String {
@@ -210,6 +510,53 @@ impl axum::extract::FromRequestParts<AppState> for RegistrationOpen {
     }
 }
 
+/// An extractor that answers 404 with no body when a feature of the `auth:` config is off, the
+/// same as a route that does not exist. It goes before the form's input in the handler, so the
+/// body is not read.
+macro_rules! feature_on {
+    ($(#[$doc:meta])* $name:ident, |$config:ident| $on:expr) => {
+        $(#[$doc])*
+        pub struct $name;
+
+        impl axum::extract::FromRequestParts<AppState> for $name {
+            type Rejection = axum::http::StatusCode;
+
+            async fn from_request_parts(
+                _parts: &mut axum::http::request::Parts,
+                state: &AppState,
+            ) -> Result<Self, Self::Rejection> {
+                let $config = AuthConfig::from_state(state);
+                if $on {
+                    Ok(Self)
+                } else {
+                    Err(axum::http::StatusCode::NOT_FOUND)
+                }
+            }
+        }
+    };
+}
+
+feature_on!(
+    /// `/auth/password/forgot`: `auth.password_reset`.
+    PasswordResetOn,
+    |config| config.password_reset
+);
+feature_on!(
+    /// The page of a new password: the reset, the invite or the end of an undo.
+    PasswordPageOn,
+    |config| config.password_page_on()
+);
+feature_on!(
+    /// The routes of the confirmation: `auth.email_confirmation` other than `off`.
+    ConfirmationOn,
+    |config| config.confirmation_on()
+);
+feature_on!(
+    /// `/auth/email/change*` and `/auth/email/revert/*`: `auth.email_change`.
+    EmailChangeOn,
+    |config| config.email_change
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,6 +594,81 @@ mod tests {
     }
 
     #[test]
+    fn os_recursos_novos_vem_desligados_e_os_prazos_tem_faixa() {
+        let auth = AuthConfig::read(&config()).unwrap();
+        assert!(!auth.password_reset && !auth.invites && !auth.email_change);
+        assert!(!auth.sends_mail());
+        let longo = config()
+            .with_override("auth.password_reset_ttl", 90_000)
+            .unwrap();
+        let erro = AuthConfig::read(&longo).unwrap_err().to_string();
+        assert_eq!(
+            erro,
+            "auth.password_reset_ttl is 90000: it goes from 300 to 86400 seconds"
+        );
+        let invalida = config().with_override("auth.invites", "talvez").unwrap();
+        assert!(
+            AuthConfig::read(&invalida)
+                .unwrap_err()
+                .to_string()
+                .starts_with("the `auth` section does not read"),
+        );
+    }
+
+    #[test]
+    fn sem_login_por_senha_os_links_ficam_desligados() {
+        let config = config()
+            .with_override("auth.password_login", false)
+            .and_then(|c| c.with_override("auth.password_reset", true))
+            .and_then(|c| c.with_override("auth.email_change", true))
+            .unwrap();
+        let auth = AuthConfig::read(&config).unwrap();
+        assert!(!auth.password_reset && !auth.email_change);
+        assert!(AuthConfig::check(&config).is_ok());
+    }
+
+    #[test]
+    fn os_links_pedem_o_token_uma_vez_e_um_caminho_ou_https() {
+        let with = |link: &str| {
+            config()
+                .with_override("auth.links.password_reset", link)
+                .map(|config| AuthConfig::read(&config))
+                .unwrap()
+        };
+        let auth = with("/reset?t={token}").unwrap();
+        assert_eq!(auth.link(LinkKind::PasswordReset, "abc"), "/reset?t=abc");
+        assert_eq!(
+            auth.link(LinkKind::EmailRevert, "abc"),
+            "/auth/email/revert/abc"
+        );
+        assert!(with("https://app.example.com/r/{token}").is_ok());
+        assert_eq!(
+            with("/reset").unwrap_err().to_string(),
+            "auth.links.password_reset is `/reset`: it carries `{token}` exactly once"
+        );
+        assert!(with("/a/{token}/{token}").is_err());
+        assert!(with("//evil.example/{token}").is_err());
+        assert!(with("javascript:{token}").is_err());
+    }
+
+    #[test]
+    fn em_producao_um_recurso_que_manda_email_pede_a_chave() {
+        let config = config()
+            .with_override("env", "production")
+            .and_then(|c| c.with_override("secret_key", ""))
+            .and_then(|c| c.with_override("auth.password_reset", true))
+            .unwrap();
+        assert!(
+            AuthConfig::check(&config)
+                .unwrap_err()
+                .to_string()
+                .contains("need RWFW_SECRET_KEY in production")
+        );
+        let com_chave = config.with_override("secret_key", "s3cret").unwrap();
+        assert!(AuthConfig::check(&com_chave).is_ok());
+    }
+
+    #[test]
     fn sso_desligado_esconde_os_provedores() {
         let provider = OidcProviderConfig {
             provider: "oidc".into(),
@@ -259,7 +681,7 @@ mod tests {
         };
         let mut auth = AuthConfig::default();
         auth.oidc.providers.insert("acme-id".into(), provider);
-        assert_eq!(auth.clone().login_providers().len(), 1);
+        assert_eq!(auth.login_providers().len(), 1);
         auth.sso = false;
         assert!(auth.login_providers().is_empty());
     }

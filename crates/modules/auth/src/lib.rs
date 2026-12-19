@@ -1,10 +1,19 @@
+pub mod accounts;
+pub mod commands;
 pub mod config;
+pub mod forms;
+pub mod jobs;
 pub mod limits;
+pub mod links;
+pub mod mail;
 pub mod middleware;
 pub mod migrations;
 pub mod models;
+pub mod pages;
 pub mod repositories;
+pub mod sso;
 pub mod strategies;
+pub mod tokens;
 pub mod use_cases;
 
 use axum::Router;
@@ -50,8 +59,42 @@ impl Module for AuthModule {
         crate::limits::declare(limits);
     }
 
+    /// The `auth:` section reads, its times are in range and its links are valid; in
+    /// production, a feature that mails asks for `RWFW_SECRET_KEY`.
+    fn check(&self, config: &rwfw_core::config::AppConfig) -> anyhow::Result<()> {
+        config::AuthConfig::check(config)
+    }
+
+    /// The section, read once: `AuthConfig::from_state`.
+    fn provide(
+        &self,
+        config: &rwfw_core::config::AppConfig,
+        services: &mut rwfw_core::module::ModuleServices,
+    ) -> anyhow::Result<()> {
+        services.insert(config::AuthConfig::read(config)?);
+        Ok(())
+    }
+
+    /// `rwfw auth send-reset <email>` and `rwfw auth confirm-email <email>`.
+    fn commands(&self) -> Vec<rwfw_core::module::ModuleCommand> {
+        commands::commands()
+    }
+
+    /// In the process that runs the worker, with the confirmation on: how many accounts it leaves
+    /// out.
+    async fn boot(&self, state: &AppState) -> anyhow::Result<()> {
+        commands::warn_unconfirmed(state).await;
+        Ok(())
+    }
+
     fn web_root(&self) -> Option<std::path::PathBuf> {
         Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web"))
+    }
+
+    /// The pages and mails, in the binary: an app overrides one with a file of the same name
+    /// under its `web/templates/auth/`.
+    fn templates(&self) -> &'static [(&'static str, &'static str)] {
+        rwfw_macros::embed_templates!("web/templates")
     }
 }
 

@@ -1,4 +1,4 @@
-use crate::models::user::{self, ActiveModel, Column, Entity as UserEntity};
+use crate::models::user::{self, ActiveModel, Entity as UserEntity};
 use sea_orm::*;
 use serde::Deserialize;
 
@@ -34,11 +34,19 @@ impl UserRepository {
         Ok(UserEntity::find_by_id(id).one(&self.db).await?)
     }
 
+    /// The account of a typed email, by its canonical form (`rwfw_core::auth::email_key`): `Ana@X.com`
+    /// finds `ana@x.com`.
     pub async fn find_by_email(&self, email: &str) -> anyhow::Result<Option<user::Model>> {
-        Ok(UserEntity::find()
-            .filter(Column::Email.eq(email))
-            .one(&self.db)
-            .await?)
+        match rwfw_core::auth::find_user_id_by_email_key(&self.db, email).await? {
+            Some(id) => self.find_by_id(id).await,
+            None => Ok(None),
+        }
+    }
+
+    /// Whether an account holds the email's canonical form, or a live undo of a change of email
+    /// reserves it (`crate::tokens::reserved`).
+    pub async fn email_taken(&self, email: &str) -> anyhow::Result<bool> {
+        crate::accounts::key_taken(&self.db, &rwfw_core::auth::email_key(email)).await
     }
 
     pub async fn create(&self, data: CreateUser) -> anyhow::Result<user::Model> {
@@ -47,8 +55,10 @@ impl UserRepository {
         let model = ActiveModel {
             id: Set(uuid::Uuid::new_v4()),
             name: Set(data.name),
-            email: Set(data.email),
+            email: Set(rwfw_core::auth::email_to_store(&data.email)),
             password_hash: Set(Some(password_hash)),
+            email_verified_at: Set(None),
+            credentials_changed_at: Set(None),
             created_at: Set(now),
             updated_at: Set(now),
         };
@@ -60,8 +70,10 @@ impl UserRepository {
         let model = ActiveModel {
             id: Set(uuid::Uuid::new_v4()),
             name: Set(data.name),
-            email: Set(data.email),
+            email: Set(rwfw_core::auth::email_to_store(&data.email)),
             password_hash: Set(None),
+            email_verified_at: Set(None),
+            credentials_changed_at: Set(None),
             created_at: Set(now),
             updated_at: Set(now),
         };
@@ -79,7 +91,7 @@ impl UserRepository {
             active.name = Set(name);
         }
         if let Some(email) = data.email {
-            active.email = Set(email);
+            active.email = Set(rwfw_core::auth::email_to_store(&email));
         }
         active.updated_at = Set(rwfw_core::clock::now().fixed_offset());
         Ok(active.update(&self.db).await?)

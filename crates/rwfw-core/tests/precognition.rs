@@ -119,14 +119,10 @@ async fn test_user(mut request: Request, next: Next) -> Response {
             .split(',')
             .filter(|name| !name.is_empty())
             .map(str::to_string)
-            .collect();
-        request.extensions_mut().insert(CurrentUser {
-            id: uuid::Uuid::nil(),
-            name: "Ana".into(),
-            email: "ana@example.test".into(),
-            roles: vec![],
-            permissions,
-        });
+            .collect::<Vec<String>>();
+        request.extensions_mut().insert(
+            CurrentUser::new(uuid::Uuid::nil(), "Ana", "ana@example.test").permissions(permissions),
+        );
     }
     next.run(request).await
 }

@@ -1,0 +1,22 @@
+{% extends "layouts/auth.html.j2" %}
+{% block title %}Undo the change of email{% endblock %}
+{% block content %}
+{#- From the mail to the old address. `taken`: another account holds the old address. #}
+<div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
+{% if taken %}
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">This email is already in use</h2>
+    <p class="text-sm text-slate-600">Another account uses the old address. Ask an administrator.</p>
+  </div>
+{% else %}
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">Undo the change of email</h2>
+    <p class="text-sm text-slate-600">Undo the change of your account's email to {{ new_email }}? This signs out every device and asks for a new password.</p>
+  </div>
+  <form method="post" action="{{ action }}" data-turbo="false">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <button type="submit" data-turbo-submits-with="Undoing..." class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">Undo the change</button>
+  </form>
+{% endif %}
+</div>
+{% endblock %}

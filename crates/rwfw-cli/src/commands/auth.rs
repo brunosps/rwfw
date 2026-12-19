@@ -70,7 +70,15 @@ pub async fn create_admin(
     }
 
     if !report.created && report.password_updated {
-        println!("Updated admin password.");
+        // A new password signs every device out; the app's own tokens compare with
+        // `credentials_changed_at` (`rwfw docs auth`).
+        rwfw_core::auth::revoke_sessions(&db, report.user_id, None)
+            .await
+            .context("failed to sign the admin's sessions out")?;
+        rwfw_core::auth::mark_credentials_changed(&db, report.user_id)
+            .await
+            .context("failed to record the change of credentials")?;
+        println!("Updated admin password and signed out its sessions.");
     } else if !report.created && !report.password_updated {
         println!("Password unchanged. Use `--update-password` to replace it.");
     }

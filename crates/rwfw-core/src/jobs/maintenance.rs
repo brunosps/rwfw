@@ -165,6 +165,7 @@ pub(crate) async fn maintain(jobs: &Jobs, db: &DatabaseConnection) -> Result<(),
     purge(jobs, db).await?;
     let now = jobs.now();
     dispatch!(db, prune_throttles(db, now))?;
+    turned_off(jobs, db).await?;
     orphans(jobs, db).await?;
     crate::schedule::prune_rows(jobs, db).await?;
     Ok(())
@@ -235,6 +236,30 @@ async fn purge(jobs: &Jobs, db: &DatabaseConnection) -> Result<(), DbErr> {
     Ok(())
 }
 
+/// The waiting jobs of the types this app turns off (their `when`) become dead now, without a
+/// hook and with their sensitive args gone: the name is known, so they do not wait for
+/// `unknown_dead_hours`. The ledger's reconcile then marks a mail's row `failed`.
+async fn turned_off(jobs: &Jobs, db: &DatabaseConnection) -> Result<(), DbErr> {
+    for name in jobs.registry().off_names() {
+        let now = jobs.now();
+        let ids = dispatch!(db, waiting_of(db, name))?;
+        if ids.is_empty() {
+            continue;
+        }
+        let error =
+            format!("job `{name}` is off in this app: its `when` is false for the app's config");
+        for id in &ids {
+            dispatch!(db, dead_waiting(db, *id, "off", &error, false, now))?;
+        }
+        tracing::warn!(
+            target: TARGET,
+            "{} waiting jobs `{name}` are dead (off): the app's config turns the type off",
+            ids.len()
+        );
+    }
+    Ok(())
+}
+
 /// The names at the front of each queue that no binary here knows: a `warn` past
 /// `unknown_warn_mins`, and `dead(unknown_kind)` past `unknown_dead_hours`, without a hook.
 async fn orphans(jobs: &Jobs, db: &DatabaseConnection) -> Result<(), DbErr> {
@@ -249,7 +274,11 @@ async fn orphans(jobs: &Jobs, db: &DatabaseConnection) -> Result<(), DbErr> {
     for queue in queues {
         let now = jobs.now();
         for (name, count, waited) in dispatch!(db, front(db, &queue, now))? {
-            if name == DEAD_HOOK || registry.get(&name).is_some() || waited < warn_after {
+            if name == DEAD_HOOK
+                || registry.get(&name).is_some()
+                || registry.is_off(&name)
+                || waited < warn_after
+            {
                 continue;
             }
             if waited >= dead_after {
@@ -277,7 +306,7 @@ async fn orphans(jobs: &Jobs, db: &DatabaseConnection) -> Result<(), DbErr> {
                     target: TARGET,
                     "{count} jobs `{name}` wait in queue `{queue}` (the oldest for {}), and no \
                      binary here knows the name: an old binary of a rolling deploy, a renamed \
-                     job, or a module the binary does not link",
+                     job, a module the binary does not link, or a type turned off by its `when`",
                     human(Duration::from_secs_f64(waited))
                 );
             }

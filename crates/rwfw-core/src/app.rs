@@ -43,6 +43,8 @@ pub struct AppState {
     services: Services,
     /// What this process does: serve HTTP, run jobs, or both.
     role: crate::config::Role,
+    /// `auth.email_confirmation`, read at the boot.
+    email_confirmation: crate::auth::EmailConfirmation,
     /// What runs once when the worker starts ([`RwfwApp::on_worker`]).
     on_worker: Arc<Vec<WorkerHook>>,
     /// The cache (`docs/CACHE.md`).
@@ -98,6 +100,11 @@ impl AppState {
     /// What this process does: `web`, `worker` or `all` (`RWFW__ROLE`).
     pub fn role(&self) -> crate::config::Role {
         self.role
+    }
+
+    /// `auth.email_confirmation`: what a user without a confirmed email may do.
+    pub fn email_confirmation(&self) -> crate::auth::EmailConfirmation {
+        self.email_confirmation
     }
 
     pub(crate) fn worker_hooks(&self) -> &[WorkerHook] {
@@ -286,16 +293,56 @@ impl RwfwApp {
     /// Build the app: its router and its state, for `rwfw_core::process::serve` or for a
     /// `main` that starts the worker itself (`jobs::Worker::start(state)`).
     pub async fn build_app(mut self) -> anyhow::Result<App> {
+        // Each module checks its section first: the `when` of its mails and jobs reads it.
+        for module in &self.modules {
+            let name = module.name();
+            module
+                .check(&self.config)
+                .map_err(|error| anyhow::anyhow!("module `{name}`: {error:#}"))?;
+            let mut seen = std::collections::BTreeSet::new();
+            for command in module.commands() {
+                if !crate::module::valid_command_name(command.name) {
+                    anyhow::bail!(
+                        "module `{name}`: command name `{}` is not valid: use lower-case letters, \
+                         digits and `-`, 1 to 64 bytes",
+                        command.name
+                    );
+                }
+                if !seen.insert(command.name) {
+                    anyhow::bail!(
+                        "module `{name}`: command `{}` is declared twice",
+                        command.name
+                    );
+                }
+            }
+        }
+        // What the modules built from the config; the app's own `provide` wins.
+        for (type_id, value) in crate::module::ModuleServices::of(&self.modules, &self.config)?.map
+        {
+            self.services.entry(type_id).or_insert(value);
+        }
+        // The mode of the email confirmation changes the `CurrentUser`; mod-auth makes the pages.
+        let email_confirmation = self.config.email_confirmation()?;
+        if email_confirmation != crate::auth::EmailConfirmation::Off
+            && !self.modules.iter().any(|module| module.name() == "auth")
+        {
+            anyhow::bail!(
+                "auth.email_confirmation is {}, and the app has no module `auth` to confirm the \
+                 emails: register mod-auth or set it to off",
+                email_confirmation.as_str()
+            );
+        }
         // As the login: the runtime role and its grants. Then the app's pools act as the role,
         // and the boot refuses what would switch the policies off for them.
         crate::scope::role::prepare(&self.config).await?;
         let role = self.config.role()?;
         // Mail: the transports and the app's URL, checked before anything connects.
-        let mailables = crate::mail::job::registered();
+        let mailables = crate::mail::job::registered(&self.config);
         let mail_config = crate::mail::boot::setup(&self.config, &mailables, role)?;
         let app_url = crate::mail::boot::app_url(&self.config, !mailables.is_empty())?;
         let db = crate::db::connect_runtime(&self.config).await?;
         crate::scope::check::check(&db).await?;
+        crate::auth::check_columns(&db).await?;
         // A worker answers no request, so it has no pool for the requests' transactions.
         let scope_pool = match db.get_database_backend() {
             sea_orm::DatabaseBackend::Postgres if role.serves_http() => {
@@ -312,7 +359,7 @@ impl RwfwApp {
         // The bus, on the app's pool: the boot refuses a `bus:` section that would not work.
         let bus = crate::bus::Bus::start(&self.config, &db).await?;
         let jobs_config = self.config.jobs()?;
-        let registry = Arc::new(crate::jobs::registry::Registry::load(&jobs_config)?);
+        let registry = Arc::new(crate::jobs::registry::Registry::load(&self.config)?);
         // The schedules of the modules and of the app, checked before anything runs.
         let schedule_config = self.config.schedule()?;
         let mut schedule = crate::schedule::Schedule::new();
@@ -433,6 +480,7 @@ impl RwfwApp {
 
         let mut modules_nav = Vec::new();
         let mut template_roots: Vec<TemplateRoot> = Vec::new();
+        let mut module_templates: Vec<crate::view::ModuleTemplates> = Vec::new();
         let mut watch_roots: Vec<PathBuf> = Vec::new();
         let mut api_prefixes: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
@@ -454,6 +502,10 @@ impl RwfwApp {
             if let Some(web) = module.web_root() {
                 template_roots.push(TemplateRoot::module(&name, web.join("templates")));
                 watch_roots.push(web);
+            }
+            let embedded = module.templates();
+            if !embedded.is_empty() {
+                module_templates.push(crate::view::ModuleTemplates::new(&name, embedded));
             }
 
             tracing::info!(module = %name, prefix = %prefix, "Mounting module");
@@ -510,11 +562,12 @@ impl RwfwApp {
         }
 
         let overlay_root = crate::view::exe_overlay_root();
-        let layers = crate::view::Layers {
-            overlay_root: overlay_root.clone(),
-            roots: template_roots,
-            embed: self.template_embed.clone(),
-        };
+        let layers = crate::view::Layers::new(
+            overlay_root.clone(),
+            template_roots,
+            self.template_embed.clone(),
+        )
+        .with_modules(module_templates);
 
         let assets = Arc::new(crate::assets::AssetStore::new(
             overlay_root.clone(),
@@ -546,7 +599,7 @@ impl RwfwApp {
                     &self.mail_transports,
                     self.config.is_development_declared(),
                 )?;
-                crate::mail::boot::check_table(&db, &mailables).await;
+                let table_seen = crate::mail::boot::check_table(&db, &mailables).await;
                 crate::mail::Mail::new(crate::mail::send::Inner {
                     config,
                     transports,
@@ -554,11 +607,12 @@ impl RwfwApp {
                     db: db.clone(),
                     app_title: self.config.app_title(),
                     app_url,
-                    table_seen: std::sync::atomic::AtomicBool::new(false),
+                    table_seen: std::sync::atomic::AtomicBool::new(table_seen),
                 })
             }
             None => crate::mail::Mail::default(),
-        };
+        }
+        .with_off(crate::mail::job::off_names(&self.config));
 
         let shared_data = Arc::new(SharedData::default());
         let (dev_reload, _dev_rx) = tokio::sync::broadcast::channel::<String>(16);
@@ -592,6 +646,7 @@ impl RwfwApp {
             scoping,
             services: Arc::new(self.services),
             role,
+            email_confirmation,
             on_worker: Arc::new(self.on_worker),
             cache,
             limits: limiter,
@@ -664,6 +719,14 @@ impl RwfwApp {
         router = router.layer(axum::Extension(state.limits.clone())).layer(
             middleware::from_fn_with_state(state.client_ip.clone(), crate::client_ip::middleware),
         );
+
+        // The modules' own start, with the state ready.
+        for module in &self.modules {
+            module
+                .boot(&state)
+                .await
+                .map_err(|error| anyhow::anyhow!("module `{}`: boot: {error:#}", module.name()))?;
+        }
 
         let router = router.with_state(state.clone());
         crate::jobs::watch::spawn(&state);

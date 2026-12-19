@@ -321,7 +321,6 @@ pub fn run(
         &app_dir.join("crates/app/web/vendor/stimulus.min.js"),
         STIMULUS_JS,
     )?;
-    write_auth_templates(app_dir)?;
 
     write_file(
         &app_dir.join("crates/modules/home/Cargo.toml"),
@@ -610,7 +609,6 @@ fn create_dirs(app_dir: &Path) -> anyhow::Result<()> {
         "crates/modules/home/src/migrations",
         "crates/modules/home/src/routes",
         "crates/modules/home/web/templates",
-        APP_AUTH_TEMPLATES_DIR,
         "data",
     ] {
         fs::create_dir_all(app_dir.join(dir))?;
@@ -668,24 +666,6 @@ fn write_file(path: &Path, content: String) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Where generated apps keep their copy of the auth pages.
-///
-/// The framework `mod-auth` crate serves templates from its own `web/` dir, so a
-/// copy under a local `crates/modules/auth` (with no crate of its own) was never
-/// read. The app template root is searched before every module root and matches
-/// the `auth/` namespace, so files here override the framework pages.
-const APP_AUTH_TEMPLATES_DIR: &str = "crates/app/web/templates/auth";
-
-fn write_auth_templates(app_dir: &Path) -> anyhow::Result<()> {
-    let dir = app_dir.join(APP_AUTH_TEMPLATES_DIR);
-    write_file(&dir.join("login.html.j2"), AUTH_LOGIN_TEMPLATE.to_string())?;
-    write_file(
-        &dir.join("register.html.j2"),
-        AUTH_REGISTER_TEMPLATE.to_string(),
-    )?;
-    Ok(())
-}
-
 fn write_binary_file(path: &Path, content: &[u8]) -> anyhow::Result<()> {
     if path.exists() {
         anyhow::bail!("File already exists: {}", path.display());
@@ -716,6 +696,9 @@ const BOOT_JS: &str = include_str!("../../../template-assets/rwfw-app/web/assets
 const REACTIVE_JS: &str = include_str!("../../../template-assets/rwfw-app/web/assets/reactive.js");
 const LAZY_JS: &str = include_str!("../../../template-assets/rwfw-app/web/assets/lazy.js");
 const POLL_JS: &str = include_str!("../../../template-assets/rwfw-app/web/assets/poll.js");
+/// The window icon of the desktop shell: `tauri::generate_context!` does not build without
+/// `src-tauri/icons/icon.png`. A plain 32x32 square, to replace with the app's own.
+const TAURI_ICON: &[u8] = include_bytes!("../../../template-assets/tauri/icon.png");
 const PRECOGNITION_JS: &str =
     include_str!("../../../template-assets/rwfw-app/web/assets/precognition.js");
 const BASE_LAYOUT_TEMPLATE: &str =
@@ -736,10 +719,6 @@ const POLL_COMPONENT_TEMPLATE: &str =
     include_str!("../../../template-assets/rwfw-app/web/templates/components/poll/index.html.j2");
 const COMPONENTS_CATALOG_TEMPLATE: &str =
     include_str!("../../../template-assets/rwfw-app/web/templates/components_catalog.html.j2");
-const AUTH_LOGIN_TEMPLATE: &str =
-    include_str!("../../../template-assets/modules/auth/web/templates/login.html.j2");
-const AUTH_REGISTER_TEMPLATE: &str =
-    include_str!("../../../template-assets/modules/auth/web/templates/register.html.j2");
 
 fn path_for_toml(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
@@ -797,7 +776,7 @@ Example selected: `{example}` ({example_title}).
 - `crates/app`: application composition crate. It wires modules, config, and migrations into one binary, and owns the shared `web/` (Hotwire layouts, vendored Turbo/Stimulus, `assets/app.css`).
 - `crates/modules/home`: minimal example module with one page.
 - `crates/modules/{example_module}`: generated `{example}` example module.
-- `crates/app/web/templates/auth`: login and register pages for the framework auth module. The app template root is searched before module templates, so edits here replace the framework pages.
+- The sign-in pages and mails (login, sign-up, password reset, email confirmation and change) come from `mod-auth`, inside its crate. To change one, put a file of the same name under `crates/app/web/templates/auth/` (`auth/login.html.j2` overrides the login page; `rwfw docs auth` lists them): the app's templates win over the module's.
 - `AGENTS.md`, `CLAUDE.md`, `.agents/skills/rwfw-*` and `.claude/skills/rwfw-*`: instructions for coding agents (see below).
 
 ## Working with Coding Agents
@@ -1014,7 +993,14 @@ docker compose up --build
 
 The production compose stack builds `Dockerfile.prod` and listens on http://localhost:8080{root}.
 
-Migrations run automatically when the app container starts. Set `RWFW_RUN_MIGRATIONS=0` to disable that behavior."#
+Migrations run automatically when the app container starts. Set `RWFW_RUN_MIGRATIONS=0` to disable that behavior.
+
+Before the first start, set what the sign-in mails need. `auth.password_reset`, `auth.invites`, `auth.email_confirmation` and `auth.email_change` send mail, and in production the app boots only with all three of these, saying which is missing:
+- `mail.transports` in `config/production.yaml` (an SMTP relay or SES; `rwfw docs mail`);
+- `app.url`, the public URL the links in the mails start with (or `RWFW__APP__URL`);
+- `RWFW_SECRET_KEY`.
+
+To run without mail, turn the four off in `config/production.yaml`."#
         )
     } else {
         format!(
@@ -1027,7 +1013,14 @@ docker run -p 8080:8080 -v "$(pwd)/data:/app/data" {app}
 
 The image bundles the app and serves on http://localhost:8080{root}; the SQLite file persists in the mounted `data/` volume.
 
-Migrations run automatically when the container starts. Set `RWFW_RUN_MIGRATIONS=0` to disable that behavior."#,
+Migrations run automatically when the container starts. Set `RWFW_RUN_MIGRATIONS=0` to disable that behavior.
+
+Before the first start, set what the sign-in mails need. `auth.password_reset`, `auth.invites`, `auth.email_confirmation` and `auth.email_change` send mail, and in production the app boots only with all three of these, saying which is missing:
+- `mail.transports` in `config/production.yaml` (an SMTP relay or SES; `rwfw docs mail`);
+- `app.url`, the public URL the links in the mails start with (or `RWFW__APP__URL`);
+- `RWFW_SECRET_KEY`.
+
+To run without mail, turn the four off in `config/production.yaml`."#,
             app = context.app_name
         )
     }
@@ -1055,7 +1048,7 @@ fn readme_example_routes(example: ExampleKind) -> &'static str {
 - `/blog/posts` lists published posts.
 - `/blog/posts/:slug` shows a public post.
 - `/blog/admin/posts` is protected and manages drafts, publishing, editing, and deletion.
-- `/auth/register` creates a user and signs in. The first user becomes admin."#
+- `/auth/register` mails a link to the email typed; the account is made when the link is opened, with the password chosen. The first account becomes admin. In development the mail is in Mailpit (http://localhost:8025), or in the log with SQLite."#
         }
         ExampleKind::Ecommerce => {
             r#"- `/shop` is the storefront with category and search filters.
@@ -1175,6 +1168,12 @@ auth:
   # Turn off what the app does not use: the route answers 404 (`rwfw docs auth`).
   password_login: true
   registration: true
+  # "Forgot your password?", invites, the confirmation of the email (off, optional or
+  # required) and its change send mail: in development it goes to Mailpit, or to the log.
+  password_reset: true
+  invites: true
+  email_confirmation: required
+  email_change: true
   sso: true
   oidc:
     redirect_base_url: "http://localhost:3000"
@@ -1387,6 +1386,8 @@ fn write_tauri_shell(app_dir: &Path, context: &AppTemplateContext) -> anyhow::Re
         &app_dir.join("src-tauri/tauri.conf.json"),
         tauri_conf_json(context),
     )?;
+    fs::create_dir_all(app_dir.join("src-tauri/icons"))?;
+    fs::write(app_dir.join("src-tauri/icons/icon.png"), TAURI_ICON)?;
     Ok(())
 }
 
@@ -1435,7 +1436,12 @@ fn tauri_main_rs(context: &AppTemplateContext) -> String {
 use rwfw_core::config::AppConfig;
 
 fn main() -> anyhow::Result<()> {
-    let config = AppConfig::load()?;
+    // The desktop reads the server's config/*.yaml, but sends no mail: what would is off here.
+    let config = AppConfig::load()?
+        .with_override("auth.password_reset", false)?
+        .with_override("auth.invites", false)?
+        .with_override("auth.email_confirmation", "off")?
+        .with_override("auth.email_change", false)?;
     rwfw_core::logging::init_default();
 
     // Apply migrations (creates the SQLite file on first run) before the window.
@@ -1517,6 +1523,12 @@ auth:
   # Turn off what the app does not use: the route answers 404 (`rwfw docs auth`).
   password_login: true
   registration: true
+  # These four send mail: the app boots only with mail.transports, app.url and
+  # RWFW_SECRET_KEY set (or with them turned off).
+  password_reset: true
+  invites: true
+  email_confirmation: required
+  email_change: true
   sso: true
   oidc:
     redirect_base_url: "http://localhost:8080"
@@ -2061,34 +2073,6 @@ mod tests {
         );
         assert!(!BASE_LAYOUT_TEMPLATE.contains("integrity="));
         assert!(!BASE_LAYOUT_TEMPLATE.contains("modulepreload"));
-    }
-
-    #[test]
-    fn auth_templates_land_in_the_app_template_root() {
-        // The app root has no namespace, so `auth/login.html.j2` resolves there
-        // before reaching mod-auth's own web root. A copy anywhere else is dead.
-        let app_dir = std::env::temp_dir().join(format!(
-            "rwfw-auth-templates-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        write_auth_templates(&app_dir).unwrap();
-
-        let auth_dir = app_dir.join("crates/app/web/templates/auth");
-        let login = fs::read_to_string(auth_dir.join("login.html.j2")).unwrap();
-        let register = fs::read_to_string(auth_dir.join("register.html.j2")).unwrap();
-        let stray_module_dir_exists = app_dir.join("crates/modules/auth").exists();
-        fs::remove_dir_all(&app_dir).unwrap();
-
-        assert_eq!(login, AUTH_LOGIN_TEMPLATE);
-        assert_eq!(register, AUTH_REGISTER_TEMPLATE);
-        assert!(
-            !stray_module_dir_exists,
-            "auth templates must not go to a crate-less crates/modules/auth"
-        );
     }
 
     /// Postgres-only tokens that must never appear in a SQLite migration body —

@@ -1,0 +1,11 @@
+{% extends "rwfw/mail/layout.html.j2" %}
+{% block content %}
+<h1>Your email was changed</h1>
+<p>The email of your account on {{ app_title }} is now {{ new_email }}. This address no longer signs in to it.</p>
+{% if link %}
+<p>If you did not make this change, undo it. The link works for {{ works_for }}: it gives the account back to this address, signs out every device and asks for a new password.</p>
+<p><a class="button" href="{{ absolute_url(link) }}">Undo the change</a></p>
+{% else %}
+<p>If you did not make this change, use the undo link of the first email about it.</p>
+{% endif %}
+{% endblock %}

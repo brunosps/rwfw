@@ -22,6 +22,20 @@ pub use rwfw_macros::sql;
 
 use sea_orm::DatabaseBackend;
 
+/// A timestamp column as read: `timestamptz` on Postgres, the RFC 3339 text of [`Sql::time`] on
+/// SQLite.
+pub fn get_time(
+    row: &sea_orm::QueryResult,
+    column: &str,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, sea_orm::DbErr> {
+    crate::jobs::driver::get_time(row, column)
+}
+
+/// A boolean column, or a boolean expression, as read: `bool` on Postgres, an integer on SQLite.
+pub fn get_bool(row: &sea_orm::QueryResult, column: &str) -> Result<bool, sea_orm::DbErr> {
+    crate::services::get_bool(row, column)
+}
+
 /// Bind-parameter placeholder: `$N` on Postgres, `?` on SQLite/MySQL.
 pub fn placeholder(backend: DatabaseBackend, n: usize) -> String {
     match backend {

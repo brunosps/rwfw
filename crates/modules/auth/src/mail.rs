@@ -1,0 +1,428 @@
+//! The mails of mod-auth (R22a): nine Mailables, each on when its feature is on in the app's
+//! config. All are sensitive and run unscoped: the sign-in tables belong to no tenant.
+//!
+//! - A mail with a link carries the token in its data, which leave the job's row when it ends;
+//!   its `failed` takes the token out, and it dies at half the token's life
+//!   (`Delivery::expire_after`). Its text says how long the link still works when the mail is
+//!   made, from `expires_at`.
+//! - No text typed by someone else goes to an address nobody proved: the confirmation, the link
+//!   to a new address and "an account exists" carry no name.
+//! - The templates are `auth/mail/<name>.html.j2` and `.txt.j2`, in the binary: an app changes
+//!   the text or the language with a file of the same name under its `web/templates/auth/mail/`.
+
+use chrono::{DateTime, Utc};
+use rwfw_core::mail::{
+    Address, Envelope, MailContext, MailError, MailFailure, Mailable, Value, context, mailable,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::config::{AuthConfig, LinkKind};
+
+/// "60 minutes", "23 hours", "3 days": how long a link still works, rounded up, never below a
+/// minute.
+pub fn works_for(seconds: i64) -> String {
+    let seconds = seconds.max(60);
+    let (n, unit) = if seconds <= 2 * 3_600 {
+        ((seconds + 59) / 60, "minute")
+    } else if seconds <= 2 * 86_400 {
+        ((seconds + 3_599) / 3_600, "hour")
+    } else {
+        ((seconds + 86_399) / 86_400, "day")
+    };
+    let plural = if n == 1 { "" } else { "s" };
+    format!("{n} {unit}{plural}")
+}
+
+fn left(expires_at: DateTime<Utc>) -> String {
+    works_for((expires_at - rwfw_core::clock::now()).num_seconds())
+}
+
+fn example() -> Address {
+    Address::parse("ana@example.com").expect("a valid address")
+}
+
+fn example_token() -> String {
+    "preview-token-not-a-real-one".to_string()
+}
+
+fn example_expiry(seconds: i64) -> DateTime<Utc> {
+    rwfw_core::clock::now() + chrono::Duration::seconds(seconds)
+}
+
+/// The token of a link that did not arrive goes.
+async fn forget(ctx: &MailContext, token: &str) -> Result<(), MailError> {
+    crate::tokens::forget(ctx.db(), token)
+        .await
+        .map_err(MailError::msg)
+}
+
+/// "Reset your password": the link of "Forgot your password?", of `rwfw auth send-reset` and
+/// of `links::send_password_reset`. `set` says the account has no password yet.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PasswordReset {
+    pub to: Address,
+    pub token: String,
+    pub expires_at: DateTime<Utc>,
+    #[serde(default)]
+    pub set: bool,
+}
+
+#[mailable(
+    name = "auth.password_reset",
+    unscoped = "the sign-in tables belong to no tenant",
+    when = crate::config::password_reset_on
+)]
+impl Mailable for PasswordReset {
+    fn envelope(&self) -> Envelope {
+        let subject = if self.set {
+            "Set your password"
+        } else {
+            "Reset your password"
+        };
+        Envelope::to(self.to.clone()).subject(subject)
+    }
+
+    async fn context(&self, ctx: &mut MailContext) -> Result<Value, MailError> {
+        let link = AuthConfig::from_state(ctx.state()).link(LinkKind::PasswordReset, &self.token);
+        Ok(context! { link, works_for => left(self.expires_at), set => self.set })
+    }
+
+    fn preview() -> Self {
+        PasswordReset {
+            to: example(),
+            token: example_token(),
+            expires_at: example_expiry(3_600),
+            set: false,
+        }
+    }
+
+    async fn failed(self, ctx: &MailContext, _failure: MailFailure) -> Result<(), MailError> {
+        forget(ctx, &self.token).await
+    }
+}
+
+/// To an account that signs in only by SSO and asked to reset a password it does not have.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SsoOnly {
+    pub to: Address,
+    /// The display names of its providers.
+    pub providers: Vec<String>,
+}
+
+#[mailable(
+    name = "auth.sso_only",
+    unscoped = "the sign-in tables belong to no tenant",
+    when = crate::config::password_reset_on
+)]
+impl Mailable for SsoOnly {
+    fn envelope(&self) -> Envelope {
+        Envelope::to(self.to.clone()).subject("How you sign in")
+    }
+
+    async fn context(&self, _ctx: &mut MailContext) -> Result<Value, MailError> {
+        Ok(context! { providers => self.providers.join(" or ") })
+    }
+
+    fn preview() -> Self {
+        SsoOnly {
+            to: example(),
+            providers: vec!["Google".to_string()],
+        }
+    }
+}
+
+/// "Your password was changed", after a reset of an account that had one.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PasswordChanged {
+    pub to: Address,
+    pub at: DateTime<Utc>,
+}
+
+#[mailable(
+    name = "auth.password_changed",
+    unscoped = "the sign-in tables belong to no tenant",
+    when = crate::config::password_page_on
+)]
+impl Mailable for PasswordChanged {
+    fn envelope(&self) -> Envelope {
+        Envelope::to(self.to.clone()).subject("Your password was changed")
+    }
+
+    async fn context(&self, ctx: &mut MailContext) -> Result<Value, MailError> {
+        let reset = AuthConfig::from_state(ctx.state()).password_reset;
+        Ok(context! { at => self.at.format("%Y-%m-%d %H:%M UTC").to_string(), reset })
+    }
+
+    fn preview() -> Self {
+        PasswordChanged {
+            to: example(),
+            at: rwfw_core::clock::now(),
+        }
+    }
+}
+
+/// The link the app sends to set a password (`links::send_invite`), with the name it gave.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Invite {
+    pub to: Address,
+    pub name: String,
+    pub token: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[mailable(
+    name = "auth.invite",
+    unscoped = "the sign-in tables belong to no tenant",
+    when = crate::config::invites_on
+)]
+impl Mailable for Invite {
+    fn envelope(&self) -> Envelope {
+        Envelope::to(self.to.clone()).subject("Set your password")
+    }
+
+    async fn context(&self, ctx: &mut MailContext) -> Result<Value, MailError> {
+        let link = AuthConfig::from_state(ctx.state()).link(LinkKind::PasswordReset, &self.token);
+        Ok(context! { name => self.name, link, works_for => left(self.expires_at) })
+    }
+
+    fn preview() -> Self {
+        Invite {
+            to: example(),
+            name: "Ana".to_string(),
+            token: example_token(),
+            expires_at: example_expiry(259_200),
+        }
+    }
+
+    async fn failed(self, ctx: &MailContext, _failure: MailFailure) -> Result<(), MailError> {
+        forget(ctx, &self.token).await
+    }
+}
+
+/// The link that confirms an email: of an account, or of a sign-up (`signup`), whose account is
+/// made when it is opened.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmailConfirmation {
+    pub to: Address,
+    pub token: String,
+    pub expires_at: DateTime<Utc>,
+    #[serde(default)]
+    pub signup: bool,
+}
+
+#[mailable(
+    name = "auth.email_confirmation",
+    unscoped = "the sign-in tables belong to no tenant",
+    when = crate::config::confirmation_on
+)]
+impl Mailable for EmailConfirmation {
+    fn envelope(&self) -> Envelope {
+        let subject = if self.signup {
+            "Finish signing up"
+        } else {
+            "Confirm your email"
+        };
+        Envelope::to(self.to.clone()).subject(subject)
+    }
+
+    async fn context(&self, ctx: &mut MailContext) -> Result<Value, MailError> {
+        let link =
+            AuthConfig::from_state(ctx.state()).link(LinkKind::EmailConfirmation, &self.token);
+        Ok(context! { link, works_for => left(self.expires_at), signup => self.signup })
+    }
+
+    fn preview() -> Self {
+        EmailConfirmation {
+            to: example(),
+            token: example_token(),
+            expires_at: example_expiry(86_400),
+            signup: true,
+        }
+    }
+
+    async fn failed(self, ctx: &MailContext, _failure: MailFailure) -> Result<(), MailError> {
+        forget(ctx, &self.token).await
+    }
+}
+
+/// Why someone was told their address has an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Exists {
+    /// Someone signed up with it.
+    Signup,
+    /// Someone asked to change their account's email to it.
+    EmailChange,
+}
+
+/// To the owner of an address someone signed up with, or asked to change to: it has an account
+/// already, and how to get in.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountExists {
+    pub to: Address,
+    pub reason: Exists,
+    pub has_password: bool,
+    /// The display names of its providers.
+    pub providers: Vec<String>,
+}
+
+#[mailable(
+    name = "auth.account_exists",
+    unscoped = "the sign-in tables belong to no tenant",
+    when = crate::config::account_exists_on
+)]
+impl Mailable for AccountExists {
+    fn envelope(&self) -> Envelope {
+        Envelope::to(self.to.clone()).subject("You already have an account")
+    }
+
+    async fn context(&self, ctx: &mut MailContext) -> Result<Value, MailError> {
+        let config = AuthConfig::from_state(ctx.state());
+        let reset = config.password_reset && (self.has_password || self.providers.is_empty());
+        Ok(context! {
+            signup => self.reason == Exists::Signup,
+            providers => self.providers.join(" or "),
+            has_password => self.has_password,
+            reset,
+        })
+    }
+
+    fn preview() -> Self {
+        AccountExists {
+            to: example(),
+            reason: Exists::Signup,
+            has_password: true,
+            providers: Vec::new(),
+        }
+    }
+}
+
+/// The link to the new address of a change of email.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmailChange {
+    pub to: Address,
+    pub token: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[mailable(
+    name = "auth.email_change",
+    unscoped = "the sign-in tables belong to no tenant",
+    when = crate::config::email_change_on
+)]
+impl Mailable for EmailChange {
+    fn envelope(&self) -> Envelope {
+        Envelope::to(self.to.clone()).subject("Confirm your new email")
+    }
+
+    async fn context(&self, ctx: &mut MailContext) -> Result<Value, MailError> {
+        let link = AuthConfig::from_state(ctx.state()).link(LinkKind::EmailChange, &self.token);
+        Ok(context! { link, works_for => left(self.expires_at) })
+    }
+
+    fn preview() -> Self {
+        EmailChange {
+            to: example(),
+            token: example_token(),
+            expires_at: example_expiry(86_400),
+        }
+    }
+
+    async fn failed(self, ctx: &MailContext, _failure: MailFailure) -> Result<(), MailError> {
+        forget(ctx, &self.token).await
+    }
+}
+
+/// To the current address: someone asked to change the account's email to `new_email`
+/// (masked).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmailChangeRequested {
+    pub to: Address,
+    pub new_email: String,
+}
+
+#[mailable(
+    name = "auth.email_change_requested",
+    unscoped = "the sign-in tables belong to no tenant",
+    when = crate::config::email_change_on
+)]
+impl Mailable for EmailChangeRequested {
+    fn envelope(&self) -> Envelope {
+        Envelope::to(self.to.clone()).subject("A change of your email was asked")
+    }
+
+    async fn context(&self, ctx: &mut MailContext) -> Result<Value, MailError> {
+        let reset = AuthConfig::from_state(ctx.state()).password_reset;
+        Ok(context! { new_email => self.new_email, reset })
+    }
+
+    fn preview() -> Self {
+        EmailChangeRequested {
+            to: example(),
+            new_email: "n***@example.org".to_string(),
+        }
+    }
+}
+
+/// To the old address, once the change happened: the new one, masked, and the undo link when
+/// this change made it (the first change while none is alive).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmailChanged {
+    pub to: Address,
+    pub new_email: String,
+    pub token: Option<String>,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+#[mailable(
+    name = "auth.email_changed",
+    unscoped = "the sign-in tables belong to no tenant",
+    when = crate::config::email_change_on
+)]
+impl Mailable for EmailChanged {
+    fn envelope(&self) -> Envelope {
+        Envelope::to(self.to.clone()).subject("Your email was changed")
+    }
+
+    async fn context(&self, ctx: &mut MailContext) -> Result<Value, MailError> {
+        let config = AuthConfig::from_state(ctx.state());
+        let link = self
+            .token
+            .as_deref()
+            .map(|token| config.link(LinkKind::EmailRevert, token));
+        let works_for = self.expires_at.map(left);
+        Ok(context! { new_email => self.new_email, link, works_for })
+    }
+
+    fn preview() -> Self {
+        EmailChanged {
+            to: example(),
+            new_email: "n***@example.org".to_string(),
+            token: Some(example_token()),
+            expires_at: Some(example_expiry(7 * 86_400)),
+        }
+    }
+
+    async fn failed(self, ctx: &MailContext, _failure: MailFailure) -> Result<(), MailError> {
+        match &self.token {
+            Some(token) => forget(ctx, token).await,
+            None => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::works_for;
+
+    #[test]
+    fn how_long_a_link_works_is_rounded_up() {
+        assert_eq!(works_for(3_600), "60 minutes");
+        assert_eq!(works_for(3_599), "60 minutes");
+        assert_eq!(works_for(10), "1 minute");
+        assert_eq!(works_for(7_200), "120 minutes");
+        assert_eq!(works_for(86_400), "24 hours");
+        assert_eq!(works_for(259_200), "3 days");
+        assert_eq!(works_for(7 * 86_400 - 30), "7 days");
+    }
+}

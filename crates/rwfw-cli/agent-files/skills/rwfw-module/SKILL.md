@@ -29,6 +29,17 @@ description: "Create or change an RWFW module: its routes (src/routes), migratio
      `Scope::unscoped("..")` (`rwfw docs tenancy`);
    - declare permissions in `permissions()`; a form checks one with `#[rwfw_macros::input(authorize =
      can(..))]` on its input, another route with `user.can(..)`;
+   - the module's templates go in its binary: `fn templates()` returns
+     `rwfw_macros::embed_templates!("web/templates")`, and the crate's `build.rs` prints
+     `cargo:rerun-if-changed=web/templates`. Pages extend the app's layouts by name; the app overrides a
+     module's template with a file of the same name under `crates/app/web/templates/<module>/`, never by
+     editing a module that comes from crates.io or git;
+   - a section of the config of the module's own is checked in `check()`, built once in `provide()` and read
+     with `state.get::<T>()` / `ctx.get::<T>()`; never parse it again in each handler. Something to start
+     with the process goes in `boot()`, a command for support or operations in `commands()`
+     (`__rwfw <module>:<command>`, `rwfw docs modules`, "Commands");
+   - a Mailable or a job that only some apps want takes `when = crate::config::<feature>_on`, so an app
+     with the feature off needs no mail transport or worker for it;
    - work after the request is a job of the module, `#[job(name = "<module>.<job>")]`: use the
      `rwfw-jobs` skill. Work on a timer is declared in the module's `src/schedule.rs`: use the
      `rwfw-schedule` skill;

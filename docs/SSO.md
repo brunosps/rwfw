@@ -54,13 +54,53 @@ have the same kind of switch; see [AUTH.md](AUTH.md#turning-sign-in-routes-off).
 
 ## Routes
 
-- `GET /auth/sso/:provider/start`: creates an OIDC state record and redirects to the provider.
-- `GET /auth/sso/:provider/callback`: validates the callback, links or creates the local user, creates an RWFW session cookie, and redirects to `/home`.
+- `GET /auth/sso/:provider/start`: creates an OIDC state record, sets the `rwfw_sso_state` cookie and
+  redirects to the provider.
+- `GET /auth/sso/:provider/callback`: checks that the `state` matches the cookie of the browser that
+  started the sign-in, validates the callback, links or creates the local user, creates an RWFW session
+  cookie, and redirects to `/home`.
+
+The cookie (`HttpOnly`, `SameSite=Lax`, `Path=/auth/sso`, 10 minutes) ties the sign-in to the browser
+that started it (0.1.0-alpha.24). Without it, someone could start a sign-in and send the provider's URL
+to someone else, whose callback would sign them in to the starter's account, or link their identity to
+it. Every callback clears it, and a mismatch counts in `auth.sso.ip`. A sign-in started before the deploy
+fails once.
 
 ## User Policy
 
-- Existing external identities log in to the linked local user.
-- Existing local users are linked by email only when the provider returns a verified email.
-- New local users are created automatically when the provider returns a valid verified email.
-- The first created user still receives the `admin` role.
+"The provider confirmed" means `email_verified: true` in its answer.
+
+- **A known identity** signs in to its account. When the provider confirmed the email, the email is the
+  account's and the account has no password, the account also gets the mark (`email_verified_at`, see
+  [AUTH.md](AUTH.md#email-confirmation)): the path of the SSO-only accounts made before 0.1.0-alpha.24.
+- **A new identity, no account with the email:** a local user is created, with the mark when the provider
+  confirmed the email. The first user receives the `admin` role. An email reserved by the undo of a change
+  of email, or used by two accounts, is refused instead.
+- **A new identity, an account with the email** (by its canonical form):
+
+  | The account | The provider confirmed | What happens |
+  |---|---|---|
+  | any | no | refused: "An account already uses this email. Sign in with your usual method." |
+  | has the mark | yes | linked |
+  | has no password (an invite, or another provider) | yes | linked, and the account gets the mark |
+  | has a password and no mark, this browser signed in to it | yes | linked, and the account gets the mark: whoever is there has the password and the provider |
+  | has a password and no mark, no such session | yes | refused: "An account already uses this email. Sign in with its password, then use Keycloak again.", with the login's link back to the start; a reset also solves it, because it gives the mark. With `password_login: false`: "Ask an administrator." |
+  | any, this browser signed in to it | no | linked, without the mark |
+
+  "This browser signed in to it" is the session of the callback's request, a pending one included, never
+  something kept at the start. No password is ever deleted to link an identity.
+- When `require_verified_email: true` (the default), a provider that did not confirm the email is refused
+  before any of this, unless the identity is known.
+- When an account gets the mark, its identities whose provider did not confirm the email are deleted, but
+  the one that confirmed it, and its sessions are signed out ([AUTH.md](AUTH.md#sso-and-the-mark)).
 - Local email/password login remains enabled.
+
+**Which providers to trust.** The provider's `email_verified` is taken as it comes, so list a provider
+only when that claim means the address was proved: Google for its accounts, or a Keycloak realm with
+"Verify email" on. A directory whose tenants write their users' emails without proving them (the nOAuth
+case of Microsoft Entra) can claim an address that belongs to someone else, and its identity would link to
+that person's account. Keep such a provider out of an app with local accounts. A switch per provider is
+planned.
+
+`OauthRepository::resolve_or_create_user` is gone (0.1.0-alpha.24): the callback resolves the identity in
+`mod_auth::sso::resolve`, in one transaction with the email's key locked.

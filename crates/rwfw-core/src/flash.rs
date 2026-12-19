@@ -147,7 +147,7 @@ pub(crate) fn content_type(headers: &HeaderMap) -> Option<String> {
 
 /// A request that gets JSON back: a path under `/api/`, a JSON body, or an `Accept` that asks
 /// for JSON and not for HTML. Turbo's `Accept` names HTML, so its form posts are not.
-pub(crate) fn wants_json(path: &str, headers: &HeaderMap) -> bool {
+pub fn wants_json(path: &str, headers: &HeaderMap) -> bool {
     if path == "/api" || path.starts_with("/api/") {
         return true;
     }

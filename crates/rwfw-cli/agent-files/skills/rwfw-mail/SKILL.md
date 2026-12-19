@@ -22,7 +22,12 @@ description: "Send transactional mail from an RWFW app: a receipt, an invite, a 
    - the data are `sensitive` by default: leave it, unless the mail carries nothing personal and must be
      retried by hand (`sensitive = false`);
    - `on_uncertain = "skip"` for a mail that must not arrive twice (a one-time code); a short `expire` for a
-     code that expires; `failed` marks rather than undoes when `failure.maybe_delivered()`;
+     code that expires, and `Delivery::new(m).expire_after(..)` shorter than the life of a link the mail
+     carries; `failed` marks rather than undoes when `failure.maybe_delivered()`;
+   - a module's mail that only some apps want takes `#[mailable(.., when = crate::config::<feature>_on)]`:
+     with it false the app has no such mail, needs no transport for it, and `send_in` returns
+     `MailSendError::Off`. Keep the code that sends it behind the same switch; never check the config by
+     hand around `send_in` instead;
    - transports live in the config (`mail.transports`, `mail.send_by`); passwords only by `password_env`.
      Outside production, set `mail.redirect_to` or `mail.allow_domains`; `mail.deliver: true` only where real
      customers should get mail;

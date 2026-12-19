@@ -48,6 +48,10 @@ pub trait Mailable: Serialize + DeserializeOwned + Send + Sync + 'static {
     const JOB_NAME: &'static str;
     /// Whether the block has a `failed`: the job's death then runs it.
     const HAS_FAILED: bool;
+    /// Whether the mail is on in an app, from its config (`#[mailable(when = path::to::fn)]`):
+    /// an off mail registers no job and asks for no transport, `app.url`, template or worker,
+    /// and `send_in` refuses it (`MailSendError::Off`). `None`: always on.
+    const WHEN: Option<fn(&crate::config::AppConfig) -> bool> = None;
 
     fn options() -> MailOptions;
 

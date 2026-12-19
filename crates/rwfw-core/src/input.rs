@@ -255,10 +255,14 @@ fn verdict(errors: HashMap<String, Vec<String>>, only: Option<&[String]>) -> Res
 }
 
 /// Nobody signed in: the login page (coming back to the form's page) or 401. Signed in: 403.
-/// Live validation always gets the JSON.
+/// Signed in without the confirmed email `required` asks for: the confirmation's page, or a 403
+/// `email_not_confirmed`. Live validation always gets the JSON.
 fn denied(parts: &Parts, state: &AppState, precognitive: bool) -> Response {
     if parts.extensions.get::<CurrentUser>().is_some() {
         return AppError::Forbidden("Forbidden".into()).into_response();
+    }
+    if parts.extensions.get::<crate::auth::PendingUser>().is_some() {
+        return crate::auth::pending_refusal(parts.uri.path(), &parts.headers, precognitive);
     }
     if precognitive || crate::flash::wants_json(parts.uri.path(), &parts.headers) {
         return AppError::Unauthorized("Unauthenticated".into()).into_response();

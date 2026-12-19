@@ -770,6 +770,20 @@ impl AppConfig {
         }
     }
 
+    /// `auth.email_confirmation`: `off` (the default), `optional` or `required`. Another value
+    /// stops the boot. The core reads it because the mode changes the `CurrentUser`.
+    pub fn email_confirmation(&self) -> anyhow::Result<crate::auth::EmailConfirmation> {
+        match self.inner.get::<String>("auth.email_confirmation") {
+            Ok(text) => crate::auth::EmailConfirmation::parse(&text).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "auth.email_confirmation is `{text}`; it is off, optional or required"
+                )
+            }),
+            Err(config::ConfigError::NotFound(_)) => Ok(crate::auth::EmailConfirmation::Off),
+            Err(error) => anyhow::bail!("auth.email_confirmation is invalid: {error}"),
+        }
+    }
+
     /// `server.trusted_proxies`, read on its own so a mistake in it never reaches `server()`:
     /// `None` when absent (the default list), else the items of a list or of a comma-separated
     /// text, where an empty text or `[]` trusts no one. Parsed by [`crate::client_ip`].

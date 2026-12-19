@@ -19,6 +19,9 @@ use crate::scope::Scope;
 pub struct Mail {
     /// `None` in an app without mail transports.
     pub(crate) inner: Option<Arc<Inner>>,
+    /// The Mailables the binary links whose `when` is false in this app: `send_in` refuses
+    /// them before anything else, with or without transports.
+    pub(crate) off: Arc<std::collections::BTreeSet<&'static str>>,
 }
 
 pub(crate) struct Inner {
@@ -52,6 +55,7 @@ pub struct Delivery<M> {
     delay: Option<Duration>,
     run_at: Option<DateTime<Utc>>,
     scope: Option<Scope>,
+    expire_after: Option<Duration>,
 }
 
 impl<M: Mailable> Delivery<M> {
@@ -61,7 +65,15 @@ impl<M: Mailable> Delivery<M> {
             delay: None,
             run_at: None,
             scope: None,
+            expire_after: None,
         }
+    }
+
+    /// This mail dies, without being sent, when it is still waiting `expire_after` past its
+    /// time, instead of the Mailable's `expire`: a link that dies before the mail is old.
+    pub fn expire_after(mut self, expire_after: Duration) -> Self {
+        self.expire_after = Some(expire_after);
+        self
     }
 
     /// Send no sooner than `delay` from now.
@@ -110,13 +122,22 @@ pub enum MailSendError {
     Queue(#[from] QueueError),
     #[error("the mail ledger: {0}")]
     Database(#[from] DbErr),
+    #[error("mail `{name}` is off in this app: its `when` is false for the app's config")]
+    Off { name: &'static str },
 }
 
 impl Mail {
     pub(crate) fn new(inner: Inner) -> Self {
         Self {
             inner: Some(Arc::new(inner)),
+            off: Arc::default(),
         }
+    }
+
+    /// The names of the Mailables that are off in this app.
+    pub(crate) fn with_off(mut self, off: std::collections::BTreeSet<&'static str>) -> Self {
+        self.off = Arc::new(off);
+        self
     }
 
     /// Whether the app has mail transports.
@@ -141,6 +162,9 @@ impl Mail {
         conn: &C,
         mail: impl Into<Delivery<M>>,
     ) -> Result<MailId, MailSendError> {
+        if self.off.contains(M::NAME) {
+            return Err(MailSendError::Off { name: M::NAME });
+        }
         let inner = self.inner()?;
         let delivery = mail.into();
         let options = M::options();
@@ -173,6 +197,9 @@ impl Mail {
         }
         if let Some(scope) = delivery.scope {
             enqueue = enqueue.scope(scope);
+        }
+        if let Some(expire_after) = delivery.expire_after {
+            enqueue = enqueue.expire_after(expire_after);
         }
         // Everything is checked before the first statement: on Postgres an error of SQL aborts
         // the sender's whole transaction.

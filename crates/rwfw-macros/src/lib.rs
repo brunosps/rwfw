@@ -1,5 +1,6 @@
 use proc_macro::TokenStream;
 
+mod embed_templates;
 mod factory;
 mod input;
 mod job;
@@ -104,6 +105,23 @@ pub fn mailable(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn sql(input: TokenStream) -> TokenStream {
     sql::sql_impl(input)
+}
+
+/// The templates under a folder of the crate, compiled into the binary: the value of a module's
+/// `fn templates()`. Each file ending in `.j2` or `.html` becomes `("<path under the folder>",
+/// include_str!(..))`, sorted. A folder that is empty or missing gives an empty list.
+///
+/// ```ignore
+/// fn templates(&self) -> &'static [(&'static str, &'static str)] {
+///     rwfw_macros::embed_templates!("web/templates")
+/// }
+/// ```
+///
+/// `include_str!` tracks only the files it already holds: a new file needs a `build.rs` with
+/// `println!("cargo:rerun-if-changed=web/templates");`. The guide is `docs/MODULES.md`.
+#[proc_macro]
+pub fn embed_templates(input: TokenStream) -> TokenStream {
+    embed_templates::embed_templates_impl(input)
 }
 
 /// A form or JSON body the handler gets only authorized and valid.

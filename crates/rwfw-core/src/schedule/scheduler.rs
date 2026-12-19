@@ -436,14 +436,32 @@ impl Scheduler {
         self.jobs
             .health()
             .set_scheduler(crate::jobs::SchedulerHealth::Running);
+        let disabled = declarations
+            .list
+            .iter()
+            .filter(|declared| declared.disabled)
+            .count();
+        let off = declarations
+            .list
+            .iter()
+            .filter(|declared| declared.off && !declared.disabled)
+            .count();
+        let mut idle = Vec::new();
+        if disabled > 0 {
+            idle.push(format!("{disabled} disabled by schedule.disabled"));
+        }
+        if off > 0 {
+            idle.push(format!("{off} off by their job's `when`"));
+        }
         tracing::info!(
             target: TARGET,
             "scheduler started: {} schedule{}{}, tzdata {}",
             active,
             if active == 1 { "" } else { "s" },
-            match declarations.list.len() - active {
-                0 => String::new(),
-                disabled => format!(" ({disabled} disabled by schedule.disabled)"),
+            if idle.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", idle.join(", "))
             },
             super::when::tzdata_version()
         );

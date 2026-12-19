@@ -1,0 +1,7 @@
+{% extends "rwfw/mail/layout.html.j2" %}
+{% block content %}
+<h1>How you sign in</h1>
+<p>Someone asked to reset the password of the account with this email. The account has no password: you sign in with {{ providers }}.</p>
+<p><a class="button" href="{{ route('/auth/login') }}">Sign in</a></p>
+<p>If you did not ask for this, ignore this email.</p>
+{% endblock %}

@@ -1,0 +1,6 @@
+{% extends "rwfw/mail/layout.txt.j2" %}
+{% block content %}A change of your email was asked
+
+Someone signed in to your account asked to change its email to {{ new_email }}. It changes only when the link sent to that address is opened.
+
+If it was not you, {% if reset %}reset your password: it cancels the change. {{ route('/auth/password/forgot') }}{% else %}sign in and change your password, or contact the app's administrator.{% endif %}{% endblock %}

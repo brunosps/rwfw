@@ -77,5 +77,20 @@ pub fn migrations() -> Vec<Migration> {
             include_str!("202612050001_hash_session_tokens.sql"),
             include_str!("202612050001_hash_session_tokens.sqlite.sql"),
         ),
+        // R22a: the mark of a proved mailbox and the tokens of the mailed links.
+        Migration::with_sqlite(
+            "202612180001",
+            "auth_tokens_and_email_verified_at",
+            include_str!("202612180001_auth_tokens_and_email_verified_at.sql"),
+            include_str!("202612180001_auth_tokens_and_email_verified_at.sqlite.sql"),
+        ),
+        // `CREATE INDEX CONCURRENTLY` refuses a transaction, and goes alone in its migration.
+        Migration::with_sqlite(
+            "202612180002",
+            "auth_users_email_lower",
+            include_str!("202612180002_auth_users_email_lower.sql"),
+            include_str!("202612180002_auth_users_email_lower.sqlite.sql"),
+        )
+        .without_transaction(),
     ]
 }

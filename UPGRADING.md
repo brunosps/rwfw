@@ -3,6 +3,137 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.23 → 0.1.0-alpha.24
+
+mod-auth mails links: password reset, invites, the confirmation of the email and its change
+([docs/AUTH.md](docs/AUTH.md), "Links by mail"). All four are off until the config turns them on, but some
+changes reach every app.
+
+1. **Run `migrate` before this version serves.** mod-auth's migration `202612180001` adds
+   `auth_users.email_verified_at` and `credentials_changed_at` and makes `auth_tokens`; without them the
+   boot stops with "the column auth_users.email_verified_at is missing: run migrate (mod-auth
+   202612180001)". `202612180002` builds an index on `lower(email)`; on Postgres it runs
+   `CONCURRENTLY`, outside a transaction, so writes go on meanwhile. A build that fails leaves an
+   `INVALID` index: `DROP INDEX CONCURRENTLY auth_users_email_lower;` and run `migrate` again.
+2. **An `auth:` section that does not read now stops the boot**, with the key in the message. It used to
+   turn the sign-in routes off and log `Invalid auth config`: fix the key the message names.
+3. **Emails are canonical.** Every email written gets its domain in canonical form (punycode,
+   lowercase), and sign-in, sign-up, the reset and SSO look an email up by `rwfw_core::auth::email_key`.
+   Two accounts whose emails differ only in case are then found only by the address exactly as stored:
+   any other spelling finds neither (with a `warn`), and `rwfw auth create-admin` refuses the email. Find
+   them before the deploy, and merge or rename one:
+
+   ```sql
+   SELECT lower(email), count(*) FROM auth_users GROUP BY lower(email) HAVING count(*) > 1;
+   ```
+4. **SSO links by the email only when the account cannot be someone else's** ([docs/SSO.md](docs/SSO.md)).
+   The first sign-in by a provider of an old account that has a password and no mark answers once "An
+   account already uses this email. Sign in with its password, then use Google again."; after that, the
+   identity is linked. An app that signs in only by SSO has no password to offer: mark its old accounts with
+   the SQL of step 7 before it turns the confirmation on. The OIDC `state` now needs the cookie of the
+   browser that started the sign-in, so a sign-in started before the deploy fails once.
+5. **The copies of mod-auth's templates.** An app made by `rwfw new app` before this version has
+   `crates/app/web/templates/auth/login.html.j2` and `register.html.j2`, which win over the module's. Delete
+   them if they are unchanged: the module's pages come from its crate. A login of the app's own adds the
+   link, which shows when the reset is on:
+
+   ```jinja
+   {% if passwordReset %}<a href="{{ route('/auth/password/forgot') }}">Forgot your password?</a>{% endif %}
+   ```
+6. **Code that builds a `CurrentUser`** (tests, a device token, an API key) calls
+   `CurrentUser::new(id, name, email)`, with `.roles(..)`, `.permissions(..)` and `.verified(..)`: the
+   struct is `#[non_exhaustive]` and has `email_verified`. A user built from `find_user_by_id` goes through
+   `rwfw_core::auth::admit(user, &state)`, and the app's own tokens issued before
+   `rwfw_core::auth::credentials_changed_at(db, user_id)` are refused ([docs/AUTH.md](docs/AUTH.md),
+   "Sessions, the event and the app's own tokens").
+
+To turn the links on, as a new app does:
+
+```yaml
+auth:
+  password_reset: true
+  invites: true
+  email_confirmation: required    # or optional
+  email_change: true
+```
+
+7. **The accounts made before have no mark**: the migration does not guess. With the confirmation on, the
+   process that runs the worker warns once per boot, "12 accounts with a password have no confirmed email:
+   see UPGRADING", and in `required` those accounts are sent to the pending page at their next sign-in.
+   Pick one, before turning it on:
+
+   - every old account counts as confirmed:
+
+     ```sql
+     UPDATE auth_users SET email_verified_at = created_at WHERE email_verified_at IS NULL;
+     ```
+   - the accounts whose provider confirmed their email:
+
+     ```sql
+     UPDATE auth_users SET email_verified_at = created_at
+     WHERE email_verified_at IS NULL
+       AND EXISTS (SELECT 1 FROM auth_oauth_identities i
+                   WHERE i.user_id = auth_users.id AND i.email_verified
+                     AND lower(i.email) = lower(auth_users.email));
+     ```
+   - the accounts a table of the app already confirmed, such as `email_verifications.verified_at`:
+
+     ```sql
+     UPDATE auth_users SET email_verified_at =
+         (SELECT max(v.verified_at) FROM email_verifications v WHERE v.user_id = auth_users.id)
+     WHERE email_verified_at IS NULL
+       AND EXISTS (SELECT 1 FROM email_verifications v
+                   WHERE v.user_id = auth_users.id AND v.verified_at IS NOT NULL);
+     ```
+   - none: each person confirms through the pending page, and `rwfw auth confirm-email <email>` helps
+     whoever does not get the mail.
+
+   An app that ran with the confirmation `off` and turns it on later is in the same case: sign-up in `off`
+   writes no mark.
+8. **What they need** (the boot stops without each): a mail transport in `mail.transports`, `app.url`,
+   `RWFW_SECRET_KEY` in production, and a worker that serves the queue `mail` (0.1.0-alpha.23, step 6). Turn
+   the four off where there is no mail, as the desktop does.
+9. **Accounts the app makes for someone else** with a random password hash move to
+   `mod_auth::accounts::create_without_password` and `mod_auth::links::send_invite`, which mails a link to
+   set the password. The old ones the app knows were never used get the same: clear the hash (`UPDATE
+   auth_users SET password_hash = NULL WHERE id IN (..)`) and send the invite.
+10. **A desktop shell** made by `rwfw new app --tauri` reads the same `config/*.yaml`, and
+    `attach_app` refuses a Mailable that is on. Turn the four off in its `main.rs`, as a new one does:
+
+    ```rust
+    let config = AppConfig::load()?
+        .with_override("auth.password_reset", false)?
+        .with_override("auth.invites", false)?
+        .with_override("auth.email_confirmation", "off")?
+        .with_override("auth.email_change", false)?;
+    ```
+
+    It also needs `src-tauri/icons/icon.png`, which `rwfw new app --tauri` did not write: copy the one of
+    a new app, or the app's own.
+11. **Turning a feature off later** kills its mails still in the queue, at the next maintenance.
+12. **Use the CLI of the app's version** for `rwfw auth create-admin`, which runs in the CLI's binary. It now
+    looks the account up by `email_key`, gives the mark to the account it creates or promotes with
+    `--update-password`, and `--update-password` signs the account's sessions out.
+13. **Drop the token paths from the proxy's logs**: `/auth/password/reset/*`, `/auth/email/confirm/*`,
+    `/auth/email/change/*` and `/auth/email/revert/*` carry the token.
+14. **A copy of mod-auth's tables** in another schema or another app (a fork of the module) adds the two
+    columns and the table of `202612180001`.
+
+Breaking changes in types:
+
+- `CurrentUser` is `#[non_exhaustive]` and gains `email_verified`; its JSON and `SharedAuthUser` gain the
+  field. In `required`, a user without the mark is a `PendingUser`, not a `CurrentUser`, in the request's
+  extensions.
+- `create_session`, `delete_session`, `find_user_by_id`, `ensure_admin_user`, `assign_role` and
+  `user_count` take `&impl ConnectionTrait`: a `&DatabaseConnection` still compiles.
+- `Layers` is `#[non_exhaustive]`: build it with `Layers::new`.
+- mod-auth: `models::user::Model` and `ActiveModel` gain `email_verified_at`; `AuthConfig` gains fields and
+  is `#[non_exhaustive]`; `OauthRepository::resolve_or_create_user` is gone (the callback calls
+  `mod_auth::sso::resolve`); `UserRepository::find_by_email` and `RegisterUserUseCase::execute` look the
+  email up by its key, and with the confirmation on sign-up goes through the worker instead.
+- mod-auth's `return_to` (login, sign-up, the SSO start) refuses what `rwfw_core::flash::local_path`
+  refuses, such as `/\evil.com` and `/%09/evil.com`.
+
 ## 0.1.0-alpha.22 → 0.1.0-alpha.23
 
 Transactional mail arrives ([docs/MAIL.md](docs/MAIL.md)), and the old rate limiter leaves.

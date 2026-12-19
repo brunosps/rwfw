@@ -33,14 +33,15 @@ use crate::ServerHandle;
 /// `all`), open a webview window pointed at it, and stop it when that window closes: the
 /// running jobs get [`SHUTDOWN`](crate::SHUTDOWN), and the rest go back to the queue for the
 /// next start. Call from a Tauri `setup` hook. Migrations are the caller's responsibility (run
-/// them before building the window). A binary with a Mailable is refused: mail does not run on
-/// the desktop yet.
+/// them before building the window). A binary with a Mailable that is on in `config` is refused:
+/// mail does not run on the desktop yet. A Mailable whose `when` is false in `config` does not
+/// count.
 pub fn attach_app<F, Fut>(app: &tauri::App, config: AppConfig, build_app: F) -> anyhow::Result<()>
 where
     F: FnOnce(AppConfig) -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<rwfw_core::app::App>> + Send + 'static,
 {
-    let mailables = rwfw_core::mail::__registered_mailables();
+    let mailables = rwfw_core::mail::__registered_mailables(&config);
     if !mailables.is_empty() && !config.is_test_harness() {
         anyhow::bail!(
             "mail is not supported on desktop yet: the binary registers {}",
@@ -55,14 +56,14 @@ where
 /// Boot `router_factory` in-process on a loopback port, open a webview window
 /// pointed at it, and cancel the server when that window closes. Call from a
 /// Tauri `setup` hook. Migrations are the caller's responsibility (run them
-/// before building the window). It runs no job: with jobs registered it refuses, and the app
+/// before building the window). It runs no job: with jobs on in `config` it refuses, and the app
 /// calls [`attach_app`].
 pub fn attach<F, Fut>(app: &tauri::App, config: AppConfig, router_factory: F) -> anyhow::Result<()>
 where
     F: FnOnce(AppConfig) -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<Router>> + Send + 'static,
 {
-    if !rwfw_core::jobs::__registered_jobs().is_empty() && !config.is_test_harness() {
+    if !rwfw_core::jobs::__registered_jobs(&config).is_empty() && !config.is_test_harness() {
         anyhow::bail!(
             "jobs are registered, but rwfw_tauri::desktop::attach cannot run them: call \
              attach_app(app, config, build_app)"

@@ -1,4 +1,4 @@
-error: #[mailable] does not know `retries`; its keys are name, template, queue, sensitive, ledger_subject, attempts, timeout, expire, on_uncertain, unscoped
+error: #[mailable] does not know `retries`; its keys are name, template, queue, sensitive, ledger_subject, attempts, timeout, expire, on_uncertain, unscoped, when
   --> tests/ui/bad_mailable.rs:38:38
    |
 38 | #[mailable(name = "billing.receipt", retries = 3)]
@@ -40,8 +40,14 @@ error: #[mailable] needs `fn preview() -> Self`
 69 | impl Mailable for NoPreview {
    |                   ^^^^^^^^^
 
-error: the `mail:` prefix belongs to the jobs of the mailables: declare a mail with #[mailable(name = "..")], or name the job `<module>.<job>`
-  --> tests/ui/bad_mailable.rs:82:14
+error: when is the path to a `fn(&AppConfig) -> bool`: when = crate::config::feature_on
+  --> tests/ui/bad_mailable.rs:79:45
    |
-82 | #[job(name = "mail:billing.receipt")]
+79 | #[mailable(name = "billing.receipt", when = "billing_on")]
+   |                                             ^^^^^^^^^^^^
+
+error: the `mail:` prefix belongs to the jobs of the mailables: declare a mail with #[mailable(name = "..")], or name the job `<module>.<job>`
+  --> tests/ui/bad_mailable.rs:87:14
+   |
+87 | #[job(name = "mail:billing.receipt")]
    |              ^^^^^^^^^^^^^^^^^^^^^^

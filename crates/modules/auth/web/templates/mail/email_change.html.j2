@@ -1,0 +1,8 @@
+{% extends "rwfw/mail/layout.html.j2" %}
+{% block preheader %}The link works for {{ works_for }}{% endblock %}
+{% block content %}
+<h1>Confirm your new email</h1>
+<p>Someone asked to use this email for an account on {{ app_title }}. The change happens when you open this link, signed in to that account. It works for {{ works_for }}.</p>
+<p><a class="button" href="{{ absolute_url(link) }}">Use this email</a></p>
+<p>If you did not ask for this, ignore this email: nothing changes.</p>
+{% endblock %}

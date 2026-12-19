@@ -16,7 +16,7 @@ error: a queue name is lower-case letters, digits, `_`, `.` and `-`, 1 to 64 byt
 33 | #[job(name = "billing.send", queue = "Mail Box")]
    |                                      ^^^^^^^^^^
 
-error: #[job] does not know `retries`; its keys are name, queue, priority, attempts, backoff, backoff_max, timeout, unique, debounce, max_wait, throttle, throttle_drop, after_dead, key, expire_after, sensitive, unscoped, max_snoozes
+error: #[job] does not know `retries`; its keys are name, queue, priority, attempts, backoff, backoff_max, timeout, unique, debounce, max_wait, throttle, throttle_drop, after_dead, key, expire_after, sensitive, unscoped, max_snoozes, when
   --> tests/ui/bad_job.rs:40:30
    |
 40 | #[job(name = "billing.send", retries = 3)]

@@ -41,11 +41,11 @@ pub use minijinja::{Value, context};
 pub use send::{Delivery, Mail, MailSendError};
 pub use transport::memory::{MailFault, SentMail};
 pub use transport::{Accepted, OutgoingMessage, Transport, TransportError};
-/// The names of the Mailables the binary registers: what `rwfw_tauri::desktop::attach_app`
-/// refuses.
+/// The names of the Mailables that are on in the app of `config` (their `when`): what
+/// `rwfw_tauri::desktop::attach_app` refuses.
 #[doc(hidden)]
-pub fn __registered_mailables() -> Vec<&'static str> {
-    job::registered()
+pub fn __registered_mailables(config: &crate::config::AppConfig) -> Vec<&'static str> {
+    job::registered(config)
         .into_iter()
         .map(|registration| registration.name)
         .collect()

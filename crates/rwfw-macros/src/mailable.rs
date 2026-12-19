@@ -6,10 +6,10 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::{ImplItem, ItemImpl, LitInt, LitStr, parse_macro_input};
 
-use crate::job::{FRAMEWORK_CRATES, duration, flag};
+use crate::job::{FRAMEWORK_CRATES, duration, flag, when_const, when_path};
 
 const KEYS: &str = "name, template, queue, sensitive, ledger_subject, attempts, timeout, \
-                    expire, on_uncertain, unscoped";
+                    expire, on_uncertain, unscoped, when";
 
 /// The longest name: `mail:` and the name fit a job's 100 bytes.
 const MAX_NAME: usize = 95;
@@ -35,6 +35,7 @@ struct Attributes {
     expire: Option<u64>,
     on_uncertain: Option<LitStr>,
     unscoped: Option<LitStr>,
+    when: Option<syn::Path>,
 }
 
 fn expand(attr: proc_macro2::TokenStream, item: ItemImpl) -> syn::Result<proc_macro2::TokenStream> {
@@ -106,6 +107,7 @@ fn expand(attr: proc_macro2::TokenStream, item: ItemImpl) -> syn::Result<proc_ma
                 }
                 attributes.unscoped = Some(reason);
             }
+            "when" => attributes.when = Some(when_path(&meta)?),
             _ => {
                 return Err(meta.error(format!(
                     "#[mailable] does not know `{key}`; its keys are {KEYS}"
@@ -153,7 +155,7 @@ fn expand(attr: proc_macro2::TokenStream, item: ItemImpl) -> syn::Result<proc_ma
             "the `rwfw.` prefix belongs to the framework's mails: name yours `<module>.<mail>`",
         ));
     }
-    for reserved in ["NAME", "JOB_NAME", "HAS_FAILED", "options"] {
+    for reserved in ["NAME", "JOB_NAME", "HAS_FAILED", "WHEN", "options"] {
         let clash = item.items.iter().any(|item| match item {
             ImplItem::Const(constant) => constant.ident == reserved,
             ImplItem::Fn(function) => function.sig.ident == reserved,
@@ -198,6 +200,7 @@ fn expand(attr: proc_macro2::TokenStream, item: ItemImpl) -> syn::Result<proc_ma
         .unwrap_or_else(|| LitStr::new(&template_of(&name.value()), name.span()));
     let options = options(&attributes);
     let has_failed = has_fn("failed");
+    let when = when_const(attributes.when.as_ref());
     let self_ty = &item.self_ty;
     let attrs = &item.attrs;
     let items = &item.items;
@@ -208,6 +211,7 @@ fn expand(attr: proc_macro2::TokenStream, item: ItemImpl) -> syn::Result<proc_ma
             const NAME: &'static str = #name;
             const JOB_NAME: &'static str = #job_name;
             const HAS_FAILED: bool = #has_failed;
+            #when
 
             fn options() -> ::rwfw_core::mail::MailOptions {
                 ::rwfw_core::mail::MailOptions::new(#template) #options
