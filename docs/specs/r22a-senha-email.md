@@ -1,6 +1,6 @@
 # R22a — Redefinição de senha, confirmação e troca de e-mail no mod-auth
 
-Status: pronta em 19/12/2026, sai na 0.1.0-alpha.24; o que a implementação mudou está em "O que a implementação
+Status: pronta em 19/12/2026, saiu na 0.1.0-alpha.24; o que a implementação mudou está em "O que a implementação
 mudou", antes das alternativas descartadas. Aprovada em 18/12/2026. Passou pela revisão adversarial em três leituras (fatos,
 encaixe no código, casos de falha; 108 achados em `~/trabalho/rwfw/r22a/revisao-*.md`), por uma conferência
 independente da revisão (`conferencia.md`, 37 itens) e por duas entrevistas. As escolhas:
