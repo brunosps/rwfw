@@ -1,6 +1,7 @@
 # R22a — Redefinição de senha, confirmação e troca de e-mail no mod-auth
 
-Status: aprovada em 18/12/2026. Passou pela revisão adversarial em três leituras (fatos,
+Status: pronta em 19/12/2026, sai na 0.1.0-alpha.24; o que a implementação mudou está em "O que a implementação
+mudou", antes das alternativas descartadas. Aprovada em 18/12/2026. Passou pela revisão adversarial em três leituras (fatos,
 encaixe no código, casos de falha; 108 achados em `~/trabalho/rwfw/r22a/revisao-*.md`), por uma conferência
 independente da revisão (`conferencia.md`, 37 itens) e por duas entrevistas. As escolhas:
 
@@ -1026,6 +1027,37 @@ continuar" a partir de um e-mail, e com isso um redirecionamento aberto vira isc
   - `rwfw auth send-reset` e `confirm-email`, e o `create-admin` com a marca.
 - **rwfw-tauri:** o `attach_app` e o `attach` olham os tipos ligados.
 - **rwfw-app (dogfood):** o `build.rs` sem `auth`, a config e os testes.
+
+## O que a implementação mudou
+
+- **A migration do índice** (`202612180002`) tem só o `CREATE INDEX CONCURRENTLY`: o Postgres não roda um
+  `DROP` e um `CREATE INDEX CONCURRENTLY` no mesmo corpo. O comentário dela diz como sair de um índice
+  `INVALID`.
+- **O `auth.password_changed`** liga com `password_page_on` (reset, convite ou troca), e não só com
+  `password_reset`: a página de nova senha também serve ao convite e ao fim do desfazer.
+- **O gancho que guarda os serviços do módulo chama `provide`**, porque `services` já era outra coisa no
+  `Module`. Os comandos o leem por `CommandContext::get`.
+- **"O único jeito de entrar"** (seção 9) é lido assim: a identidade que é a única entrada da conta fica, e o
+  `email_verified` dela passa a verdadeiro.
+- **O extrator `Session` e o 401 em JSON** das páginas moram no próprio mod-auth (`pages.rs`), e não no core.
+  O core expõe `pending_refusal` e o `TestApp::state()`.
+- **`OauthRepository::resolve_or_create_user` saiu**, em vez de mudar de comportamento: o callback chama
+  `mod_auth::sso::resolve`, numa transação com a trava da chave. Está no UPGRADING.
+- **O cookie `rwfw_sso_state` guarda o próprio `state`**, comparado em tempo constante; o caminho é
+  `/auth/sso`, uma constante, porque o `route!` só aceita rotas que existem.
+- **O JSON:** `GET /auth/email/change` dá `{"email", "offer"}` (`form`, `confirm_first`, `sso` ou
+  `password_first`); `GET /auth/email/pending` e `GET /auth/email/confirm/{token}` levam também `confirmed`; o
+  `POST /auth/email/revert/{token}` responde 409 `email_taken` quando outra conta tem o endereço antigo; a senha
+  errada em JSON é 401 `invalid_password`.
+- **Os comandos de módulo** rodam como `__rwfw <módulo>:<comando>` no binário do app. O CLI dá nome só aos dois do
+  mod-auth (`rwfw auth send-reset` e `confirm-email`); um `rwfw <módulo>:<comando>` genérico ficou de fora.
+- **Os componentes de um módulo** (`<x-..>`) continuam lidos do disco: o embed leva só os templates, porque o
+  disco também não carrega componentes de módulo com namespace.
+- **O `Dockerfile` gerado** não mudou; só o README do app novo diz como sobrescrever um template do mod-auth.
+- **O desktop do `rwfw new app --tauri`** ganhou o `src-tauri/icons/icon.png`. Sem ele o `generate_context!` não
+  compila, e nenhum smoke compilava o desktop antes deste.
+- **O IdP dos testes** foi para `crates/rwfw-app/tests/idp`, com as claims (`subject`, `email`, `verified`)
+  escolhidas por teste.
 
 ## Alternativas descartadas
 
