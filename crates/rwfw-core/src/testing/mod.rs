@@ -24,6 +24,7 @@ mod request;
 mod response;
 mod schedule;
 mod sql_guard;
+mod stream;
 mod tenant_guard;
 mod user;
 
@@ -56,6 +57,7 @@ pub use response::{Node, TestResponse};
 pub use rwfw_macros::Factory;
 pub use schedule::{Fired, TestSchedule};
 pub use sql_guard::assert_sql_is_bound;
+pub use stream::{StreamEvent, StreamRequest, TestStream};
 pub use tenant_guard::assert_tenant_tables_protected;
 pub use user::{TestUser, UserFactory, UserFactoryBuilder};
 
@@ -87,6 +89,8 @@ struct Inner {
     factories: Arc<factory::State>,
     jar: Mutex<jar::CookieJar>,
     servers: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// The URL of the one server `stream()` opens its streams on.
+    served: tokio::sync::OnceCell<String>,
     /// The state `RwfwApp::build` made, when the router came from it: the app's bus, jobs
     /// and services.
     state: Option<crate::app::AppState>,
@@ -247,6 +251,7 @@ impl TestAppBuilder {
                 factories: Arc::new(factories),
                 jar: Mutex::default(),
                 servers: Mutex::default(),
+                served: tokio::sync::OnceCell::new(),
                 state,
                 fakes: self.fakes,
                 worker: Mutex::default(),
@@ -345,6 +350,7 @@ impl TestApp {
                     factories: self.inner.factories.clone(),
                     jar: Mutex::default(),
                     servers: Mutex::default(),
+                    served: tokio::sync::OnceCell::new(),
                     state,
                     fakes: self.inner.fakes.clone(),
                     worker: Mutex::default(),
@@ -487,10 +493,15 @@ impl TestApp {
         }
     }
 
-    /// Sign out: delete the session and take its cookie out of the jar.
+    /// Sign out as the logout does: delete the session, publish `auth.signed_out` (the live
+    /// pages of the session stop) and take its cookie out of the jar.
     pub async fn sign_out(&self) {
-        if let Some(token) = self.cookie(crate::auth::SESSION_COOKIE) {
-            let _ = crate::auth::delete_session(self.db(), &token).await;
+        if let Some(token) = self.cookie(crate::auth::SESSION_COOKIE)
+            && let Ok(Some(user_id)) = crate::auth::delete_session(self.db(), &token).await
+            && let Some(state) = &self.inner.state
+        {
+            let message = crate::bus::Message::new(crate::streams::SIGNED_OUT, user_id);
+            let _ = state.bus.publish(message).await;
         }
         self.remove_cookie(crate::auth::SESSION_COOKIE);
     }

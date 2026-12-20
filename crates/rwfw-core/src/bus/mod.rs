@@ -43,6 +43,7 @@ use registry::Registry;
 pub use registry::Subscription;
 #[cfg(feature = "testing")]
 pub(crate) use registry::Tap;
+pub(crate) use registry::{Freshness, Phase};
 
 /// The prefix of the bus's own channels; a message cannot use it.
 pub(crate) const RESERVED_PREFIX: &str = "rwfw.bus.";
@@ -300,7 +301,12 @@ impl Bus {
         }
         let refresh_jitter = Duration::from_millis(bus.refresh_jitter_ms);
         if !postgres {
-            let registry = Registry::new(bus.buffer, registry::Phase::Listening);
+            let registry = Registry::with_history(
+                bus.buffer,
+                registry::Phase::Listening,
+                bus.history_secs,
+                bus.history_max,
+            );
             return Ok(Self::with(
                 registry,
                 Driver::Memory,
@@ -310,7 +316,12 @@ impl Bus {
         }
         #[cfg(feature = "postgres")]
         {
-            let registry = Registry::new(bus.buffer, registry::Phase::Starting);
+            let registry = Registry::with_history(
+                bus.buffer,
+                registry::Phase::Starting,
+                bus.history_secs,
+                bus.history_max,
+            );
             let driver = postgres::PgDriver::new(config, &bus, db).await?;
             Ok(Self::with(
                 registry,
@@ -468,6 +479,37 @@ impl Bus {
     /// its listener has heard its own ping, until it loses its connection.
     pub fn is_listening(&self) -> bool {
         self.inner.registry.phase() == registry::Phase::Listening
+    }
+
+    /// Whether a page that knows everything up to `since` (ms of the system clock) missed a
+    /// message on `channels`.
+    pub(crate) fn freshness<'a>(
+        &self,
+        channels: impl IntoIterator<Item = &'a str>,
+        since: u64,
+        now: u64,
+    ) -> registry::Freshness {
+        self.inner.registry.freshness(channels, since, now)
+    }
+
+    /// Since when this instance knows of every message (ms of the system clock).
+    pub(crate) fn known_since(&self) -> u64 {
+        self.inner.registry.known_since(crate::streams::now_ms())
+    }
+
+    /// The subscriptions of this instance to `channel`.
+    pub(crate) fn subscribers(&self, channel: &str) -> usize {
+        self.inner.registry.subscribers(channel)
+    }
+
+    /// Watch the phase of the bus.
+    pub(crate) fn watch_phase(&self) -> tokio::sync::watch::Receiver<registry::Phase> {
+        self.inner.registry.watch_phase()
+    }
+
+    /// The `bus.refresh_jitter_ms`.
+    pub(crate) fn refresh_jitter(&self) -> Duration {
+        self.inner.refresh_jitter
     }
 
     /// A random wait of up to `bus.refresh_jitter_ms`, for the refresh a page gets on a gap:

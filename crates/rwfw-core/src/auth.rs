@@ -616,12 +616,21 @@ pub async fn session_oidc(
     })
 }
 
-pub async fn delete_session(db: &impl ConnectionTrait, token: &str) -> anyhow::Result<()> {
+/// End the session of `token`, and give the id of its user: the logout publishes
+/// `auth.signed_out` with it, so the live pages of that session stop (docs/STREAMS.md). `None`
+/// when no session had the token.
+pub async fn delete_session(
+    db: &impl ConnectionTrait,
+    token: &str,
+) -> anyhow::Result<Option<uuid::Uuid>> {
     let token_hash = session_token_hash(token);
-    sql!("DELETE FROM auth_sessions WHERE token = {token_hash}")
-        .execute(db)
+    let row = sql!("DELETE FROM auth_sessions WHERE token = {token_hash} RETURNING user_id")
+        .optional(db)
         .await?;
-    Ok(())
+    Ok(match row {
+        Some(row) => Some(row.try_get("", "user_id")?),
+        None => None,
+    })
 }
 
 pub async fn find_current_user(
@@ -630,7 +639,15 @@ pub async fn find_current_user(
 ) -> anyhow::Result<Option<CurrentUser>> {
     // The session token comes from the request cookie (attacker-controlled). Only its hash is
     // compared, so a value copied from the table does not work as a cookie.
-    let token_hash = session_token_hash(token);
+    find_current_user_by_hash(db, &session_token_hash(token)).await
+}
+
+/// [`find_current_user`] by the hash of the token ([`session_token_hash`]): the live pages keep
+/// the hash of the session, never the cookie, and load the user again with it.
+pub async fn find_current_user_by_hash(
+    db: &impl ConnectionTrait,
+    token_hash: &str,
+) -> anyhow::Result<Option<CurrentUser>> {
     let now = Sql::now();
     let row = sql!(
         "SELECT u.id, u.name, u.email, u.email_verified_at IS NOT NULL AS email_verified \
@@ -1418,16 +1435,23 @@ mod find_user_by_id_tests {
         );
         assert_eq!(session_oidc(&db, &guardado).await.expect("oidc"), None);
 
-        delete_session(&db, &guardado)
-            .await
-            .expect("delete pela copia");
+        assert_eq!(
+            delete_session(&db, &guardado)
+                .await
+                .expect("delete pela copia"),
+            None
+        );
         assert!(
             find_current_user(&db, &token)
                 .await
                 .expect("cookie")
                 .is_some()
         );
-        delete_session(&db, &token).await.expect("logout");
+        assert_eq!(
+            delete_session(&db, &token).await.expect("logout"),
+            Some(user_id)
+        );
+        assert_eq!(delete_session(&db, &token).await.expect("de novo"), None);
         assert!(
             find_current_user(&db, &token)
                 .await

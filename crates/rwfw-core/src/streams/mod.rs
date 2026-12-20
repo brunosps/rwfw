@@ -13,18 +13,69 @@
 //! ```
 
 pub mod channels;
+pub(crate) mod endpoint;
+pub(crate) mod machine;
+pub(crate) mod registry;
 pub(crate) mod template;
 pub(crate) mod token;
 mod uses;
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use sea_orm::ConnectionTrait;
 
 pub use channels::{Channels, IntoRule, Listen, Rule, RuleFuture, rules};
 pub use uses::{__channel, ChannelError, ChannelName, ChannelUse, channel_uses};
 
-use crate::config::{AppConfig, Role, StreamsConfig};
+use crate::bus::{Bus, BusError, Message};
+use crate::config::{AppConfig, MaxTotal, Role, StreamsConfig};
 use channels::ChannelTable;
+
+/// Published by mod-auth's logout with the user's id: the live pages of that session stop, the
+/// person's other sessions stay.
+pub const SIGNED_OUT: &str = "auth.signed_out";
+/// Published by mod-auth when an account's credentials change, with the user's id.
+pub const SESSIONS_REVOKED: &str = "auth.sessions_revoked";
+/// The notice of [`recheck_user`], [`recheck_all`] and [`recheck_key`].
+pub const RECHECK: &str = "rwfw.streams.recheck";
+
+/// A random number from `low` to `high`, both included.
+pub(crate) fn random_ms(low: u64, high: u64) -> u64 {
+    if high <= low {
+        return low;
+    }
+    let random = u64::from_le_bytes(
+        uuid::Uuid::new_v4().as_bytes()[..8]
+            .try_into()
+            .expect("8 bytes"),
+    );
+    low + random % (high - low + 1)
+}
+
+/// The open streams of `user` check their session and rules again within 2 s: call it in the
+/// transaction that changed the user's access (a role taken away, a membership ended). It
+/// publishes on `db`, so the notice goes out with the commit.
+pub async fn recheck_user<C: ConnectionTrait>(
+    bus: &Bus,
+    db: &C,
+    user: uuid::Uuid,
+) -> Result<(), BusError> {
+    bus.publish_in(db, Message::new(RECHECK, user)).await
+}
+
+/// Every open stream checks again: a permission left a role, which changes the access of
+/// everyone who has it. The checks spread over up to 30 s.
+pub async fn recheck_all<C: ConnectionTrait>(bus: &Bus, db: &C) -> Result<(), BusError> {
+    bus.publish_in(db, Message::new(RECHECK, "*")).await
+}
+
+/// The data streams opened with `.key(key)` check again (`docs/STREAMS.md`, "Outside the
+/// browser").
+pub async fn recheck_key<C: ConnectionTrait>(bus: &Bus, db: &C, key: &str) -> Result<(), BusError> {
+    bus.publish_in(db, Message::new(RECHECK, format!("key:{key}")))
+        .await
+}
 
 /// Now, in milliseconds of the system clock: what the streams count in, whatever the app's
 /// `Clock` says. A data route gives it with its answer, so its client's `since` comes from the
@@ -57,13 +108,46 @@ struct Inner {
     table: ChannelTable,
     key: Option<[u8; 32]>,
     config: StreamsConfig,
+    registry: Arc<registry::Registry>,
 }
 
 impl Streams {
     pub(crate) fn new(table: ChannelTable, key: Option<[u8; 32]>, config: StreamsConfig) -> Self {
+        let total = match config.max_total {
+            MaxTotal::Fixed(total) => total as usize,
+            MaxTotal::Auto if table.has_listenable() => open_files() / 10 * 8,
+            MaxTotal::Auto => 1,
+        };
+        let registry = registry::Registry::new(
+            registry::Ceilings {
+                per_user: config.max_per_user as usize,
+                per_ip: config.max_per_ip as usize,
+                total: total.max(1),
+            },
+            Duration::from_secs(config.recheck_secs),
+        );
         Self {
-            inner: Arc::new(Inner { table, key, config }),
+            inner: Arc::new(Inner {
+                table,
+                key,
+                config,
+                registry,
+            }),
         }
+    }
+
+    pub(crate) fn registry(&self) -> &Arc<registry::Registry> {
+        &self.inner.registry
+    }
+
+    /// What `/health` shows: the open streams, the refreshes a second over the last minute and
+    /// since when the bus of this instance knows of every message.
+    pub(crate) fn health(&self, bus: &Bus) -> serde_json::Value {
+        serde_json::json!({
+            "open": self.inner.registry.open(),
+            "refreshes_per_second": self.inner.registry.refreshes_per_second(),
+            "known_since": bus.known_since(),
+        })
     }
 
     pub(crate) fn table(&self) -> &ChannelTable {
@@ -82,6 +166,40 @@ impl Streams {
     /// Whether some page may listen: the endpoint is mounted.
     pub fn serves_pages(&self) -> bool {
         self.inner.table.has_listenable()
+    }
+}
+
+/// The open files this process may have: the soft limit, raised to the hard one first (Unix),
+/// since every stream holds a socket. 10 000 where the limit cannot be read.
+fn open_files() -> usize {
+    #[cfg(unix)]
+    {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit and setrlimit write and read the struct passed, nothing else.
+        unsafe {
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+                return 10_000;
+            }
+            if limit.rlim_cur < limit.rlim_max {
+                let raised = libc::rlimit {
+                    rlim_cur: limit.rlim_max,
+                    rlim_max: limit.rlim_max,
+                };
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &raised) == 0 {
+                    limit = raised;
+                }
+            }
+        }
+        usize::try_from(limit.rlim_cur)
+            .unwrap_or(usize::MAX)
+            .min(10_000_000)
+    }
+    #[cfg(not(unix))]
+    {
+        10_000
     }
 }
 

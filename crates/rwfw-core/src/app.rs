@@ -916,6 +916,10 @@ fn framework_routes() -> Router<AppState> {
         .route(declare("/favicon.ico"), get(favicon_handler))
         .route(declare("/components"), get(components_catalog))
         .route(declare("/__rwfw/livereload"), get(livereload_handler))
+        .route(
+            declare("/__rwfw/stream"),
+            get(crate::streams::endpoint::endpoint),
+        )
         .merge(crate::mail::dev::routes())
         .route(
             declare("/__rwfw/reactive/actions"),
@@ -962,6 +966,7 @@ async fn health_handler(
         "limits": state.limits.health(),
         "budgets": state.budgets.health(),
         "mail": crate::mail::maintain::health(&state).await,
+        "streams": state.streams.health(&state.bus),
     }))
 }
 

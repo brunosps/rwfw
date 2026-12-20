@@ -4,18 +4,22 @@
 //! This binary is its own `[[test]]`: every `channel!` linked into a binary must name a channel
 //! every app of that binary declares.
 
+use std::sync::Mutex;
+use std::time::Duration;
+
 use axum::Router;
 use axum::extract::Path;
 use axum::response::Response;
 use axum::routing::get;
 use rwfw_core::app::{AppState, RwfwApp};
+use rwfw_core::bus::Message;
 use rwfw_core::config::AppConfig;
 use rwfw_core::error::AppError;
 use rwfw_core::migration::{MigrationReport, run_pending_migrations};
 use rwfw_core::module::Module;
 use rwfw_core::routes::declare;
 use rwfw_core::streams::{Channels, Listen, rules};
-use rwfw_core::testing::TestApp;
+use rwfw_core::testing::{TestApp, TestStream};
 use rwfw_core::view::View;
 use serde_json::json;
 
@@ -55,9 +59,32 @@ impl Module for Live {
     }
 }
 
+/// The orders a test closed: their rule says no from then on.
+static CLOSED: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+/// The orders whose rule fails from now on.
+static FAILING: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+/// How many times the rule ran, by order.
+static CHECKS: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+
+fn checks(id: i64) -> usize {
+    CHECKS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|seen| **seen == id)
+        .count()
+}
+
+/// An order is open when its id is positive and no test closed it; order 13 fails.
 async fn order_rule(l: Listen) -> Result<bool, AppError> {
     let id: i64 = l.param("id")?;
-    Ok(id > 0)
+    CHECKS.lock().unwrap().push(id);
+    if id == 13 || FAILING.lock().unwrap().contains(&id) {
+        return Err(AppError::Internal(anyhow::anyhow!(
+            "the orders' database is down"
+        )));
+    }
+    Ok(id > 0 && !CLOSED.lock().unwrap().contains(&id))
 }
 
 async fn order(v: View, Path(id): Path<i64>) -> Response {
@@ -268,4 +295,494 @@ async fn production_needs_the_secret() {
         "streams: RWFW_SECRET_KEY is required when env is production and module `live` declares \
          channels"
     );
+}
+
+/// A stream of `tokens` that opened, after its `rwfw-open`. Without `since`, it owes no
+/// refresh at the opening.
+async fn opened(app: &TestApp, tokens: &[&str]) -> TestStream {
+    let mut stream = app.stream(tokens).open().await;
+    let open = stream.wait_for("rwfw-open").await;
+    assert_eq!(open.json()["v"], 1);
+    stream
+}
+
+#[rwfw_macros::test]
+async fn a_message_refreshes_the_page() {
+    let app = TestApp::boot(build, run_migrations).await;
+    // Right after the bus begins to listen (on Postgres, at the first subscription) a page is
+    // "unknown"; past the slack it is known.
+    let _listening = app.bus().await;
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    let token = app.channel_token("live.domains.{name}", &[("name", "acme.com")], None);
+    let mut stream = app
+        .stream(&[&token])
+        .since(rwfw_core::streams::now_ms())
+        .open()
+        .await;
+    assert_eq!(stream.status(), 200);
+    assert_eq!(stream.header("content-type"), Some("text/event-stream"));
+    assert_eq!(
+        stream.header("cache-control"),
+        Some("no-cache, no-transform")
+    );
+    assert_eq!(stream.header("x-accel-buffering"), Some("no"));
+    let open = stream.wait_for("rwfw-open").await;
+    // The hidden tab closes after 30 s outside development; the open is in sync.
+    assert_eq!(open.json(), json!({ "v": 1, "hide": 30 }));
+    assert!(open.id.is_some(), "{open:?}");
+    assert!((1_000..=10_000).contains(&open.retry.unwrap()));
+
+    app.state()
+        .bus
+        .publish(Message::new("live.domains.acme:2Ecom", "1"))
+        .await
+        .unwrap();
+    let refresh = stream.assert_refresh().await;
+    assert_eq!(refresh.data, "1");
+    let id: u64 = refresh.id.unwrap().parse().unwrap();
+    assert!(id <= rwfw_core::streams::now_ms());
+    // Another channel is not this page's.
+    app.state()
+        .bus
+        .publish(Message::new("live.domains.other", "1"))
+        .await
+        .unwrap();
+    stream.assert_quiet(Duration::from_millis(300)).await;
+}
+
+#[rwfw_macros::test]
+async fn a_page_older_than_a_message_refreshes_at_once() {
+    let app = TestApp::boot(build, run_migrations).await;
+    // Wait past the slack of the bus's start, so "since" is known.
+    let _listening = app.bus().await;
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    let page = rwfw_core::streams::now_ms();
+    let token = app.channel_token("live.orders.{id}", &[("id", "7")], None);
+    app.state()
+        .bus
+        .publish(Message::new("live.orders.7", "x"))
+        .await
+        .unwrap();
+    let mut stream = app.stream(&[&token]).since(page).open().await;
+    let open = stream.wait_for("rwfw-open").await;
+    assert_eq!(open.id, None, "a refresh is owed: not in sync");
+    stream.assert_refresh().await;
+
+    // Nothing new since a later instant: in sync, no refresh.
+    let later = rwfw_core::streams::now_ms() + 2_100;
+    tokio::time::sleep(Duration::from_millis(2_200)).await;
+    let mut fresh = app.stream(&[&token]).since(later).open().await;
+    assert!(fresh.wait_for("rwfw-open").await.id.is_some());
+    fresh.assert_quiet(Duration::from_millis(300)).await;
+}
+
+#[rwfw_macros::test]
+async fn a_page_from_before_the_instance_knew_refreshes() {
+    let app = TestApp::boot(build, run_migrations).await;
+    let token = app.channel_token("live.orders.{id}", &[("id", "8")], None);
+    // Older than the boot: unknown, and with r=back the refresh goes out at once.
+    let mut stream = app.stream(&[&token]).since(1_000).back().open().await;
+    stream.wait_for("rwfw-open").await;
+    stream.assert_refresh().await;
+}
+
+#[rwfw_macros::test]
+async fn what_is_wrong_stops_the_stream() {
+    let app = TestApp::boot(build, run_migrations).await;
+    let mut garbage = app.stream(&["1.x.-.live.orders.1.AAAA"]).open().await;
+    assert_eq!(garbage.status(), 200);
+    let stop = garbage.assert_stopped("invalid").await;
+    assert_eq!(stop.json().get("key"), None);
+    assert_eq!(garbage.next_within(Duration::from_secs(1)).await, None);
+
+    // A token of another key: the page reloads once for new tokens.
+    let token = app.channel_token("live.orders.{id}", &[("id", "1")], None);
+    let (signed, _) = token.rsplit_once('.').unwrap();
+    let forged = format!("{signed}.AAAAAAAAAAAAAAAAAAAAAA");
+    let mut stream = app.stream(&[&forged]).open().await;
+    assert_eq!(stream.assert_stopped("invalid").await.json()["key"], true);
+
+    // A channel no page may listen to.
+    let token = app.channel_token("live.devices.{id}", &[("id", "1")], None);
+    app.stream(&[&token])
+        .open()
+        .await
+        .assert_stopped("invalid")
+        .await;
+
+    // A rule that says no: only a stop on the first opening, a refresh first on a reopening.
+    let token = app.channel_token("live.orders.{id}", &[("id", "0")], None);
+    let mut first = app.stream(&[&token]).open().await;
+    let event = first.next_event().await.unwrap();
+    assert_eq!(event.name.as_deref(), Some("rwfw-stop"), "{event:?}");
+    assert_eq!(event.json()["reason"], "denied");
+    let mut again = app.stream(&[&token]).retry().open().await;
+    assert_eq!(
+        again.next_event().await.unwrap().name.as_deref(),
+        Some("rwfw-refresh")
+    );
+    again.assert_stopped("denied").await;
+
+    // A rule that fails: the page tries again later.
+    let token = app.channel_token("live.orders.{id}", &[("id", "13")], None);
+    let stop = app
+        .stream(&[&token])
+        .open()
+        .await
+        .assert_stopped("renew")
+        .await;
+    assert!(stop.json()["retry"].as_u64().unwrap() >= 1_000);
+
+    // A user's tag without that session.
+    let token = app.channel_token(
+        "live.orders.{id}",
+        &[("id", "1")],
+        Some(uuid::Uuid::now_v7()),
+    );
+    app.stream(&[&token])
+        .open()
+        .await
+        .assert_stopped("signed_out")
+        .await;
+}
+
+#[rwfw_macros::test]
+async fn the_origin_must_be_the_apps() {
+    let app = TestApp::boot(build, run_migrations).await;
+    let token = app.channel_token("live.orders.{id}", &[("id", "2")], None);
+    for (name, value) in [
+        ("sec-fetch-site", "cross-site"),
+        ("origin", "https://evil.example"),
+        ("origin", "null"),
+    ] {
+        let mut stream = app.stream(&[&token]).header(name, value).open().await;
+        stream.assert_stopped("invalid").await;
+    }
+    let navigate = app
+        .stream(&[&token])
+        .header("sec-fetch-mode", "navigate")
+        .open()
+        .await;
+    assert_eq!(navigate.status(), 403);
+    let mut fetch_headers = app
+        .stream(&[&token])
+        .header("sec-fetch-site", "same-origin")
+        .open()
+        .await;
+    fetch_headers.wait_for("rwfw-open").await;
+    let mut same = app.stream(&[&token]).same_origin().open().await;
+    same.wait_for("rwfw-open").await;
+    // Another port of the same host is another origin.
+    let other = app.serve().await;
+    let mut stream = app.stream(&[&token]).header("origin", &other).open().await;
+    stream.assert_stopped("invalid").await;
+}
+
+#[rwfw_macros::test]
+async fn a_full_bucket_stops_its_oldest_stream() {
+    let app = TestApp::builder()
+        .config("streams.max_per_ip", 1)
+        .boot(build, run_migrations)
+        .await;
+    let token = app.channel_token("live.orders.{id}", &[("id", "3")], None);
+    let mut older = opened(&app, &[&token]).await;
+    let _newer = opened(&app, &[&token]).await;
+    let stop = older.assert_stopped("full").await;
+    let retry = stop.json()["retry"].as_u64().unwrap();
+    assert!((60_000..=300_000).contains(&retry), "{retry}");
+}
+
+#[rwfw_macros::test]
+async fn too_many_opens_are_refused() {
+    let app = TestApp::boot(build, run_migrations).await;
+    let token = app.channel_token("live.orders.{id}", &[("id", "4")], None);
+    let mut open = Vec::new();
+    for _ in 0..20 {
+        open.push(opened(&app, &[&token]).await);
+    }
+    app.stream(&[&token])
+        .open()
+        .await
+        .assert_stopped("full")
+        .await;
+    let health = app.get("/health").send().await.assert_ok().json_value();
+    assert_eq!(health["streams"]["open"], 20);
+    assert!(health["streams"]["known_since"].as_u64().unwrap() > 0);
+}
+
+#[rwfw_macros::test]
+async fn a_stream_ticks_and_ends_at_its_lifetime() {
+    let app = TestApp::builder()
+        .config("streams.tick_secs", 1)
+        .config("streams.max_lifetime_secs", 3)
+        .boot(build, run_migrations)
+        .await;
+    let token = app.channel_token("live.orders.{id}", &[("id", "5")], None);
+    let mut stream = opened(&app, &[&token]).await;
+    let tick = stream.wait_for("rwfw-tick").await;
+    assert_eq!(tick.data, "0");
+    assert!(tick.id.is_some(), "in sync: {tick:?}");
+    let stop = stream.assert_stopped("renew").await;
+    assert!(stop.json()["retry"].as_u64().unwrap() <= 2_000);
+    assert_eq!(stream.next_within(Duration::from_secs(1)).await, None);
+}
+
+#[rwfw_macros::test]
+async fn a_gap_refreshes_and_the_end_of_the_bus_stops() {
+    let app = TestApp::boot(build, run_migrations).await;
+    let token = app.channel_token("live.orders.{id}", &[("id", "6")], None);
+    let mut stream = opened(&app, &[&token]).await;
+    app.bus().await.gap().await;
+    stream.assert_refresh().await;
+
+    app.state().bus.close();
+    let stop = stream.assert_stopped("renew").await;
+    let retry = stop.json()["retry"].as_u64().unwrap();
+    assert!((1_000..=10_000).contains(&retry), "{retry}");
+}
+
+#[rwfw_macros::test]
+async fn a_notice_checks_the_rules_again() {
+    let app = TestApp::boot(build, run_migrations).await;
+    let token = app.channel_token("live.orders.{id}", &[("id", "21")], None);
+    let mut stream = opened(&app, &[&token]).await;
+    CLOSED.lock().unwrap().push(21);
+    rwfw_core::streams::recheck_all(&app.state().bus, app.db())
+        .await
+        .unwrap();
+    // The refresh first: the page's GET shows what the person may see now.
+    stream.assert_refresh().await;
+    stream.assert_stopped("denied").await;
+}
+
+#[rwfw_macros::test]
+async fn the_window_joins_the_next_messages() {
+    let app = TestApp::builder()
+        .config("streams.refresh_min_ms", 1_000)
+        .boot(build, run_migrations)
+        .await;
+    let token = app.channel_token("live.orders.{id}", &[("id", "30")], None);
+    let mut stream = opened(&app, &[&token]).await;
+    let bus = &app.state().bus;
+    bus.publish(Message::new("live.orders.30", "1"))
+        .await
+        .unwrap();
+    let first = stream.assert_refresh().await;
+    for n in 2..6 {
+        bus.publish(Message::new("live.orders.30", n))
+            .await
+            .unwrap();
+    }
+    // One refresh at the end of the window, for the four.
+    let second = stream.assert_refresh().await;
+    let gap =
+        second.id.unwrap().parse::<u64>().unwrap() - first.id.unwrap().parse::<u64>().unwrap();
+    assert!(gap >= 900, "{gap}");
+    stream.assert_quiet(Duration::from_millis(1_300)).await;
+}
+
+#[rwfw_macros::test]
+async fn a_publish_between_the_page_and_the_stream_refreshes() {
+    let app = TestApp::boot(build, run_migrations).await;
+    let _listening = app.bus().await;
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    let page = app.get("/live/orders/31").send().await.assert_ok();
+    let token = token_of(&page.text());
+    let (t, _, _) = fields(&token);
+    app.state()
+        .bus
+        .publish(Message::new("live.orders.31", "x"))
+        .await
+        .unwrap();
+    let mut stream = app.stream(&[&token]).since(t).open().await;
+    stream.wait_for("rwfw-open").await;
+    stream.assert_refresh().await;
+}
+
+#[rwfw_macros::test]
+async fn after_a_gap_the_tick_has_no_id_until_the_refresh() {
+    let app = TestApp::builder()
+        .config("streams.tick_secs", 1)
+        .config("bus.refresh_jitter_ms", 4_000)
+        .boot(build, run_migrations)
+        .await;
+    let token = app.channel_token("live.orders.{id}", &[("id", "32")], None);
+    let mut stream = app.stream(&[&token]).open().await;
+    stream.wait_for("rwfw-open").await;
+    app.bus().await.gap().await;
+    // The refresh waits up to 4 s; a tick before it is not in sync.
+    loop {
+        let event = stream.next_within(Duration::from_secs(6)).await.unwrap();
+        match event.name.as_deref() {
+            Some("rwfw-tick") => assert_eq!(event.id, None, "{event:?}"),
+            Some("rwfw-refresh") => break,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+#[rwfw_macros::test]
+async fn the_lifetime_sends_the_owed_refresh_first() {
+    let app = TestApp::builder()
+        .config("streams.refresh_min_ms", 10_000)
+        .config("streams.max_lifetime_secs", 3)
+        .boot(build, run_migrations)
+        .await;
+    let token = app.channel_token("live.orders.{id}", &[("id", "33")], None);
+    let mut stream = opened(&app, &[&token]).await;
+    let bus = &app.state().bus;
+    bus.publish(Message::new("live.orders.33", "1"))
+        .await
+        .unwrap();
+    stream.assert_refresh().await;
+    // The next one is owed past the end of the stream's life.
+    bus.publish(Message::new("live.orders.33", "2"))
+        .await
+        .unwrap();
+    let event = stream.next_within(Duration::from_secs(5)).await.unwrap();
+    assert_eq!(event.name.as_deref(), Some("rwfw-refresh"), "{event:?}");
+    stream.assert_stopped("renew").await;
+}
+
+#[rwfw_macros::test]
+async fn a_rule_that_fails_at_a_check_keeps_the_stream() {
+    let app = TestApp::boot(build, run_migrations).await;
+    let token = app.channel_token("live.orders.{id}", &[("id", "34")], None);
+    let mut stream = opened(&app, &[&token]).await;
+    FAILING.lock().unwrap().push(34);
+    rwfw_core::streams::recheck_all(&app.state().bus, app.db())
+        .await
+        .unwrap();
+    stream.assert_quiet(Duration::from_secs(3)).await;
+}
+
+#[rwfw_macros::test]
+async fn notices_in_a_burst_make_one_check() {
+    let app = TestApp::boot(build, run_migrations).await;
+    let token = app.channel_token("live.orders.{id}", &[("id", "35")], None);
+    let mut stream = opened(&app, &[&token]).await;
+    assert_eq!(checks(35), 1);
+    for _ in 0..5 {
+        rwfw_core::streams::recheck_all(&app.state().bus, app.db())
+            .await
+            .unwrap();
+    }
+    // A notice whose id is no user's is ignored.
+    app.state()
+        .bus
+        .publish(Message::new(rwfw_core::streams::RECHECK, "nobody"))
+        .await
+        .unwrap();
+    stream.assert_quiet(Duration::from_secs(3)).await;
+    assert_eq!(checks(35), 2);
+}
+
+#[rwfw_macros::test]
+async fn past_max_channels_the_first_ones_count() {
+    let app = TestApp::builder()
+        .config("streams.max_channels", 1)
+        .boot(build, run_migrations)
+        .await;
+    let first = app.channel_token("live.orders.{id}", &[("id", "36")], None);
+    let second = app.channel_token("live.orders.{id}", &[("id", "37")], None);
+    let mut stream = opened(&app, &[&first, &second]).await;
+    let bus = &app.state().bus;
+    bus.publish(Message::new("live.orders.37", "1"))
+        .await
+        .unwrap();
+    stream.assert_quiet(Duration::from_millis(500)).await;
+    bus.publish(Message::new("live.orders.36", "1"))
+        .await
+        .unwrap();
+    stream.assert_refresh().await;
+}
+
+#[rwfw_macros::test]
+async fn the_instance_has_a_ceiling() {
+    let app = TestApp::builder()
+        .config("streams.max_total", 1)
+        .boot(build, run_migrations)
+        .await;
+    let token = app.channel_token("live.orders.{id}", &[("id", "38")], None);
+    let _one = opened(&app, &[&token]).await;
+    app.stream(&[&token])
+        .open()
+        .await
+        .assert_stopped("full")
+        .await;
+}
+
+#[rwfw_macros::test]
+async fn a_refused_origin_runs_no_rule() {
+    let app = TestApp::boot(build, run_migrations).await;
+    let token = app.channel_token("live.orders.{id}", &[("id", "39")], None);
+    app.stream(&[&token])
+        .header("origin", "https://evil.example")
+        .open()
+        .await
+        .assert_stopped("invalid")
+        .await;
+    assert_eq!(checks(39), 0);
+}
+
+#[rwfw_macros::test]
+async fn a_trusted_proxy_and_app_url_name_the_origin() {
+    let app = TestApp::builder()
+        .config("server.trusted_proxies", vec!["127.0.0.1/32"])
+        .config("app.url", "https://app.example")
+        .boot(build, run_migrations)
+        .await;
+    let token = app.channel_token("live.orders.{id}", &[("id", "40")], None);
+    let open = |origin: &'static str, forwarded: Option<&'static str>| {
+        let mut request = app
+            .stream(&[&token])
+            .header("origin", origin)
+            .header("x-forwarded-for", "203.0.113.9");
+        if let Some(host) = forwarded {
+            request = request.header("x-forwarded-host", host);
+        }
+        request.open()
+    };
+    open("https://public.example", Some("public.example"))
+        .await
+        .wait_for("rwfw-open")
+        .await;
+    open("https://app.example", None)
+        .await
+        .wait_for("rwfw-open")
+        .await;
+    open("https://public.example", None)
+        .await
+        .assert_stopped("invalid")
+        .await;
+
+    // Without trusted proxies, the forwarded host does not count.
+    let direct = TestApp::boot(build, run_migrations).await;
+    let token = direct.channel_token("live.orders.{id}", &[("id", "40")], None);
+    direct
+        .stream(&[&token])
+        .header("origin", "https://public.example")
+        .header("x-forwarded-host", "public.example")
+        .open()
+        .await
+        .assert_stopped("invalid")
+        .await;
+}
+
+#[rwfw_macros::test]
+async fn on_postgres_another_instance_publishes() {
+    let app = TestApp::boot(build, run_migrations).await;
+    if !app.database_url().starts_with("postgres") {
+        return;
+    }
+    let other = app.another_instance(build).await;
+    let token = app.channel_token("live.orders.{id}", &[("id", "41")], None);
+    let mut stream = opened(&app, &[&token]).await;
+    other
+        .state()
+        .bus
+        .publish(Message::new("live.orders.41", "1"))
+        .await
+        .unwrap();
+    stream.assert_refresh().await;
 }

@@ -353,3 +353,60 @@ fn a_full_queue_at_commit_is_recognized() {
     assert!(!is_queue_full("deadlock detected"));
     assert!(QUEUE_FULL.contains("application_name rwfw_bus"));
 }
+
+#[test]
+fn the_memory_says_what_changed_since() {
+    use registry::{Freshness, SLACK_MS};
+    let registry = registry::Registry::with_history(8, Phase::Listening, 60, 3);
+    let start = crate::streams::now_ms();
+    // Nothing is known before the bus listened.
+    assert_eq!(
+        registry.freshness(["a"], start - 10_000, start),
+        Freshness::Unknown { old: false }
+    );
+    // Past the slack, a page with nothing new is fresh.
+    assert_eq!(
+        registry.freshness(["a"], start + 3_000, start + 5_000),
+        Freshness::Fresh
+    );
+    // A message on `a` changes the pages that knew of things before it, with the slack.
+    registry.dispatch(Message::new("a", "1"));
+    let at = crate::streams::now_ms();
+    assert_eq!(
+        registry.freshness(["b", "a"], at, at + 10_000),
+        Freshness::Changed
+    );
+    assert_eq!(
+        registry.freshness(["b"], at + SLACK_MS + 500, at + 10_000),
+        Freshness::Fresh
+    );
+    // Older than the window: unknown, and old.
+    assert_eq!(
+        registry.freshness(["b"], at, at + 70_000),
+        Freshness::Unknown { old: true }
+    );
+    assert!(registry.known_since(at + 70_000) >= at + 10_000);
+}
+
+#[test]
+fn a_full_memory_and_an_outage_move_the_edge() {
+    let registry = registry::Registry::with_history(8, Phase::Listening, 600, 2);
+    std::thread::sleep(Duration::from_millis(10));
+    let before = crate::streams::now_ms();
+    for channel in ["a", "b", "c"] {
+        registry.dispatch(Message::new(channel, "1"));
+    }
+    // `a` was dropped to keep two channels: the edge moved to it.
+    let now = crate::streams::now_ms();
+    assert!(registry.known_since(now) >= before);
+    // Out of listening, nothing is known; back, the edge is the return.
+    registry.set_phase(Phase::Out);
+    let out = crate::streams::now_ms() + 30_000;
+    assert_eq!(registry.known_since(out), out);
+    let back = crate::streams::now_ms();
+    registry.set_phase(Phase::Listening);
+    assert!(registry.known_since(back + 30_000) >= back);
+    assert_eq!(registry.subscribers("a"), 0);
+    let _sub = registry.register(vec!["a".into()]).unwrap();
+    assert_eq!(registry.subscribers("a"), 1);
+}
