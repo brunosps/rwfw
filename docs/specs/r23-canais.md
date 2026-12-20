@@ -1,6 +1,6 @@
 # R23 — Canais: `<x-stream>` assinado, `channels.rs` por módulo, endpoint SSE único
 
-Status: pronta em 20/12/2026, sai na 0.1.0-alpha.25; o que a implementação mudou está em "O que a implementação
+Status: pronta em 20/12/2026, saiu na 0.1.0-alpha.25; o que a implementação mudou está em "O que a implementação
 mudou", antes das alternativas descartadas. Aprovada em 19/12/2026 (segunda versão). Saiu de três levantamentos
 (`~/trabalho/rwfw/r23/pesquisa-codigo.md`, `levantamento-apps.md`, `pesquisa-referencias.md`), da entrevista com sete
 escolhas (`escolhas.md`), da revisão adversarial em três lentes (`revisao-codigo.md`, `revisao-fatos.md`,
