@@ -712,6 +712,9 @@ pub struct AppConfig {
     /// a file or the environment: the boot does not refuse an app with jobs, and no worker or
     /// watcher starts on its own.
     test_harness: bool,
+    /// The base of the streams' key a host gives when there is no `secret_key`: the desktop's,
+    /// random per run (`rwfw-tauri`). Never from a file or the environment.
+    streams_key: Option<std::sync::Arc<[u8]>>,
 }
 
 impl AppConfig {
@@ -732,6 +735,7 @@ impl AppConfig {
         Ok(Self {
             inner: config,
             test_harness: false,
+            streams_key: None,
         })
     }
 
@@ -1102,6 +1106,7 @@ impl AppConfig {
         Ok(Self {
             inner: config,
             test_harness: true,
+            streams_key: None,
         })
     }
 
@@ -1139,6 +1144,7 @@ impl AppConfig {
         Ok(Self {
             inner: config,
             test_harness: true,
+            streams_key: None,
         })
     }
 
@@ -1146,6 +1152,25 @@ impl AppConfig {
     /// `security.rate_limit.enabled`). For tests that need a non-default knob
     /// without touching process-global environment variables.
     #[doc(hidden)]
+    /// A base of the streams' key of this run, for when the config has no `secret_key`: the
+    /// desktop's (`rwfw-tauri`), whose pages live as long as the process. It leaves `secret_key`
+    /// alone, which also feeds the auth module's hashes, the limits and the reactive key.
+    #[doc(hidden)]
+    pub fn with_random_streams_key(mut self) -> Self {
+        let key: Vec<u8> = uuid::Uuid::new_v4()
+            .as_bytes()
+            .iter()
+            .chain(uuid::Uuid::new_v4().as_bytes())
+            .copied()
+            .collect();
+        self.streams_key = Some(key.into());
+        self
+    }
+
+    pub(crate) fn streams_key(&self) -> Option<&[u8]> {
+        self.streams_key.as_deref()
+    }
+
     pub fn with_override<V: Into<config::Value>>(
         self,
         key: &str,
@@ -1158,6 +1183,7 @@ impl AppConfig {
         Ok(Self {
             inner: config,
             test_harness: self.test_harness,
+            streams_key: self.streams_key,
         })
     }
 }
@@ -1199,6 +1225,7 @@ mod tests {
         AppConfig {
             inner: config,
             test_harness: false,
+            streams_key: None,
         }
         .bus()
     }
@@ -1352,6 +1379,7 @@ mod tests {
         AppConfig {
             inner: config,
             test_harness: false,
+            streams_key: None,
         }
     }
 
@@ -1545,6 +1573,7 @@ mod tests {
         AppConfig {
             inner: config,
             test_harness: false,
+            streams_key: None,
         }
         .security()
     }

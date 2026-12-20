@@ -19,6 +19,10 @@ use tokio_util::sync::CancellationToken;
 /// How long the running jobs get when the window closes.
 pub const SHUTDOWN: Duration = Duration::from_secs(2);
 
+/// How long [`ServerHandle::shutdown`] waits for the server's open connections, such as a live
+/// page's stream, which only the bus's end closes (`jobs.shutdown_secs`'s default).
+pub const JOIN_DEADLINE: Duration = Duration::from_secs(8);
+
 #[cfg(feature = "desktop")]
 pub mod desktop;
 
@@ -75,11 +79,20 @@ impl ServerHandle {
         released
     }
 
-    /// Trigger graceful shutdown and await the server task. The jobs get [`SHUTDOWN`].
+    /// Trigger graceful shutdown and await the server task, up to [`JOIN_DEADLINE`]. The jobs
+    /// get [`SHUTDOWN`].
     pub async fn shutdown(mut self) {
         self.stop_jobs(SHUTDOWN).await;
-        // Await via `&mut` (not by-move) because `ServerHandle` is `Drop`.
-        let _ = (&mut self.join).await;
+        // Await via `&mut` (not by-move) because `ServerHandle` is `Drop`. A server built by
+        // `serve_in_background_with` has no bus to close, and its open streams would hold the
+        // graceful shutdown for good.
+        if tokio::time::timeout(JOIN_DEADLINE, &mut self.join)
+            .await
+            .is_err()
+        {
+            tracing::warn!("rwfw-tauri: open connections held the server past 8s; it stops");
+            self.join.abort();
+        }
     }
 }
 
@@ -101,7 +114,9 @@ where
     F: FnOnce(AppConfig) -> Fut,
     Fut: Future<Output = anyhow::Result<App>>,
 {
-    let config = config.with_override("role", "all")?;
+    let config = config
+        .with_override("role", "all")?
+        .with_random_streams_key();
     let (router, state) = build_app(config).await?.into_parts();
     let worker = Worker::start(state.clone()).await?;
     let mut handle = serve(router).await?;
@@ -123,7 +138,7 @@ where
     F: FnOnce(AppConfig) -> Fut,
     Fut: Future<Output = anyhow::Result<Router>>,
 {
-    let router = router_factory(config).await?;
+    let router = router_factory(config.with_random_streams_key()).await?;
     serve(router).await
 }
 

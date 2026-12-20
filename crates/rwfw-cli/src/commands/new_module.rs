@@ -34,6 +34,7 @@ pub async fn run(name: &str) -> anyhow::Result<()> {
         migrations_mod_rs(),
     )?;
     fs::write(module_dir.join("src/schedule.rs"), schedule_rs())?;
+    fs::write(module_dir.join("src/channels.rs"), channels_rs(&module))?;
     fs::write(module_dir.join("src/limits.rs"), limits_rs(&module))?;
     fs::write(module_dir.join("src/mail.rs"), mail_rs(&module))?;
     fs::write(module_dir.join("web/templates/mail/.gitkeep"), "")?;
@@ -177,7 +178,8 @@ tracing = {{ workspace = true }}
 
 fn lib_rs(module: &str, pascal: &str, title: &str) -> String {
     format!(
-        r#"pub mod limits;
+        r#"pub mod channels;
+pub mod limits;
 pub mod mail;
 pub mod migrations;
 pub mod schedule;
@@ -241,6 +243,10 @@ impl Module for {pascal}Module {{
     fn limits(&self, l: &mut rwfw_core::limits::Limits) {{
         limits::declare(l)
     }}
+
+    fn channels(&self, c: &mut rwfw_core::streams::Channels) {{
+        channels::declare(c)
+    }}
 }}
 
 inventory::submit! {{
@@ -280,6 +286,38 @@ use rwfw_core::schedule::Schedule;
 pub fn declare(_s: &mut Schedule) {}
 "#
     .to_string()
+}
+
+fn channels_rs(module: &str) -> String {
+    let name = module.replace('-', "_");
+    format!(
+        r#"//! This module's channels and who may listen to each one (`rwfw docs streams`). A page that
+//! shows what others change listens with `<x-stream>`, and refreshes by morph when a handler
+//! publishes after it wrote:
+//!
+//! ```ignore
+//! use rwfw_core::streams::{{Listen, rules}};
+//!
+//! pub fn declare(c: &mut Channels) {{
+//!     c.channel("{name}.board", rules::authenticated);
+//!     c.channel("{name}.orders.{{id}}", |l: Listen| async move {{
+//!         // The rule decides with the session's user: is the order theirs?
+//!         let Some(user) = l.user() else {{ return Ok(false) }};
+//!         let id: i64 = l.param("id")?;
+//!         OrderRepository::new(l.state().db.clone()).belongs_to(id, user.id).await
+//!     }});
+//! }}
+//! ```
+//!
+//! The page: `<x-stream :channel="channel('{name}.orders.{{id}}', id=order.id)" />`. The handler,
+//! after the write: `state.bus.publish(Message::new(channel!("{name}.orders.{{id}}", id = order.id)?,
+//! order.id))`. By convention the names start with the module's (`{name}.`).
+
+use rwfw_core::streams::Channels;
+
+pub fn declare(_c: &mut Channels) {{}}
+"#
+    )
 }
 
 fn mail_rs(module: &str) -> String {

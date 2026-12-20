@@ -2,24 +2,36 @@
 // Subscribes to the server's file watcher over SSE and either hot-swaps the
 // stylesheet (CSS change — no reload, keeps scroll/form state) or reloads the
 // page (template/asset change). Hand-written, npm-free, no build step.
+//
+// The stream closes 5 s after the tab is hidden (HTTP/1.1 allows six
+// connections a server, and a live page holds one too) and opens again when the
+// tab comes back. The server sends a generation (its start and the changes
+// since) at the opening: the page reloads only when it moved, which is also what
+// happens after the dev server restarted.
 (function () {
   "use strict";
 
-  var everConnected = false;
+  var HIDDEN_CLOSE_MS = 5000;
+  var source = null;
+  var generation = null;
+  var hiddenTimer = null;
 
   function connect() {
-    var source = new EventSource("/__rwfw/livereload");
+    source = new EventSource("/__rwfw/livereload");
 
-    source.onopen = function () {
-      if (everConnected) {
-        // Reconnected after the dev server restarted — reload to catch up.
+    source.addEventListener("generation", function (event) {
+      if (generation !== null && event.data !== generation) {
+        // Something changed while the tab was away, or the server restarted.
         window.location.reload();
         return;
       }
-      everConnected = true;
-    };
+      generation = event.data;
+    });
 
     source.onmessage = function (event) {
+      if (event.lastEventId) {
+        generation = event.lastEventId;
+      }
       if (event.data === "css") {
         swapStylesheets();
       } else {
@@ -27,8 +39,24 @@
       }
     };
 
-    // EventSource reconnects automatically on error; nothing to do here.
+    // EventSource reconnects automatically on error; the generation decides.
   }
+
+  function disconnect() {
+    if (source) {
+      source.close();
+      source = null;
+    }
+  }
+
+  document.addEventListener("visibilitychange", function () {
+    clearTimeout(hiddenTimer);
+    if (document.visibilityState === "hidden") {
+      hiddenTimer = setTimeout(disconnect, HIDDEN_CLOSE_MS);
+    } else if (!source) {
+      connect();
+    }
+  });
 
   function swapStylesheets() {
     var links = document.querySelectorAll('link[rel="stylesheet"]');

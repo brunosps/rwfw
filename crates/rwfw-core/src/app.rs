@@ -135,7 +135,6 @@ pub struct RwfwApp {
     schedules: Vec<ScheduleHook>,
     limits: Vec<LimitsHook>,
     channels: Vec<ChannelsHook>,
-    streams_key: Option<Vec<u8>>,
     mail_transports: std::collections::HashMap<String, Arc<dyn crate::mail::Transport>>,
 }
 
@@ -159,7 +158,6 @@ impl RwfwApp {
             schedules: Vec::new(),
             limits: Vec::new(),
             channels: Vec::new(),
-            streams_key: None,
             mail_transports: std::collections::HashMap::new(),
         }
     }
@@ -177,14 +175,6 @@ impl RwfwApp {
         declare: impl FnOnce(&mut crate::streams::Channels) + Send + 'static,
     ) -> Self {
         self.channels.push(Box::new(declare));
-        self
-    }
-
-    /// The base of the streams' key when the config has no `secret_key`: the desktop gives one
-    /// of its own, random per run, and leaves `secret_key` alone.
-    #[doc(hidden)]
-    pub fn streams_key(mut self, key: impl Into<Vec<u8>>) -> Self {
-        self.streams_key = Some(key.into());
         self
     }
 
@@ -471,12 +461,7 @@ impl RwfwApp {
             declare(&mut channels);
         }
         let channel_table = crate::streams::channels::ChannelTable::build(channels)?;
-        let streams_key = crate::streams::resolve_key(
-            &self.config,
-            &channel_table,
-            role,
-            self.streams_key.as_deref(),
-        )?;
+        let streams_key = crate::streams::resolve_key(&self.config, &channel_table, role)?;
         if !channel_table.is_empty()
             && role != crate::config::Role::All
             && db.get_database_backend() == sea_orm::DatabaseBackend::Sqlite
@@ -1005,13 +990,24 @@ async fn livereload_handler(
         return axum::http::StatusCode::NOT_FOUND.into_response();
     }
 
-    let stream = BroadcastStream::new(state.dev_reload.subscribe()).filter_map(|msg| match msg {
+    // The generation first, then each change with the generation it makes: a tab that comes
+    // back (the script closes it while hidden) reloads only if the generation moved.
+    let generation = crate::dev_reload::generation();
+    let opening = tokio_stream::once(Ok::<_, std::convert::Infallible>(
+        Event::default()
+            .event("generation")
+            .id(generation.clone())
+            .data(generation),
+    ));
+    let changes = BroadcastStream::new(state.dev_reload.subscribe()).filter_map(|msg| match msg {
         Ok(token) => Some(Ok::<_, std::convert::Infallible>(
-            Event::default().data(token),
+            Event::default()
+                .id(crate::dev_reload::generation())
+                .data(token),
         )),
         Err(_) => None,
     });
-    Sse::new(stream)
+    Sse::new(opening.chain(changes))
         .keep_alive(KeepAlive::default())
         .into_response()
 }

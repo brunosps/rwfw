@@ -1,3 +1,4 @@
+pub mod channels;
 #[cfg(feature = "testing")]
 pub mod factories;
 pub mod migrations;
@@ -9,9 +10,7 @@ use axum::Router;
 use rwfw_core::app::AppState;
 use rwfw_core::auth::Permission;
 use rwfw_core::module::{Module, ModuleRegistration, NavItem};
-
-/// The bus channel of the posts: a message with the id of a new post (`docs/BUS.md`).
-pub const POSTS_CHANNEL: &str = "blog.posts";
+use rwfw_core::streams::Channels;
 
 #[rwfw_macros::rwfw_routes("src/routes")]
 pub struct BlogRoutes;
@@ -32,6 +31,10 @@ impl Module for BlogModule {
 
     fn routes(&self) -> Router<AppState> {
         BlogRoutes::generated_routes()
+    }
+
+    fn channels(&self, c: &mut Channels) {
+        channels::declare(c);
     }
 
     fn nav_items(&self) -> Vec<NavItem> {

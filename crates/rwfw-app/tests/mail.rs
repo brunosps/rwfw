@@ -24,9 +24,9 @@ async fn an_export_that_ends_sends_its_mail(app: TestApp) {
     let sent = mail.last_to("ana@example.com");
     assert_eq!(sent.mailable(), "demo.export_ready");
     assert_eq!(sent.subject(), format!("Export #{export_id} is ready"));
-    let link = format!("http://localhost/demo/poll?export={export_id}");
+    let link = format!("http://localhost/demo/exports/{export_id}");
     assert_eq!(
-        sent.link_containing("/demo/poll").as_deref(),
+        sent.link_containing("/demo/exports/").as_deref(),
         Some(link.as_str())
     );
     assert!(sent.text().contains(&link), "{}", sent.text());

@@ -3,5 +3,5 @@
 {% block content %}
 <h1>Export #{{ export_id }} is ready</h1>
 <p>The export of {{ rows }} rows ended.</p>
-<p><a class="button" href="{{ route('/demo/poll') }}?export={{ export_id }}">Open the export</a></p>
+<p><a class="button" href="{{ route('/demo/exports/{id}', id=export_id) }}">Open the export</a></p>
 {% endblock %}

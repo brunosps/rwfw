@@ -1007,3 +1007,40 @@ async fn a_data_stream_is_refused_as_a_page_is() {
         .assert_stopped("invalid")
         .await;
 }
+
+#[tokio::test]
+async fn the_livereload_says_its_generation_first() {
+    use tokio_stream::StreamExt;
+    use tower::ServiceExt;
+    // The test harness is `env: test`, which has no livereload: an app of its own, in
+    // development, on a database of its own.
+    let path = std::env::temp_dir().join(format!("rwfw-livereload-{}.db", uuid::Uuid::new_v4()));
+    let config = AppConfig::for_test_sqlite(path.to_str().unwrap())
+        .unwrap()
+        .with_override("env", "development")
+        .unwrap();
+    let db = rwfw_core::db::connect(&config).await.unwrap();
+    run_pending_migrations(&db, &[]).await.unwrap();
+    let router = build(config).await.unwrap();
+    let request = axum::http::Request::builder()
+        .uri("/__rwfw/livereload")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let mut body = response.into_body().into_data_stream();
+    let first = String::from_utf8(body.next().await.unwrap().unwrap().to_vec()).unwrap();
+    let generation = first
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .unwrap();
+    assert!(first.contains("event: generation\n"), "{first:?}");
+    assert!(first.contains(&format!("id: {generation}\n")), "{first:?}");
+    let (started, changes) = generation.split_once('-').unwrap();
+    assert!(started.parse::<u64>().unwrap() <= rwfw_core::streams::now_ms());
+    changes.parse::<u64>().unwrap();
+    drop(db);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}

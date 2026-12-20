@@ -2,4 +2,4 @@
 {% block content %}Export #{{ export_id }} is ready.
 
 The export of {{ rows }} rows ended. Open it at:
-{{ route('/demo/poll') }}?export={{ export_id }}{% endblock %}
+{{ route('/demo/exports/{id}', id=export_id) }}{% endblock %}

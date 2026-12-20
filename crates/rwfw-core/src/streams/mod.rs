@@ -216,7 +216,6 @@ pub(crate) fn resolve_key(
     config: &AppConfig,
     table: &ChannelTable,
     role: Role,
-    given: Option<&[u8]>,
 ) -> anyhow::Result<Option<[u8; 32]>> {
     if !table.has_listenable() {
         return Ok(None);
@@ -224,7 +223,7 @@ pub(crate) fn resolve_key(
     let env = config.env();
     let base: Vec<u8> = if let Some(secret) = config.secret_key() {
         secret
-    } else if let Some(given) = given {
+    } else if let Some(given) = config.streams_key() {
         given.to_vec()
     } else if config.is_env_declared() && (config.is_development() || env == "test") {
         let root = std::env::current_dir()
@@ -286,7 +285,6 @@ mod tests {
             &config(&[("env", "production")]),
             &table(rules::anyone),
             Role::All,
-            None,
         )
         .unwrap_err()
         .to_string();
@@ -301,7 +299,6 @@ mod tests {
                 &config(&[("env", "staging")]),
                 &table(rules::anyone),
                 Role::Web,
-                None
             )
             .is_err()
         );
@@ -311,7 +308,6 @@ mod tests {
                 &config(&[("env", "production")]),
                 &table(rules::anyone),
                 Role::Worker,
-                None
             )
             .unwrap(),
             None
@@ -321,7 +317,6 @@ mod tests {
                 &config(&[("env", "production")]),
                 &table(rules::nobody),
                 Role::All,
-                None
             )
             .unwrap(),
             None
@@ -334,7 +329,6 @@ mod tests {
             &config(&[("env", "production"), ("secret_key", "s3cret")]),
             &table(rules::anyone),
             Role::All,
-            None,
         )
         .unwrap()
         .unwrap();
@@ -342,7 +336,6 @@ mod tests {
             &config(&[("env", "staging"), ("secret_key", "s3cret")]),
             &table(rules::anyone),
             Role::All,
-            None,
         )
         .unwrap()
         .unwrap();
@@ -352,7 +345,6 @@ mod tests {
             &config(&[("env", "test")]),
             &table(rules::anyone),
             Role::All,
-            None,
         )
         .unwrap()
         .unwrap();
@@ -360,19 +352,21 @@ mod tests {
             &config(&[("env", "test")]),
             &table(rules::anyone),
             Role::All,
-            None,
         )
         .unwrap()
         .unwrap();
         assert_eq!(test, again);
-        let given = resolve_key(
-            &config(&[("env", "production")]),
-            &table(rules::anyone),
-            Role::All,
-            Some(b"desktop"),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(given, token::subkey(b"desktop", "production"));
+        // The desktop's key of the run: production without a secret boots, and each run signs
+        // with another key.
+        let desktop = |_| {
+            resolve_key(
+                &config(&[("env", "production")]).with_random_streams_key(),
+                &table(rules::anyone),
+                Role::All,
+            )
+            .unwrap()
+            .unwrap()
+        };
+        assert_ne!(desktop(1), desktop(2));
     }
 }

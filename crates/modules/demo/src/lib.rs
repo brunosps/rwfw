@@ -1,5 +1,7 @@
+pub mod channels;
 pub mod export;
 pub mod mail;
+pub mod migrations;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,6 +16,7 @@ use rwfw_core::app::AppState;
 use rwfw_core::module::{Module, ModuleRegistration, NavItem};
 use rwfw_core::reactive::Ctx;
 use rwfw_core::routes::declare;
+use rwfw_core::streams::Channels;
 use rwfw_core::view::View;
 use rwfw_macros::{ReactiveComponent, reactive_actions, route};
 use serde::{Deserialize, Serialize};
@@ -84,6 +87,15 @@ impl Module for DemoModule {
             .route(declare("/poll"), axum::routing::get(poll).post(start_job))
             .route(declare("/poll/broken"), axum::routing::get(broken))
             .route(declare("/export"), axum::routing::post(export::start))
+            .route(declare("/exports/{id}"), axum::routing::get(export::show))
+    }
+
+    fn channels(&self, c: &mut Channels) {
+        channels::declare(c);
+    }
+
+    fn migrations(&self) -> Vec<rwfw_core::migration::Migration> {
+        migrations::migrations()
     }
 
     fn nav_items(&self) -> Vec<NavItem> {

@@ -1,25 +1,25 @@
-//! `demo.export`, the example of `docs/JOBS.md`: a job that builds an export in steps and
-//! publishes its progress on the bus, so a page can follow it. `POST /demo/export` enqueues
-//! one in the request's transaction and answers with its id. With `notify`, the end sends the
-//! mail `demo.export_ready` (`docs/MAIL.md`) in the job's transaction.
+//! `demo.export`, the example of `docs/JOBS.md` and `docs/STREAMS.md`: a job that builds an export
+//! in steps. `POST /demo/export` enqueues one and writes its row in the request's transaction, and
+//! goes to `GET /demo/exports/{id}`, a live page: each step writes its percent and then publishes
+//! on `demo.exports.{id}`, and the page refreshes. With `notify`, the end sends the mail
+//! `demo.export_ready` (`docs/MAIL.md`) in the job's transaction.
 
 use std::time::Duration;
 
-use axum::Json;
-use axum::extract::State;
-use axum::http::StatusCode;
+use axum::extract::{Path, State};
+use axum::response::{IntoResponse, Redirect, Response};
 use rwfw_core::app::AppState;
 use rwfw_core::bus::Message;
 use rwfw_core::error::AppError;
-use rwfw_core::jobs::{Job, JobContext, JobError, job};
+use rwfw_core::jobs::{Job, JobContext, JobError, JobId, JobState, job};
 use rwfw_core::mail::Address;
 use rwfw_core::scope::ScopedDb;
+use rwfw_core::sql::{Sql, sql};
+use rwfw_core::view::View;
+use rwfw_macros::route;
 use serde::{Deserialize, Serialize};
 
 use crate::mail::ExportReady;
-
-/// The bus channel of the progress: each message's id is `<job id>-<percent>`.
-pub const PROGRESS: &str = "demo.export";
 
 /// Build an export of `rows` rows, a millisecond a row (up to 40,000), in four steps.
 #[derive(Debug, Serialize, Deserialize)]
@@ -34,16 +34,25 @@ pub struct ExportDemo {
 impl Job for ExportDemo {
     async fn run(self, ctx: JobContext) -> Result<(), JobError> {
         let id = ctx.id().get();
+        let channel = rwfw_core::channel!("demo.exports.{id}", id)?;
         let step = Duration::from_millis(u64::from(self.rows.min(40_000)) / 4);
-        for quarter in 1..=4u32 {
+        for quarter in 1..=4i32 {
             tokio::select! {
                 _ = tokio::time::sleep(step) => {}
                 // The shutdown or a jobs:cancel: stop now; the queue runs it again.
                 _ = ctx.cancelled() => return Err(JobError::msg("stopped halfway")),
             }
+            // Write, then publish: the page's GET, on the refresh, reads the new percent. The
+            // write goes through `state.db`, which commits at once, so it is there before the
+            // message.
+            let percent = quarter * 25;
+            let now = Sql::now();
+            sql!("UPDATE demo_exports SET percent = {percent}, updated_at = {now} WHERE id = {id}")
+                .execute(&ctx.state().db)
+                .await?;
             ctx.state()
                 .bus
-                .publish(Message::new(PROGRESS, format!("{id}-{}", quarter * 25)))
+                .publish(Message::new(channel.clone(), percent))
                 .await?;
         }
         if let Some(to) = self.notify {
@@ -54,20 +63,67 @@ impl Job for ExportDemo {
             };
             ctx.state().mail.send_in(ctx.db(), ready).await?;
         }
+        // The end goes out with the job's completion: the page then reads "done".
+        ctx.state()
+            .bus
+            .publish_in(ctx.db(), Message::new(channel, "done"))
+            .await?;
         Ok(())
     }
 }
 
-/// `POST /demo/export`: enqueue an export; it goes in when the request's transaction commits.
-pub async fn start(
-    State(state): State<AppState>,
-    db: ScopedDb,
-) -> Result<(StatusCode, Json<serde_json::Value>), AppError> {
-    let export = ExportDemo {
-        rows: 100,
-        notify: None,
-    };
+/// `POST /demo/export`: enqueue an export and write its row, both in the request's transaction,
+/// and go to its page.
+pub async fn start(State(state): State<AppState>, db: ScopedDb) -> Result<Redirect, AppError> {
+    let rows: u32 = 100;
+    let export = ExportDemo { rows, notify: None };
     let enqueued = state.jobs.enqueue_in(&db, export).await?;
-    let id = enqueued.id().map(|id| id.get());
-    Ok((StatusCode::ACCEPTED, Json(serde_json::json!({ "id": id }))))
+    let id = enqueued
+        .id()
+        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("the export was not enqueued")))?
+        .get();
+    let now = Sql::now();
+    sql!(
+        "INSERT INTO demo_exports (id, row_count, percent, updated_at) \
+         VALUES ({id}, {rows}, 0, {now})"
+    )
+    .execute(&db)
+    .await?;
+    Ok(Redirect::to(&route!("/demo/exports/{id}", id = id)))
+}
+
+/// `GET /demo/exports/{id}`: the export's progress and its job's state, a live page on
+/// `demo.exports.{id}`.
+pub async fn show(
+    State(state): State<AppState>,
+    v: View,
+    Path(id): Path<i64>,
+) -> Result<Response, AppError> {
+    let Some(row) = sql!("SELECT row_count, percent FROM demo_exports WHERE id = {id}")
+        .optional(&state.db)
+        .await?
+    else {
+        return Err(AppError::NotFound(format!("export {id}")));
+    };
+    let rows: i64 = row.try_get::<i32>("", "row_count")?.into();
+    let percent: i64 = row.try_get::<i32>("", "percent")?.into();
+    let status = match state.jobs.status_in(&state.db, JobId(id)).await? {
+        None => "gone",
+        Some(job) => match job.state() {
+            JobState::Scheduled | JobState::Available => "queued",
+            JobState::Running => "running",
+            JobState::Completed => "done",
+            JobState::Dead => "dead",
+            JobState::Cancelled => "cancelled",
+            _ => "unknown",
+        },
+    };
+    Ok(v.render(
+        "demo/exports/show",
+        serde_json::json!({
+            "export": { "id": id, "rows": rows, "percent": percent },
+            "status": status,
+        }),
+    )
+    .into_response())
 }
