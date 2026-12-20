@@ -1,6 +1,6 @@
 # R23 — Canais: `<x-stream>` assinado, `channels.rs` por módulo, endpoint SSE único
 
-Status: segunda versão, 19/12/2026, à espera de aprovação. Saiu de três levantamentos
+Status: aprovada em 19/12/2026 (segunda versão). Saiu de três levantamentos
 (`~/trabalho/rwfw/r23/pesquisa-codigo.md`, `levantamento-apps.md`, `pesquisa-referencias.md`), da entrevista com sete
 escolhas (`escolhas.md`), da revisão adversarial em três lentes (`revisao-codigo.md`, `revisao-fatos.md`,
 `revisao-falhas.md`: 12 graves, 42 médios, 42 menores) com a resolução de cada achado (`decisoes-revisao.md`) e de
