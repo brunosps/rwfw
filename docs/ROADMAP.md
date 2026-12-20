@@ -347,9 +347,21 @@ navegador por um cookie. Vieram com ele o `when` nos Mailables e nos jobs, os ga
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R23 | Canais: `<x-stream>` assinado, `channels.rs` por módulo, endpoint SSE único | R18 | 🟨 | [r23-canais](specs/r23-canais.md) |
+| R23 | Canais: `<x-stream>` assinado, `channels.rs` por módulo, endpoint SSE único | R18 | ✅ | [r23-canais](specs/r23-canais.md) |
 | R24 | Eventos: `#[derive(Event)]` dispara refresh por morph (padrão) ou turbo-streams | R04, R23 | ⬜ | — |
 | R25 | WebSocket como transporte opcional | R23 | ⬜ | — |
+
+O R23 ficou pronto para a 0.1.0-alpha.25. Cada módulo declara no `channels.rs` os seus canais e quem ouve cada um
+(`anyone`, `authenticated`, `can`, `nobody` ou uma função), e a página ouve com
+`<x-stream :channel="channel('shop.orders.{id}', id=order.id)" />`. O `channel()` assina o nome para a página e a
+sessão, e o boot confere o padrão como confere o `route()`. Um `stream.js` do framework junta os `<x-stream>` da aba
+numa conexão só com o endpoint `/__rwfw/stream`. Ele reconecta sozinho, fecha na aba oculta e aplica a mensagem
+como refresh por morph, com `fetch` e `Turbo.visit`, guardando o campo com foco e o que se digitou. A memória do
+barramento diz se o canal mudou entre o render e a assinatura. O stream reconfere a sessão e as regras de tempos em
+tempos e quando chega um aviso (o `auth.signed_out` do logout, o `recheck_user`), e quem perdeu o acesso recebe o
+refresh e cai no login. Fora do navegador, o `streams::Data` serve o mesmo protocolo numa rota do app, com
+autenticação própria. Com ele vieram o `channel!`, a seção `streams:`, os ajudantes `app.stream(..)` dos testes, o
+blog e o demo ao vivo e o livereload com geração. O guia é `rwfw docs streams`.
 
 ### Onda 5 — serviços e recursos avançados
 
@@ -419,11 +431,13 @@ navegador por um cookie. Vieram com ele o `when` nos Mailables e nos jobs, os ga
 
 ### Tempo real (rodada 4)
 
-- **Transporte (R23, R25):** SSE é o padrão (o `<turbo-stream-source>` já fala SSE); WebSocket entra como
-  opcional para quem precisar de bidirecional.
-- **Canais (R23):** `<x-stream channel="orders.{{ order.id }}">` gera nome assinado (HMAC); `channels.rs` por
-  módulo declara quem ouve (authenticated, permissão RBAC, fn), checado ao conectar. Um endpoint SSE único no
-  lugar do endpoint por módulo de hoje. Presença fica para depois.
+- **Transporte (R23, R25):** SSE é o padrão, numa conexão por aba que o `stream.js` do framework abre e
+  reconecta; WebSocket entra como opcional para quem precisar de bidirecional.
+- **Canais (R23):** `<x-stream :channel="channel('orders.{id}', id=order.id)" />` gera nome assinado (HMAC);
+  `channels.rs` por módulo declara quem ouve (authenticated, permissão RBAC, fn). A regra roda ao conectar e de
+  novo enquanto o stream vive: a cada `streams.recheck_secs`, no aviso do logout ou do `recheck_user` e no fim da
+  vida máxima (escolha 3 da spec). Um endpoint SSE único no lugar do endpoint por módulo. Presença fica para
+  depois.
 - **Eventos (R24):** `#[derive(Event)] #[event(broadcast = "orders.{order_id}")]`. Por padrão manda
   `<turbo-stream action="refresh">` e a página se recarrega por morph (o `.live()` do Laravel, sem montar HTML
   no evento). Quando quiser, o evento manda turbo-streams específicos.

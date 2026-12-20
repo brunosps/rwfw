@@ -854,8 +854,11 @@ Logs:
 - **O e2e** roda num módulo de teste (`LivePages`, em `crates/rwfw-app/tests/e2e.rs`) com quadros por chave,
   página lenta e refresh com 500. O "servidor reiniciado" é um proxy TCP que corta as conexões sem evento de
   parada; a vida máxima (`renew`) tem o seu próprio teste.
-- **O "Pronto quando"** pede o gate manual do WebKitGTK atrás do nginx; ele fica registrado como pendente até
-  rodar numa máquina com o Epiphany.
+- **O gate do WebKitGTK** rodou em 20/12/2026 no MiniBrowser do WebKitGTK 2.52.6, num Xvfb, atrás de um proxy TCP
+  que registra os pedidos (`~/trabalho/rwfw/r23/webkit-gate.patch`). O `EventSource` manda
+  `Sec-Fetch-Site: same-origin` e a origem passa; a mensagem vira o GET com `X-Rwfw-Refresh`; a conexão cortada
+  reabre com `r=retry`. O nginx não está instalado nesta máquina: a parte "atrás do nginx do `DISTRIBUTION.md`" fica
+  para quem publicar com ele.
 
 ## Alternativas descartadas
 
