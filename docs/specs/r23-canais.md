@@ -1,6 +1,7 @@
 # R23 — Canais: `<x-stream>` assinado, `channels.rs` por módulo, endpoint SSE único
 
-Status: aprovada em 19/12/2026 (segunda versão). Saiu de três levantamentos
+Status: pronta em 20/12/2026, sai na 0.1.0-alpha.25; o que a implementação mudou está em "O que a implementação
+mudou", antes das alternativas descartadas. Aprovada em 19/12/2026 (segunda versão). Saiu de três levantamentos
 (`~/trabalho/rwfw/r23/pesquisa-codigo.md`, `levantamento-apps.md`, `pesquisa-referencias.md`), da entrevista com sete
 escolhas (`escolhas.md`), da revisão adversarial em três lentes (`revisao-codigo.md`, `revisao-fatos.md`,
 `revisao-falhas.md`: 12 graves, 42 médios, 42 menores) com a resolução de cada achado (`decisoes-revisao.md`) e de
@@ -825,6 +826,36 @@ Logs:
 | CLI | `crates/rwfw-cli/src/commands/new_module.rs`, `docs.rs`, `agents.rs`, `agent-files/block.md` |
 | blog | sai `crates/modules/blog/src/routes/posts/stream.rs`; `lib.rs`, `channels.rs`, o template da lista, o `POST` |
 | demo | `crates/modules/demo/src/export.rs`, `channels.rs`, `migrations/`, `lib.rs`, `web/templates/exports/show.html.j2` |
+
+## O que a implementação mudou
+
+- **A regra que devolve `Err`** de pedido (4xx: `NotFound`, `Forbidden`, `Unauthorized`, `BadRequest`, `Validation`)
+  conta como "não"; só os outros erros são "não sei agora" (item 1).
+- **`recheck_all`** espalha as reconferências em max(2 s, 1 ms por conexão), até 30 s. O cache do usuário na
+  reconferência vale min(30 s, `recheck_secs`/2), e os avisos o limpam.
+- **Uma lacuna injetada por teste** (`TestBus::gap`) também move a borda da memória do barramento, como a real.
+  O `TestApp::sign_out` publica o `auth.signed_out`, como o logout.
+- **O `X-Rwfw-Refresh`** vale pela presença do cabeçalho, com qualquer valor.
+- **Em https, a conexão nova que falha** tenta de novo enquanto a velha segue ouvindo; a velha só fecha quando a
+  nova abre (ou em 10 s).
+- **A função de dados:** o `rwfw-open` leva só `{"v":1}`, sem `hide`; o `rwfw-resync` da abertura vai no mesmo
+  pedaço do `rwfw-open`, sem espera (a espera sorteada é do cliente), e leva `id` quando a instância está ouvindo;
+  o `rwfw-open` não leva `id` quando há resync devido. Sem `.recheck`, o stream não acorda para reconferir. Um nome
+  que nenhum padrão casa (`ChannelName::unchecked`) recusa com `invalid` na abertura.
+- **O demo:** a coluna é `row_count`, e não `rows` (palavra-chave no SQLite). O job grava e publica a cada quarto
+  pelo `state.db` e, no fim, publica `"done"` com `publish_in(ctx.db(), ..)`. O e-mail `demo.export_ready` aponta
+  para `/demo/exports/{id}` (antes `/demo/poll?export=`), e a página de poll ganhou o botão "Start a live export".
+- **A chave do desktop** vai na config, por `AppConfig::with_random_streams_key()` (escondida da doc), e o
+  `resolve_key` a lê; o `RwfwApp::streams_key` da primeira etapa saiu.
+- **O livereload** manda o evento `generation` na abertura (o id e o dado são `<início em ms>-<mudanças>`) e um
+  `id` em cada mudança. O JS antigo continua funcionando, porque ignora o evento com nome.
+- **Os avisos do `stream.js`** sobre as metas do layout e os `<turbo-frame src>` saem em `localhost`, que é como o
+  script reconhece o desenvolvimento.
+- **O e2e** roda num módulo de teste (`LivePages`, em `crates/rwfw-app/tests/e2e.rs`) com quadros por chave,
+  página lenta e refresh com 500. O "servidor reiniciado" é um proxy TCP que corta as conexões sem evento de
+  parada; a vida máxima (`renew`) tem o seu próprio teste.
+- **O "Pronto quando"** pede o gate manual do WebKitGTK atrás do nginx; ele fica registrado como pendente até
+  rodar numa máquina com o Epiphany.
 
 ## Alternativas descartadas
 

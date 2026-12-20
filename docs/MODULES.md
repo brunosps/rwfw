@@ -19,6 +19,7 @@ crates/modules/blog/
 │   │   └── admin/posts/[id]/edit.rs
 │   ├── schedule.rs             # the module's schedules (SCHEDULE.md)
 │   ├── limits.rs               # the module's rate limits and outbound budgets (LIMITS.md)
+│   ├── channels.rs             # the channels its live pages listen to, and who may (STREAMS.md)
 │   ├── mail.rs                 # the module's Mailables (MAIL.md)
 │   ├── migrations/
 │   │   ├── mod.rs              # the ordered list of migrations
@@ -67,6 +68,10 @@ impl Module for BlogModule {
 
     fn limits(&self, l: &mut rwfw_core::limits::Limits) {
         limits::declare(l)
+    }
+
+    fn channels(&self, c: &mut rwfw_core::streams::Channels) {
+        channels::declare(c)
     }
 
     fn permissions(&self) -> Vec<Permission> {
@@ -168,9 +173,9 @@ Extractors you will see in route files:
 - `State(state): State<AppState>`: `state.db` is the SeaORM connection. SQL the entities do not say
   well goes through `sql!`, which sends each value as a parameter (`rwfw docs sql`). `state.bus` is the
   app's bus: a handler that changes something publishes a channel and an id in its transaction
-  (`state.bus.publish_in(&db, Message::new("orders", order.id)).await?`), and an SSE route subscribes to
-  the channel and renders the change for each page that watches. See `rwfw docs bus`, and "Real-time"
-  in `rwfw docs frontend`. `state.cache`, `state.limits` and `state.budgets` are the cache, the rate
+  (`state.bus.publish_in(&db, Message::new("orders", order.id)).await?`), and every page that listens
+  to the channel with `<x-stream>` refreshes ("Channels" below). See `rwfw docs bus` and
+  `rwfw docs streams`. `state.cache`, `state.limits` and `state.budgets` are the cache, the rate
   limits and the outbound budgets, shared by every instance (`rwfw docs cache`, `rwfw docs limits`).
 - `db: ScopedDb`: the request's transaction, with its tenant: on Postgres the tables a migration
   protected show only the tenant's rows. See `rwfw docs tenancy`.
@@ -361,6 +366,45 @@ state.limits.rate("blog.comments.user").hit(&user.id.to_string()).await?;   // 4
   config, or that belongs to no module, goes in `RwfwApp::limits(|l| ..)` in `build_app`.
 - A limit on every request of a route is a layer on the module's router:
   `.route_layer(limits::layer("blog.search.ip", By::Ip))`, with `use rwfw_core::limits::{self, By}`.
+
+## Channels
+
+A page that shows what others change listens to a channel with `<x-stream>`, and refreshes when a
+handler or a job publishes on it after a write (`rwfw docs streams`). A module declares its channels,
+and who may listen to each, in `src/channels.rs`, which `Module::channels` calls:
+
+```rust
+// crates/modules/demo/src/channels.rs
+use rwfw_core::streams::{Channels, rules};
+
+pub fn declare(c: &mut Channels) {
+    // The progress of an export. Its page is public in the demo, and so is its channel; in an
+    // app the rule checks that the export is the user's.
+    c.channel("demo.exports.{id}", rules::anyone);
+}
+```
+
+```jinja
+{# web/templates/exports/show.html.j2 #}
+<x-stream :channel="channel('demo.exports.{id}', id=export.id)" />
+```
+
+```rust
+// the job, after it wrote the percent
+let channel = rwfw_core::channel!("demo.exports.{id}", id)?;
+ctx.state().bus.publish(Message::new(channel, percent)).await?;
+```
+
+- **The pattern** starts with the module's name by convention (`demo.`): segments split by `.`, each
+  a literal or a whole parameter, `{id}`. `rwfw.` is the framework's.
+- **The rule** says who listens: `rules::anyone`, `rules::authenticated`, `rules::can("perm")`,
+  `rules::nobody`, or an `async fn(Listen) -> Result<bool, AppError>` of the module, such as one that
+  checks the owner of `{id}` ([STREAMS.md](STREAMS.md), "Channels and rules").
+- **The boot checks** every declaration, in `build()` and `build_app()`, and stops with every
+  problem in one message: a pattern that does not parse, one declared twice, two that match the same
+  names, a `channel('..')` in a template or a `channel!` in the binary that no declaration covers.
+- A channel that belongs to no module, or depends on the config, goes in `RwfwApp::channels(|c| ..)`
+  in `build_app`.
 
 ## Mail
 
@@ -554,9 +598,12 @@ First match wins:
    edit there reloads;
 4. the templates the app compiles into its binary (`RwfwApp::template_embed`), when it has them;
 5. each module's `templates()`, for names under its namespace;
-6. the framework's own, `rwfw/..` (such as `rwfw/mail/layout.html.j2`).
+6. the framework's own: the templates under `rwfw/..` (such as `rwfw/mail/layout.html.j2`), and its one
+   component, `components/stream/index.html.j2` (`<x-stream>`), the one framework template outside
+   `rwfw/`.
 
-The boot's checks (the `route('..')` in the templates, the templates of the Mailables) read every layer.
+The boot's checks (the `route('..')` and `channel('..')` in the templates, the templates of the Mailables)
+read every layer.
 
 So the app overrides any module page by placing a file at the same name, without touching the module:
 `crates/app/web/templates/auth/login.html.j2` replaces mod-auth's login page, and
@@ -565,6 +612,9 @@ module's own file, in its crate's `web/templates/` (for a crate from crates.io, 
 `~/.cargo/registry/src/`). An app made by `rwfw new app` before 0.1.0-alpha.24 has copies of mod-auth's
 login and sign-up pages in `crates/app/web/templates/auth/`, and keeps using them until it deletes them; a
 new app has none.
+
+The framework's component goes the same way: `crates/app/web/templates/components/stream/index.html.j2`
+replaces `<x-stream>`.
 
 ### The layout of a module's pages
 
@@ -596,6 +646,7 @@ It creates `crates/modules/billing/` with:
 - an empty `src/migrations/mod.rs`;
 - `src/schedule.rs` with an empty `declare`, called by `Module::schedule`;
 - `src/limits.rs` with an empty `declare`, called by `Module::limits`;
+- `src/channels.rs` with an empty `declare`, called by `Module::channels`, and an example in a comment;
 - `src/mail.rs` with a Mailable in a comment, and `web/templates/mail/` (with a `.gitkeep`);
 - `src/routes/index.rs` and `web/templates/index.html.j2`, the page at `/billing`;
 - `fn templates()` with `embed_templates!("web/templates")`, and the `build.rs` that rebuilds the crate when

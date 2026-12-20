@@ -475,6 +475,7 @@ mod tests {
                 "schedule",
                 "sql",
                 "sso",
+                "streams",
                 "template-contract",
                 "tenancy",
                 "testing",

@@ -306,34 +306,33 @@ A lógica de auth/sessão/cookie não muda; só `Json→Form` e o caminho de err
 
 Os shared props (`auth`/`flash`/`modules`) que já vêm do middleware viram o contexto do template.
 
-### 5.6 Tempo-real (Turbo Streams + SSE)
+### 5.6 Tempo-real (`<x-stream>` sobre SSE)
 
 > Desde o R18, o tempo real passa pelo barramento do app, o `state.bus`. O `AppState.broadcaster` que este
-> registro previa (um broadcast de HTML pronto, só no processo) está depreciado e sai na 0.1.0-alpha.20. O
-> padrão de hoje está no [FRONTEND.md](FRONTEND.md), seção "Real-time", e o barramento no
-> [BUS.md](BUS.md) (`rwfw docs bus`).
+> registro previa (um broadcast de HTML pronto, só no processo) está depreciado e sai na 0.1.0-alpha.20.
+> Desde o R23, a página ao vivo é o `<x-stream>`, com um endpoint SSE único do framework, e nenhuma rota
+> SSE escrita à mão. O padrão de hoje está no [STREAMS.md](STREAMS.md) (`rwfw docs streams`), no
+> [FRONTEND.md](FRONTEND.md), seção "Real-time", e o barramento no [BUS.md](BUS.md) (`rwfw docs bus`).
 
-O barramento leva o canal e o id, nunca o HTML, e chega a todas as instâncias. Cada stream renderiza o
-fragmento na conexão de quem vê:
+O barramento leva o canal e o id, nunca o HTML, e chega a todas as instâncias. A mensagem vira um
+refresh: a página faz o GET dela de novo e o Turbo aplica por morph, para quem vê:
 
 ```rust
-// Quando um post é criado, publica só o id:
-state.bus.publish(Message::new("blog.posts", post.id)).await?;
+// channels.rs do módulo: quem pode ouvir.
+pub fn declare(c: &mut Channels) {
+    c.channel("blog.posts", rules::anyone);
+}
 ```
 
 ```jinja
-{# no template da lista: o total que a página mostra, para o stream conferir #}
+{# no template da lista #}
 <div id="posts" class="space-y-4"> … </div>
-<turbo-stream-source src="{{ route('/blog/posts/stream') }}?total={{ pagination.total }}"></turbo-stream-source>
+<x-stream :channel="channel('blog.posts')" />
 ```
 
 ```rust
-// endpoint SSE em Axum (crates/modules/blog/src/routes/posts/stream.rs)
-let subscription = state.bus.subscribe(["blog.posts"]).await?; // antes de responder
-// 1. o primeiro evento é `event: rwfw-open`, `id: 0`, `data: 0`, para o navegador mandar
-//    `Last-Event-ID` quando reconectar;
-// 2. numa reconexão, num `total` diferente do atual e numa lacuna, manda `turbo::refresh()`;
-// 3. a cada mensagem, carrega o post e renderiza o card com a `View` de quem vê.
+// Quando um post é criado, depois de gravar, publica só o id:
+state.bus.publish(Message::new(rwfw_core::channel!("blog.posts")?, post.id)).await?;
 ```
 
 Tudo Rust + HTML, zero npm.

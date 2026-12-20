@@ -18,8 +18,9 @@ itself never reaches the database, so a dump or a leaked backup holds nothing th
 |---|---|---|
 | `create_session(db, user_id, ttl, provider, id_token)` | — | stores the hash, returns the token for the cookie |
 | `find_current_user(db, token)` | the cookie value | looks the session up by its hash |
+| `find_current_user_by_hash(db, hash)` | the hash of the cookie value | the same, for code that keeps the hash and never the cookie (the live pages do) |
 | `session_oidc(db, token)` | the cookie value | provider and `id_token` of an SSO session |
-| `delete_session(db, token)` | the cookie value | deletes the session (logout) |
+| `delete_session(db, token)` | the cookie value | deletes the session (logout) and gives its user's id, `None` when no session had the token |
 
 An app that writes `auth_sessions` rows itself must store `rwfw_core::auth::session_token_hash(&token)`,
 never the token:
@@ -335,6 +336,29 @@ The flows also publish `auth.sessions_revoked` on the bus (`publish_in`, the use
 process can close what it holds open, such as a socket of that user. The bus delivers at most once, and on
 SQLite only in the process: the column is the truth, the event a hint. The commands below have no bus and
 only write the column.
+
+**The live pages.** An open `<x-stream>` checks its session and its channels' rules again on these
+notices, every `streams.recheck_secs` (300) and at the end of its lifetime ([STREAMS.md](STREAMS.md),
+"Revocation and checks"). A page that lost its access refreshes, and its GET goes to the login or to the
+403.
+
+- The logout publishes `auth.signed_out` with the user's id (`rwfw_core::streams::SIGNED_OUT`), the
+  OIDC logout too. The streams of that session stop; the person's other sessions check and stay. It is
+  not `auth.sessions_revoked`, which says "close everything the person has open": signing out on the
+  phone does not close the desktop's socket. A failure to publish goes to the log and does not fail
+  the logout.
+- Code that changes someone's access (a role taken away, a permission, a deactivation, a membership
+  that ended) tells the open pages, in the same transaction:
+
+  ```rust
+  rwfw_core::streams::recheck_user(&state.bus, &db, user_id).await?;  // one person
+  rwfw_core::streams::recheck_all(&state.bus, &db).await?;            // a permission left a role
+  ```
+
+  The pages of that user check within 2 s; `recheck_all` spreads the checks of every page over up to
+  30 s. The role functions of `rwfw_core::auth` (`assign_role`, `grant_permission_to_role`) do not call
+  them, because they do not take the bus. A change made outside the app's code, such as SQL by hand,
+  reaches the open pages at the periodic check.
 
 ### Support commands
 
