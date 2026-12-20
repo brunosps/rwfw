@@ -353,7 +353,7 @@ navegador por um cookie. Vieram com ele o `when` nos Mailables e nos jobs, os ga
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
 | R23 | Canais: `<x-stream>` assinado, `channels.rs` por módulo, endpoint SSE único | R18 | ✅ | [r23-canais](specs/r23-canais.md) |
-| R24 | Eventos: `#[derive(Event)]` dispara refresh por morph (padrão) ou turbo-streams | R04, R23 | 🟨 | [r24-eventos](specs/r24-eventos.md) |
+| R24 | Eventos: `#[derive(Event)]`, listeners na transação e em fila, refresh por morph ou pedaço por aba | R04, R23 | 🟨 | [r24-eventos](specs/r24-eventos.md) |
 | R25 | WebSocket como transporte opcional | R23 | ⬜ | — |
 
 O R23 ficou pronto e saiu na 0.1.0-alpha.25 em 20/12/2026. Cada módulo declara no `channels.rs` os seus canais e quem ouve cada um
