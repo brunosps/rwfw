@@ -93,8 +93,9 @@ The test app reads, in order:
 1. `config/default.*` and `config/test.*` of the nearest folder, from the package of the test
    up, that has a `config/` (the root of a generated app);
 2. the `RWFW__SECTION__KEY` variables;
-3. the harness's own values: a Postgres pool of 4 connections, and `bus.refresh_jitter_ms: 0`, so an SSE
-   stream sends its refresh without the random wait ([The bus](#the-bus));
+3. the harness's own values: a Postgres pool of 4 connections, `bus.refresh_jitter_ms: 0`, so a live page
+   refreshes without the random wait ([The bus](#the-bus)), and `streams.refresh_min_ms: 0`
+   ([Live pages](#live-pages));
 4. the `.config(..)` of the builder;
 5. `env: test` and the test database URL.
 
@@ -447,8 +448,8 @@ pages in `crates/app/tests/<module>_<resource>.rs`.
 
 ## A real server
 
-Some things need TCP: a browser, an SSE stream (it never ends, so its body cannot be read whole),
-a client of your own.
+Some things need TCP: a browser, an SSE stream (it never ends, so its body cannot be read whole;
+[Live pages](#live-pages) has helpers for the framework's own), a client of your own.
 
 - `app.serve().await` serves the same app (same database, same clock) on a free port of `127.0.0.1`
   and returns its URL. It stops when the app goes. Its requests do not use the jar.
@@ -503,7 +504,7 @@ On Postgres a message comes back through the database a moment after the request
 `wait_for` a message before you assert on it, and `settle` before `assert_not_delivered`, which would
 pass too early otherwise. `settle` publishes a marker of its own through the app's pool and waits for
 it. The bus delivers in the order of the commits, so what committed before the marker has arrived. It
-does not wait for what a subscriber does after it receives, such as the card an SSE stream renders. The
+does not wait for what a subscriber does after it receives, such as the refresh a live page sends. The
 marker reaches no subscription and is not in `delivered()`. `settle` fails the test, with the state of
 the bus, when the bus does not listen or the marker does not come back within 5 s.
 
@@ -514,10 +515,8 @@ On Postgres, `app.bus()` opens the bus's listener, so the tests that call it hol
 their database. It fails the test when the bus does not listen within 5 s, and when the router did not
 come from `RwfwApp::build`. When the test ends, the app closes its bus before its database goes.
 
-To test an SSE stream, serve the app with `app.serve()`, open the stream with an HTTP client and read
-its chunks as text. `bus.gap()` makes the blog's stream send `<turbo-stream action="refresh">`, and
-`bus.app_bus().publish(..)` sends it a message from outside, such as an id that is not a post's. The
-tests in `crates/rwfw-app/tests/blog.rs` of the RWFW repository do this.
+A live page's stream is tested with `app.stream(..)` ([Live pages](#live-pages)), not with the bus's
+recorder.
 
 ### Another instance
 
@@ -562,6 +561,162 @@ only on Postgres:
 
 An app that tests on both databases returns early from those on SQLite, as in the example above. An app
 whose `config/test.yaml` names a Postgres server runs all of them.
+
+## Live pages
+
+A live page listens to a channel with `<x-stream>` ([STREAMS.md](STREAMS.md), `rwfw docs streams`).
+`app.stream(..)` opens its stream, `GET /__rwfw/stream`, and reads it event by event. It opens a real
+connection to one `serve()` of the app, with the jar's session cookie: the in-memory requests
+(`app.get`) read the whole body, so they cannot read a stream that never ends. The server is the
+same app, with the same database and clock, and the first stream of a test starts it.
+
+```rust
+#[rwfw_macros::test]
+async fn a_new_post_refreshes_the_list(app: TestApp) {
+    let token = app.channel_token("blog.posts", &[], None);
+    let mut stream = app.stream(&[&token]).open().await;
+    stream.wait_for("rwfw-open").await;
+
+    app.sign_in_admin().await;
+    app.post("/blog/posts")
+        .form(&[("title", "Live Post"), ("body", BODY)])
+        .await
+        .assert_status(303);
+    // The page's GET brings the new card, by morph.
+    stream.assert_refresh().await;
+    app.get("/blog/posts").await.assert_ok().assert_see_text("Live Post");
+}
+```
+
+Wait for `rwfw-open` before you publish: the stream subscribes before it sends it, so a message
+sent after it is not lost.
+
+### The token and the request
+
+- `app.channel_token(pattern, &[("id", "42")], Some(user.id))` makes the token a page of that user's
+  session would get from `channel('pattern', ..)`; `None` is a visitor without a session. It fails
+  the test when the pattern is not declared or a parameter is missing. Or read the token from the
+  page: the `channel` attribute of its `<rwfw-stream>`.
+- `app.stream(&[&token])` takes more tokens, as a page with several `<x-stream>` sends, and then:
+
+| Method | The request |
+|---|---|
+| `.since(ms)` | `?since=`: the page knows everything up to `ms` of the system clock (`rwfw_core::streams::now_ms()`) |
+| `.back()` | `r=back`: the tab came back |
+| `.retry()` | `r=retry`: the same tokens again, after an error or a stop |
+| `.header(name, value)` | a header, such as `Origin` or `Last-Event-ID` |
+| `.same_origin()` | the `Origin` of the served app, as a page of it sends |
+
+  and `.open().await` sends it. The headers have arrived when `open` returns; the events come as they
+  go out.
+- `app.data_stream("/sync/events")` opens a route of the app's own that answers with
+  [`streams::Data`](STREAMS.md#outside-the-browser-streamsdata), with the session's cookie too. Give
+  it the route's own credentials with `.header(..)`:
+
+```rust
+let mut stream = app
+    .data_stream("/live/sync/5")
+    .header("x-device", "5")
+    .open()
+    .await;
+assert_eq!(stream.status(), 200);
+stream.wait_for("rwfw-open").await;
+// ... publish on the device's channel
+let message = stream.next_message().await;
+assert_eq!(message.json()["channel"], "live.devices.5");
+```
+
+### Reading the stream
+
+A `TestStream` is an open stream. Every wait fails the test, with the line that called it, when
+nothing comes in 5 s.
+
+| Method | What it does |
+|---|---|
+| `next_event().await` | the next event; `None` once the stream ended |
+| `next_within(duration).await` | the next event within `duration`; `None` when the stream ended or nothing came, which is how a test asserts a silence |
+| `wait_for(name).await` | skips events until one named `name`, and fails with the ones it skipped |
+| `assert_refresh().await` | the next `rwfw-refresh` |
+| `assert_stopped(reason).await` | the next `rwfw-stop`, with that `reason` (`denied`, `signed_out`, `full`, `renew`, `invalid`) |
+| `assert_quiet(duration).await` | nothing but ticks for `duration` |
+| `next_message().await` | the next message of a data stream, an unnamed event, skipping ticks |
+| `status()`, `header(name)` | the answer's status and a header, for a refusal that is not a stream |
+
+A `StreamEvent` has `name`, `id`, `retry` and `data`, and `json()` reads the data.
+
+### Access that changes
+
+The stream checks its rules again while it lives, and a test moves what the check reads:
+
+```rust
+#[rwfw_macros::test]
+async fn taking_the_role_stops_the_page() {
+    let app = TestApp::boot(build, rwfw_app::run_migrations).await;
+    let admin = app.sign_in_admin().await;
+    let token = app.channel_token("admin.board", &[], Some(admin));
+    let mut stream = app.stream(&[&token]).open().await;
+    stream.wait_for("rwfw-open").await;
+
+    sql!("DELETE FROM auth_user_roles WHERE user_id = {admin}")
+        .execute(app.db())
+        .await
+        .unwrap();
+    rwfw_core::streams::recheck_user(&app.state().bus, app.db(), admin)
+        .await
+        .unwrap();
+    // The refresh first: the page's GET shows what the person may see now.
+    stream.assert_refresh().await;
+    stream.assert_stopped("denied").await;
+}
+```
+
+- `rwfw_core::streams::recheck_user(&app.state().bus, app.db(), user)` sends the notice that a role
+  change in the app would send. `recheck_all` and `recheck_key` are the other two.
+- `app.sign_out()` ends the jar's session and publishes `auth.signed_out`, as the logout does: the
+  streams of that session stop with `signed_out`, and the user's other sessions stay.
+- `app.travel(..)` moves the clock the periodic check reads. A session that expired is found at the
+  next check:
+
+```rust
+let app = TestApp::builder()
+    .config("streams.recheck_secs", 1)
+    .boot(build, rwfw_app::run_migrations)
+    .await;
+// ... sign in, open the stream
+app.travel(chrono::Duration::days(2));
+stream.assert_refresh().await;
+stream.assert_stopped("signed_out").await;
+```
+
+### What the harness changes
+
+- It sets `streams.refresh_min_ms: 0`, so a refresh does not wait after the one before.
+- It accepts `streams.*` values below their range, which the boot refuses elsewhere: a lifetime
+  (`max_lifetime_secs: 3`) or a check (`recheck_secs: 1`) in seconds, and a tick (`tick_secs: 1`).
+- A page rendered in the instance's first 2 s refreshes once when its stream opens
+  ([STREAMS.md](STREAMS.md#changed-since)). A test that checks for silence opens the stream without
+  `since`, or waits that long first.
+- The stream reads the system clock for `since` and `now_ms()`, not the app's clock, which
+  `app.travel(..)` moves.
+
+### A test binary of its own
+
+Every `channel!` linked into a binary is checked at the boot of every app built in that binary: a
+channel the app does not declare stops the boot. A crate whose tests use `channel!` and build apps
+that do not declare that channel puts the stream tests in a `[[test]]` of their own:
+
+```toml
+# crates/rwfw-core/Cargo.toml: tests/streams.rs declares its channels itself
+[[test]]
+name = "streams"
+required-features = ["testing"]
+```
+
+### In the browser
+
+`crates/rwfw-app/tests/e2e.rs` drives `<x-stream>` in Chromium, for what only a browser shows: the
+morph of a refresh, two streams of a page sharing one connection, a stream that ends and opens again.
+It runs with `RWFW_E2E=1` ([A real server](#a-real-server)) and skips without it.
 
 ## Jobs
 

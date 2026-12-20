@@ -854,6 +854,9 @@ Logs:
 - **O e2e** roda num módulo de teste (`LivePages`, em `crates/rwfw-app/tests/e2e.rs`) com quadros por chave,
   página lenta e refresh com 500. O "servidor reiniciado" é um proxy TCP que corta as conexões sem evento de
   parada; a vida máxima (`renew`) tem o seu próprio teste.
+- **A skill `rwfw-upgrade` não muda:** desde o R19 ela não nomeia versão, e o passo que manda aplicar cada seção do
+  `rwfw docs upgrading` já cobre a alpha.25. As outras skills (`rwfw-frontend`, `rwfw-module`, `rwfw-testing` e a
+  nova `rwfw-streams`) e o `block.md` mudaram como o item 19 pede.
 - **O gate do WebKitGTK** rodou em 20/12/2026 no MiniBrowser do WebKitGTK 2.52.6, num Xvfb, atrás de um proxy TCP
   que registra os pedidos (`~/trabalho/rwfw/r23/webkit-gate.patch`). O `EventSource` manda
   `Sec-Fetch-Site: same-origin` e a origem passa; a mensagem vira o GET com `X-Rwfw-Refresh`; a conexão cortada

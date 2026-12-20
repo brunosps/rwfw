@@ -43,6 +43,10 @@ description: "Create or change an RWFW module: its routes (src/routes), migratio
    - work after the request is a job of the module, `#[job(name = "<module>.<job>")]`: use the
      `rwfw-jobs` skill. Work on a timer is declared in the module's `src/schedule.rs`: use the
      `rwfw-schedule` skill;
+   - the channels a page of the module listens to, and who may listen, are declared in `src/channels.rs`
+     (`pub fn declare(c: &mut Channels)`, made by `rwfw new module`), which the `impl Module` hands over
+     with `fn channels(&self, c: &mut Channels) { channels::declare(c) }`. Names start with the module's
+     (`shop.orders.{id}`); the rule checks the owner: use the `rwfw-streams` skill;
    - a rate limit or an outbound budget is declared in the module's `src/limits.rs`, which
      `Module::limits` calls, named `<module>.<what>` (`rwfw docs modules`, "Rate limits and budgets"):
      use the `rwfw-limits` skill. A value kept for a while goes in `state.cache`: use the `rwfw-cache`
