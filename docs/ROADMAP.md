@@ -373,7 +373,7 @@ blog e o demo ao vivo e o livereload com geração. O guia é `rwfw docs streams
 | R29 | Workflows duráveis (`#[workflow]`, `run.step`, `run.sleep`) | R19, R20 | ⬜ | — |
 | R30 | Painel de filas em `/admin/queues` | R19, R28, R29 | ⬜ | — |
 | R31 | Feature flags no Postgres | R21 | ⬜ | — |
-| R32 | OpenTelemetry (requests, queries, jobs) | R19 | ⬜ | — |
+| R32 | OpenTelemetry (requests, queries, jobs), com a contagem de queries por requisição nos testes e em dev | R19 | ⬜ | — |
 
 ### Onda 6 — identidade e acesso
 
@@ -480,6 +480,13 @@ blog e o demo ao vivo e o livereload com geração. O guia é `rwfw docs streams
   template.
 - **OpenTelemetry (R32):** traces OTLP de requests, queries e jobs com o mesmo correlation id, ligado por
   config.
+- **Contagem de queries (R32, 20/12/2026):** da leitura do artigo da Shopify sobre a reescrita do Storefront
+  Renderer em Rust. O mesmo gancho que mede as queries para o R32 (o `set_metric_callback` do SeaORM, com a
+  requisição num task-local) conta as idas ao banco por requisição. Daí saem um assert no `TestApp` ("esta
+  requisição faz no máximo N queries") e, em dev, um aviso quando o mesmo comando roda várias vezes numa
+  requisição. Não virou item próprio porque nenhum app teve N+1: os cinco escrevem SQL à mão com `JOIN`, e as
+  leituras em laço que existem são curtas e deliberadas (travas consultivas, escopos de orçamento, slug). Se um
+  app mostrar N+1 antes do R32, a contagem sai antes, como item pequeno.
 
 ### Identidade e acesso (rodada 8, 08/12/2026)
 
@@ -531,3 +538,13 @@ studio só começa com o roadmap inteiro pronto, então a onda 6 vem no fim sem 
 - **i18n.** O Coffrebox tem um módulo i18n próprio que injeta locale nas props compartilhadas; é candidato a
   subir para o rwfw.
 - Painel administrativo genérico (CRUD), além do `rwfw generate scaffold`.
+- **`rwfw check` com regras fixas** (do mesmo artigo da Shopify, 20/12/2026). Fica de fora por ora. No rwfw o
+  verificador é o compilador e o boot: `route!`, `channel!`, `sql!`, o checksum das migrations e as recusas do
+  R17, que o `cargo test` exercita e o `block.md` manda rodar antes de terminar. As regras sugeridas pegam pouco
+  além disso: "query em laço" por análise estática erra mais do que acerta (as leituras em laço dos apps são
+  deliberadas). Volta quando os apps mostrarem um erro de agente que se repete e que o compilador e o boot não
+  pegam. "Tabela com a coluna do tenant e sem a política do R17" é a candidata a virar recusa do boot nessa hora.
+- **Limite de admissão no app** (vagas fixas, fila curta, limite por tenant e 503 para o excedente; do mesmo
+  artigo, 20/12/2026). Fica de fora: nenhum app teve sobrecarga, e o pool do banco já limita a concorrência no
+  ponto que satura primeiro. Um app que precise põe no router `tower::limit::ConcurrencyLimitLayer` com
+  `tower::load_shed::LoadShedLayer` e um `HandleErrorLayer` que responde 503. Volta com o primeiro app que tiver sobrecarga, e então com limite por tenant.
