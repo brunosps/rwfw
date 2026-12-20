@@ -1,8 +1,9 @@
 // The live pages of rwfw (docs/STREAMS.md, `rwfw docs streams`). Every <rwfw-stream> of a
 // document joins one connection to /__rwfw/stream; a `rwfw-refresh` from it makes this script GET
 // the page again and apply it with Turbo's morph, keeping the field in focus and what the person
-// typed. Protocol 1. It uses window.Turbo and never imports it, so an app without Turbo Drive
-// keeps it off.
+// typed. A refresh names the channels that changed (`{"c":[..]}`), or is of everything (`1`).
+// Protocol 1. It uses window.Turbo and never imports it, so an app without Turbo Drive keeps it
+// off.
 
 const PROTOCOL = 1;
 // The slack of "changed since", as the server's.
@@ -17,6 +18,8 @@ const SWAP_MS = 10000;
 const BREAKER = { count: 5, windowMs: 10000, pauseMs: 30000 };
 // A token of another key reloads the page at most once a tab in this long.
 const KEY_RELOAD_MS = 10 * 60 * 1000;
+// A form in flight holds the refresh at most this long: its `turbo:submit-end` may never come.
+const SUBMIT_MS = 30000;
 const STORE = "rwfw-stream:";
 
 const LOCAL = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
@@ -87,7 +90,14 @@ class Manager {
     this.navigated = false;
     this.applying = false;
     this.refreshOwed = false;
+    // What the owed refresh is for: some channels by name, or everything.
+    this.owedAll = false;
+    this.owedChannels = new Set();
     this.refreshing = false;
+    // The forms in flight, with when they went: the refresh waits for them.
+    this.submitting = new Map();
+    // Goes up at each visit and each form sent: a refresh's answer from before is stale.
+    this.generation = 0;
     this.refreshBackoff = 1000;
     this.refreshTimer = null;
     this.refreshes = [];
@@ -98,6 +108,7 @@ class Manager {
 
   listen() {
     document.addEventListener("turbo:visit", (event) => {
+      this.generation += 1;
       this.visiting = true;
       if (!this.applying) this.navigated = true;
       this.restoring = event.detail?.action === "restore";
@@ -105,7 +116,18 @@ class Manager {
     document.addEventListener("turbo:load", () => {
       this.visiting = false;
       this.applying = false;
+      this.submitting.clear();
       this.schedule();
+      if (this.refreshOwed) this.refresh();
+    });
+    // A refresh does not land on a form the person is sending: it waits for the answer.
+    document.addEventListener("turbo:submit-start", (event) => {
+      this.generation += 1;
+      this.submitting.set(event.target, Date.now());
+    });
+    // The answer may not visit (a 422, a form in a frame): the owed refresh goes now.
+    document.addEventListener("turbo:submit-end", (event) => {
+      this.submitting.delete(event.target);
       if (this.refreshOwed) this.refresh();
     });
     document.addEventListener("turbo:before-cache", () => {
@@ -132,6 +154,7 @@ class Manager {
     window.addEventListener("pagehide", () => {
       this.closeAll();
       this.closedHidden = true;
+      this.submitting.clear();
     });
     window.addEventListener("pageshow", (event) => {
       if (event.persisted) {
@@ -353,8 +376,48 @@ class Manager {
     if (!this.known(connection)) return;
     const at = Number(event.lastEventId);
     if (Number.isFinite(at)) this.owed = Math.max(this.owed, at);
+    this.owe(event.data);
     this.refreshOwed = true;
     this.refresh();
+  }
+
+  // Add a refresh's channels to the one owed. `1`, and any data this script does not read, is
+  // everything.
+  owe(data) {
+    let channels = null;
+    try {
+      const parsed = JSON.parse(data);
+      if (parsed && Array.isArray(parsed.c) && parsed.c.every((name) => typeof name === "string")) {
+        channels = parsed.c;
+      }
+    } catch {
+      // Not JSON: everything.
+    }
+    if (!channels || !channels.length) this.owedAll = true;
+    else for (const name of channels) this.owedChannels.add(name);
+  }
+
+  // The owed refresh's batch, taken: a refresh owed with no channel is of everything.
+  takeBatch() {
+    const batch = { all: this.owedAll || !this.owedChannels.size, channels: Array.from(this.owedChannels) };
+    this.owedAll = false;
+    this.owedChannels = new Set();
+    return batch;
+  }
+
+  // A batch that did not apply is owed again.
+  oweAgain(batch) {
+    this.refreshOwed = true;
+    if (batch.all) this.owedAll = true;
+    else for (const name of batch.channels) this.owedChannels.add(name);
+  }
+
+  // Whether a form is in flight; one past `SUBMIT_MS` no longer counts.
+  sending(now) {
+    for (const [form, at] of this.submitting) {
+      if (now - at >= SUBMIT_MS) this.submitting.delete(form);
+    }
+    return this.submitting.size > 0;
   }
 
   tick(connection, event) {
@@ -488,7 +551,8 @@ class Manager {
     }
   }
 
-  // GET the page and apply it, after the visit in course; a failure keeps the page and tries again.
+  // GET the page and apply it, after the visit and the forms in course; a failure keeps the page
+  // and tries again.
   async refresh() {
     clearTimeout(this.refreshTimer);
     if (this.visiting || this.refreshing) {
@@ -496,6 +560,12 @@ class Manager {
       return;
     }
     const now = Date.now();
+    if (this.sending(now)) {
+      this.refreshOwed = true;
+      const oldest = Math.min(...this.submitting.values());
+      this.refreshTimer = setTimeout(() => this.refresh(), oldest + SUBMIT_MS - now);
+      return;
+    }
     if (now < this.pausedUntil) {
       this.refreshTimer = setTimeout(() => this.refresh(), this.pausedUntil - now);
       return;
@@ -511,6 +581,9 @@ class Manager {
     this.refreshOwed = false;
     this.refreshing = true;
     const owed = this.owed;
+    const batch = this.takeBatch();
+    const generation = this.generation;
+    let again = false;
     try {
       const response = await fetch(location.href, {
         headers: { Accept: "text/html, application/xhtml+xml", "X-Rwfw-Refresh": "1" },
@@ -519,9 +592,11 @@ class Manager {
       if (response.status >= 500) throw new Error(`HTTP ${response.status}`);
       const html = await response.text();
       this.refreshBackoff = 1000;
-      if (this.visiting) {
-        // The person went somewhere meanwhile: that page is newer.
-        this.refreshOwed = true;
+      if (this.visiting || this.generation !== generation) {
+        // The person went somewhere or sent a form meanwhile: that page is newer, and the
+        // refresh is still owed on it.
+        this.oweAgain(batch);
+        again = !this.visiting;
         return;
       }
       this.applying = true;
@@ -533,12 +608,14 @@ class Manager {
       });
     } catch (error) {
       log("the refresh failed; the page stays and tries again:", error);
-      this.refreshOwed = true;
+      this.oweAgain(batch);
       this.refreshTimer = setTimeout(() => this.refresh(), jitter(this.refreshBackoff, 0.3));
       this.refreshBackoff = Math.min(this.refreshBackoff * 2, 30000);
     } finally {
       this.refreshing = false;
     }
+    // Owed again: the answer was stale.
+    if (again) this.refresh();
   }
 }
 

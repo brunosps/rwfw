@@ -192,6 +192,18 @@ impl StreamEvent {
         serde_json::from_str(&self.data)
             .unwrap_or_else(|error| panic!("the event's data is not JSON ({error}): {self:?}"))
     }
+
+    /// The channels of a `rwfw-refresh`, by name, as the stream sent them; `None` for a
+    /// refresh of everything (`data: 1`) and for any data that does not name channels.
+    pub fn channels(&self) -> Option<Vec<String>> {
+        let value: serde_json::Value = serde_json::from_str(&self.data).ok()?;
+        value
+            .get("c")?
+            .as_array()?
+            .iter()
+            .map(|name| name.as_str().map(str::to_string))
+            .collect()
+    }
 }
 
 /// An open stream: [`StreamRequest::open`].
