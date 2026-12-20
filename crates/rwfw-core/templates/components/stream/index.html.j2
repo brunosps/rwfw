@@ -1,0 +1,7 @@
+{#def channel #}
+{#- A live page (docs/STREAMS.md): a message on `channel` refreshes the page by morph. `channel`
+    is the token `channel('pattern', param=value)` gives. The element is hidden; `connected` is on
+    it while the stream listens, and `stalled` when a proxy holds the stream. The script is a
+    module: the browser runs it once a page, however many streams the page has. -#}
+<rwfw-stream channel="{{ channel }}" hidden{{ __attrs | attrs }}></rwfw-stream>
+<script type="module" src="{{ rwfw_asset('stream.js') }}"></script>

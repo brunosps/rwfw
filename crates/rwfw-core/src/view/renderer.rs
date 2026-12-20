@@ -322,6 +322,7 @@ impl ViewRenderer {
                 "channel",
                 crate::streams::template::channel_function(channels.clone()),
             );
+            env.add_function("rwfw_asset", crate::streams::template::rwfw_asset);
 
             let layers = layers.clone();
             env.set_loader(move |name| match load_template_layered(&layers, name) {
@@ -982,6 +983,52 @@ mod tests {
         assert!(html.contains("id=\"go\""), "got: {html}");
         // HTML content is not double-escaped.
         assert!(html.contains("<strong>Delete</strong>"), "got: {html}");
+    }
+
+    #[test]
+    fn the_frameworks_component_gives_way_to_the_apps() {
+        // `<x-stream>` comes from rwfw; an app's `components/stream` wins, as any template.
+        let dir = temp_dir();
+        std::fs::write(dir.join("page.html.j2"), "<x-stream channel=\"t\" />").unwrap();
+        let renderer = ViewRenderer::new(vec![TemplateRoot::app(&dir)]);
+        let html = renderer
+            .render_to_string("page", minijinja::context! {})
+            .unwrap();
+        assert!(
+            html.contains("<rwfw-stream channel=\"t\" hidden></rwfw-stream>"),
+            "got: {html}"
+        );
+        let file = super::super::framework::file("stream.js").unwrap();
+        assert!(
+            html.contains(&format!("stream.js?v={}", file.version)),
+            "got: {html}"
+        );
+
+        std::fs::create_dir_all(dir.join("components/stream")).unwrap();
+        std::fs::write(
+            dir.join("components/stream/index.html.j2"),
+            "{#def channel #}\n<my-stream data-c=\"{{ channel }}\"></my-stream>",
+        )
+        .unwrap();
+        let renderer = ViewRenderer::new(vec![TemplateRoot::app(&dir)]);
+        let html = renderer
+            .render_to_string("page", minijinja::context! {})
+            .unwrap();
+        assert_eq!(html.trim(), "<my-stream data-c=\"t\"></my-stream>");
+    }
+
+    #[test]
+    fn rwfw_asset_names_only_the_frameworks_files() {
+        let dir = temp_dir();
+        std::fs::write(dir.join("page.html.j2"), "{{ rwfw_asset('app.js') }}").unwrap();
+        let renderer = ViewRenderer::new(vec![TemplateRoot::app(&dir)]);
+        let error = renderer
+            .render_to_string("page", minijinja::context! {})
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("rwfw_asset('app.js'): rwfw has no such file"),
+            "{error:#}"
+        );
     }
 
     #[test]

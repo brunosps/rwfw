@@ -411,11 +411,29 @@ fn parse_lock(text: &str) -> Result<Arc<lock::Lock>, String> {
 }
 
 /// The first 16 hex digits of the SHA-256 of `bytes`.
-fn version_of(bytes: &[u8]) -> String {
+pub(crate) fn version_of(bytes: &[u8]) -> String {
     Sha256::digest(bytes)[..8]
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// A file compiled into rwfw (`/__rwfw/assets/{file}`), answered as [`AssetStore::respond`]
+/// answers one of the app's: `ETag`, `304`, and [`IMMUTABLE`] when the `v` is the version.
+pub(crate) fn respond_static(
+    bytes: &'static [u8],
+    version: &str,
+    mime: &'static str,
+    query: Option<&str>,
+    request: &HeaderMap,
+) -> Response {
+    let wanted = requested_version(query);
+    if etag_matches(request, version) {
+        return not_modified(version, wanted);
+    }
+    let mut headers = cache_headers(version, wanted);
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(mime));
+    (headers, Body::from(bytes)).into_response()
 }
 
 /// The `v` of a query string.

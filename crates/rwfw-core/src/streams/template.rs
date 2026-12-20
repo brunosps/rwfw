@@ -65,6 +65,25 @@ fn scalar(value: &Value) -> Option<String> {
     }
 }
 
+/// `rwfw_asset('stream.js')`: the URL of a file of the framework, with its version, for
+/// `/__rwfw/assets/{file}`.
+pub(crate) fn rwfw_asset(state: &State, name: String) -> Result<Value, Error> {
+    let file = crate::view::framework::file(&name).ok_or_else(|| {
+        Error::new(
+            ErrorKind::InvalidOperation,
+            format!("rwfw_asset('{name}'): rwfw has no such file"),
+        )
+    })?;
+    let url = format!("/__rwfw/assets/{name}?v={}", file.version);
+    Ok(
+        if matches!(state.auto_escape(), minijinja::AutoEscape::Html) {
+            Value::from_safe_string(url)
+        } else {
+            Value::from(url)
+        },
+    )
+}
+
 /// `channel('shop.orders.{id}', id=order.id)`: the token of the channel for this page.
 pub(crate) fn channel_function(
     cell: StreamsCell,

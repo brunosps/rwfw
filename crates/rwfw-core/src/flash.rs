@@ -126,6 +126,12 @@ pub(crate) fn expired_cookie() -> String {
     format!("{FLASH_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax; HttpOnly")
 }
 
+/// The refresh of a live page (`stream.js`): a GET of the page that leaves the flash alone, since
+/// the flash may be the answer to a form sent from another tab.
+pub(crate) fn is_stream_refresh(headers: &HeaderMap) -> bool {
+    headers.contains_key("x-rwfw-refresh")
+}
+
 /// A Turbo prefetch (or a browser's) leaves the row for the page itself.
 pub(crate) fn is_prefetch(headers: &HeaderMap) -> bool {
     ["x-sec-purpose", "sec-purpose", "purpose"]

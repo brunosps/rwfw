@@ -920,6 +920,7 @@ fn framework_routes() -> Router<AppState> {
             declare("/__rwfw/stream"),
             get(crate::streams::endpoint::endpoint),
         )
+        .route(declare("/__rwfw/assets/{file}"), get(framework_asset))
         .merge(crate::mail::dev::routes())
         .route(
             declare("/__rwfw/reactive/actions"),
@@ -929,6 +930,25 @@ fn framework_routes() -> Router<AppState> {
         // disk-or-embed only (locked).
         .route(declare("/vendor/{*path}"), get(vendor_handler))
         .route(declare("/assets/{*path}"), get(asset_handler))
+}
+
+/// A file of the framework (`rwfw_asset('stream.js')`), compiled into rwfw-core.
+async fn framework_asset(
+    axum::extract::Path(file): axum::extract::Path<String>,
+    uri: axum::http::Uri,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    match crate::view::framework::file(&file) {
+        Some(found) => crate::assets::respond_static(
+            found.source.as_bytes(),
+            &found.version,
+            found.mime,
+            uri.query(),
+            &headers,
+        ),
+        None => axum::http::StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// Dev-only component catalog: lists discovered `<x-...>` components + props.

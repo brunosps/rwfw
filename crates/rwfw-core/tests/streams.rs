@@ -36,6 +36,7 @@ impl Module for Live {
             .route(declare("/orders/{id}"), get(order))
             .route(declare("/domains/{name}"), get(domain))
             .route(declare("/plain"), get(plain))
+            .route(declare("/boards/{id}"), get(board))
     }
 
     fn templates(&self) -> &'static [(&'static str, &'static str)] {
@@ -49,6 +50,10 @@ impl Module for Live {
                 "<i id=\"t\">{{ channel('live.domains.{name}', name=name) }}</i>",
             ),
             ("plain.html.j2", "<p>no channel</p>"),
+            (
+                "board.html.j2",
+                "<main><x-stream :channel=\"channel('live.orders.{id}', id=id)\" class=\"dot\" /></main>",
+            ),
         ]
     }
 
@@ -85,6 +90,10 @@ async fn order_rule(l: Listen) -> Result<bool, AppError> {
         )));
     }
     Ok(id > 0 && !CLOSED.lock().unwrap().contains(&id))
+}
+
+async fn board(v: View, Path(id): Path<i64>) -> Response {
+    v.render("live/board", json!({ "id": id }))
 }
 
 async fn order(v: View, Path(id): Path<i64>) -> Response {
@@ -785,4 +794,64 @@ async fn on_postgres_another_instance_publishes() {
         .await
         .unwrap();
     stream.assert_refresh().await;
+}
+
+#[rwfw_macros::test]
+async fn x_stream_renders_the_element_and_the_frameworks_script() {
+    let app = TestApp::boot(build, run_migrations).await;
+    let page = app.get("/live/boards/7").send().await.assert_ok();
+    let html = page.text();
+    let start = html.find("<rwfw-stream channel=\"").unwrap() + "<rwfw-stream channel=\"".len();
+    let token = &html[start..start + html[start..].find('"').unwrap()];
+    let (_, u, channel) = fields(token);
+    assert_eq!((u.as_str(), channel.as_str()), ("-", "live.orders.7"));
+    let element = &html[start..start + html[start..].find('>').unwrap()];
+    assert!(element.contains(" hidden"), "{element}");
+    assert!(element.contains("class=\"dot\""), "{element}");
+
+    // The module's URL carries the hash of what the framework serves.
+    let marker = "<script type=\"module\" src=\"";
+    let at = html.find(marker).unwrap() + marker.len();
+    let src = html[at..at + html[at..].find('"').unwrap()].replace("&#x2f;", "/");
+    assert!(src.starts_with("/__rwfw/assets/stream.js?v="), "{src}");
+    let script = app.get(&src).send().await.assert_ok();
+    assert_eq!(
+        script.header("content-type"),
+        Some("text/javascript; charset=utf-8")
+    );
+    assert_eq!(
+        script.header("cache-control"),
+        Some("public, max-age=31536000, immutable")
+    );
+    assert!(
+        script
+            .text()
+            .contains("customElements.define(\"rwfw-stream\"")
+    );
+    let etag = script.header("etag").unwrap().to_string();
+
+    // Without the version, or an old one, it revalidates; the same ETag gets a 304.
+    let unversioned = app.get("/__rwfw/assets/stream.js").send().await.assert_ok();
+    assert_eq!(unversioned.header("cache-control"), Some("no-cache"));
+    let again = app
+        .get("/__rwfw/assets/stream.js")
+        .header("if-none-match", &etag)
+        .send()
+        .await;
+    assert_eq!(again.status(), 304);
+    app.get("/__rwfw/assets/nope.js")
+        .send()
+        .await
+        .assert_status(404);
+    app.get("/__rwfw/assets/..%2Fstream.js")
+        .send()
+        .await
+        .assert_status(404);
+}
+
+#[rwfw_macros::test]
+async fn a_page_without_x_stream_has_no_script() {
+    let app = TestApp::boot(build, run_migrations).await;
+    let page = app.get("/live/plain").send().await.assert_ok();
+    assert!(!page.text().contains("stream.js"));
 }

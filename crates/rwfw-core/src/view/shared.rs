@@ -125,12 +125,17 @@ pub async fn shared_props_middleware(
 
     // A prefetch, or live validation, leaves the row for the page itself. Live validation also
     // leaves nothing for the next page: its answer is for the form's script
-    // (`crate::precognition`).
+    // (`crate::precognition`). The refresh of a live page leaves it too: it may be the answer to
+    // a form sent from another tab.
     let precognitive = crate::precognition::is_precognitive(request.headers());
     let flash_token = cookie_value(request.headers(), FLASH_COOKIE)
         .filter(|token| !token.is_empty())
         .map(str::to_string)
-        .filter(|_| !flash::is_prefetch(request.headers()) && !precognitive);
+        .filter(|_| {
+            !flash::is_prefetch(request.headers())
+                && !flash::is_stream_refresh(request.headers())
+                && !precognitive
+        });
     let carried = match &flash_token {
         Some(token) => match flash::take(&state.db, token).await {
             Ok(carried) => carried.unwrap_or_default(),
