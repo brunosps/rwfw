@@ -2529,6 +2529,95 @@ async fn a_stream_that_ends_reopens_without_losing_the_refresh() {
     handler_task.abort();
 }
 
+/// A TCP proxy in front of the served app: `cut` ends every connection through it, as a restart of
+/// the server does, and refuses new ones for a while.
+struct CutProxy {
+    base: String,
+    links: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    refuse_until: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+}
+
+impl CutProxy {
+    async fn start(upstream: &str) -> Self {
+        let upstream = upstream.trim_start_matches("http://").to_string();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let links = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let refuse_until = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let (linked, refusing) = (links.clone(), refuse_until.clone());
+        tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                let down = refusing
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|until| std::time::Instant::now() < until);
+                if down {
+                    continue; // dropped: the connection closes at once
+                }
+                let upstream = upstream.clone();
+                let link = tokio::spawn(async move {
+                    if let Ok(mut server) = tokio::net::TcpStream::connect(&upstream).await {
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                    }
+                });
+                linked.lock().unwrap().push(link);
+            }
+        });
+        Self {
+            base,
+            links,
+            refuse_until,
+        }
+    }
+
+    fn cut(&self, down: Duration) {
+        *self.refuse_until.lock().unwrap() = Some(std::time::Instant::now() + down);
+        for link in self.links.lock().unwrap().drain(..) {
+            link.abort();
+        }
+    }
+}
+
+#[rwfw_macros::test]
+async fn a_cut_connection_reopens_without_losing_the_refresh() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let proxy = CutProxy::start(&base).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_live(&page, &proxy.base, "/live/board/cut").await;
+    page.evaluate("window.__mark = 'same document'")
+        .await
+        .expect("mark the document");
+
+    // The server goes away without a stop event; a message comes while the page cannot hear.
+    proxy.cut(Duration::from_millis(1_500));
+    wait_until(&page, "!document.querySelector('rwfw-stream[connected]')").await;
+    set_board("cut", |board| board.state = 8);
+    publish(&app, "live.board.cut", 8).await;
+
+    // Back up: the page opens again with `r=retry` and its `since`, and the server owes the refresh.
+    wait_until_within(
+        &page,
+        "document.querySelector('#state').textContent.trim() === '8'",
+        Duration::from_secs(15),
+    )
+    .await;
+    let reopened = eval(&page, "window.__opened[window.__opened.length - 1]").await;
+    let reopened = reopened.as_str().unwrap();
+    assert!(
+        reopened.contains("r=retry") && reopened.contains("since="),
+        "{reopened}"
+    );
+    assert_eq!(eval(&page, "window.__mark").await, "same document");
+    assert_eq!(eval(&page, "window.__errors").await, serde_json::json!([]));
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
 #[rwfw_macros::test]
 async fn a_logout_in_another_tab_takes_this_one_to_the_login() {
     e2e_only!();
