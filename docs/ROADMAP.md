@@ -351,7 +351,7 @@ navegador por um cookie. Vieram com ele o `when` nos Mailables e nos jobs, os ga
 | R24 | Eventos: `#[derive(Event)]` dispara refresh por morph (padrão) ou turbo-streams | R04, R23 | ⬜ | — |
 | R25 | WebSocket como transporte opcional | R23 | ⬜ | — |
 
-O R23 ficou pronto para a 0.1.0-alpha.25. Cada módulo declara no `channels.rs` os seus canais e quem ouve cada um
+O R23 ficou pronto e saiu na 0.1.0-alpha.25 em 20/12/2026. Cada módulo declara no `channels.rs` os seus canais e quem ouve cada um
 (`anyone`, `authenticated`, `can`, `nobody` ou uma função), e a página ouve com
 `<x-stream :channel="channel('shop.orders.{id}', id=order.id)" />`. O `channel()` assina o nome para a página e a
 sessão, e o boot confere o padrão como confere o `route()`. Um `stream.js` do framework junta os `<x-stream>` da aba
