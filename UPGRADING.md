@@ -3,6 +3,57 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.25 → 0.1.0-alpha.26
+
+Events, their listeners and the blocks of a live page ([docs/EVENTS.md](docs/EVENTS.md), `rwfw docs events`).
+An app that dispatches no event and has no `block` keeps working as it was; the changes below reach some apps
+anyway.
+
+1. **`Vary` has two values.** Every `View` answer has `Vary: Turbo-Frame` and `Vary: X-Rwfw-Block`. A test that
+   reads `headers.get("vary")` still sees `Turbo-Frame`; one that collects every `Vary` sees both.
+2. **A live page's refresh is `no-store`.** The answer to a request with `X-Rwfw-Refresh` or `X-Rwfw-Block`
+   has `Cache-Control: private, no-store`, whatever the handler set. Nothing to change.
+3. **The `rwfw-refresh` data** may be `{"c":[..]}` instead of `1`. Only code that read the stream by hand
+   sees it; `stream.js` and `streams::Data` need nothing.
+4. **`listener:` is a reserved job name.** A `#[job(name = "listener:..")]` stops compiling: rename the job
+   (and its queued rows, which would end as `unknown_kind`).
+5. **The first queued listener needs a worker.** It registers a job, so an app that had no job and whose
+   `main.rs` does not start through `rwfw_core::process::run` refuses to start: "jobs are registered, but
+   nothing in this process can run them" (UPGRADING, 0.1.0-alpha.20; `role: web` when another process runs
+   them).
+6. **mod-demo**, for an app that registers it: run `migrate` (`demo_exports.finished_at`). The mail
+   `demo.export_ready` now goes from the job `listener:demo.export_ready_mail`, one job later.
+7. **The blog**, for an app that copied it: the list's posts are the block `posts`, and the new channel
+   `blog.posts.{post_id}` is declared in its `channels.rs`.
+
+To move a follow-up into an event (optional):
+
+1. **The event** in the module's `src/events.rs`, with the channels of the pages that show it:
+
+   ```rust
+   #[derive(Event, Serialize, Deserialize)]
+   #[event(broadcast = "shop.orders.{order_id}", id = order_id)]
+   pub struct OrderShipped {
+       pub order_id: i64,
+   }
+   ```
+2. **The handler** writes and dispatches on the same connection, in place of its `publish_in` and of the
+   calls that came after the write: `state.dispatch(&db, OrderShipped { order_id }).await?`.
+3. **The follow-ups** become listeners in `src/listeners.rs`: what writes to the database runs in the
+   transaction (`#[listener(name = "..")]`, through `ctx.db()`); a mail or a call outside is queued
+   (`#[listener(queued, name = "..")]`). Declare both files in `lib.rs` (`pub mod events; pub mod
+   listeners;`).
+4. **The tests** assert the event with `app.events().assert_dispatched_where::<OrderShipped>(..)` and run the
+   queued listeners with `app.jobs().drain()`.
+
+To refresh one block of a live page (optional): wrap the live part in a block that is one element whose `id`
+is the block's name, and give the stream `block="name"` ([docs/STREAMS.md](docs/STREAMS.md), "Blocks"):
+
+```jinja
+{% block posts %}<div id="posts">..</div>{% endblock %}
+<x-stream :channel="channel('blog.posts')" block="posts" />
+```
+
 ## 0.1.0-alpha.24 → 0.1.0-alpha.25
 
 Live pages: `channels.rs`, `<x-stream>` and one SSE endpoint ([docs/STREAMS.md](docs/STREAMS.md), `rwfw docs

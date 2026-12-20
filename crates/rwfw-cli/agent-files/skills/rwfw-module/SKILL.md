@@ -47,6 +47,10 @@ description: "Create or change an RWFW module: its routes (src/routes), migratio
      (`pub fn declare(c: &mut Channels)`, made by `rwfw new module`), which the `impl Module` hands over
      with `fn channels(&self, c: &mut Channels) { channels::declare(c) }`. Names start with the module's
      (`shop.orders.{id}`); the rule checks the owner: use the `rwfw-streams` skill;
+   - what happens in the module is an event in `src/events.rs`, and what reacts to it (in this module or
+     another) is a listener in `src/listeners.rs`, both declared in `lib.rs` and made by
+     `rwfw new module`. A handler dispatches once with `state.dispatch(&db, ..)`; a follow-up is never a
+     call copied into each handler that writes: use the `rwfw-events` skill;
    - a rate limit or an outbound budget is declared in the module's `src/limits.rs`, which
      `Module::limits` calls, named `<module>.<what>` (`rwfw docs modules`, "Rate limits and budgets"):
      use the `rwfw-limits` skill. A value kept for a while goes in `state.cache`: use the `rwfw-cache`

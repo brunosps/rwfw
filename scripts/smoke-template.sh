@@ -107,7 +107,7 @@ if grep -Eq "^ +(created|updated|removed) " "$TMP_DIR/agents-sync.log"; then
   exit 1
 fi
 run_rwfw docs >"$TMP_DIR/docs.txt"
-for topic in architecture auth cache changelog cli-contract distribution frontend limits mail modules reactive \
+for topic in architecture auth cache changelog cli-contract distribution events frontend limits mail modules reactive \
   sso template-contract testing upgrading; do
   grep -Eq "^  $topic " "$TMP_DIR/docs.txt"
 done
@@ -119,6 +119,11 @@ cargo check
 run_rwfw new module billing
 # The module declares its rate limits and budgets in an empty `limits.rs` (R21).
 test -f crates/modules/billing/src/limits.rs
+# Its events and listeners, empty, declared in lib.rs (R24).
+test -f crates/modules/billing/src/events.rs
+test -f crates/modules/billing/src/listeners.rs
+grep -q '^pub mod events;' crates/modules/billing/src/lib.rs
+grep -q '^pub mod listeners;' crates/modules/billing/src/lib.rs
 grep -q "limits::declare(l)" crates/modules/billing/src/lib.rs
 # Its templates go in the binary, and a new one rebuilds it (R22a).
 grep -q 'embed_templates!("web/templates")' crates/modules/billing/src/lib.rs

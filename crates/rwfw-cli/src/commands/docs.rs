@@ -466,6 +466,7 @@ mod tests {
                 "changelog",
                 "cli-contract",
                 "distribution",
+                "events",
                 "frontend",
                 "jobs",
                 "limits",
