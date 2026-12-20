@@ -619,6 +619,10 @@ The error's place is always there, hidden when empty, so [live validation](#live
 **Catalog.** In development, `GET /components` lists every discovered component and its declared props
 (a lightweight, npm-free "Storybook").
 
+**The framework's own.** rwfw brings one component, `<x-stream>` ("Real-time"), compiled into
+`rwfw-core`. The app's `web/templates/components/stream/index.html.j2` replaces it, as any app
+template replaces a lower one.
+
 ---
 
 ## Interactivity (Hotwire)
@@ -800,6 +804,9 @@ answer only replaces what is inside the frame.
 
 Working examples are the demo module's `/demo/lazy` and `/demo/poll` pages (`crates/modules/demo`).
 
+A part that changes because someone else, or a job, changed something does not need to poll: a live
+page refreshes when the change is published ("Real-time").
+
 ---
 
 ## Navigation policy
@@ -970,91 +977,87 @@ shows the expected format. `<x-poll>` uses it for `every`.
 
 ---
 
-## Real-time (Turbo Streams over SSE)
+## Real-time (`<x-stream>`)
 
-A page that shows what other people change keeps a `<turbo-stream-source>` open: an SSE stream of the
-app, whose events are `<turbo-stream>` elements that Turbo applies to the page. The change travels on the
-app's bus, `state.bus`, which reaches every instance of the app: through LISTEN/NOTIFY on Postgres, inside
-the process on SQLite. A message on the bus is a channel and an id, never HTML. Each stream loads the
-record and renders the fragment itself, for the person who watches. The bus has a guide of its own,
-[BUS.md](BUS.md) (`rwfw docs bus`). The blog's list of posts is the example here.
+A page that shows what other people change is a live page. It listens to a channel with
+`<x-stream>`. When a handler writes and then publishes on that channel, the page GETs itself again
+and Turbo morphs it in place. The page is the HTML its own route renders; the stream only says "it
+changed". The whole guide is [STREAMS.md](STREAMS.md) (`rwfw docs streams`), and the bus that carries
+the message to every instance of the app is [BUS.md](BUS.md) (`rwfw docs bus`). The blog's list of
+posts is the example here.
 
-`POST /blog/posts` writes the post, then publishes its id on the channel `blog.posts`:
+**The layout comes first.** The refresh is a morph that keeps the scroll only with the two tags of
+"Navigation policy", which `layouts/base.html.j2` of `rwfw new app` has:
+
+```html
+<meta name="turbo-refresh-method" content="morph">
+<meta name="turbo-refresh-scroll" content="preserve">
+```
+
+Without them each message replaces the `<body>` and scrolls to the top; on `localhost` the browser's
+console says so. A `<turbo-frame>` with a `src` on a live page needs `refresh="morph"`, as `<x-lazy>`
+and `<x-poll>` have, or a refresh puts it back to the page's HTML.
+
+**The channel** is declared, with who may listen, in the module's `src/channels.rs`
+([MODULES.md](MODULES.md), "Channels"):
 
 ```rust
-// crates/modules/blog/src/routes/posts/index.rs
+// crates/modules/blog/src/channels.rs
+use rwfw_core::streams::{Channels, rules};
+
+pub fn declare(c: &mut Channels) {
+    // A message with the id of a new post. The list is public, and so is its channel.
+    c.channel("blog.posts", rules::anyone);
+}
+```
+
+**The page** listens:
+
+```jinja
+{# crates/modules/blog/web/templates/posts/index.html.j2 #}
+<div id="posts" class="space-y-4">
+  {% for post in posts %}{% include "blog/posts/_card.html.j2" %}{% endfor %}
+</div>
+<x-stream :channel="channel('blog.posts')" />
+```
+
+- `channel()` works like `route()`, with the parameters by name:
+  `channel('shop.orders.{id}', id=order.id)`. The boot checks a literal pattern and its parameters
+  against the declarations. The function signs the name for this page and this session, so it works
+  only in a page's render, and the page goes out with `Cache-Control: private`.
+- A variable named `channel` (`{% for channel in channels %}`) hides the function in its scope.
+- The component comes with the framework, as does its script; an app replaces it with its own
+  `web/templates/components/stream/index.html.j2`. It renders a hidden `<rwfw-stream>`, and all the
+  `<x-stream>` of a tab share one connection.
+
+**The handler** writes, then publishes:
+
+```rust
+// crates/modules/blog/src/routes/posts/index.rs, POST /blog/posts
 let output = CreatePostUseCase.execute(&repo, user.id, input).await?;
 let post_id = output.post.id;
-if let Err(error) = state.bus.publish(Message::new(crate::POSTS_CHANNEL, post_id)).await {
+let channel = rwfw_core::channel!("blog.posts")?;
+if let Err(error) = state.bus.publish(Message::new(channel, post_id)).await {
     tracing::error!(%error, post_id, "could not publish the new post on the bus");
 }
 ```
 
-The blog writes through `state.db`, outside a transaction, so `publish` goes out at once, after the post.
-The post is saved by then, so a failure to publish goes to the log and the request goes on. A handler that
-writes through `ScopedDb` publishes in its transaction instead, `state.bus.publish_in(&db, message).await?`:
-on Postgres the message goes out at the commit, and not at all on a rollback.
+The blog writes through `state.db`, outside a transaction, so `publish` goes out at once, after the
+post. The post is saved by then, so a failure to publish goes to the log and the request goes on. A
+handler that writes through `ScopedDb` publishes in its transaction instead,
+`state.bus.publish_in(&db, message).await?`: the message goes out at the commit, and not at all on a
+rollback. `channel!` checks the parameters when the code compiles and the pattern at boot.
 
-The list page tells the stream how many posts it shows:
+**What the refresh keeps:** the scroll, the field in focus and what the person typed in any field.
+What JavaScript controls, such as an open menu, goes back to the server's HTML, unless it has an `id`
+and `data-turbo-permanent`. Messages that come together make one refresh.
 
-```jinja
-<div id="posts" class="space-y-4">
-  {% for post in posts %}{% include "blog/posts/_card.html.j2" %}{% endfor %}
-</div>
-<turbo-stream-source src="{{ route('/blog/posts/stream') }}?total={{ pagination.total }}"></turbo-stream-source>
-```
+**A GET never publishes.** A page whose own GET publishes on a channel it listens to would refresh in
+a loop; the script stops it after 5 refreshes in 10 s and warns in the console.
 
-The stream subscribes, then turns what it has to send into events:
-
-```rust
-// GET /blog/posts/stream  (crates/modules/blog/src/routes/posts/stream.rs, shortened)
-let subscription = state.bus.subscribe([crate::POSTS_CHANNEL]).await?;
-// ...
-match step {
-    Step::Open => Some(Event::default().event("rwfw-open").id("0").data("0")),
-    Step::Refresh(delay) => {
-        tokio::time::sleep(delay).await;
-        Some(Event::default().id("0").data(turbo::refresh()))
-    }
-    Step::Delivery(Delivery::Message(message)) => card(&message, state, v).await,
-    Step::Delivery(Delivery::Gap(_)) => {
-        tokio::time::sleep(state.bus.refresh_delay()).await;
-        Some(Event::default().id("0").data(turbo::refresh()))
-    }
-    Step::Delivery(_) => None,
-}
-```
-
-What the stream does, in order:
-
-1. It subscribes before it answers. The headers go out once the subscription is in place, so a post
-   published after that reaches the stream, or a gap does.
-2. Its first event has a name, an id and data: `event: rwfw-open`, `id: 0`, `data: 0`. Turbo ignores an
-   event with a name, and every browser keeps its id. The events after it carry the same id. An event
-   with only an `id:` line is not enough: Firefox and Safari do not keep the id of an event without data.
-3. When the connection drops, the browser reconnects by itself, without reloading the page, and sends
-   `Last-Event-ID: 0`. The page may have missed posts in between, so the stream sends a refresh.
-4. On the first connection, the stream counts the posts once it has subscribed. A count other than the
-   page's `total` means a post came or went between the page and the stream, and the refresh goes out at
-   once. A count also catches a post that committed out of the order of the ids, which the highest id
-   would miss.
-5. For each message, it loads the post and renders the card with the `View` of its own request, so the
-   card is rendered on the instance and the connection of the person who watches. An id that does not
-   parse, or a post that is gone, is skipped: any role of the database can publish on the channel.
-6. A gap (`Delivery::Gap`) means messages may have been lost: the bus lost its connection, or the
-   subscription fell behind. The stream refreshes the page.
-
-The refresh of a reconnection or of a gap first waits a random time, up to `bus.refresh_jitter_ms` (5000
-by default, 0 in tests), which `state.bus.refresh_delay()` draws. A gap reaches every open page at once,
-right when the database comes back, and the wait spreads their reloads. The refresh of step 4 goes out
-at once.
-
-`rwfw_core::view::turbo::refresh()` is `<turbo-stream action="refresh"></turbo-stream>`. Turbo reloads
-the page, and with the base layout's morph tags ("Navigation policy") it changes only what differs and
-keeps the scroll.
-
-Anyone viewing the list sees new posts appear live, whichever instance took the POST, with no client
-framework. `app.bus()` and `app.serve()` test it ([TESTING.md](TESTING.md), "The bus").
+Anyone viewing the list sees new posts appear, whichever instance took the POST. The demo's
+`/demo/exports/{id}` is a second example: a job writes its progress and publishes at each step. Tests
+open the stream with `app.stream(..)` ([TESTING.md](TESTING.md), "Live pages").
 
 ---
 
@@ -1389,6 +1392,8 @@ image (`Dockerfile.prod`) is Rust-only and serves `web/` from disk.
   test gets the app with a database and a clock of its own, sends requests and checks the responses
   with CSS selectors, turbo-stream, errors, flash and database asserts. The guide is
   [TESTING.md](TESTING.md) (`rwfw docs testing`).
+- **Live pages** are tested over a real connection: `app.stream(&[&token]).open().await` reads the
+  stream event by event ([TESTING.md](TESTING.md), "Live pages").
 - **Browser e2e** (`crates/rwfw-app/tests/e2e.rs`) drives headless Chromium with
   [`chromiumoxide`](https://crates.io/crates/chromiumoxide) — **no Playwright/Node**. It runs under the strict CSP,
   verifying that Turbo and Stimulus boot without `'unsafe-inline'` and that Turbo Drive navigates without a

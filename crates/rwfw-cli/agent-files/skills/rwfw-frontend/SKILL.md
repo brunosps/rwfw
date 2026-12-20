@@ -60,11 +60,14 @@ description: "Build RWFW pages: MiniJinja templates, layouts, forms and validati
    - a page names itself in `{% block title %}` without the app's name, which the layout adds; a public
      page also fills `description` (`| striptags | truncate(160)`) and `image`, and `app.url` must be set
      for previews to find the image (section "Page metadata" of the guide);
-   - real-time updates go through the bus, `state.bus`, never `state.broadcaster`, which is deprecated.
-     The handler that changes something publishes a channel and an id, never HTML: `publish_in(&db, ..)`
-     in the transaction of a `ScopedDb`, `publish(..)` after a write through `state.db`. The SSE route
-     subscribes before it answers, opens with the named `rwfw-open` event, renders each change with its
-     own `View`, and sends `turbo::refresh()` on a reconnection (`Last-Event-ID`), on a gap and when the
-     count the page showed has changed (section "Real-time" of the guide, and `rwfw docs bus`).
+   - a page that shows what others or a job change is `<x-stream :channel="channel('shop.orders.{id}',
+     id=order.id)" />`, never a hand-written SSE route or `<turbo-stream-source>`, and `state.broadcaster`
+     is gone. The layout needs `<meta name="turbo-refresh-method" content="morph">` and `<meta
+     name="turbo-refresh-scroll" content="preserve">`, which `rwfw new app` writes; a `<turbo-frame src>` on
+     the page needs `refresh="morph"`. The module declares the channel and who may listen in
+     `src/channels.rs`, and the handler or job that writes publishes after the write
+     (`channel!(..)`, `publish_in(&db, ..)` in the transaction of a `ScopedDb`). A GET never publishes. A
+     template variable named `channel` hides the function. The messages carry no HTML: the page GETs
+     itself again (use the `rwfw-streams` skill; `rwfw docs streams`).
 4. Verify: `cargo check --workspace` and `rwfw vendor verify`, then load the page under `rwfw dev` with the
    browser console open: a CSP violation shows there.

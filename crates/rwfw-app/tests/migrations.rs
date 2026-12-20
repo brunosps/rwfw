@@ -39,6 +39,12 @@ async fn status_lists_each_migration_of_the_app(app: TestApp) {
 
 #[rwfw_macros::test]
 async fn the_first_batch_does_not_roll_back_without_the_downs_of_auth(app: TestApp) {
+    // A Postgres template kept from an earlier run gets a newer migration in a batch of its own:
+    // put every migration in the first batch, as a database migrated in one deploy has them.
+    app.db()
+        .execute_unprepared("UPDATE rwfw_migrations SET batch = 1")
+        .await
+        .unwrap();
     let (result, _) = command(&app, &["migrate:rollback"]).await;
     let error = result.unwrap_err().to_string();
     assert!(
@@ -67,9 +73,14 @@ async fn migrate_again_has_nothing_to_do(app: TestApp) {
 
 #[rwfw_macros::test]
 async fn the_blog_rolls_back_and_migrates_again(app: TestApp) {
-    // The test's database ran every migration in one batch, and the order of the modules comes
-    // from `inventory`. Put the blog in a batch of its own, as if it came in a later deploy.
+    // Every migration in the first batch (a Postgres template kept from an earlier run has newer
+    // ones in batches of their own), then the blog in a batch of its own, as if it came in a later
+    // deploy. The order of the modules comes from `inventory`.
     let backend = app.db().get_database_backend();
+    app.db()
+        .execute_unprepared("UPDATE rwfw_migrations SET batch = 1")
+        .await
+        .unwrap();
     app.db()
         .execute_unprepared("UPDATE rwfw_migrations SET batch = 2 WHERE module_name = 'blog'")
         .await

@@ -197,6 +197,14 @@ impl ClientIpSettings {
         self.proxies.iter().any(|net| net.contains(ip))
     }
 
+    /// Whether the request came through a trusted proxy, whose `X-Forwarded-*` headers count.
+    pub(crate) fn came_through_trusted_proxy(&self, extensions: &axum::http::Extensions) -> bool {
+        let direct = extensions.get::<Direct>().is_some();
+        extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .is_some_and(|ConnectInfo(addr)| self.trusts(addr.ip(), direct))
+    }
+
     /// The client of a request, from its extensions (the socket's address, [`Direct`]) and its
     /// headers.
     pub(crate) fn of_request(
@@ -409,6 +417,11 @@ pub(crate) async fn middleware(
     let probe = request.uri().path() == "/health";
     let client = settings.of_request(request.extensions(), request.headers(), probe);
     request.extensions_mut().insert(client);
+    // When the request arrived, before any extractor reads the database: the `t` of the
+    // channels its page signs.
+    request
+        .extensions_mut()
+        .insert(crate::streams::Arrival::now());
     next.run(request).await
 }
 

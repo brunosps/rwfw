@@ -86,6 +86,11 @@ pub trait Module: Send + Sync {
     fn limits(&self, limits: &mut crate::limits::Limits) {
         let _ = limits;
     }
+    /// The channels the module's pages may listen to, and who may: by convention the module's
+    /// `channels.rs` (docs/STREAMS.md). None by default.
+    fn channels(&self, channels: &mut crate::streams::Channels) {
+        let _ = channels;
+    }
     /// Check the module's section of the config: at the start of `build_app`, before anything
     /// connects and before the `when` of the module's mails and jobs read the section, and
     /// before the module's commands. An error stops the boot, with the module's name.

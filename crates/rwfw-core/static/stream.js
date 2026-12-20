@@ -1,0 +1,570 @@
+// The live pages of rwfw (docs/STREAMS.md, `rwfw docs streams`). Every <rwfw-stream> of a
+// document joins one connection to /__rwfw/stream; a `rwfw-refresh` from it makes this script GET
+// the page again and apply it with Turbo's morph, keeping the field in focus and what the person
+// typed. Protocol 1. It uses window.Turbo and never imports it, so an app without Turbo Drive
+// keeps it off.
+
+const PROTOCOL = 1;
+// The slack of "changed since", as the server's.
+const SLACK_MS = 2000;
+// Past this, the last tokens are left out of the URL (proxies refuse long request lines).
+const MAX_URL = 6 * 1024;
+// A stream whose `rwfw-open` does not come in this long is held by a proxy.
+const STALL_MS = 10000;
+// On https, the old connection waits this long at most for the new one to open.
+const SWAP_MS = 10000;
+// More than `count` refreshes in `windowMs` pause them for `pauseMs`.
+const BREAKER = { count: 5, windowMs: 10000, pauseMs: 30000 };
+// A token of another key reloads the page at most once a tab in this long.
+const KEY_RELOAD_MS = 10 * 60 * 1000;
+const STORE = "rwfw-stream:";
+
+const LOCAL = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+
+function log(...args) {
+  (LOCAL ? console.info : console.debug)("[rwfw-stream]", ...args);
+}
+
+// `1.<t>.<u>.<c>.<mac>`: the time of the page's request, the session's tag and the channel.
+// The MAC is the server's to check.
+function parseToken(token) {
+  const parts = token.split(".");
+  if (parts.length < 5 || parts[0] !== "1") return null;
+  const t = parseInt(parts[1], 36);
+  if (!Number.isFinite(t)) return null;
+  return { token, t, u: parts[2], name: parts.slice(3, -1).join(".") };
+}
+
+// `ms` ± `part`.
+function jitter(ms, part) {
+  return Math.round(ms * (1 - part + Math.random() * 2 * part));
+}
+
+// A field whose value is not the one the HTML gave.
+function dirty(element) {
+  if (element instanceof HTMLInputElement) {
+    if (element.type === "checkbox" || element.type === "radio") {
+      return element.checked !== element.defaultChecked;
+    }
+    return element.value !== element.defaultValue;
+  }
+  if (element instanceof HTMLTextAreaElement) return element.value !== element.defaultValue;
+  if (element instanceof HTMLSelectElement) {
+    return Array.from(element.options).some((option) => option.selected !== option.defaultSelected);
+  }
+  return false;
+}
+
+function onceATab(name) {
+  try {
+    if (sessionStorage.getItem(STORE + name)) return false;
+    sessionStorage.setItem(STORE + name, "1");
+  } catch {
+    // Storage refused: do it, at worst more than once.
+  }
+  return true;
+}
+
+class Manager {
+  constructor() {
+    this.elements = new Set();
+    this.scheduled = false;
+    // The connection that listens, and on https the one opening to replace it.
+    this.current = null;
+    this.pending = null;
+    // "Until this instant the page knows everything": the `since` of the next opening.
+    this.watermark = 0;
+    // The id of the refresh owed, adopted when it is applied.
+    this.owed = 0;
+    this.stopped = null;
+    this.retryTimer = null;
+    this.backoff = 1000;
+    this.hide = 30;
+    this.hiddenTimer = null;
+    this.closedHidden = false;
+    this.visiting = false;
+    this.restoring = false;
+    this.navigated = false;
+    this.applying = false;
+    this.refreshOwed = false;
+    this.refreshing = false;
+    this.refreshBackoff = 1000;
+    this.refreshTimer = null;
+    this.refreshes = [];
+    this.pausedUntil = 0;
+    this.warned = new Set();
+    this.listen();
+  }
+
+  listen() {
+    document.addEventListener("turbo:visit", (event) => {
+      this.visiting = true;
+      if (!this.applying) this.navigated = true;
+      this.restoring = event.detail?.action === "restore";
+    });
+    document.addEventListener("turbo:load", () => {
+      this.visiting = false;
+      this.applying = false;
+      this.schedule();
+      if (this.refreshOwed) this.refresh();
+    });
+    document.addEventListener("turbo:before-cache", () => {
+      for (const element of this.elements) {
+        element.removeAttribute("connected");
+        element.removeAttribute("stalled");
+      }
+    });
+    // A stream's refresh keeps the field in focus and what the person typed.
+    document.addEventListener("turbo:before-morph-element", (event) => {
+      if (!this.applying) return;
+      const element = event.target;
+      const focused = element === document.activeElement && element !== document.body;
+      if (focused || dirty(element)) event.preventDefault();
+    });
+    // The state of the connection is this script's, not the HTML's.
+    document.addEventListener("turbo:before-morph-attribute", (event) => {
+      const name = event.detail?.attributeName;
+      if (event.target.localName === "rwfw-stream" && (name === "connected" || name === "stalled")) {
+        event.preventDefault();
+      }
+    });
+    document.addEventListener("visibilitychange", () => this.visibility());
+    window.addEventListener("pagehide", () => {
+      this.closeAll();
+      this.closedHidden = true;
+    });
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted) {
+        this.closedHidden = false;
+        this.reopen("back");
+      }
+    });
+  }
+
+  add(element) {
+    this.elements.add(element);
+    this.schedule();
+  }
+
+  remove(element) {
+    this.elements.delete(element);
+    this.schedule();
+  }
+
+  // The changes of one morph or one navigation come together.
+  schedule() {
+    if (this.scheduled) return;
+    this.scheduled = true;
+    queueMicrotask(() => {
+      this.scheduled = false;
+      this.sync();
+    });
+  }
+
+  // The newest token of each name, by name.
+  tokens() {
+    const byName = new Map();
+    for (const element of this.elements) {
+      const parsed = parseToken(element.getAttribute("channel") || "");
+      if (!parsed) {
+        this.warnOnce("token", "a <rwfw-stream> has no channel token: give it channel('…')");
+        continue;
+      }
+      const known = byName.get(parsed.name);
+      if (!known || parsed.t > known.t) byName.set(parsed.name, parsed);
+    }
+    return Array.from(byName.values()).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  }
+
+  warnOnce(key, message) {
+    if (this.warned.has(key)) return;
+    this.warned.add(key);
+    console.warn(`[rwfw-stream] ${message}`);
+  }
+
+  // The prerequisites of the refresh by morph, said once in development.
+  checkPage() {
+    if (!LOCAL) return;
+    if (!document.querySelector('meta[name="turbo-refresh-method"][content="morph"]')) {
+      this.warnOnce("morph", 'the layout has no <meta name="turbo-refresh-method" content="morph">: each refresh replaces the <body> and scrolls to the top');
+    }
+    for (const frame of document.querySelectorAll("turbo-frame[src]")) {
+      if (frame.getAttribute("refresh") !== "morph") {
+        this.warnOnce("frame:" + frame.id, `<turbo-frame id="${frame.id}" src> has no refresh="morph": a refresh puts it back to the page's HTML`);
+      }
+    }
+  }
+
+  sync() {
+    // A preview of a cached page: its elements count once the page itself loads.
+    if (document.documentElement.hasAttribute("data-turbo-preview")) return;
+    const tokens = this.tokens();
+    if (!tokens.length) {
+      this.closeAll();
+      this.stopped = null;
+      clearTimeout(this.retryTimer);
+      return;
+    }
+    if (!window.Turbo) {
+      this.warnOnce("turbo", "Turbo is not on this page; <x-stream> needs it (without Turbo, use the data stream: docs/STREAMS.md)");
+      return;
+    }
+    this.checkPage();
+    const names = tokens.map((token) => token.name).join(" ");
+    const texts = tokens.map((token) => token.token).join(" ");
+    const tags = tokens.map((token) => token.u).join(" ");
+    const oldest = Math.min(...tokens.map((token) => token.t));
+    const navigated = this.navigated;
+    const restoring = this.restoring;
+    this.navigated = false;
+    this.restoring = false;
+
+    if (this.stopped) {
+      const stop = this.stopped;
+      const changed =
+        stop.names !== names ||
+        (stop.reason === "invalid" && stop.texts !== texts) ||
+        (stop.reason === "signed_out" && stop.tags !== tags) ||
+        (stop.reason === "denied" && navigated && stop.texts !== texts);
+      if (!changed) return;
+      this.stopped = null;
+      clearTimeout(this.retryTimer);
+      this.watermark = oldest;
+      this.open(tokens, restoring ? "back" : null, oldest);
+      return;
+    }
+    const live = this.pending || this.current;
+    if (!live || live.names !== names) {
+      // A new page, or another set of channels: its tokens say what it knows.
+      this.watermark = oldest;
+      this.open(tokens, restoring ? "back" : null, oldest);
+      return;
+    }
+    if (oldest < this.watermark - SLACK_MS) {
+      // A page restored from Turbo's cache: it knows only what it knew then.
+      this.watermark = oldest;
+      this.open(tokens, "back", oldest);
+      return;
+    }
+    if (live.live) this.mark(true);
+  }
+
+  // Open the same channels again: `back` (the tab came back) or `retry`.
+  reopen(reason) {
+    const tokens = this.tokens();
+    if (!tokens.length || !window.Turbo) return;
+    // Closed with the hidden tab: it opens when the tab comes back.
+    if (this.closedHidden && reason !== "back") return;
+    this.open(tokens, reason, this.watermark || Math.min(...tokens.map((token) => token.t)));
+  }
+
+  open(tokens, reason, since) {
+    clearTimeout(this.retryTimer);
+    const params = new URLSearchParams();
+    const used = [];
+    for (const token of tokens) {
+      params.append("c", token.token);
+      if (params.toString().length > MAX_URL && used.length) {
+        params.delete("c");
+        for (const kept of used) params.append("c", kept.token);
+        console.warn(`[rwfw-stream] the stream's URL is over ${MAX_URL} bytes: ${tokens.length - used.length} channels are left out`);
+        break;
+      }
+      used.push(token);
+    }
+    if (since) params.set("since", String(since));
+    if (reason) params.set("r", reason);
+    const connection = {
+      source: new EventSource(`/__rwfw/stream?${params}`),
+      names: tokens.map((token) => token.name).join(" "),
+      texts: tokens.map((token) => token.token).join(" "),
+      tags: tokens.map((token) => token.u).join(" "),
+      live: false,
+      openedAt: 0,
+      stall: 0,
+      swap: 0,
+    };
+    connection.stall = setTimeout(() => this.stall(connection), STALL_MS);
+    if (location.protocol === "https:" && this.current) {
+      // HTTP/2: the new one opens before the old one goes; a newer set replaces a pending one.
+      if (this.pending) this.close(this.pending);
+      this.pending = connection;
+      const old = this.current;
+      connection.swap = setTimeout(() => {
+        if (this.current === old && this.pending) {
+          this.close(old);
+          this.current = null;
+        }
+      }, SWAP_MS);
+    } else {
+      // HTTP/1.1 has six connections a server: the old one goes first.
+      this.closeAll();
+      this.current = connection;
+    }
+    const source = connection.source;
+    source.addEventListener("rwfw-open", (event) => this.opened(connection, event));
+    source.addEventListener("rwfw-refresh", (event) => this.refreshEvent(connection, event));
+    source.addEventListener("rwfw-tick", (event) => this.tick(connection, event));
+    source.addEventListener("rwfw-stop", (event) => this.stop(connection, event));
+    source.addEventListener("error", () => this.failed(connection));
+  }
+
+  known(connection) {
+    return connection === this.current || connection === this.pending;
+  }
+
+  opened(connection, event) {
+    if (!this.known(connection)) return;
+    clearTimeout(connection.stall);
+    let data = {};
+    try {
+      data = JSON.parse(event.data);
+    } catch {
+      // A proxy's page: treated as a failure below.
+    }
+    if (data.v !== PROTOCOL) {
+      // Another version of the server: the page reloads for its script, once a tab.
+      this.close(connection);
+      if (onceATab(`v${data.v}`)) location.reload();
+      else console.error(`[rwfw-stream] the server speaks protocol ${data.v}, this script ${PROTOCOL}`);
+      return;
+    }
+    if (typeof data.hide === "number") this.hide = data.hide;
+    connection.live = true;
+    connection.openedAt = Date.now();
+    if (connection === this.pending) {
+      clearTimeout(connection.swap);
+      if (this.current) this.close(this.current);
+      this.current = connection;
+      this.pending = null;
+    }
+    this.adopt(event.lastEventId);
+    this.mark(true);
+  }
+
+  // The id of an event in sync moves the watermark, unless a refresh is owed.
+  adopt(id) {
+    const at = Number(id);
+    if (!id || !Number.isFinite(at) || this.refreshOwed || this.refreshing) return;
+    this.watermark = Math.max(this.watermark, at);
+  }
+
+  refreshEvent(connection, event) {
+    if (!this.known(connection)) return;
+    const at = Number(event.lastEventId);
+    if (Number.isFinite(at)) this.owed = Math.max(this.owed, at);
+    this.refreshOwed = true;
+    this.refresh();
+  }
+
+  tick(connection, event) {
+    if (!this.known(connection)) return;
+    this.adopt(event.lastEventId);
+  }
+
+  stop(connection, event) {
+    if (!this.known(connection)) return;
+    let data = {};
+    try {
+      data = JSON.parse(event.data);
+    } catch {
+      data = { reason: "renew", retry: 1000 };
+    }
+    log("stopped:", data.reason, data);
+    if (connection === this.current && this.pending) {
+      // The old set stopped while the new one opens.
+      this.close(connection);
+      this.current = null;
+      return;
+    }
+    this.closeAll();
+    this.stopped = { reason: data.reason, names: connection.names, texts: connection.texts, tags: connection.tags };
+    const retry = Number(data.retry) || 1000;
+    switch (data.reason) {
+      case "invalid":
+        if (data.key) this.keyReload();
+        else console.error("[rwfw-stream] the server refused the stream's tokens or origin; it stays closed until they change");
+        break;
+      case "full":
+      case "renew":
+        this.retryTimer = setTimeout(() => {
+          this.stopped = null;
+          this.reopen("retry");
+        }, retry);
+        break;
+      default:
+        // `signed_out` waits for another session, `denied` for a navigation.
+        break;
+    }
+  }
+
+  // Tokens of another key (the secret changed, or a restart without one): new tokens come with
+  // the page, at most once a tab in ten minutes.
+  keyReload() {
+    let last = 0;
+    try {
+      last = Number(sessionStorage.getItem(STORE + "key")) || 0;
+      if (Date.now() - last < KEY_RELOAD_MS) {
+        console.error("[rwfw-stream] the stream's tokens are of another key again; no reload for 10 minutes");
+        return;
+      }
+      sessionStorage.setItem(STORE + "key", String(Date.now()));
+    } catch {
+      // Storage refused: reload anyway.
+    }
+    this.refreshOwed = true;
+    this.refresh();
+  }
+
+  failed(connection) {
+    if (!this.known(connection)) return;
+    const lived = connection.openedAt ? Date.now() - connection.openedAt : 0;
+    this.close(connection);
+    if (connection === this.pending) this.pending = null;
+    else this.current = null;
+    // The new set, still opening, takes over from the old one that failed.
+    if (this.pending) return;
+    // A new set that failed tries again; the old one listens meanwhile.
+    if (!this.current) this.mark(false);
+    // It reconnects itself, so the browser does not send a Last-Event-ID this script does not
+    // control.
+    if (lived >= 60000) this.backoff = 1000;
+    const wait = jitter(this.backoff, 0.3);
+    this.backoff = Math.min(this.backoff * 2, 30000);
+    clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(() => this.reopen("retry"), wait);
+  }
+
+  stall(connection) {
+    if (!this.known(connection) || connection.live) return;
+    console.warn("[rwfw-stream] the stream did not open in 10 s; a proxy may hold it (docs/STREAMS.md, \"Proxies\")");
+    for (const element of this.elements) element.setAttribute("stalled", "");
+    this.failed(connection);
+  }
+
+  close(connection) {
+    clearTimeout(connection.stall);
+    clearTimeout(connection.swap);
+    connection.source.close();
+  }
+
+  closeAll() {
+    if (this.current) this.close(this.current);
+    if (this.pending) this.close(this.pending);
+    this.current = null;
+    this.pending = null;
+    this.mark(false);
+  }
+
+  mark(connected) {
+    for (const element of this.elements) {
+      if (connected) {
+        element.setAttribute("connected", "");
+        element.removeAttribute("stalled");
+      } else {
+        element.removeAttribute("connected");
+      }
+    }
+  }
+
+  visibility() {
+    clearTimeout(this.hiddenTimer);
+    if (document.visibilityState === "hidden") {
+      // Closed tabs do not count against the six connections of HTTP/1.1.
+      this.hiddenTimer = setTimeout(() => {
+        if (this.current || this.pending) {
+          this.closeAll();
+          this.closedHidden = true;
+        }
+      }, this.hide * 1000);
+      return;
+    }
+    if (this.closedHidden) {
+      this.closedHidden = false;
+      this.reopen("back");
+    } else if (this.stopped?.reason === "full") {
+      this.stopped = null;
+      this.reopen("retry");
+    }
+  }
+
+  // GET the page and apply it, after the visit in course; a failure keeps the page and tries again.
+  async refresh() {
+    clearTimeout(this.refreshTimer);
+    if (this.visiting || this.refreshing) {
+      this.refreshOwed = true;
+      return;
+    }
+    const now = Date.now();
+    if (now < this.pausedUntil) {
+      this.refreshTimer = setTimeout(() => this.refresh(), this.pausedUntil - now);
+      return;
+    }
+    this.refreshes = this.refreshes.filter((at) => now - at < BREAKER.windowMs);
+    if (this.refreshes.length >= BREAKER.count) {
+      this.pausedUntil = now + BREAKER.pauseMs;
+      console.warn("[rwfw-stream] more than 5 refreshes in 10 s: they pause for 30 s. A GET may publish on a channel this page listens to; GET does not publish (docs/STREAMS.md)");
+      this.refreshTimer = setTimeout(() => this.refresh(), BREAKER.pauseMs);
+      return;
+    }
+    this.refreshes.push(now);
+    this.refreshOwed = false;
+    this.refreshing = true;
+    const owed = this.owed;
+    try {
+      const response = await fetch(location.href, {
+        headers: { Accept: "text/html, application/xhtml+xml", "X-Rwfw-Refresh": "1" },
+        credentials: "same-origin",
+      });
+      if (response.status >= 500) throw new Error(`HTTP ${response.status}`);
+      const html = await response.text();
+      this.refreshBackoff = 1000;
+      if (this.visiting) {
+        // The person went somewhere meanwhile: that page is newer.
+        this.refreshOwed = true;
+        return;
+      }
+      this.applying = true;
+      this.watermark = Math.max(this.watermark, owed);
+      window.Turbo.visit(response.url, {
+        action: "replace",
+        shouldCacheSnapshot: false,
+        response: { statusCode: response.status, redirected: response.redirected, responseHTML: html },
+      });
+    } catch (error) {
+      log("the refresh failed; the page stays and tries again:", error);
+      this.refreshOwed = true;
+      this.refreshTimer = setTimeout(() => this.refresh(), jitter(this.refreshBackoff, 0.3));
+      this.refreshBackoff = Math.min(this.refreshBackoff * 2, 30000);
+    } finally {
+      this.refreshing = false;
+    }
+  }
+}
+
+// One manager a document, whichever version of this script loaded first.
+function manager() {
+  if (!window.__rwfwStreams) window.__rwfwStreams = new Manager();
+  return window.__rwfwStreams;
+}
+
+class RwfwStream extends HTMLElement {
+  static get observedAttributes() {
+    return ["channel"];
+  }
+
+  // No constructor: Turbo's snapshots clone the element, and a clone must not register.
+  connectedCallback() {
+    manager().add(this);
+  }
+
+  disconnectedCallback() {
+    manager().remove(this);
+  }
+
+  attributeChangedCallback(_name, before, after) {
+    if (this.isConnected && before !== null && before !== after) manager().schedule();
+  }
+}
+
+if (!customElements.get("rwfw-stream")) customElements.define("rwfw-stream", RwfwStream);

@@ -2086,3 +2086,611 @@ async fn a_sign_up_confirmed_by_its_link_in_the_browser() {
     let _ = browser.close().await;
     handler_task.abort();
 }
+
+// --- R23: the live pages, in the browser ---------------------------------------------------------
+
+/// What each live board shows, by the key of its test (the tests run at once, in one process).
+#[derive(Clone, Default)]
+struct Board {
+    state: u64,
+    /// How long the board's GET takes.
+    slow_ms: u64,
+    /// The next GETs of a refresh (`X-Rwfw-Refresh`) that answer 500.
+    fails: u64,
+}
+
+static BOARDS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Board>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn set_board(key: &str, change: impl FnOnce(&mut Board)) {
+    change(BOARDS.lock().unwrap().entry(key.to_string()).or_default());
+}
+
+/// Pages of the tests: a board with two streams, another page with a channel of its own, and a
+/// page for the signed-in only.
+struct LivePages;
+
+impl rwfw_core::module::Module for LivePages {
+    fn name(&self) -> &str {
+        "live"
+    }
+
+    fn routes(&self) -> axum::Router<rwfw_core::app::AppState> {
+        use axum::routing::get;
+        use rwfw_core::routes::declare;
+        axum::Router::new()
+            .route(declare("/board/{key}"), get(live_board))
+            .route(declare("/other/{key}"), get(live_other))
+            .route(declare("/private/{key}"), get(live_private))
+    }
+
+    fn templates(&self) -> &'static [(&'static str, &'static str)] {
+        &[
+            (
+                "board.html.j2",
+                r#"{% extends "layouts/app.html.j2" %}{% block content %}
+<p id="state">{{ state }}</p>
+<input id="note" type="text" value="">
+<a id="to-other" href="{{ route('/live/other/{key}', key=key) }}">Other</a>
+<x-stream :channel="channel('live.board.{key}', key=key)" />
+<x-stream :channel="channel('live.extra.{key}', key=key)" />
+{% endblock %}"#,
+            ),
+            (
+                "other.html.j2",
+                r#"{% extends "layouts/app.html.j2" %}{% block content %}
+<p id="other">other</p>
+<x-stream :channel="channel('live.other.{key}', key=key)" />
+{% endblock %}"#,
+            ),
+            (
+                "private.html.j2",
+                r#"{% extends "layouts/app.html.j2" %}{% block content %}
+<p id="private">private {{ state }}</p>
+<x-stream :channel="channel('live.private.{key}', key=key)" />
+{% endblock %}"#,
+            ),
+        ]
+    }
+
+    fn channels(&self, c: &mut rwfw_core::streams::Channels) {
+        use rwfw_core::streams::rules;
+        c.channel("live.board.{key}", rules::anyone);
+        c.channel("live.extra.{key}", rules::anyone);
+        c.channel("live.other.{key}", rules::anyone);
+        c.channel("live.private.{key}", rules::authenticated);
+    }
+}
+
+async fn live_board(
+    v: rwfw_core::view::View,
+    axum::extract::Path(key): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let refresh = headers.contains_key("x-rwfw-refresh");
+    let mut fail = false;
+    let mut board = Board::default();
+    set_board(&key, |found| {
+        if refresh && found.fails > 0 {
+            found.fails -= 1;
+            fail = true;
+        }
+        board = found.clone();
+    });
+    if fail {
+        return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    // The state is read before the wait: a slow page shows what was there when it began.
+    tokio::time::sleep(Duration::from_millis(board.slow_ms)).await;
+    v.render(
+        "live/board",
+        serde_json::json!({ "key": key, "state": board.state }),
+    )
+}
+
+async fn live_other(
+    v: rwfw_core::view::View,
+    axum::extract::Path(key): axum::extract::Path<String>,
+) -> axum::response::Response {
+    v.render("live/other", serde_json::json!({ "key": key }))
+}
+
+async fn live_private(
+    v: rwfw_core::view::View,
+    _user: rwfw_core::auth::CurrentUser,
+    axum::extract::Path(key): axum::extract::Path<String>,
+) -> axum::response::Response {
+    v.render(
+        "live/private",
+        serde_json::json!({ "key": key, "state": 0 }),
+    )
+}
+
+/// The dogfood with the pages of the tests.
+async fn build_live(config: AppConfig) -> anyhow::Result<axum::Router> {
+    let mut app = rwfw_core::app::RwfwApp::new(config)
+        .web_root(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web"))
+        .template_embed(rwfw_app::embed::template_embed())
+        .asset_embed(rwfw_app::embed::asset_embed());
+    for module in rwfw_app::registered_modules() {
+        app = app.module(module);
+    }
+    app.module(Box::new(LivePages)).build().await
+}
+
+/// The app served under the strict CSP, its bus listening for over the slack of "changed since"
+/// (a page from the instance's first 2 s refreshes once at its opening).
+async fn live_app(
+    builder: rwfw_core::testing::TestAppBuilder,
+) -> (
+    rwfw_core::testing::TestApp,
+    String,
+    rwfw_core::testing::TestBus,
+) {
+    let app = builder
+        .config(
+            "security.content_security_policy",
+            STRICT_CONTENT_SECURITY_POLICY,
+        )
+        .boot(build_live, rwfw_app::run_migrations)
+        .await;
+    let bus = app.bus().await;
+    let base = app.serve().await;
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    (app, base, bus)
+}
+
+/// Record the URL of every `EventSource` the pages of `page` open (`window.__opened`), the
+/// errors they log (`window.__errors`) and the CSP violations.
+async fn record_streams(page: &chromiumoxide::Page) {
+    page.evaluate_on_new_document(
+        "window.__opened = []; window.__errors = [];
+         const Native = window.EventSource;
+         window.EventSource = class extends Native {
+           constructor(url, init) { super(url, init); window.__opened.push(String(url)); }
+         };
+         window.addEventListener('error', (e) => window.__errors.push(String(e.message)));
+         const original = console.error.bind(console);
+         console.error = (...args) => { window.__errors.push(args.map(String).join(' ')); original(...args); };",
+    )
+    .await
+    .expect("record the streams");
+    record_csp_violations(page).await;
+}
+
+/// Open `path` and wait for its streams to listen.
+async fn open_live(page: &chromiumoxide::Page, base: &str, path: &str) {
+    page.goto(format!("{base}{path}"))
+        .await
+        .unwrap_or_else(|error| panic!("goto {path}: {error}"));
+    page.wait_for_navigation().await.expect("page loaded");
+    wait_until(page, "!!document.querySelector('rwfw-stream[connected]')").await;
+}
+
+async fn publish(app: &rwfw_core::testing::TestApp, channel: &str, id: u64) {
+    app.state()
+        .bus
+        .publish(rwfw_core::bus::Message::new(channel, id))
+        .await
+        .expect("publish");
+}
+
+/// The streams open on the served app, by its `/health`.
+async fn open_streams(base: &str) -> u64 {
+    let health: serde_json::Value = reqwest::get(format!("{base}/health"))
+        .await
+        .expect("GET /health")
+        .json()
+        .await
+        .expect("health");
+    health["streams"]["open"].as_u64().expect("streams.open")
+}
+
+macro_rules! e2e_only {
+    () => {
+        if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+            eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+            return;
+        }
+    };
+}
+
+#[rwfw_macros::test]
+async fn a_live_list_refreshes_by_morph_when_another_client_publishes() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_live(&page, &base, "/blog/posts").await;
+    page.evaluate("window.__mark = 'same document'; window.scrollTo(0, 40);")
+        .await
+        .expect("mark the document");
+
+    // Another client creates a post: the list refreshes in place, without a reload.
+    app.sign_in_admin().await;
+    app.post("/blog/posts")
+        .form(&[
+            ("title", "Arrived live"),
+            ("body", "A body long enough to pass validation."),
+        ])
+        .await
+        .assert_status(303);
+    wait_until(
+        &page,
+        "document.querySelector('#posts').innerText.includes('Arrived live')",
+    )
+    .await;
+    assert_eq!(eval(&page, "window.__mark").await, "same document");
+    assert_eq!(
+        eval(&page, "window.__violations").await,
+        serde_json::json!([])
+    );
+    assert_eq!(eval(&page, "window.__errors").await, serde_json::json!([]));
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn two_messages_on_a_slow_page_end_on_the_second_state() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_live(&page, &base, "/live/board/slow").await;
+
+    set_board("slow", |board| {
+        board.slow_ms = 1_500;
+        board.state = 1;
+    });
+    publish(&app, "live.board.slow", 1).await;
+    // The second message comes while the first refresh's GET is still on its way.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    set_board("slow", |board| board.state = 2);
+    publish(&app, "live.board.slow", 2).await;
+    wait_until_within(
+        &page,
+        "document.querySelector('#state').textContent.trim() === '2'",
+        Duration::from_secs(8),
+    )
+    .await;
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn a_refresh_keeps_the_field_in_focus_and_what_was_typed() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_live(&page, &base, "/live/board/focus").await;
+    page.evaluate("const note = document.querySelector('#note'); note.focus(); note.value = 'half a thought';")
+        .await
+        .expect("type");
+
+    set_board("focus", |board| board.state = 7);
+    publish(&app, "live.board.focus", 7).await;
+    wait_for_text(&page, "#state", "7").await;
+    assert_eq!(
+        eval(&page, "document.querySelector('#note').value").await,
+        "half a thought"
+    );
+    assert_eq!(eval(&page, "document.activeElement.id").await, "note");
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn a_failed_refresh_keeps_the_page_and_the_next_one_updates_it() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_live(&page, &base, "/live/board/fails").await;
+
+    set_board("fails", |board| {
+        board.state = 3;
+        board.fails = 2;
+    });
+    publish(&app, "live.board.fails", 3).await;
+    // Two refreshes answer 500 (1 s, then 2 s apart): the page stays as it was meanwhile.
+    for _ in 0..60 {
+        if BOARDS.lock().unwrap()["fails"].fails == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        BOARDS.lock().unwrap()["fails"].fails,
+        0,
+        "both failures were served"
+    );
+    assert_eq!(text_of(&page, "#state").await, "0");
+    assert!(
+        eval(&page, "!!document.querySelector('#note')")
+            .await
+            .as_bool()
+            .unwrap()
+    );
+    wait_until_within(
+        &page,
+        "document.querySelector('#state').textContent.trim() === '3'",
+        Duration::from_secs(8),
+    )
+    .await;
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn two_streams_of_a_page_share_one_connection() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_live(&page, &base, "/live/board/one").await;
+
+    assert_eq!(eval(&page, "window.__opened.length").await, 1);
+    let url = eval(&page, "window.__opened[0]").await;
+    let url = url.as_str().unwrap();
+    assert_eq!(url.matches("c=").count(), 2, "{url}");
+    assert_eq!(open_streams(&base).await, 1);
+    // Either channel refreshes the page.
+    set_board("one", |board| board.state = 4);
+    publish(&app, "live.extra.one", 4).await;
+    wait_for_text(&page, "#state", "4").await;
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn another_channel_reopens_and_a_cached_page_checks_on_its_way_back() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_live(&page, &base, "/live/board/nav").await;
+
+    click(&page, "#to-other").await;
+    wait_until(&page, "!!document.querySelector('#other')").await;
+    wait_until(&page, "window.__opened.length === 2").await;
+    assert!(
+        eval(&page, "window.__opened[1]")
+            .await
+            .as_str()
+            .unwrap()
+            .contains(".live.other.nav."),
+        "the other page's channel"
+    );
+
+    // Meanwhile the board changed; its page in Turbo's cache does not know.
+    set_board("nav", |board| board.state = 9);
+    publish(&app, "live.board.nav", 9).await;
+    page.evaluate("history.back()").await.expect("back");
+    wait_until(&page, "!!document.querySelector('#state')").await;
+    wait_until(&page, "window.__opened.length === 3").await;
+    assert!(
+        eval(&page, "window.__opened[2]")
+            .await
+            .as_str()
+            .unwrap()
+            .contains("r=back"),
+        "a restored page reopens with r=back"
+    );
+    wait_for_text(&page, "#state", "9").await;
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn a_stream_that_ends_reopens_without_losing_the_refresh() {
+    e2e_only!();
+    let (app, base, _bus) =
+        live_app(rwfw_core::testing::TestApp::builder().config("streams.max_lifetime_secs", 3))
+            .await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_live(&page, &base, "/live/board/ends").await;
+
+    // The server ends the stream (its lifetime); a message while it is closed still comes.
+    wait_until_within(
+        &page,
+        "window.__rwfwStreams.stopped?.reason === 'renew'",
+        Duration::from_secs(6),
+    )
+    .await;
+    set_board("ends", |board| board.state = 5);
+    publish(&app, "live.board.ends", 5).await;
+    wait_for_text(&page, "#state", "5").await;
+    wait_until(&page, "window.__opened.length >= 2").await;
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+/// A TCP proxy in front of the served app: `cut` ends every connection through it, as a restart of
+/// the server does, and refuses new ones for a while.
+struct CutProxy {
+    base: String,
+    links: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    refuse_until: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+}
+
+impl CutProxy {
+    async fn start(upstream: &str) -> Self {
+        let upstream = upstream.trim_start_matches("http://").to_string();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let links = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let refuse_until = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let (linked, refusing) = (links.clone(), refuse_until.clone());
+        tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                let down = refusing
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|until| std::time::Instant::now() < until);
+                if down {
+                    continue; // dropped: the connection closes at once
+                }
+                let upstream = upstream.clone();
+                let link = tokio::spawn(async move {
+                    if let Ok(mut server) = tokio::net::TcpStream::connect(&upstream).await {
+                        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                    }
+                });
+                linked.lock().unwrap().push(link);
+            }
+        });
+        Self {
+            base,
+            links,
+            refuse_until,
+        }
+    }
+
+    fn cut(&self, down: Duration) {
+        *self.refuse_until.lock().unwrap() = Some(std::time::Instant::now() + down);
+        for link in self.links.lock().unwrap().drain(..) {
+            link.abort();
+        }
+    }
+}
+
+#[rwfw_macros::test]
+async fn a_cut_connection_reopens_without_losing_the_refresh() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let proxy = CutProxy::start(&base).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_live(&page, &proxy.base, "/live/board/cut").await;
+    page.evaluate("window.__mark = 'same document'")
+        .await
+        .expect("mark the document");
+
+    // The server goes away without a stop event; a message comes while the page cannot hear.
+    proxy.cut(Duration::from_millis(1_500));
+    wait_until(&page, "!document.querySelector('rwfw-stream[connected]')").await;
+    set_board("cut", |board| board.state = 8);
+    publish(&app, "live.board.cut", 8).await;
+
+    // Back up: the page opens again with `r=retry` and its `since`, and the server owes the refresh.
+    wait_until_within(
+        &page,
+        "document.querySelector('#state').textContent.trim() === '8'",
+        Duration::from_secs(15),
+    )
+    .await;
+    let reopened = eval(&page, "window.__opened[window.__opened.length - 1]").await;
+    let reopened = reopened.as_str().unwrap();
+    assert!(
+        reopened.contains("r=retry") && reopened.contains("since="),
+        "{reopened}"
+    );
+    assert_eq!(eval(&page, "window.__mark").await, "same document");
+    assert_eq!(eval(&page, "window.__errors").await, serde_json::json!([]));
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn a_logout_in_another_tab_takes_this_one_to_the_login() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let user = rwfw_core::testing::UserFactory::new().create(&app).await;
+    app.sign_in(user.id).await;
+    let session = app
+        .cookie(rwfw_core::auth::SESSION_COOKIE)
+        .expect("a session");
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    let mut cookie = chromiumoxide::cdp::browser_protocol::network::CookieParam::new(
+        rwfw_core::auth::SESSION_COOKIE,
+        session,
+    );
+    cookie.url = Some(format!("{base}/"));
+    page.set_cookie(cookie).await.expect("the session's cookie");
+    open_live(&page, &base, "/live/private/out").await;
+
+    let other = browser.new_page("about:blank").await.expect("another tab");
+    other
+        .goto(format!("{base}/home"))
+        .await
+        .expect("goto /home");
+    other.wait_for_navigation().await.expect("home loaded");
+    wait_until(
+        &other,
+        "!!document.querySelector(\"form[action='/auth/logout']\")",
+    )
+    .await;
+    other
+        .evaluate("document.querySelector(\"form[action='/auth/logout']\").requestSubmit()")
+        .await
+        .expect("sign out");
+
+    wait_until(&page, "location.pathname === '/auth/login'").await;
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn another_version_of_the_script_in_the_tab_keeps_the_first() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_live(&page, &base, "/live/board/twice").await;
+
+    // A deploy's page brings stream.js under another URL: another module, run again.
+    page.evaluate(
+        "const script = document.createElement('script');
+         script.type = 'module';
+         script.src = '/__rwfw/assets/stream.js?v=another';
+         script.onload = () => { window.__second = true; };
+         document.head.appendChild(script);",
+    )
+    .await
+    .expect("load the script again");
+    wait_until(&page, "window.__second === true").await;
+    assert_eq!(eval(&page, "window.__errors").await, serde_json::json!([]));
+    assert_eq!(eval(&page, "window.__opened.length").await, 1);
+
+    set_board("twice", |board| board.state = 6);
+    publish(&app, "live.board.twice", 6).await;
+    wait_for_text(&page, "#state", "6").await;
+    assert_eq!(open_streams(&base).await, 1);
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}

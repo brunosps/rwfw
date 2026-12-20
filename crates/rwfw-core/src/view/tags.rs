@@ -65,7 +65,18 @@ impl ComponentRegistry {
     pub fn scan_layered(layers: &super::renderer::Layers) -> Self {
         let mut defs = BTreeMap::new();
 
-        // 1) Embedded baseline (lowest precedence).
+        // 0) The framework's components (`<x-stream>`), under everything the app has.
+        for key in super::framework::names() {
+            if let Some(name) = key
+                .strip_prefix("components/")
+                .and_then(|r| r.strip_suffix("/index.html.j2"))
+                && let Some(source) = super::framework::template(key)
+            {
+                defs.insert(name.to_string(), parse_def(source));
+            }
+        }
+
+        // 1) Embedded baseline.
         if let Some(embed) = &layers.embed {
             for key in embed.iter() {
                 let Some(name) = key
@@ -79,8 +90,7 @@ impl ComponentRegistry {
                 }
                 if let Some(bytes) = embed.get(&key) {
                     if let Ok(src) = std::str::from_utf8(&bytes) {
-                        defs.entry(name.to_string())
-                            .or_insert_with(|| parse_def(src));
+                        defs.insert(name.to_string(), parse_def(src));
                     }
                 }
             }

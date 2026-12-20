@@ -3,6 +3,84 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.24 → 0.1.0-alpha.25
+
+Live pages: `channels.rs`, `<x-stream>` and one SSE endpoint ([docs/STREAMS.md](docs/STREAMS.md), `rwfw docs
+streams`). An app that declares no channel keeps working as it was; the changes below reach some apps anyway.
+
+1. **`rwfw_core::auth::delete_session` returns the user id** of the session it deleted,
+   `anyhow::Result<Option<Uuid>>`. A call followed by `?;` compiles as before; code that returns its result
+   from a function of `anyhow::Result<()>` adds `.map(|_| ())`.
+2. **The logout publishes `auth.signed_out`** on the bus, with the user's id. `auth.sessions_revoked` keeps its
+   meaning. Nothing to change, unless the app already uses a channel of that name for something else.
+3. **`components/stream/index.html.j2` is the framework's `<x-stream>`.** An app that has a component of that
+   name overrides it: rename the app's, unless it means to replace `<x-stream>`.
+4. **mod-demo**, for an app that registers it or copied its export: run `migrate` (the table `demo_exports`);
+   `POST /demo/export` now answers 303 to `/demo/exports/{id}` instead of 202 with JSON, and the job's progress
+   goes out on `demo.exports.{id}` instead of `demo.export`.
+5. **The blog** lost `GET /blog/posts/stream` and `blog::POSTS_CHANNEL`. An app that copied the blog's
+   hand-written stream can keep it, or move to `<x-stream>` as below.
+6. **The livereload (optional).** The new `dev-livereload.js` reloads only when the server's generation
+   changed and closes after the tab is hidden, so a window holds one connection less. To take it, copy
+   `crates/rwfw-cli/template-assets/rwfw-app/web/assets/dev-livereload.js` over
+   `crates/app/web/assets/dev-livereload.js`. The old script keeps working.
+
+To make a page live:
+
+1. **The layout's metas.** The refresh keeps the scroll and the fields only with both, which the layouts of
+   `rwfw new app` have:
+
+   ```html
+   <meta name="turbo-refresh-method" content="morph">
+   <meta name="turbo-refresh-scroll" content="preserve">
+   ```
+
+   A `<turbo-frame src>` on a live page needs `refresh="morph"`, or a refresh puts it back to the page's HTML.
+2. **Declare the channel** in the module's `src/channels.rs` and hand it over in the `impl Module` (`rwfw new
+   module` writes both for a new module):
+
+   ```rust
+   // src/channels.rs
+   use rwfw_core::streams::{Channels, rules};
+
+   pub fn declare(c: &mut Channels) {
+       c.channel("shop.orders.{id}", rules::can("shop.orders.view"));
+   }
+   ```
+
+   ```rust
+   // src/lib.rs, in `impl Module`
+   fn channels(&self, c: &mut rwfw_core::streams::Channels) {
+       channels::declare(c)
+   }
+   ```
+
+   The rule is the authorization, not the name: a channel of one person's data checks the owner
+   ([docs/STREAMS.md](docs/STREAMS.md), "Channels and rules").
+3. **The page** listens: `<x-stream :channel="channel('shop.orders.{id}', id=order.id)" />`.
+4. **Publish after the write**, with `channel!`: `publish_in(&db, ..)` in the transaction,
+   `publish(..)` after a write through `state.db`. A GET never publishes on a channel its own page listens to.
+
+   ```rust
+   state.bus
+       .publish_in(&db, Message::new(rwfw_core::channel!("shop.orders.{id}", id = order.id)?, order.id))
+       .await?;
+   ```
+5. **Code that changes someone's access** (a role, a permission, a deactivation) calls
+   `rwfw_core::streams::recheck_user(&state.bus, &db, user_id)` in the same transaction, or `recheck_all`, so
+   open pages check their rules within 2 s instead of at the next periodic check.
+6. **`RWFW_SECRET_KEY` in production.** With a channel that is not `nobody`, a server whose `env` is
+   `production` (or another declared `env` other than `development` and `test`) does not boot without the
+   secret. Without a declared `env`, the key is random per process: each restart reloads the open pages once,
+   and two instances refuse each other's tokens.
+7. **The proxy and the service.** Behind nginx, on `/__rwfw/stream`: `proxy_buffering off`,
+   `proxy_read_timeout` above 15 s, `proxy_set_header Host $host` (the origin check compares it), a
+   `large_client_header_buffers` that fits the URL, and `http2 on;`. In the systemd unit, `LimitNOFILE`
+   ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)).
+8. **A hand-written SSE route** (as the blog had) can go: the page's `<x-stream>` and the `publish` replace
+   it. A client outside the browser that polled moves to `rwfw_core::streams::Data` behind its own
+   authentication ([docs/STREAMS.md](docs/STREAMS.md), "Outside the browser").
+
 ## 0.1.0-alpha.23 → 0.1.0-alpha.24
 
 mod-auth mails links: password reset, invites, the confirmation of the email and its change

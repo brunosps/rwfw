@@ -237,10 +237,13 @@ RWFW__SERVER__TRUSTED_PROXIES=10.0.0.0/8,203.0.113.0/24
 ```nginx
 location / {
     proxy_pass http://127.0.0.1:3000;
+    proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 }
 ```
 
+`Host $host` keeps the name the client used: nginx would send `127.0.0.1:3000`, the proxy's own target,
+and the live pages' stream compares the `Origin` with it ([Live pages](#live-pages-behind-a-proxy)).
 `$proxy_add_x_forwarded_for` appends the address nginx sees to what the client sent. The app reads from
 the right, so what a client writes on the left is never taken. A proxy that sends only `X-Real-IP`
 has to send `X-Forwarded-For` too.
@@ -264,6 +267,62 @@ Behind a proxy, `forwarded` grows. `socket` growing there means the proxy is not
 growing, a proxy that sends no header or a NAT. The requests to `/health` itself (the container's
 `HEALTHCHECK`, a load balancer's probe, the kubelet) are not counted and log nothing: they come from a
 trusted address without the header, and are not people.
+
+## Live pages behind a proxy
+
+The stream of the live pages, `GET /__rwfw/stream`, is a response that never ends: it sends
+`Cache-Control: no-cache, no-transform` and `X-Accel-Buffering: no`, opens with a 2 KB comment, and
+ticks every 15 s (`streams.tick_secs`). A proxy that buffers it, or cuts it after a quiet minute,
+makes the page's `<x-stream>` stall ([STREAMS.md](STREAMS.md), "Proxies").
+
+**nginx**:
+
+```nginx
+server {
+    listen 443 ssl;
+    http2 on;
+    large_client_header_buffers 4 16k;
+
+    location /__rwfw/stream {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_read_timeout 75s;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+```
+
+- `proxy_buffering off`: the events go out as they come.
+- `proxy_read_timeout` above the tick. The default, 60 s, passes it; a value under 15 s would cut the
+  stream between two ticks.
+- `proxy_set_header Host $host`: a request that has no `Sec-Fetch-Site` is checked by comparing its `Origin`
+  with the `Host` (or `app.url`), and nginx sends its upstream's address, `127.0.0.1:3000`, by default.
+- `large_client_header_buffers`: the stream's URL carries one token per channel, and the script keeps it
+  under 6 KB. nginx answers 414 above its buffer, `4 8k` by default; set it in the `server` or the `http`
+  block, as above.
+- `http2 on` (nginx 1.25.1 and later): HTTP/1.1 allows six connections per server per browser, and each
+  tab with a live page holds one for its stream. Over HTTP/2 that limit does not apply.
+
+**Traefik and Cloudflare** pass the stream with the tick: nothing to set.
+
+**Open files.** Each open stream is a socket. When the app declares a channel, rwfw raises the soft
+open-files limit (`RLIMIT_NOFILE`) to the hard one at boot (Unix), and `streams.max_total: auto` is 80% of
+the result. Under systemd the hard limit is the unit's:
+
+```ini
+[Service]
+LimitNOFILE=65536
+```
+
+In a container the runtime's `ulimit` is the hard limit (`--ulimit nofile=65536:65536`, or `ulimits` in
+the compose file). When the ceiling is full, a new stream gets `full` and the page tries again later.
+
+**The secret.** A channel that is not `nobody` signs its tokens with a key of its own, derived from
+`RWFW_SECRET_KEY`. In production the boot stops without it, naming the module that declares the channel.
+Every instance of the app needs the same secret, or a page rendered by one is refused by another
+([STREAMS.md](STREAMS.md), "The key").
 
 ## Logical replication and CDC
 

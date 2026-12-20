@@ -448,6 +448,26 @@ starts no worker, refuses a job that is on. A Mailable or job whose `when` is fa
 `main.rs` of `rwfw new app --tauri` turns mod-auth's mail features off with `config.with_override(..)`
 before it builds the app, since the desktop reads the server's `config/*.yaml`.
 
+## Progress on a live page
+
+A job that reports its progress writes, then publishes on a channel the page listens to
+([STREAMS.md](STREAMS.md), `rwfw docs streams`). The dogfood's `demo.export`
+(`crates/modules/demo/src/export.rs`) does it in four steps:
+
+```rust
+let channel = rwfw_core::channel!("demo.exports.{id}", id)?;
+// each step: write the percent through `state.db`, which commits at once, then publish
+sql!("UPDATE demo_exports SET percent = {percent}, updated_at = {now} WHERE id = {id}")
+    .execute(&ctx.state().db)
+    .await?;
+ctx.state().bus.publish(Message::new(channel.clone(), percent)).await?;
+// the end: the message goes out with the job's completion, so the page reads "done"
+ctx.state().bus.publish_in(ctx.db(), Message::new(channel, "done")).await?;
+```
+
+`POST /demo/export` writes the export's row and enqueues the job in the request's transaction, and
+answers 303 to `/demo/exports/{id}`, a live page that refreshes at each step.
+
 ## Mail
 
 Each Mailable is a job named `mail:<name>`, in the queue `mail` by default, with the Mailable's attempts,

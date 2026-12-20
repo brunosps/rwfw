@@ -39,6 +39,8 @@ Rules:
   `state.budgets` (`rwfw docs cache`, `rwfw docs limits`), never a static `HashMap`.
 - Mail goes through a Mailable and `state.mail.send_in(&db, ..)` (`rwfw docs mail`), never lettre or
   an e-mail provider's SDK of the app's own.
+- A page that shows what others or a job change is `<x-stream>` with a channel declared in the module's
+  `channels.rs` (`rwfw docs streams`), never a hand-written SSE route.
 - Tests of routes are `#[rwfw_macros::test]` with `TestApp` (`rwfw docs testing`): the app in memory, a
   database per test. Code reads the time with `rwfw_core::clock::now()`, which a test can move.
 

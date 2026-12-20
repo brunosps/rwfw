@@ -24,7 +24,7 @@ while let Some(delivery) = sub.recv().await {
 ```
 
 A message is a hint, and the database is the truth. The bus delivers a message at most once,
-says when one may have been lost, and keeps no history. On Postgres it uses LISTEN/NOTIFY and
+says when one may have been lost, and replays nothing. On Postgres it uses LISTEN/NOTIFY and
 reaches every instance of the app; on SQLite it stays in the process.
 
 ## The two drivers
@@ -56,6 +56,11 @@ through `state.db`, or a `ScopedDb` in another task, waits for that commit, beca
 has one connection. Code that reads through another pool does not wait: in tests, `app.db()` is
 another pool, and with WAL it reads the last commit at once.
 
+So in a raw transaction on SQLite, publish last, right before the commit. A live page compares the
+instant of a channel's last message with the instant its page was rendered, with 2 s of slack
+([STREAMS.md](STREAMS.md), "Changed since"). A commit that comes more than 2 s after the message can
+leave a page rendered in between on the old state.
+
 ## Publishing
 
 ### In the transaction: `publish_in`
@@ -83,7 +88,7 @@ A connection to another database would publish there, where nobody listens.
 
 `state.bus.publish(message)` is `publish_in(&state.db, message)`: a statement of its own, which
 goes out at once. Use it where nothing else is in a transaction, as the blog does after it writes
-through `state.db` ([The blog's stream](#the-blogs-stream)).
+through `state.db` ([Live pages](#live-pages)).
 
 Inside a request that writes through `ScopedDb`, use `publish_in(&db, ..)`. `publish` would reach
 the other instances before the request commits, and they would read the old state.
@@ -164,7 +169,7 @@ let mut sub = state.bus.subscribe(["orders.42", "orders.43"]).await?;
 
 ### The rule: subscribe, read, apply
 
-The bus keeps no history. What committed before the subscription, or while the bus was not
+The bus replays nothing. What committed before the subscription, or while the bus was not
 listening, is gone. So the order is:
 
 1. subscribe;
@@ -204,162 +209,48 @@ bus alive, so dropping the app does not end it. The test app calls `close` when 
 Postgres, a database that no longer exists (SQLSTATE 3D000, as at the end of a test) closes the bus
 the same way.
 
-## Live pages over SSE
+## Live pages
 
-A page that shows changes as they happen holds an SSE stream: a `<turbo-stream-source>` in the
-page, and a route that subscribes and sends `<turbo-stream>` elements. The bus carries the channel
-and the id, never HTML. The HTML depends on who looks at the page, and it would not fit in a
-notification anyway. Each stream renders it, on its own instance, for its own viewer.
+A page that shows what other people change is a live page. Its template has
+`<x-stream :channel="channel('blog.posts')" />`, its module declares the channel and who may listen
+in `channels.rs`, and the handler that writes publishes on the channel. The framework's endpoint,
+`/__rwfw/stream`, subscribes on the bus for every `<x-stream>` of a tab, and each message becomes a
+refresh: the page GETs itself again and Turbo morphs it. The guide is [STREAMS.md](STREAMS.md)
+(`rwfw docs streams`). A page needs no SSE route of its own.
 
-`<turbo-stream-source>` is an `EventSource`. Two windows lose messages without a gap: the browser
-reconnects on its own, without reloading the page, and nothing replays what was published while it
-was away; and the page reads its state before its stream subscribes. The stream covers both:
+What holds on the bus's side:
 
-1. It subscribes before it returns the `Sse`, so the headers go out once the subscription is in the
-   map.
-2. It sends first an event with a name, an id and data (`event: rwfw-open`, `id: 0`, `data: 0`),
-   and repeats the same id on every event after it. Turbo ignores a named event, and every browser
-   keeps its id. An event with only `id:` does not do: Firefox and Safari do not keep the id of an
-   event without data. So every reconnection comes with a `Last-Event-ID` header.
-3. A request with `Last-Event-ID` is a reconnection: after it subscribes, the stream sends
-   `<turbo-stream action="refresh">`.
-4. On the first connection, the page puts what it showed in the stream's URL, and the stream
-   checks it after it subscribes. If it changed, the stream sends the refresh.
-5. A gap sends the refresh too.
+- The bus carries the channel and the id, never HTML. The HTML depends on who looks at the page, and
+  it would not fit in a notification anyway. The refresh renders it through the page's own route, on
+  the viewer's instance, for the viewer.
+- Write, then publish: `publish_in(&db, ..)` in the transaction that writes, `publish(..)` after a
+  write through `state.db`. The page reads the database again, so the change must be there before
+  the message. `channel!` makes the name, and the boot checks that a module declares it.
+- A gap owes every live page a refresh, after a random wait of up to `bus.refresh_jitter_ms`: a gap
+  reaches every connection at once, right when the database comes back.
+- The streams ask the bus's memory ([Configuration](#configuration)) whether a channel changed
+  between a page's render and its subscription.
+- On Postgres, the first subscription of an app opens the listener and waits until it hears itself,
+  up to 5 s, so the first stream after a boot may take a moment to answer.
 
-The refresh of a gap and of a reconnection first waits a random time of up to
-`bus.refresh_jitter_ms` (5000 by default), which `state.bus.refresh_delay()` draws. A gap reaches
-every connection at once, right when the database comes back, and Turbo's debounce is per tab. The
-refresh of step 4 goes at once.
-
-`rwfw_core::view::turbo::refresh()` gives the refresh element. Turbo reloads the page, by morph
-when the layout asks for it, as the generated one does
-(`<meta name="turbo-refresh-method" content="morph">`).
-
-On Postgres, the first subscription of an app opens the listener and waits until it hears itself,
-up to 5 s, so the first stream after a boot may take a moment to answer.
-
-### The blog's stream
-
-The blog of the RWFW repository does this for its list of posts. `POST /blog/posts` writes through
-`state.db`, outside a transaction, and then publishes the post's id
-(`crates/modules/blog/src/routes/posts/index.rs`):
+The blog's list of posts is the example. `crates/modules/blog/src/channels.rs` lets anyone listen
+to `blog.posts`, the list has the `<x-stream>` (`web/templates/posts/index.html.j2`), and
+`POST /blog/posts` publishes after it writes (`src/routes/posts/index.rs`):
 
 ```rust
-async fn post(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    input: CreatePostInput,
-) -> Result<Response, AppError> {
-    let repo = PostRepository::new(state.db.clone());
-    let output = CreatePostUseCase.execute(&repo, user.id, input).await?;
-    let post_id = output.post.id;
-
-    // Tell every instance that there is a new post: the bus carries its id, and each stream
-    // renders the card for whoever watches (`posts/stream.rs`). The post was written through
-    // `state.db`, outside a transaction, so `publish` goes out now, after it. It is saved
-    // already: a failure to publish goes to the log and does not fail the request.
-    if let Err(error) = state
-        .bus
-        .publish(Message::new(crate::POSTS_CHANNEL, post_id))
-        .await
-    {
-        tracing::error!(%error, post_id, "could not publish the new post on the bus");
-    }
-
-    Ok(Redirect::to(&route!("/blog/posts/{id}", id = post_id)).into_response())
+// The post was written through `state.db`, outside a transaction, so `publish` goes out now,
+// after it. It is saved already: a failure to publish goes to the log and does not fail the
+// request.
+let channel = rwfw_core::channel!("blog.posts")?;
+if let Err(error) = state.bus.publish(Message::new(channel, post_id)).await {
+    tracing::error!(%error, post_id, "could not publish the new post on the bus");
 }
 ```
 
-`POSTS_CHANNEL` is `"blog.posts"`. The list puts its total in the stream's URL
-(`web/templates/posts/index.html.j2`):
-
-```jinja
-<turbo-stream-source src="{{ route('/blog/posts/stream') }}?total={{ pagination.total }}"></turbo-stream-source>
-```
-
-The stream (`routes/posts/stream.rs`) subscribes first, then decides whether it starts with a
-refresh, then turns each step into an event:
-
-```rust
-async fn get(
-    State(state): State<AppState>,
-    v: View,
-    headers: HeaderMap,
-    Query(query): Query<StreamQuery>,
-) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, AppError> {
-    let subscription = state.bus.subscribe([crate::POSTS_CHANNEL]).await?;
-
-    let refresh = if headers.contains_key("last-event-id") {
-        Some(state.bus.refresh_delay())
-    } else {
-        match query.total {
-            Some(total) if PostRepository::new(state.db.clone()).count().await? != total => {
-                Some(Duration::ZERO)
-            }
-            _ => None,
-        }
-    };
-
-    let head = tokio_stream::iter(
-        [Some(Step::Open), refresh.map(Step::Refresh)]
-            .into_iter()
-            .flatten(),
-    );
-    let stream = head
-        .chain(subscription.map(Step::Delivery))
-        .then(move |step| {
-            let state = state.clone();
-            let v = v.clone();
-            async move { event(step, &state, &v).await }
-        })
-        .filter_map(|event| event.map(Ok));
-    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
-}
-```
-
-`StreamQuery` has `total: Option<u64>`, and a `Step` is `Open`, `Refresh(Duration)` or
-`Delivery(Delivery)`. The total, and not the largest id, catches a post that committed out of the
-order of the ids, and a deletion too. Each step becomes one event, all with the same id
-(`EVENT_ID` is `"0"`):
-
-```rust
-async fn event(step: Step, state: &AppState, v: &View) -> Option<Event> {
-    match step {
-        Step::Open => Some(Event::default().event("rwfw-open").id(EVENT_ID).data("0")),
-        Step::Refresh(delay) => {
-            tokio::time::sleep(delay).await;
-            Some(refresh_event())
-        }
-        Step::Delivery(Delivery::Message(message)) => card(&message, state, v).await,
-        Step::Delivery(Delivery::Gap(_)) => {
-            tokio::time::sleep(state.bus.refresh_delay()).await;
-            Some(refresh_event())
-        }
-        Step::Delivery(_) => None,
-    }
-}
-
-fn refresh_event() -> Event {
-    Event::default().id(EVENT_ID).data(turbo::refresh())
-}
-```
-
-A message becomes the post's card, rendered with the viewer's `View`. Anyone on the database can
-publish on `blog.posts`, so an id that does not parse, or that is not a post's, is skipped:
-
-```rust
-async fn card(message: &Message, state: &AppState, v: &View) -> Option<Event> {
-    let id: i32 = message.id().parse().ok()?;
-    let post = PostRepository::new(state.db.clone())
-        .find_by_id(id)
-        .await
-        .ok()??;
-    let card = v.render_fragment("blog/posts/_card", serde_json::json!({ "post": post }));
-    let html = TurboStream::new(TurboAction::Prepend, "posts", card).render();
-    Some(Event::default().id(EVENT_ID).data(html))
-}
-```
+Code that holds a subscription of its own, such as a task that keeps something warm, follows [The
+rule: subscribe, read, apply](#the-rule-subscribe-read-apply), and `state.bus.refresh_delay()` draws
+the wait of a gap. `rwfw_core::view::turbo::refresh()` is still the
+`<turbo-stream action="refresh">` element, for code that sends Turbo Streams itself.
 
 ## What the bus promises
 
@@ -392,6 +283,10 @@ published:
 - Channels that start with `rwfw.bus.` are the bus's own, and `publish` and `subscribe` refuse
   them. The other names that start with `rwfw.` belong to the framework, by convention. An app
   puts its module's name first: `blog.posts`.
+- A channel a live page listens to is declared in the module's `channels.rs`, and its name comes
+  from `channel!`: `Message::new(channel!("shop.orders.{id}", id = order.id)?, order.id)`. The
+  macro encodes each value into one segment and the boot checks the pattern ([STREAMS.md](STREAMS.md),
+  "Publishing: `channel!`").
 - The id is opaque text: the bus does not read it.
 - The origin is the request that made the change, in the format of Turbo's request id, so the tab
   that made the change can skip its own refresh. The bus only carries it; nothing in RWFW uses it
@@ -586,14 +481,17 @@ not pass through row-level security. Separate databases do not see each other's.
   database sees them, but they are not secrets. Content, personal data and secrets never go.
 - When ids repeat across tenants, put the tenant in the channel: `t:9.orders.42`. Without it, a
   page of another tenant refreshes for nothing. It sees nothing more, because it reads again with
-  its own scope (`rwfw docs tenancy`).
+  its own scope (`rwfw docs tenancy`). A live page's channel takes the tenant as a parameter
+  (`accounts.{account}.orders`), and its rule checks that the user belongs to it.
 - A received id and origin are text from outside. Escape them when they go into HTML, or parse
-  them, as the blog's stream parses the id as a number and skips one that is not a post's. A
+  them and skip a value that does not parse: any role of the database may publish on any channel. A
   received id is not held to the limits of a publish: it may be longer than 200 bytes and hold any
   character. A received origin is always ASCII letters, digits, `_` and `-`.
 - `TurboStream::render` escapes its `target` and its `method`. The HTML inside goes as it is.
 - The bus carries no tenant and no user, and it does not check who subscribes. A handler subscribes
-  only to the channels its user may see.
+  only to the channels its user may see. For the live pages, each channel's rule in `channels.rs`
+  makes that check, when the stream opens and while it lives ([STREAMS.md](STREAMS.md), "Channels
+  and rules").
 
 ## Configuration
 
@@ -607,6 +505,8 @@ bus:
   heartbeat_secs: 30
   buffer: 256              # messages a subscription holds before a gap
   refresh_jitter_ms: 5000  # the most a page waits before the refresh of a gap
+  history_secs: 600        # how long the bus remembers when each channel changed: 60 to 86400
+  history_max: 100000      # the most channels it remembers: 1000 to 1000000
 ```
 
 | Key | Default | What it is |
@@ -616,7 +516,19 @@ bus:
 | `listen_url` | none | A URL for the listener alone, straight to the primary. |
 | `heartbeat_secs` | `30` | How often the bus checks that it hears itself, and how long a ping may take to come back. At least 1. |
 | `buffer` | `256` | The messages a subscription holds unread before the next one becomes a gap. At least 1. |
-| `refresh_jitter_ms` | `5000` | The most `state.bus.refresh_delay()` returns. `0` is no wait, and the test app uses `0`. |
+| `refresh_jitter_ms` | `5000` | The most a live page waits, at random, before the refresh of a gap, and the most `state.bus.refresh_delay()` returns. `0` is no wait, and the test app uses `0`. |
+| `history_secs` | `600` | How long the bus remembers when each channel last had a message: 60 to 86400. |
+| `history_max` | `100000` | The most channels it remembers; past it the oldest go first: 1000 to 1000000. |
+
+**The memory.** The bus of each instance remembers, for every channel, the instant (of the system
+clock) it last received a message there, with a subscriber or not. It keeps the instant only, never
+the message, for `history_secs`, and at most `history_max` channels. It also knows since when it
+knows of every message: the latest of when it began to listen (on Postgres, at the first
+subscription), the end of its last gap, the start of the window and the newest instant it had to
+forget. The live pages ask it
+whether a channel changed between a page's render and its subscription, or while a tab was hidden;
+when the instance cannot tell, the page refreshes to be safe ([STREAMS.md](STREAMS.md), "Changed
+since"). `/health` shows the edge as `streams.known_since`.
 
 `AppConfig::bus()` reads the section and returns a `Result`. An absent section is the defaults. A
 section that does not read, such as a number that is not one or a key with a typo, is an error
@@ -628,6 +540,8 @@ that names the key; it does not fall back to the defaults. The boot stops on:
 - an invalid channel: "bus.channel `Orders` is not a valid Postgres channel: use lower-case
   letters, digits and `_`, up to 63 bytes";
 - a zero: "bus.heartbeat_secs must be at least 1", and "bus.buffer must be at least 1";
+- a number out of its range: "bus.history_secs must be from 60 to 86400", and "bus.history_max must
+  be from 1000 to 1000000";
 - a `listen_url` without Postgres, or one that fails the probe ([`bus.listen_url`](#buslisten_url)).
 
 ## Logs
@@ -666,7 +580,6 @@ its `debug` lines too.
 moment on.
 
 ```rust
-use mod_blog::POSTS_CHANNEL;
 use rwfw_core::testing::TestApp;
 
 const BODY: &str = "A body long enough to pass validation.";
@@ -680,12 +593,12 @@ async fn a_new_post_goes_on_the_bus(app: TestApp) {
         .await
         .assert_status(303);
 
-    let message = bus.wait_for(POSTS_CHANNEL).await; // up to 5 s
+    let message = bus.wait_for("blog.posts").await; // up to 5 s
     let id: i32 = message.id().parse().unwrap();
     app.assert_database_has("blog_posts", serde_json::json!({ "id": id })).await;
 
     bus.settle().await; // everything committed so far has arrived
-    bus.assert_delivered(POSTS_CHANNEL)
+    bus.assert_delivered("blog.posts")
         .assert_not_delivered("blog.comments");
 }
 ```
@@ -718,7 +631,8 @@ The asserts return `&TestBus`, so they chain. Besides:
 - It needs an app built by `RwfwApp::build`; otherwise it fails with "the app has no bus: its
   router did not come from RwfwApp::build".
 - The test app sets `bus.refresh_jitter_ms` to 0, so a stream's refresh does not wait.
-  `.config("bus.refresh_jitter_ms", ..)` on the builder changes it.
+  `.config("bus.refresh_jitter_ms", ..)` on the builder changes it. A live page's stream has
+  helpers of its own, `app.stream(..)` ([TESTING.md](TESTING.md), "Live pages").
 - When the test app ends, it closes the bus before it drops the database.
 
 ### Which tests stay on Postgres
@@ -798,20 +712,25 @@ The job queue (`docs/JOBS.md`) wakes its workers through the bus: an enqueue pub
 the queue as the id, in the enqueuing transaction, so a worker wakes at the commit. A worker that misses
 a notice finds the job at its next poll. The channel is the framework's; an app does not subscribe to it.
 
-A job that reports progress publishes like a handler: `ctx.state().bus.publish(..)`, or
-`publish_in(ctx.db(), ..)` to send it with the job's completion. The `demo.export` job of the dogfood app
-publishes `demo.export` with `<job id>-<percent>` as it goes.
+A job that reports progress publishes like a handler, after it writes: `ctx.state().bus.publish(..)`
+after a write through `ctx.state().db`, or `publish_in(ctx.db(), ..)` to send it with the job's
+completion. The `demo.export` job of the dogfood app does both (`crates/modules/demo/src/export.rs`):
+each quarter writes its percent to `demo_exports` through `state.db`, which commits at once, then
+publishes on `demo.exports.{id}`; the end publishes `done` with `publish_in(ctx.db(), ..)`, so it goes
+out with the job's completion. The page `/demo/exports/{id}` listens with `<x-stream>` and refreshes at
+each step.
 
 ## From `state.broadcaster`
 
 `AppState.broadcaster` was removed in 0.1.0-alpha.20 (UPGRADING). Move to the bus with the pattern of
-[Live pages over SSE](#live-pages-over-sse): publish the channel and the id, and render on the viewer's
-connection.
+[Live pages](#live-pages): publish the channel and the id, and let `<x-stream>` refresh the viewer's
+page.
 
 ## What it does not cover
 
 - No replay. What was published while a subscriber was away is gone, and the gap or the refresh
-  stands in for it.
+  stands in for it. The [memory](#configuration) keeps when each channel last changed, not the
+  messages.
 - Subscriptions by exact name only: no prefix and no wildcard.
 - No tenant or user in the bus ([Security](#security)).
 - No Redis or other broker.

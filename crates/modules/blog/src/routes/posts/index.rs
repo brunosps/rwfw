@@ -47,15 +47,12 @@ async fn post(
     let output = CreatePostUseCase.execute(&repo, user.id, input).await?;
     let post_id = output.post.id;
 
-    // Tell every instance that there is a new post: the bus carries its id, and each stream
-    // renders the card for whoever watches (`posts/stream.rs`). The post was written through
-    // `state.db`, outside a transaction, so `publish` goes out now, after it. It is saved
-    // already: a failure to publish goes to the log and does not fail the request.
-    if let Err(error) = state
-        .bus
-        .publish(Message::new(crate::POSTS_CHANNEL, post_id))
-        .await
-    {
+    // Tell every instance that there is a new post: each list open on `blog.posts` refreshes
+    // (`<x-stream>` in the template). The post was written through `state.db`, outside a
+    // transaction, so `publish` goes out now, after it. It is saved already: a failure to
+    // publish goes to the log and does not fail the request.
+    let channel = rwfw_core::channel!("blog.posts")?;
+    if let Err(error) = state.bus.publish(Message::new(channel, post_id)).await {
         tracing::error!(%error, post_id, "could not publish the new post on the bus");
     }
 

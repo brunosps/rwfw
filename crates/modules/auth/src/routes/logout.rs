@@ -40,8 +40,17 @@ async fn logout(state: &AppState, headers: &HeaderMap) -> Response {
             .await
             .ok()
             .flatten();
-        if let Err(error) = rwfw_core::auth::delete_session(&state.db, &token).await {
-            tracing::warn!(error = %error, "Failed to delete auth session");
+        match rwfw_core::auth::delete_session(&state.db, &token).await {
+            // The live pages of this session stop; the other sessions of the person stay
+            // (docs/STREAMS.md).
+            Ok(Some(user_id)) => {
+                let message = rwfw_core::bus::Message::new(rwfw_core::streams::SIGNED_OUT, user_id);
+                if let Err(error) = state.bus.publish(message).await {
+                    tracing::warn!(error = %error, "Failed to publish auth.signed_out");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(error = %error, "Failed to delete auth session"),
         }
     }
 

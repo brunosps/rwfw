@@ -4,6 +4,85 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.25 (2026-12-20)
+
+### Added
+
+- Live pages ([docs/STREAMS.md](docs/STREAMS.md), `rwfw docs streams`). A module declares its channels and who
+  may listen in `src/channels.rs` (`c.channel("shop.orders.{id}", rule)`, with `rules::anyone`,
+  `authenticated`, `can(permission)`, `nobody` or an `async fn(Listen) -> Result<bool, AppError>`), handed over
+  by the new `Module::channels` hook; an app declares its own with `RwfwApp::channels`. A page listens with
+  `<x-stream :channel="channel('shop.orders.{id}', id=order.id)" />`; a message on the channel makes the page
+  GET itself again and Turbo morphs it, keeping the field in focus and what was typed. (R23)
+- `channel('pattern', **params)` in templates gives a signed token of the channel, checked at boot like
+  `route()`; a page that calls it is `Cache-Control: private` unless the handler set its own.
+  `rwfw_core::channel!("pattern", params..)` gives a `ChannelName` to publish on, its parameters checked at
+  compile time and its pattern at boot. (R23)
+- One endpoint, `GET /__rwfw/stream`, for every channel of a tab: it checks the origin, the token, the
+  session's user and the rules, holds slots per user, per address and per instance (`streams.max_*`), limits the
+  rate of openings, ticks every 15 s, ends each stream after `streams.max_lifetime_secs`, and answers every
+  refusal with a 200 and a `rwfw-stop` event the script understands. (R23)
+- The framework's first component, `components/stream` (`<x-stream>`), and its script
+  `/__rwfw/assets/stream.js`, a module from the same origin that runs under the strict CSP. `rwfw_asset(name)`
+  in templates gives a framework file's versioned URL. (R23)
+- Revocation: open streams check their session and rules every `streams.recheck_secs`, and within 2 s of a
+  notice. The logout publishes `auth.signed_out` (`rwfw_core::streams::SIGNED_OUT`) with the user's id;
+  `rwfw_core::streams::{recheck_user, recheck_all, recheck_key}` tell the streams that someone's access
+  changed. (R23)
+- "Changed since": the bus remembers the last instant of each channel (`bus.history_secs`, 600;
+  `bus.history_max`, 100,000), so a stream that opens after a message refreshes its page at once.
+  `/health` gains `streams.open`, `streams.refreshes_per_second` and `streams.known_since`. (R23)
+- `rwfw_core::streams::Data`, an extractor that serves the same protocol from a route of the app, behind its own
+  authentication, for a desktop, a phone or a page without Turbo: each message as an event with the channel and
+  the id, and `rwfw-resync` when the client is behind. `.response()` exists only after `.recheck(f)` or
+  `.no_recheck()`. `streams::now_ms()` gives the server's instant for a client's `since`. (R23)
+- The `streams:` section of the config (`tick_secs`, `recheck_secs`, `max_lifetime_secs`,
+  `hidden_close_secs`, `refresh_min_ms`, `max_per_user`, `max_per_ip`, `max_total`, `max_channels`), each
+  checked against its range at boot. (R23)
+- Tests: `app.stream(&[&token])` (`.since`, `.back`, `.retry`, `.header`, `.same_origin`, `.open`),
+  `app.data_stream(path)`, `app.channel_token(pattern, params, user)` and `TestStream` (`next_event`,
+  `wait_for`, `assert_refresh`, `assert_stopped`, `assert_quiet`, `next_message`), over a real connection to
+  one `serve()` of the app. (R23)
+- `rwfw new module` writes `src/channels.rs` and the `channels` hook. A new agent skill, `rwfw-streams`. (R23)
+- The dogfood's blog list is a live page on `blog.posts`; mod-demo gains the table `demo_exports` and the
+  page `/demo/exports/{id}`, which follows the `demo.export` job live on `demo.exports.{id}`. (R23)
+
+### Changed
+
+- `rwfw_core::auth::delete_session` returns the user id of the session it deleted
+  (`anyhow::Result<Option<Uuid>>`). (R23)
+- The logout publishes `auth.signed_out` on the bus. (R23)
+- A GET with `X-Rwfw-Refresh` (a live page's refresh) leaves the flash for the page, as a prefetch does.
+  (R23)
+- The framework's templates may now include `components/stream/index.html.j2`: an app's own file of that name
+  overrides `<x-stream>`. (R23)
+- When an app declares a channel, the boot raises the process's soft open-files limit to the hard one (Unix),
+  and `streams.max_total: auto` is 80% of it. Without `RWFW_SECRET_KEY`, an `env` of `production` (or another
+  declared `env` other than `development` and `test`) with a channel that is not `nobody` stops the boot.
+  With SQLite, channels and a `role` other than `all`, the boot warns. (R23)
+- The livereload's stream sends a `generation` event first and an id on each change, and the
+  `dev-livereload.js` of the dogfood and of `rwfw new app` reloads only when the generation changed, and
+  closes its connection 5 s after the tab is hidden. The old script still works. (R23)
+- mod-demo: `POST /demo/export` writes a row in `demo_exports` and answers 303 to `/demo/exports/{id}`
+  (it answered 202 with JSON), and the job publishes its progress on `demo.exports.{id}` (it was
+  `demo.export`). The `demo.export_ready` mail links to that page. (R23)
+- `rwfw-tauri`: the shell gives the app a random key for the streams on each run, and `shutdown` waits for the
+  server at most `JOIN_DEADLINE` (8 s), then aborts it. (R23)
+
+### Removed
+
+- The blog's hand-written SSE route `GET /blog/posts/stream` and the const `blog::POSTS_CHANNEL`: the list
+  uses `<x-stream>`. (R23)
+
+### Known issues
+
+- On a server without `RWFW_ENV` and without `RWFW_SECRET_KEY`, the `env` falls back to `development`, and
+  the reactive components sign their tokens with a key derived from the working directory (`/app`, say),
+  which anyone can compute. This is older than R23 and belongs to the reactive components; the streams do not
+  use it (without a secret and without a declared `env`, their key is random per process). Set
+  `RWFW_ENV` and `RWFW_SECRET_KEY` on every server.
+- The bus does not reserve the prefix `rwfw.` (`rwfw.jobs` publishes there); `channels.rs` refuses it.
+
 ## 0.1.0-alpha.24 (2026-12-19)
 
 ### Added

@@ -1,5 +1,6 @@
 use proc_macro::TokenStream;
 
+mod channel;
 mod embed_templates;
 mod factory;
 mod input;
@@ -44,6 +45,25 @@ pub fn rwfw_routes(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn route(input: TokenStream) -> TokenStream {
     route::route_impl(input)
+}
+
+/// The name of a declared channel: `channel!("shop.orders.{id}", id = order.id)?`.
+///
+/// - The pattern is one of a `channels.rs` (`docs/STREAMS.md`). Its parameters must be given,
+///   as `name = expr` or just `name`, and nothing else; this is checked at compile time.
+/// - The values are `impl Display`, encoded so that any text makes a valid segment
+///   (`acme.com` becomes `acme:2Ecom`).
+/// - It returns `Result<ChannelName, ChannelError>`: only an empty value, or a name over 200
+///   bytes, is an error.
+/// - `RwfwApp::build` checks every `channel!` in the binary against the declared channels, and
+///   stops the boot when one names none.
+///
+/// ```ignore
+/// state.bus.publish_in(&txn, Message::new(channel!("shop.orders.{id}", id = order.id)?, order.id)).await?;
+/// ```
+#[proc_macro]
+pub fn channel(input: TokenStream) -> TokenStream {
+    channel::channel_impl(input)
 }
 
 /// A job type: `#[job(name = "billing.send_receipt", queue = "mail")]` on an `impl Job for T`

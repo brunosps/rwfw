@@ -1,6 +1,6 @@
 ---
 name: rwfw-testing
-description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, turbo-streams, the database, the bus and SSE streams, jobs and schedules, the cache, rate limits and budgets, two instances of the app, or anything that depends on the time. Use before adding a test or changing code that reads the current time."
+description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, turbo-streams, the database, the bus and live pages (streams), jobs and schedules, the cache, rate limits and budgets, two instances of the app, or anything that depends on the time. Use before adding a test or changing code that reads the current time."
 ---
 <!-- rwfw:generated -->
 
@@ -41,6 +41,12 @@ description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, 
    - a test of two instances uses `app.another_instance(build_router).await`. It, a test that a rollback
      publishes nothing, and a test that reads right after a message from a raw transaction hold only on
      Postgres: an app that also tests on SQLite returns early from them there;
+   - a live page (`<x-stream>`) is tested over a real connection: `let token = app.channel_token(pattern,
+     &[("id", "42")], Some(user.id));`, `let mut stream = app.stream(&[&token]).open().await;`,
+     `stream.wait_for("rwfw-open").await`, then the write, then `stream.assert_refresh().await`. Also
+     `assert_stopped(reason)`, `assert_quiet(duration)`, `app.data_stream(path)` and `next_message()`;
+     `recheck_user`, `app.sign_out()` and `app.travel(..)` move the checks. A test that uses `channel!`
+     may need a `[[test]]` of its own (`rwfw docs testing`, "Live pages");
    - a test of jobs takes `let jobs = app.jobs();` and runs them with `jobs.run_due()`, `jobs.drain()` or
      `jobs.perform(job)`; never a worker of its own. A fake service goes in with
      `TestApp::builder().provide(..)` (the `rwfw-jobs` skill);

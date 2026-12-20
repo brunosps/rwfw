@@ -37,6 +37,7 @@ pub mod scope;
 pub mod security;
 pub(crate) mod services;
 pub mod sql;
+pub mod streams;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod use_case;
@@ -46,6 +47,12 @@ pub mod view;
 /// Raw SQL whose captured variables go as bind parameters: `sql!("SELECT .. WHERE id = {id}")`.
 /// It returns a [`sql::Sql`]; the guide is `docs/SQL.md`.
 pub use rwfw_macros::sql;
+
+/// The name of a declared channel, checked at compile time and at boot:
+/// `channel!("shop.orders.{id}", id = order.id)?`. It returns a
+/// `Result<`[`streams::ChannelName`]`, `[`streams::ChannelError`]`>`; the guide is
+/// `docs/STREAMS.md`.
+pub use rwfw_macros::channel;
 
 /// Not public API: what the `rwfw-macros` expansions name.
 #[doc(hidden)]

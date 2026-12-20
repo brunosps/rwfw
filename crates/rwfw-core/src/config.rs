@@ -143,6 +143,11 @@ pub struct BusConfig {
     pub buffer: usize,
     /// The most a page waits, at random, before the refresh of a gap (`Bus::refresh_delay`).
     pub refresh_jitter_ms: u64,
+    /// How long the bus remembers when each channel last changed, for "did it change since?"
+    /// (`docs/STREAMS.md`): 60 to 86400.
+    pub history_secs: u64,
+    /// The most channels that memory holds; the oldest go first: 1000 to 1000000.
+    pub history_max: usize,
 }
 
 impl Default for BusConfig {
@@ -154,6 +159,8 @@ impl Default for BusConfig {
             heartbeat_secs: 30,
             buffer: 256,
             refresh_jitter_ms: 5000,
+            history_secs: 600,
+            history_max: 100_000,
         }
     }
 }
@@ -180,7 +187,126 @@ impl BusConfig {
         if self.buffer < 1 {
             anyhow::bail!("bus.buffer must be at least 1");
         }
+        if !(60..=86_400).contains(&self.history_secs) {
+            anyhow::bail!("bus.history_secs must be from 60 to 86400");
+        }
+        if !(1000..=1_000_000).contains(&self.history_max) {
+            anyhow::bail!("bus.history_max must be from 1000 to 1000000");
+        }
         Ok(())
+    }
+}
+
+/// The `streams:` section (`docs/STREAMS.md`): the live pages of `<x-stream>` and the data
+/// streams of the app's routes. Every key has a default, and the whole section is optional; a
+/// section that does not read is an error, not the defaults.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct StreamsConfig {
+    /// A sign of life on an idle stream, under the idle cut of the proxies: 5 to 50.
+    pub tick_secs: u64,
+    /// How often an open stream checks its session and rules again: 30 to 3600.
+    pub recheck_secs: u64,
+    /// The most a stream lives before it asks the page to reopen, ±10%: 300 to 86400.
+    pub max_lifetime_secs: u64,
+    /// How long a hidden tab keeps its stream: 0 to 3600; 30 by default, 5 in a declared
+    /// development.
+    pub hidden_close_secs: Option<u64>,
+    /// The least time between two refreshes of one stream: 0 to 10000.
+    pub refresh_min_ms: u64,
+    /// Streams one user holds on this instance: 1 to 1000.
+    pub max_per_user: u32,
+    /// Streams one address without a session holds on this instance: 1 to 100000.
+    pub max_per_ip: u32,
+    /// Streams this instance holds: `auto` (80% of the open files it may have) or 1 to 1000000.
+    pub max_total: MaxTotal,
+    /// Channels one stream listens to: 1 to 200.
+    pub max_channels: u32,
+}
+
+/// `streams.max_total`: `auto`, or a number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MaxTotal {
+    #[default]
+    Auto,
+    Fixed(u32),
+}
+
+impl<'de> Deserialize<'de> for MaxTotal {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Number(u32),
+            Text(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Number(number) => Ok(MaxTotal::Fixed(number)),
+            Raw::Text(text) if text.trim() == "auto" => Ok(MaxTotal::Auto),
+            // `RWFW__STREAMS__MAX_TOTAL=500` arrives as text.
+            Raw::Text(text) => text
+                .trim()
+                .parse()
+                .map(MaxTotal::Fixed)
+                .map_err(|_| serde::de::Error::custom("expected `auto` or a number")),
+        }
+    }
+}
+
+impl Default for StreamsConfig {
+    fn default() -> Self {
+        Self {
+            tick_secs: 15,
+            recheck_secs: 300,
+            max_lifetime_secs: 3600,
+            hidden_close_secs: None,
+            refresh_min_ms: 1000,
+            max_per_user: 30,
+            max_per_ip: 200,
+            max_total: MaxTotal::Auto,
+            max_channels: 50,
+        }
+    }
+}
+
+impl StreamsConfig {
+    /// The ranges. The test harness may go under the least value of a duration, to test the
+    /// recheck and the lifetime in seconds.
+    pub(crate) fn check(&self, harness: bool) -> anyhow::Result<()> {
+        fn range(key: &str, value: u64, low: u64, high: u64, harness: bool) -> anyhow::Result<()> {
+            let floor = if harness { low.min(1) } else { low };
+            if value < floor || value > high {
+                anyhow::bail!("streams.{key} must be from {low} to {high}");
+            }
+            Ok(())
+        }
+        range("tick_secs", self.tick_secs, 5, 50, harness)?;
+        range("recheck_secs", self.recheck_secs, 30, 3600, harness)?;
+        range(
+            "max_lifetime_secs",
+            self.max_lifetime_secs,
+            300,
+            86_400,
+            harness,
+        )?;
+        if let Some(hidden) = self.hidden_close_secs {
+            range("hidden_close_secs", hidden, 0, 3600, false)?;
+        }
+        range("refresh_min_ms", self.refresh_min_ms, 0, 10_000, false)?;
+        range("max_per_user", self.max_per_user.into(), 1, 1000, false)?;
+        range("max_per_ip", self.max_per_ip.into(), 1, 100_000, false)?;
+        if let MaxTotal::Fixed(total) = self.max_total {
+            range("max_total", total.into(), 1, 1_000_000, false)?;
+        }
+        range("max_channels", self.max_channels.into(), 1, 200, false)?;
+        Ok(())
+    }
+
+    /// `hidden_close_secs`, with its default: 5 in a declared development, else 30.
+    pub fn hidden_close(&self, development: bool) -> u64 {
+        self.hidden_close_secs
+            .unwrap_or(if development { 5 } else { 30 })
     }
 }
 
@@ -586,6 +712,9 @@ pub struct AppConfig {
     /// a file or the environment: the boot does not refuse an app with jobs, and no worker or
     /// watcher starts on its own.
     test_harness: bool,
+    /// The base of the streams' key a host gives when there is no `secret_key`: the desktop's,
+    /// random per run (`rwfw-tauri`). Never from a file or the environment.
+    streams_key: Option<std::sync::Arc<[u8]>>,
 }
 
 impl AppConfig {
@@ -606,6 +735,7 @@ impl AppConfig {
         Ok(Self {
             inner: config,
             test_harness: false,
+            streams_key: None,
         })
     }
 
@@ -674,6 +804,29 @@ impl AppConfig {
         })?;
         bus.check()?;
         Ok(bus)
+    }
+
+    /// The `streams:` section: the defaults when it is absent or null, an error naming the key
+    /// when it does not read, and the ranges of [`StreamsConfig`].
+    pub fn streams(&self) -> anyhow::Result<StreamsConfig> {
+        let value = match self.inner.get::<config::Value>("streams") {
+            Ok(value) if matches!(value.kind, config::ValueKind::Nil) => {
+                return Ok(StreamsConfig::default());
+            }
+            Ok(value) => value,
+            Err(config::ConfigError::NotFound(_)) => return Ok(StreamsConfig::default()),
+            Err(error) => anyhow::bail!("config `streams` is invalid: {error}"),
+        };
+        let streams: StreamsConfig = serde_path_to_error::deserialize(value).map_err(|error| {
+            let path = error.path().to_string();
+            if path == "." {
+                anyhow::anyhow!("config `streams` is invalid: {}", error.inner())
+            } else {
+                anyhow::anyhow!("config `streams` is invalid: `{path}`: {}", error.inner())
+            }
+        })?;
+        streams.check(self.test_harness)?;
+        Ok(streams)
     }
 
     /// The `jobs:` section: the defaults when it is absent or null, an error naming the key
@@ -890,6 +1043,15 @@ impl AppConfig {
         declared && self.is_development()
     }
 
+    /// Whether the environment was declared at all, by the `env` key or by `RWFW_ENV`.
+    pub(crate) fn is_env_declared(&self) -> bool {
+        self.inner
+            .get_string("env")
+            .ok()
+            .is_some_and(|env| !env.trim().is_empty())
+            || std::env::var("RWFW_ENV").is_ok_and(|env| !env.trim().is_empty())
+    }
+
     pub fn is_test(&self) -> bool {
         self.env() == "test" || cfg!(test)
     }
@@ -944,6 +1106,7 @@ impl AppConfig {
         Ok(Self {
             inner: config,
             test_harness: true,
+            streams_key: None,
         })
     }
 
@@ -981,6 +1144,7 @@ impl AppConfig {
         Ok(Self {
             inner: config,
             test_harness: true,
+            streams_key: None,
         })
     }
 
@@ -988,6 +1152,25 @@ impl AppConfig {
     /// `security.rate_limit.enabled`). For tests that need a non-default knob
     /// without touching process-global environment variables.
     #[doc(hidden)]
+    /// A base of the streams' key of this run, for when the config has no `secret_key`: the
+    /// desktop's (`rwfw-tauri`), whose pages live as long as the process. It leaves `secret_key`
+    /// alone, which also feeds the auth module's hashes, the limits and the reactive key.
+    #[doc(hidden)]
+    pub fn with_random_streams_key(mut self) -> Self {
+        let key: Vec<u8> = uuid::Uuid::new_v4()
+            .as_bytes()
+            .iter()
+            .chain(uuid::Uuid::new_v4().as_bytes())
+            .copied()
+            .collect();
+        self.streams_key = Some(key.into());
+        self
+    }
+
+    pub(crate) fn streams_key(&self) -> Option<&[u8]> {
+        self.streams_key.as_deref()
+    }
+
     pub fn with_override<V: Into<config::Value>>(
         self,
         key: &str,
@@ -1000,6 +1183,7 @@ impl AppConfig {
         Ok(Self {
             inner: config,
             test_harness: self.test_harness,
+            streams_key: self.streams_key,
         })
     }
 }
@@ -1041,6 +1225,7 @@ mod tests {
         AppConfig {
             inner: config,
             test_harness: false,
+            streams_key: None,
         }
         .bus()
     }
@@ -1126,6 +1311,66 @@ mod tests {
         assert!(bus_from_yaml("bus:\n  channel: orders.42\n").is_err());
     }
 
+    #[test]
+    fn the_streams_section_reads_and_checks_its_keys() {
+        let streams = from_yaml("server:\n  port: 1\n").streams().unwrap();
+        assert_eq!((streams.tick_secs, streams.max_channels), (15, 50));
+        assert_eq!(streams.max_total, MaxTotal::Auto);
+        assert_eq!(streams.hidden_close(false), 30);
+        assert_eq!(streams.hidden_close(true), 5);
+        let streams =
+            from_yaml("streams:\n  tick_secs: 20\n  max_total: 5000\n  hidden_close_secs: 0\n")
+                .streams()
+                .unwrap();
+        assert_eq!(streams.tick_secs, 20);
+        assert_eq!(streams.max_total, MaxTotal::Fixed(5000));
+        assert_eq!(streams.hidden_close(true), 0);
+        assert_eq!(
+            from_yaml("streams:\n  max_total: auto\n")
+                .streams()
+                .unwrap()
+                .max_total,
+            MaxTotal::Auto
+        );
+        let error = from_yaml("streams:\n  recheck_secs: 10\n")
+            .streams()
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "streams.recheck_secs must be from 30 to 3600");
+        let error = from_yaml("streams:\n  tick: 10\n")
+            .streams()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with("config `streams` is invalid: `tick`: unknown field `tick`"),
+            "{error}"
+        );
+        assert!(from_yaml("streams:\n  tick_secs: 60\n").streams().is_err());
+        assert!(
+            from_yaml("streams:\n  max_total: lots\n")
+                .streams()
+                .is_err()
+        );
+        // The harness goes under the least duration, to test the lifetime in seconds.
+        let mut harness = from_yaml("streams:\n  max_lifetime_secs: 2\n  recheck_secs: 1\n");
+        assert!(harness.streams().is_err());
+        harness.test_harness = true;
+        assert_eq!(harness.streams().unwrap().max_lifetime_secs, 2);
+    }
+
+    #[test]
+    fn the_bus_history_keys_have_ranges() {
+        let bus = bus_from_yaml("bus:\n  history_secs: 120\n  history_max: 5000\n").unwrap();
+        assert_eq!((bus.history_secs, bus.history_max), (120, 5000));
+        assert_eq!(
+            bus_from_yaml("bus:\n  history_secs: 10\n")
+                .unwrap_err()
+                .to_string(),
+            "bus.history_secs must be from 60 to 86400"
+        );
+        assert!(bus_from_yaml("bus:\n  history_max: 10000000\n").is_err());
+    }
+
     fn from_yaml(yaml: &str) -> AppConfig {
         let config = Config::builder()
             .add_source(File::from_str(yaml, config::FileFormat::Yaml))
@@ -1134,6 +1379,7 @@ mod tests {
         AppConfig {
             inner: config,
             test_harness: false,
+            streams_key: None,
         }
     }
 
@@ -1327,6 +1573,7 @@ mod tests {
         AppConfig {
             inner: config,
             test_harness: false,
+            streams_key: None,
         }
         .security()
     }

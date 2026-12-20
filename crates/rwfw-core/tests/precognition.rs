@@ -613,3 +613,43 @@ async fn without_the_header_a_form_works_as_before() {
     assert!(header(&response, "precognition").is_none());
     assert!(response.headers().get(LOCATION).is_none());
 }
+
+#[tokio::test]
+async fn a_live_pages_refresh_leaves_the_flash_for_the_page() {
+    // R23: the refresh of `stream.js` GETs the page with `X-Rwfw-Refresh`; the flash may be the
+    // answer to a form sent from another tab, so it stays for that tab's page.
+    let app = App::new().await;
+    let response = app
+        .form(
+            "POST",
+            "/t/signup",
+            "name=&email=a%40b.test",
+            Send {
+                csrf_header: true,
+                ..Send::default()
+            },
+        )
+        .await;
+    let cookie = flash_cookie(&response).unwrap();
+    let token = cookie
+        .trim_start_matches("rwfw_flash=")
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let refresh = Request::builder()
+        .uri("/t/page")
+        .header(HOST, "localhost")
+        .header(COOKIE, format!("rwfw_flash={token}"))
+        .header("x-rwfw-refresh", "1")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.send(refresh).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(flash_cookie(&response).is_none());
+    assert_eq!(app.stored().await, 1);
+
+    let page = app.page(&token).await;
+    assert_eq!(page["errors"]["name"], "Name is too short");
+}
