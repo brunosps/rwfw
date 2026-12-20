@@ -20,8 +20,17 @@ pub struct EventDb {
     scope: Option<Scope>,
     /// The events dispatched down to this one, the root's first.
     pub(crate) chain: Vec<&'static str>,
-    /// The messages of the events dispatched inside: they go out with the root's.
-    outbox: Mutex<Vec<Message>>,
+    /// What the events dispatched inside left: it goes out with the root's.
+    outbox: Mutex<Outbox>,
+}
+
+/// What the events dispatched inside a dispatch's listeners left, until it commits.
+#[derive(Default)]
+pub(crate) struct Outbox {
+    /// Their messages.
+    pub(crate) messages: Vec<Message>,
+    /// Their places in the test harness's recorder, undone if this dispatch rolls back.
+    pub(crate) records: Vec<usize>,
 }
 
 impl EventDb {
@@ -34,7 +43,7 @@ impl EventDb {
             tx,
             scope,
             chain,
-            outbox: Mutex::new(Vec::new()),
+            outbox: Mutex::new(Outbox::default()),
         }
     }
 
@@ -48,29 +57,38 @@ impl EventDb {
         &self.tx
     }
 
-    /// The messages of an event dispatched inside, which committed.
-    pub(crate) fn push(&self, messages: Vec<Message>) {
-        self.outbox
+    /// What an event dispatched inside left, once it committed.
+    pub(crate) fn push(&self, messages: Vec<Message>, records: Vec<usize>) {
+        let mut outbox = self
+            .outbox
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend(messages);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        outbox.messages.extend(messages);
+        outbox.records.extend(records);
     }
 
-    /// Commit, and give the messages of the events dispatched inside.
-    pub(crate) async fn commit(self) -> Result<Vec<Message>, DbErr> {
+    /// Commit. What the events dispatched inside left comes back either way: on an error their
+    /// records are undone.
+    pub(crate) async fn commit(self) -> (Outbox, Result<(), DbErr>) {
         let outbox = self
             .outbox
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.tx.commit().await?;
-        Ok(outbox)
+        let result = self.tx.commit().await;
+        (outbox, result)
     }
 
-    /// Roll back; the messages of the events dispatched inside go with it.
-    pub(crate) async fn rollback(self) {
+    /// Roll back; the messages of the events dispatched inside go with it. Their records come
+    /// back, to be undone.
+    pub(crate) async fn rollback(self) -> Vec<usize> {
+        let outbox = self
+            .outbox
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Err(error) = self.tx.rollback().await {
             tracing::debug!(%error, "the rollback of a dispatch's listeners failed");
         }
+        outbox.records
     }
 }
 

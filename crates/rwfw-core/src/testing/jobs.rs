@@ -316,6 +316,25 @@ impl TestJobs {
         }
     }
 
+    /// Fails unless a job named `name` went in, in any state, whatever its args (for a job
+    /// whose type the test cannot name, such as a queued listener's `listener:<name>`).
+    #[track_caller]
+    pub fn assert_enqueued_named(&self, name: &str) -> impl Future<Output = ()> + '_ {
+        let caller = Location::caller();
+        let name = name.to_string();
+        async move { self.enqueued_named(caller, &name).await }
+    }
+
+    /// [`assert_enqueued_named`](Self::assert_enqueued_named), failing at `caller`.
+    pub(crate) async fn enqueued_named(&self, caller: &Location<'_>, name: &str) {
+        if self.rows(caller, Some(name)).await.is_empty() {
+            panic!(
+                "{caller}: no job `{name}` was enqueued; {}",
+                self.summary(caller).await
+            );
+        }
+    }
+
     /// Fails unless a job of type `J` for which `check` holds went in, in any state.
     #[track_caller]
     pub fn assert_enqueued_where<'a, J: Job>(

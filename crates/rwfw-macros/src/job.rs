@@ -24,15 +24,15 @@ pub fn job_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 #[derive(Default)]
-struct Attributes {
+pub(crate) struct Attributes {
     name: Option<LitStr>,
-    queue: Option<LitStr>,
+    pub(crate) queue: Option<LitStr>,
     priority: Option<i16>,
-    attempts: Option<u32>,
-    backoff: Option<u64>,
+    pub(crate) attempts: Option<u32>,
+    pub(crate) backoff: Option<u64>,
     backoff_max: Option<u64>,
-    timeout: Option<u64>,
-    unique: Option<LitStr>,
+    pub(crate) timeout: Option<u64>,
+    pub(crate) unique: Option<LitStr>,
     debounce: Option<u64>,
     max_wait: Option<(u64, Span)>,
     throttle: Option<u64>,
@@ -40,7 +40,7 @@ struct Attributes {
     after_dead: Option<(u64, Span)>,
     key: Option<LitStr>,
     expire_after: Option<u64>,
-    sensitive: bool,
+    pub(crate) sensitive: bool,
     unscoped: Option<LitStr>,
     max_snoozes: Option<u32>,
     when: Option<syn::Path>,
@@ -61,43 +61,15 @@ fn expand(attr: proc_macro2::TokenStream, item: ItemImpl) -> syn::Result<proc_ma
                 let value: syn::Expr = meta.value()?.parse()?;
                 attributes.priority = Some(integer(&value, "priority")?);
             }
-            "attempts" => {
-                let value: LitInt = meta.value()?.parse()?;
-                let attempts: u32 = value.base10_parse()?;
-                if attempts < 1 {
-                    return Err(syn::Error::new(
-                        value.span(),
-                        "attempts is the number of runs in all, at least 1; there is no \
-                         unlimited",
-                    ));
-                }
-                attributes.attempts = Some(attempts);
-            }
+            "attempts" => attributes.attempts = Some(attempts(&meta)?),
             "max_snoozes" => {
                 let value: LitInt = meta.value()?.parse()?;
                 attributes.max_snoozes = Some(value.base10_parse()?);
             }
             "backoff" => attributes.backoff = Some(duration(&meta.value()?.parse()?)?),
             "backoff_max" => attributes.backoff_max = Some(duration(&meta.value()?.parse()?)?),
-            "timeout" => {
-                let value: LitStr = meta.value()?.parse()?;
-                let ms = duration(&value)?;
-                if ms > 24 * 3_600_000 {
-                    return Err(syn::Error::new(value.span(), "timeout is at most 24h"));
-                }
-                attributes.timeout = Some(ms);
-            }
-            "unique" => {
-                let value: LitStr = meta.value()?.parse()?;
-                if !matches!(value.value().as_str(), "pending" | "active") {
-                    return Err(syn::Error::new(
-                        value.span(),
-                        "unique is \"pending\" (at most one waiting; one may run meanwhile) or \
-                         \"active\" (never two at once, none waiting while one runs)",
-                    ));
-                }
-                attributes.unique = Some(value);
-            }
+            "timeout" => attributes.timeout = Some(timeout(&meta)?),
+            "unique" => attributes.unique = Some(unique(&meta)?),
             "debounce" => attributes.debounce = Some(duration(&meta.value()?.parse()?)?),
             "max_wait" => {
                 let value: LitStr = meta.value()?.parse()?;
@@ -171,6 +143,13 @@ fn expand(attr: proc_macro2::TokenStream, item: ItemImpl) -> syn::Result<proc_ma
             name.span(),
             "the `mail:` prefix belongs to the jobs of the mailables: declare a mail with \
              #[mailable(name = \"..\")], or name the job `<module>.<job>`",
+        ));
+    }
+    if name.value().starts_with("listener:") {
+        return Err(syn::Error::new(
+            name.span(),
+            "the `listener:` prefix belongs to the jobs of the queued listeners: declare one with \
+             #[listener(queued, name = \"..\")], or name the job `<module>.<job>`",
         ));
     }
     let crate_name = std::env::var("CARGO_CRATE_NAME").unwrap_or_default();
@@ -308,6 +287,42 @@ fn expand(attr: proc_macro2::TokenStream, item: ItemImpl) -> syn::Result<proc_ma
     })
 }
 
+/// `attempts = 3`: the runs in all, at least 1.
+pub(crate) fn attempts(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<u32> {
+    let value: LitInt = meta.value()?.parse()?;
+    let attempts: u32 = value.base10_parse()?;
+    if attempts < 1 {
+        return Err(syn::Error::new(
+            value.span(),
+            "attempts is the number of runs in all, at least 1; there is no unlimited",
+        ));
+    }
+    Ok(attempts)
+}
+
+/// `timeout = "30s"`: at most 24h.
+pub(crate) fn timeout(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<u64> {
+    let value: LitStr = meta.value()?.parse()?;
+    let ms = duration(&value)?;
+    if ms > 24 * 3_600_000 {
+        return Err(syn::Error::new(value.span(), "timeout is at most 24h"));
+    }
+    Ok(ms)
+}
+
+/// `unique = "pending"` or `"active"`.
+pub(crate) fn unique(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<LitStr> {
+    let value: LitStr = meta.value()?.parse()?;
+    if !matches!(value.value().as_str(), "pending" | "active") {
+        return Err(syn::Error::new(
+            value.span(),
+            "unique is \"pending\" (at most one waiting; one may run meanwhile) or \
+             \"active\" (never two at once, none waiting while one runs)",
+        ));
+    }
+    Ok(value)
+}
+
 /// `when = path::to::fn`: a path to a `fn(&AppConfig) -> bool`, nothing else.
 pub(crate) fn when_path(meta: &syn::meta::ParseNestedMeta) -> syn::Result<syn::Path> {
     let value: syn::Expr = meta.value()?.parse()?;
@@ -332,7 +347,7 @@ pub(crate) fn when_const(when: Option<&syn::Path>) -> proc_macro2::TokenStream {
 }
 
 /// The `JobOptions` the attribute sets, on top of the defaults.
-fn options(attributes: &Attributes) -> proc_macro2::TokenStream {
+pub(crate) fn options(attributes: &Attributes) -> proc_macro2::TokenStream {
     let mut calls = Vec::new();
     let millis = |ms: u64| quote! { ::core::time::Duration::from_millis(#ms) };
     if let Some(queue) = &attributes.queue {
@@ -556,7 +571,7 @@ fn check_name(name: &LitStr) -> syn::Result<()> {
     Ok(())
 }
 
-fn check_queue(queue: &LitStr) -> syn::Result<()> {
+pub(crate) fn check_queue(queue: &LitStr) -> syn::Result<()> {
     let text = queue.value();
     let valid = !text.is_empty()
         && text.len() <= 64

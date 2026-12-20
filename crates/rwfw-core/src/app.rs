@@ -59,6 +59,8 @@ pub struct AppState {
     pub(crate) client_ip: Arc<crate::client_ip::ClientIpSettings>,
     /// The live pages: the channels, their key and the `streams:` section (`docs/STREAMS.md`).
     pub streams: crate::streams::Streams,
+    /// Each dispatch, for `app.events()`: on only when the test harness builds the app.
+    pub(crate) events: crate::events::Recorder,
 }
 
 /// A hook of [`RwfwApp::on_worker`].
@@ -709,6 +711,7 @@ impl RwfwApp {
             client_ip,
             mail,
             streams,
+            events: crate::events::Recorder::new(under_test()),
         };
 
         // Dev-only: watch the app + module `web/` dirs and push reload signals to
@@ -872,6 +875,11 @@ fn test_fakes() -> Vec<Fake> {
     TEST_SLOT
         .try_with(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).fakes.clone())
         .unwrap_or_default()
+}
+
+/// Whether a test harness is building this app.
+fn under_test() -> bool {
+    TEST_SLOT.try_with(|_| ()).is_ok()
 }
 
 /// Leave the state where the harness can take it, when a harness is building the app.

@@ -43,6 +43,7 @@ use serde::de::DeserializeOwned;
 use crate::scope::Scope;
 
 pub use context::{CancelFlag, CancelReason, JobContext};
+pub(crate) use enqueue::Prepared;
 pub(crate) use enqueue::SchedulerHealth;
 pub use enqueue::{JobConnection, Jobs};
 #[doc(hidden)]

@@ -270,6 +270,17 @@ pub fn derive_event(item: TokenStream) -> TokenStream {
 ///   order of the names; an error rolls back what the listeners did.
 /// - The function stays as written; the macro registers it for the event type.
 ///
+/// With `queued`, the listener runs in the worker, after the commit, with retries:
+/// `#[listener(queued, name = "shop.email_customer", queue = "mail", attempts = 5)]` on an
+/// `async fn(event: OrderShipped, ctx: JobContext) -> Result<(), E>` with `E: Into<JobError>`.
+///
+/// - The event goes by value, and must be `Serialize + DeserializeOwned`: it is the job's args
+///   (`jobs.max_args_bytes` applies; an event over it makes the dispatch fail, and nothing runs).
+/// - The dispatch enqueues the job, named `listener:<name>`, in its own transaction, with the
+///   scope of the connection, and the depth the event was dispatched at.
+/// - The keys `queue`, `attempts`, `backoff`, `timeout`, `unique` (`"pending"` or `"active"`),
+///   `sensitive` and `when` are those of `#[job]`; they are errors without `queued`.
+///
 /// The guide is `docs/EVENTS.md`.
 #[proc_macro_attribute]
 pub fn listener(attr: TokenStream, item: TokenStream) -> TokenStream {

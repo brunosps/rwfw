@@ -1,5 +1,6 @@
 use rwfw_core::error::AppError;
 use rwfw_core::events::{Event, EventContext};
+use rwfw_core::jobs::{Job, JobContext, JobError, job};
 use rwfw_core::listener;
 
 #[derive(Event)]
@@ -30,9 +31,34 @@ fn not_async(_event: &Ping, _ctx: &EventContext<'_>) -> Result<(), AppError> {
     Ok(())
 }
 
-#[listener(name = "shop.queued", queued)]
-async fn queued(_event: &Ping, _ctx: &EventContext<'_>) -> Result<(), AppError> {
+#[listener(name = "shop.queued_by_ref", queued)]
+async fn queued_by_ref(_event: &Ping, _ctx: JobContext) -> Result<(), JobError> {
     Ok(())
+}
+
+#[listener(name = "shop.queue_alone", queue = "mail")]
+async fn queue_alone(_event: &Ping, _ctx: &EventContext<'_>) -> Result<(), AppError> {
+    Ok(())
+}
+
+#[listener(name = "shop.bad_unique", queued, unique = "x")]
+async fn bad_unique(_event: Ping, _ctx: JobContext) -> Result<(), JobError> {
+    Ok(())
+}
+
+#[listener(name = "shop.unknown_key", queued, priority = 3)]
+async fn unknown_key(_event: Ping, _ctx: JobContext) -> Result<(), JobError> {
+    Ok(())
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ByHand;
+
+#[job(name = "listener:x")]
+impl Job for ByHand {
+    async fn run(self, _ctx: JobContext) -> Result<(), JobError> {
+        Ok(())
+    }
 }
 
 #[listener(name = "shop.generic")]

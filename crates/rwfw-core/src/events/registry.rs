@@ -4,18 +4,33 @@ use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use super::{EventContext, ListenerFuture};
+use serde::Serialize;
+
+use super::queued::QueuedListener;
+use super::{Event, EventContext, ListenerFuture};
 
 /// What `#[listener]` registers: a listener of the transaction.
 pub type ListenerFn = for<'a> fn(&'a dyn Any, &'a EventContext<'a>) -> ListenerFuture<'a>;
+
+/// The event as a job's args, for a queued listener.
+pub(crate) type EncodeFn = fn(&dyn Any) -> Result<serde_json::Value, serde_json::Error>;
 
 /// One `#[listener]` in the program. Not public API: the macro builds it.
 pub struct ListenerRegistration {
     pub(crate) name: &'static str,
     pub(crate) event: fn() -> TypeId,
     pub(crate) event_name: &'static str,
-    pub(crate) run: ListenerFn,
+    pub(crate) kind: ListenerKind,
     pub(crate) path: &'static str,
+}
+
+/// Where a listener runs.
+pub(crate) enum ListenerKind {
+    /// In the dispatch's transaction.
+    InTransaction(ListenerFn),
+    /// In the worker, after the commit: the dispatch enqueues `job` with the event `encode`
+    /// gives.
+    Queued { job: &'static str, encode: EncodeFn },
 }
 
 impl ListenerRegistration {
@@ -31,10 +46,31 @@ impl ListenerRegistration {
             name,
             event,
             event_name,
-            run,
+            kind: ListenerKind::InTransaction(run),
             path,
         }
     }
+
+    /// A queued listener, whose job `JobRegistration::listener` registers.
+    pub const fn queued<L: QueuedListener>(path: &'static str) -> Self {
+        Self {
+            name: L::NAME,
+            event: TypeId::of::<L::Event> as fn() -> TypeId,
+            event_name: <L::Event as Event>::NAME,
+            kind: ListenerKind::Queued {
+                job: L::JOB_NAME,
+                encode: encode::<L::Event>,
+            },
+            path,
+        }
+    }
+}
+
+fn encode<E: Serialize + 'static>(event: &dyn Any) -> Result<serde_json::Value, serde_json::Error> {
+    let event = event
+        .downcast_ref::<E>()
+        .expect("rwfw: a queued listener got an event of another type");
+    serde_json::to_value(event)
 }
 
 inventory::collect!(ListenerRegistration);

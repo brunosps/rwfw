@@ -231,6 +231,7 @@ impl ScopedDb {
                 scope,
                 conn: Conn::Held(backend),
                 state: Mutex::new(TxState::Open(tx)),
+                undo: std::sync::Mutex::default(),
             }),
         }
     }
@@ -239,6 +240,7 @@ impl ScopedDb {
     /// completion in it and commits. Anything after fails as after a request.
     pub(crate) async fn take_transaction(&self) -> Option<DatabaseTransaction> {
         let previous = std::mem::replace(&mut *self.shared.state.lock().await, TxState::Ended);
+        self.shared.settle(false);
         match previous {
             TxState::Open(tx) => Some(tx),
             TxState::Idle | TxState::Ended => None,
@@ -259,6 +261,18 @@ impl ScopedDb {
     /// Roll back what was done so far, and go on as [`commit`](Self::commit) does.
     pub async fn rollback(&self) -> Result<(), DbErr> {
         self.shared.end_now(true).await
+    }
+
+    /// Run `undo` if the transaction open now rolls back: when the request ends with an error,
+    /// or at [`rollback`](Self::rollback). Only where the request has a transaction (Postgres).
+    pub(crate) fn on_rollback(&self, undo: Box<dyn FnOnce() + Send>) {
+        if matches!(self.shared.conn, Conn::Pool(_)) {
+            self.shared
+                .undo
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(undo);
+        }
     }
 }
 
@@ -281,6 +295,8 @@ struct Shared {
     scope: Scope,
     conn: Conn,
     state: Mutex<TxState>,
+    /// What runs if the open transaction rolls back ([`ScopedDb::on_rollback`]).
+    undo: std::sync::Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Shared {
@@ -289,6 +305,22 @@ impl Shared {
             scope,
             conn,
             state: Mutex::new(TxState::Idle),
+            undo: std::sync::Mutex::default(),
+        }
+    }
+
+    /// The open transaction ended: run the hooks if it rolled back, drop them if not.
+    fn settle(&self, rolled_back: bool) {
+        let hooks = std::mem::take(
+            &mut *self
+                .undo
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if rolled_back {
+            for hook in hooks {
+                hook();
+            }
         }
     }
 
@@ -318,25 +350,29 @@ impl Shared {
     /// End the request: commit or roll back what is open, and refuse anything after.
     async fn finish(&self, rollback: bool) -> Result<(), DbErr> {
         let previous = std::mem::replace(&mut *self.state.lock().await, TxState::Ended);
-        match previous {
+        let result = match previous {
             TxState::Open(tx) if rollback => tx.rollback().await,
             TxState::Open(tx) => tx.commit().await,
             TxState::Idle | TxState::Ended => Ok(()),
-        }
+        };
+        self.settle(rollback || result.is_err());
+        result
     }
 
     /// End what is open now, and go back to idle.
     async fn end_now(&self, rollback: bool) -> Result<(), DbErr> {
         let mut state = self.state.lock().await;
-        match std::mem::replace(&mut *state, TxState::Idle) {
+        let result = match std::mem::replace(&mut *state, TxState::Idle) {
             TxState::Open(tx) if rollback => tx.rollback().await,
             TxState::Open(tx) => tx.commit().await,
             TxState::Idle => Ok(()),
             TxState::Ended => {
                 *state = TxState::Ended;
-                Err(DbErr::Custom(ENDED.into()))
+                return Err(DbErr::Custom(ENDED.into()));
             }
-        }
+        };
+        self.settle(rollback || result.is_err());
+        result
     }
 
     /// A refusal of row-level security names the parts of the scope that were set.

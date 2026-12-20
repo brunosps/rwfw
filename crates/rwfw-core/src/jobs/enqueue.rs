@@ -47,6 +47,12 @@ pub trait JobConnection: sealed::Sealed + Send + Sync {
     fn __event_db(&self) -> Option<&crate::events::EventDb> {
         None
     }
+    /// Run `undo` if the transaction this connection's statements go into rolls back later,
+    /// out of the caller's hands: the request's, for the test harness's record of a dispatch.
+    #[doc(hidden)]
+    fn __on_rollback(&self, undo: Box<dyn FnOnce() + Send>) {
+        drop(undo);
+    }
 }
 
 impl sealed::Sealed for ScopedDb {}
@@ -57,6 +63,9 @@ impl JobConnection for ScopedDb {
     }
     fn __scope(&self) -> Option<&Scope> {
         Some(self.scope())
+    }
+    fn __on_rollback(&self, undo: Box<dyn FnOnce() + Send>) {
+        self.on_rollback(undo);
     }
 }
 
@@ -104,6 +113,9 @@ impl<T: JobConnection + ?Sized> JobConnection for &T {
     }
     fn __event_db(&self) -> Option<&crate::events::EventDb> {
         (**self).__event_db()
+    }
+    fn __on_rollback(&self, undo: Box<dyn FnOnce() + Send>) {
+        (**self).__on_rollback(undo);
     }
 }
 

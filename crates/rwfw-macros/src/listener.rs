@@ -1,10 +1,12 @@
 //! `#[listener(name = "shop.record_shipment")]` on an `async fn(&Event, &EventContext<'_>)`: a
 //! listener of the transaction. The function stays as it is; the expansion adds the registration
-//! `rwfw_core::events` runs it by.
+//! `rwfw_core::events` runs it by. With `queued`, the function is `async fn(Event, JobContext)`:
+//! the expansion makes it a job, `listener:<name>`, that the dispatch enqueues in its transaction.
 
+use crate::job::{self, Attributes};
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
-use quote::quote;
+use quote::{ToTokens, quote};
 use syn::spanned::Spanned;
 use syn::{FnArg, ItemFn, LitStr, ReturnType, Type, parse_macro_input};
 
@@ -30,15 +32,70 @@ fn valid_name(name: &str) -> bool {
 
 fn expand(attr: TokenStream2, item: ItemFn) -> syn::Result<TokenStream2> {
     let mut name: Option<LitStr> = None;
+    let mut queued = false;
+    let mut options = Attributes::default();
+    let mut when: Option<syn::Path> = None;
+    // The first key that only a queued listener takes.
+    let mut queued_only: Option<Span> = None;
     let parser = syn::meta::parser(|meta| {
-        if meta.path.is_ident("name") {
-            name = Some(meta.value()?.parse()?);
-            Ok(())
-        } else {
-            Err(meta.error("unknown key; a listener takes only `name = \"module.listener\"`"))
+        let key = meta
+            .path
+            .get_ident()
+            .map(|ident| ident.to_string())
+            .unwrap_or_default();
+        let span = meta.path.span();
+        match key.as_str() {
+            "name" => name = Some(meta.value()?.parse()?),
+            "queued" => queued = job::flag(&meta)?,
+            "queue" => {
+                let queue: LitStr = meta.value()?.parse()?;
+                job::check_queue(&queue)?;
+                options.queue = Some(queue);
+                queued_only.get_or_insert(span);
+            }
+            "attempts" => {
+                options.attempts = Some(job::attempts(&meta)?);
+                queued_only.get_or_insert(span);
+            }
+            "backoff" => {
+                options.backoff = Some(job::duration(&meta.value()?.parse()?)?);
+                queued_only.get_or_insert(span);
+            }
+            "timeout" => {
+                options.timeout = Some(job::timeout(&meta)?);
+                queued_only.get_or_insert(span);
+            }
+            "unique" => {
+                options.unique = Some(job::unique(&meta)?);
+                queued_only.get_or_insert(span);
+            }
+            "sensitive" => {
+                options.sensitive = job::flag(&meta)?;
+                queued_only.get_or_insert(span);
+            }
+            "when" => {
+                when = Some(job::when_path(&meta)?);
+                queued_only.get_or_insert(span);
+            }
+            _ => {
+                return Err(meta.error(
+                    "unknown key; a listener takes name, queued, queue, attempts, backoff, \
+                     timeout, unique, sensitive and when",
+                ));
+            }
         }
+        Ok(())
     });
     syn::parse::Parser::parse2(parser, attr)?;
+    if let Some(span) = queued_only
+        && !queued
+    {
+        return Err(syn::Error::new(
+            span,
+            "queue, attempts, backoff, timeout, unique, sensitive and when go with `queued`: a \
+             listener of the transaction runs inside the dispatch",
+        ));
+    }
     let Some(name) = name else {
         return Err(syn::Error::new(
             Span::call_site(),
@@ -91,13 +148,34 @@ fn expand(attr: TokenStream2, item: ItemFn) -> syn::Result<TokenStream2> {
     let FnArg::Typed(first) = first else {
         unreachable!("receivers refused above");
     };
-    let event = match &*first.ty {
-        Type::Reference(reference) if reference.mutability.is_none() => &*reference.elem,
-        _ => {
-            return Err(syn::Error::new(
-                first.span(),
-                "the first argument is the event, by reference: event: &OrderShipped",
-            ));
+    let event = if queued {
+        match &*first.ty {
+            Type::Reference(reference) => {
+                let by_value = reference
+                    .elem
+                    .to_token_stream()
+                    .to_string()
+                    .replace(' ', "");
+                return Err(syn::Error::new(
+                    first.span(),
+                    format!(
+                        "a queued listener takes the event by value: {}: {by_value}, decoded \
+                         from its job's args",
+                        first.pat.to_token_stream()
+                    ),
+                ));
+            }
+            ty => ty,
+        }
+    } else {
+        match &*first.ty {
+            Type::Reference(reference) if reference.mutability.is_none() => &*reference.elem,
+            _ => {
+                return Err(syn::Error::new(
+                    first.span(),
+                    "the first argument is the event, by reference: event: &OrderShipped",
+                ));
+            }
         }
     };
     if matches!(sig.output, ReturnType::Default) {
@@ -109,6 +187,15 @@ fn expand(attr: TokenStream2, item: ItemFn) -> syn::Result<TokenStream2> {
 
     let function = &sig.ident;
     let function_name = function.to_string();
+    if queued {
+        return Ok(queued_expansion(
+            &item,
+            &name,
+            event,
+            &options,
+            when.as_ref(),
+        ));
+    }
     Ok(quote! {
         #item
 
@@ -136,4 +223,57 @@ fn expand(attr: TokenStream2, item: ItemFn) -> syn::Result<TokenStream2> {
             }
         };
     })
+}
+
+/// The function, and the `QueuedListener` and the two registrations it stands on.
+fn queued_expansion(
+    item: &ItemFn,
+    name: &LitStr,
+    event: &Type,
+    attributes: &Attributes,
+    when: Option<&syn::Path>,
+) -> TokenStream2 {
+    let function = &item.sig.ident;
+    let function_name = function.to_string();
+    let job_name = format!("listener:{}", name.value());
+    let when = job::when_const(when);
+    let options = job::options(attributes);
+    quote! {
+        #item
+
+        const _: () = {
+            struct __RwfwQueuedListener;
+            impl ::rwfw_core::events::QueuedListener for __RwfwQueuedListener {
+                type Event = #event;
+                const NAME: &'static str = #name;
+                const JOB_NAME: &'static str = #job_name;
+                #when
+
+                fn options() -> ::rwfw_core::jobs::JobOptions {
+                    #options
+                }
+
+                fn run(
+                    event: #event,
+                    ctx: ::rwfw_core::jobs::JobContext,
+                ) -> impl ::core::future::Future<
+                    Output = ::core::result::Result<(), ::rwfw_core::jobs::JobError>,
+                > + ::core::marker::Send {
+                    async move {
+                        #function(event, ctx).await.map_err(::core::convert::Into::into)
+                    }
+                }
+            }
+            ::rwfw_core::__private::inventory::submit! {
+                ::rwfw_core::jobs::JobRegistration::listener::<
+                    ::rwfw_core::events::ListenerJob<__RwfwQueuedListener>,
+                >(#function_name, ::core::module_path!())
+            }
+            ::rwfw_core::__private::inventory::submit! {
+                ::rwfw_core::events::ListenerRegistration::queued::<__RwfwQueuedListener>(
+                    ::core::concat!(::core::module_path!(), "::", #function_name),
+                )
+            }
+        };
+    }
 }
