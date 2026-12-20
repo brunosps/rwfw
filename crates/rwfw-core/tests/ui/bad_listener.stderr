@@ -1,0 +1,61 @@
+error: #[listener] needs name = "module.listener": the stable name in logs, in tests and, when queued, in each job row
+ --> tests/ui/bad_listener.rs:8:1
+  |
+8 | #[listener]
+  | ^^^^^^^^^^^
+  |
+  = note: this error originates in the attribute macro `listener` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: a listener's name is lower-case letters, digits, `_`, `.`, `:` and `-`, 1 to 91 bytes
+  --> tests/ui/bad_listener.rs:13:19
+   |
+13 | #[listener(name = "Shop.Bad Name")]
+   |                   ^^^^^^^^^^^^^^^
+
+error: the first argument is the event, by reference: event: &OrderShipped
+  --> tests/ui/bad_listener.rs:19:19
+   |
+19 | async fn by_value(_event: Ping, _ctx: &EventContext<'_>) -> Result<(), AppError> {
+   |                   ^^^^^^
+
+error: a listener takes two arguments: the event and the context, `(event: &OrderShipped, ctx: &EventContext<'_>)`
+  --> tests/ui/bad_listener.rs:24:20
+   |
+24 | async fn three_args(_event: &Ping, _ctx: &EventContext<'_>, _more: u8) -> Result<(), AppError> {
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: a listener is an `async fn`
+  --> tests/ui/bad_listener.rs:29:1
+   |
+29 | fn not_async(_event: &Ping, _ctx: &EventContext<'_>) -> Result<(), AppError> {
+   | ^^
+
+error: unknown key; a listener takes only `name = "module.listener"`
+  --> tests/ui/bad_listener.rs:33:34
+   |
+33 | #[listener(name = "shop.queued", queued)]
+   |                                  ^^^^^^
+
+error: a listener has no generics: it is registered for one event type
+  --> tests/ui/bad_listener.rs:39:17
+   |
+39 | async fn generic<T>(_event: &Ping, _ctx: &EventContext<'_>) -> Result<(), AppError> {
+   |                 ^
+
+error[E0277]: the trait bound `NoEvent: Event` is not satisfied
+  --> tests/ui/bad_listener.rs:46:32
+   |
+46 | async fn not_an_event(_event: &NoEvent, _ctx: &EventContext<'_>) -> Result<(), AppError> {
+   |                                ^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `Event` is not implemented for `NoEvent`
+  --> tests/ui/bad_listener.rs:43:1
+   |
+43 | struct NoEvent;
+   | ^^^^^^^^^^^^^^
+help: the trait `Event` is implemented for `Ping`
+  --> tests/ui/bad_listener.rs:5:10
+   |
+ 5 | #[derive(Event)]
+   |          ^^^^^
+   = note: this error originates in the derive macro `Event` (in Nightly builds, run with -Z macro-backtrace for more info)

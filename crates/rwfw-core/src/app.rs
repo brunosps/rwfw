@@ -635,6 +635,7 @@ impl RwfwApp {
             &templates,
             crate::streams::channel_uses(),
         )?;
+        crate::events::check()?;
         // A layout with `importmap()` needs the lock to read and every JS file it names.
         let uses_import_map = templates
             .iter()

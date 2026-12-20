@@ -106,7 +106,7 @@ impl Message {
     }
 
     /// The checks of a message the app publishes.
-    fn check(&self) -> Result<(), BusError> {
+    pub(crate) fn check(&self) -> Result<(), BusError> {
         check_channel(&self.channel)?;
         if self.channel.starts_with(RESERVED_PREFIX) {
             return Err(BusError::ReservedChannel(self.channel.clone()));

@@ -1,0 +1,36 @@
+use rwfw_core::bus::Message;
+use rwfw_core::error::AppError;
+use rwfw_core::events::{Event, EventContext};
+use rwfw_core::listener;
+
+#[derive(Event)]
+#[event(broadcast = "shop.orders.{order_id}", id = order_id)]
+#[event(broadcast = "shop.board", name = "shop.order_shipped")]
+struct OrderShipped {
+    order_id: i64,
+    #[allow(dead_code)]
+    carrier: String,
+}
+
+#[derive(Event)]
+struct Ping;
+
+#[listener(name = "shop.record_shipment")]
+async fn record_shipment(event: &OrderShipped, ctx: &EventContext<'_>) -> Result<(), AppError> {
+    let _ = (event.order_id, ctx.scope());
+    Ok(())
+}
+
+#[listener(name = "shop.on_ping")]
+async fn on_ping(_: &Ping, _ctx: &EventContext<'_>) -> Result<(), anyhow::Error> {
+    Ok(())
+}
+
+fn main() {
+    assert_eq!(<OrderShipped as Event>::NAME, "shop.order_shipped");
+    assert!(<Ping as Event>::NAME.ends_with("::Ping"));
+    let event = OrderShipped { order_id: 7, carrier: "dhl".into() };
+    let messages: Vec<Message> = event.broadcasts().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert!(Ping.broadcasts().unwrap().is_empty());
+}

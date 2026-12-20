@@ -69,13 +69,15 @@ impl From<ChannelError> for crate::bus::BusError {
     }
 }
 
-/// One `channel!` in the program: its pattern and where it is. The check at boot reads every
-/// one linked into the binary.
+/// One `channel!`, or one `broadcast` of a `#[derive(Event)]`, in the program: its pattern and
+/// where it is. The check at boot reads every one linked into the binary.
 #[derive(Debug)]
 pub struct ChannelUse {
     pub pattern: &'static str,
     pub file: &'static str,
     pub line: u32,
+    /// The event whose `broadcast` this is; `None` for a `channel!`.
+    pub owner: Option<&'static str>,
 }
 
 impl ChannelUse {
@@ -84,6 +86,22 @@ impl ChannelUse {
             pattern,
             file,
             line,
+            owner: None,
+        }
+    }
+
+    /// A `broadcast` of the event `owner`.
+    pub const fn event(
+        pattern: &'static str,
+        owner: &'static str,
+        file: &'static str,
+        line: u32,
+    ) -> Self {
+        Self {
+            pattern,
+            file,
+            line,
+            owner: Some(owner),
         }
     }
 }
