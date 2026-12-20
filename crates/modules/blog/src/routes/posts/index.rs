@@ -1,3 +1,4 @@
+use crate::events::PostCreated;
 use crate::repositories::post_repo::PostRepository;
 use crate::use_cases::create_post::{CreatePostInput, CreatePostUseCase};
 use axum::extract::State;
@@ -5,7 +6,6 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::auth::CurrentUser;
-use rwfw_core::bus::Message;
 use rwfw_core::error::AppError;
 use rwfw_core::view::View;
 use rwfw_macros::route;
@@ -47,13 +47,12 @@ async fn post(
     let output = CreatePostUseCase.execute(&repo, user.id, input).await?;
     let post_id = output.post.id;
 
-    // Tell every instance that there is a new post: each list open on `blog.posts` refreshes
-    // (`<x-stream>` in the template). The post was written through `state.db`, outside a
-    // transaction, so `publish` goes out now, after it. It is saved already: a failure to
-    // publish goes to the log and does not fail the request.
-    let channel = rwfw_core::channel!("blog.posts")?;
-    if let Err(error) = state.bus.publish(Message::new(channel, post_id)).await {
-        tracing::error!(%error, post_id, "could not publish the new post on the bus");
+    // Tell every instance: each list open on `blog.posts` refreshes its block (`<x-stream
+    // block="posts">` in the template). The post was written through the repository, on the
+    // pool, so the dispatch, which has no listener, only publishes, now. It is saved already: a
+    // failure goes to the log and does not fail the request.
+    if let Err(error) = state.dispatch(&state.db, PostCreated { post_id }).await {
+        tracing::error!(%error, post_id, "could not dispatch PostCreated");
     }
 
     Ok(Redirect::to(&route!("/blog/posts/{id}", id = post_id)).into_response())

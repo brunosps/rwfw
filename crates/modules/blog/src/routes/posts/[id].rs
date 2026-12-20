@@ -1,3 +1,4 @@
+use crate::events::{PostDeleted, PostUpdated};
 use crate::repositories::post_repo::PostRepository;
 use crate::use_cases::delete_post::DeletePostUseCase;
 use crate::use_cases::update_post::{UpdatePostInput, UpdatePostUseCase};
@@ -50,7 +51,14 @@ async fn delete(
     let use_case = DeletePostUseCase;
 
     match use_case.execute(&repo, id).await {
-        Ok(()) => Redirect::to(&route!("/blog/posts")).into_response(),
+        Ok(()) => {
+            // Written on the pool already: the dispatch only publishes, and a failure goes to the
+            // log (see `create`).
+            if let Err(error) = state.dispatch(&state.db, PostDeleted { post_id: id }).await {
+                tracing::error!(%error, post_id = id, "could not dispatch PostDeleted");
+            }
+            Redirect::to(&route!("/blog/posts")).into_response()
+        }
         Err(error) => error.into_response(),
     }
 }
@@ -65,5 +73,11 @@ async fn put(
 ) -> Result<Response, AppError> {
     let repo = PostRepository::new(state.db.clone());
     let output = UpdatePostUseCase.execute(&repo, id, input).await?;
-    Ok(Redirect::to(&route!("/blog/posts/{id}", id = output.post.id)).into_response())
+    let post_id = output.post.id;
+    // The lists and the post's own page refresh; written on the pool already, so a failure goes
+    // to the log (see `create`).
+    if let Err(error) = state.dispatch(&state.db, PostUpdated { post_id }).await {
+        tracing::error!(%error, post_id, "could not dispatch PostUpdated");
+    }
+    Ok(Redirect::to(&route!("/blog/posts/{id}", id = post_id)).into_response())
 }

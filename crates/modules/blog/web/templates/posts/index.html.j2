@@ -16,14 +16,18 @@
   </div>
   {% endif %}
 
+  {# The block a live refresh asks for: one element, whose id is the block's name. #}
+  {% block posts %}
   <div id="posts" class="space-y-4">
     {% for post in posts %}{% include "blog/posts/_card.html.j2" %}{% endfor %}
+    {% if posts | length == 0 %}
+      <p class="text-gray-500">No posts yet. Sign in to create the first post.</p>
+    {% endif %}
   </div>
-  {% if posts | length == 0 %}
-    <p class="text-gray-500">No posts yet. Sign in to create the first post.</p>
-  {% endif %}
+  {% endblock %}
 
-  {# A live page: a new post refreshes the list by morph, keeping the scroll (docs/STREAMS.md). #}
-  <x-stream :channel="channel('blog.posts')" />
+  {# A live page: a post created, changed or deleted refreshes only the block `posts`, by morph;
+     the rest of the page stays as it is (docs/STREAMS.md, docs/EVENTS.md). #}
+  <x-stream :channel="channel('blog.posts')" block="posts" />
 </div>
 {% endblock %}

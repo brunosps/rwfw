@@ -1,4 +1,5 @@
 pub mod channels;
+pub mod events;
 pub mod export;
 pub mod mail;
 pub mod migrations;
