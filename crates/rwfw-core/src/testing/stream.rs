@@ -26,7 +26,24 @@ impl TestApp {
     pub fn stream<'a>(&'a self, tokens: &[&str]) -> StreamRequest<'a> {
         StreamRequest {
             app: self,
+            path: "/__rwfw/stream".to_string(),
             tokens: tokens.iter().map(|token| token.to_string()).collect(),
+            since: None,
+            reopen: None,
+            headers: Vec::new(),
+            same_origin: false,
+        }
+    }
+
+    /// A data stream ([`streams::Data`](crate::streams::Data)) of the app's route `path`, on one
+    /// server of this app, with the session's cookie of the jar: give it the route's own
+    /// credentials with [`header`](StreamRequest::header). Its messages come as unnamed events
+    /// ([`TestStream::next_message`]).
+    pub fn data_stream<'a>(&'a self, path: &str) -> StreamRequest<'a> {
+        StreamRequest {
+            app: self,
+            path: path.to_string(),
+            tokens: Vec::new(),
             since: None,
             reopen: None,
             headers: Vec::new(),
@@ -72,6 +89,7 @@ impl TestApp {
 #[must_use]
 pub struct StreamRequest<'a> {
     app: &'a TestApp,
+    path: String,
     tokens: Vec<String>,
     since: Option<u64>,
     reopen: Option<&'static str>,
@@ -129,7 +147,7 @@ impl StreamRequest<'_> {
                 query.push(("r".into(), reopen.to_string()));
             }
             let mut request = reqwest::Client::new()
-                .get(format!("{url}/__rwfw/stream"))
+                .get(format!("{url}{}", self.path))
                 .query(&query);
             if let Some(session) = app.cookie(crate::auth::SESSION_COOKIE) {
                 request = request.header(
@@ -146,7 +164,7 @@ impl StreamRequest<'_> {
             let response = request
                 .send()
                 .await
-                .unwrap_or_else(|error| panic!("{caller}: GET /__rwfw/stream: {error}"));
+                .unwrap_or_else(|error| panic!("{caller}: GET {}: {error}", self.path));
             TestStream {
                 response,
                 buffer: String::new(),
@@ -279,6 +297,29 @@ impl TestStream {
                     Some(event) => seen.push(event),
                     None => panic!(
                         "{caller}: no {name} on the stream in {}s{}; before it: {seen:?}",
+                        WAIT.as_secs(),
+                        if self.ended { " (it ended)" } else { "" }
+                    ),
+                }
+            }
+        }
+    }
+
+    /// The next message of a data stream (an unnamed event), within 5 s, skipping ticks; any other
+    /// event before it fails.
+    #[track_caller]
+    pub fn next_message(&mut self) -> impl Future<Output = StreamEvent> + '_ {
+        let caller = Location::caller();
+        async move {
+            let deadline = tokio::time::Instant::now() + WAIT;
+            loop {
+                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                match self.next_within(left).await {
+                    Some(event) if event.name.is_none() => return event,
+                    Some(event) if event.name.as_deref() == Some("rwfw-tick") => {}
+                    Some(event) => panic!("{caller}: expected a message, got {event:?}"),
+                    None => panic!(
+                        "{caller}: no message on the stream in {}s{}",
                         WAIT.as_secs(),
                         if self.ended { " (it ended)" } else { "" }
                     ),

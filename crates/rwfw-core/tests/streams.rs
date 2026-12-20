@@ -18,7 +18,7 @@ use rwfw_core::error::AppError;
 use rwfw_core::migration::{MigrationReport, run_pending_migrations};
 use rwfw_core::module::Module;
 use rwfw_core::routes::declare;
-use rwfw_core::streams::{Channels, Listen, rules};
+use rwfw_core::streams::{ChannelName, Channels, Data, Listen, rules};
 use rwfw_core::testing::{TestApp, TestStream};
 use rwfw_core::view::View;
 use serde_json::json;
@@ -37,6 +37,8 @@ impl Module for Live {
             .route(declare("/domains/{name}"), get(domain))
             .route(declare("/plain"), get(plain))
             .route(declare("/boards/{id}"), get(board))
+            .route(declare("/sync/{id}"), get(sync))
+            .route(declare("/loose"), get(loose))
     }
 
     fn templates(&self) -> &'static [(&'static str, &'static str)] {
@@ -90,6 +92,38 @@ async fn order_rule(l: Listen) -> Result<bool, AppError> {
         )));
     }
     Ok(id > 0 && !CLOSED.lock().unwrap().contains(&id))
+}
+
+/// The devices whose access a test took away.
+static REVOKED: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+
+/// A data stream behind the route's own authentication (`x-device: <id>`), on a channel no page
+/// may listen to (`live.devices.{id}` is `nobody`).
+async fn sync(
+    data: Data,
+    headers: axum::http::HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Response, AppError> {
+    let device: i64 = headers
+        .get("x-device")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
+        .filter(|device| *device == id)
+        .ok_or_else(|| AppError::Unauthorized("no device".into()))?;
+    let name = rwfw_core::channel!("live.devices.{id}", id)?;
+    Ok(data
+        .channels([name])
+        .user(uuid::Uuid::from_u128(device as u128))
+        .key(format!("device:{device}"))
+        .recheck(move |_state| async move { Ok(!REVOKED.lock().unwrap().contains(&device)) })
+        .response())
+}
+
+/// A data stream of a name no pattern matches.
+async fn loose(data: Data) -> Response {
+    data.channels([ChannelName::unchecked("loose.things")])
+        .no_recheck()
+        .response()
 }
 
 async fn board(v: View, Path(id): Path<i64>) -> Response {
@@ -854,4 +888,122 @@ async fn a_page_without_x_stream_has_no_script() {
     let app = TestApp::boot(build, run_migrations).await;
     let page = app.get("/live/plain").send().await.assert_ok();
     assert!(!page.text().contains("stream.js"));
+}
+
+/// A data stream of device `id` that opened, after its `rwfw-open`.
+async fn device_stream(app: &TestApp, id: i64) -> TestStream {
+    let mut stream = app
+        .data_stream(&format!("/live/sync/{id}"))
+        .header("x-device", &id.to_string())
+        .open()
+        .await;
+    assert_eq!(stream.status(), 200);
+    let open = stream.wait_for("rwfw-open").await;
+    assert_eq!(open.json(), json!({ "v": 1 }));
+    stream
+}
+
+#[rwfw_macros::test]
+async fn a_data_stream_sends_each_message_at_once() {
+    let app = TestApp::builder()
+        .config("streams.refresh_min_ms", 10_000)
+        .boot(build, run_migrations)
+        .await;
+    let _listening = app.bus().await;
+    let mut stream = device_stream(&app, 5).await;
+    for id in ["9001", "9002"] {
+        app.state()
+            .bus
+            .publish(Message::new("live.devices.5", id))
+            .await
+            .unwrap();
+    }
+    // No window and no wait: one event a message, with the instant it arrived as its id.
+    for id in ["9001", "9002"] {
+        let message = stream.next_message().await;
+        assert_eq!(
+            message.json(),
+            json!({ "channel": "live.devices.5", "id": id })
+        );
+        let at: u64 = message.id.as_deref().unwrap().parse().unwrap();
+        assert!(at <= rwfw_core::streams::now_ms());
+    }
+}
+
+#[rwfw_macros::test]
+async fn a_data_stream_resyncs_when_the_client_is_behind() {
+    let app = TestApp::boot(build, run_migrations).await;
+    let _listening = app.bus().await;
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    let before = rwfw_core::streams::now_ms();
+    app.state()
+        .bus
+        .publish(Message::new("live.devices.8", "1"))
+        .await
+        .unwrap();
+
+    // The client knew up to before the publish: fetch again.
+    let mut behind = app
+        .data_stream("/live/sync/8")
+        .header("x-device", "8")
+        .header("last-event-id", &(before - 3_000).to_string())
+        .open()
+        .await;
+    let open = behind.wait_for("rwfw-open").await;
+    assert_eq!(open.id, None);
+    let resync = behind.next_event().await.unwrap();
+    assert_eq!(resync.name.as_deref(), Some("rwfw-resync"));
+    assert!(resync.id.is_some());
+
+    // A client that did not say owes nothing: it fetches after the `rwfw-open`. (One that knows
+    // up to a second ago still owes it: "changed since" has a slack of 2 s.)
+    let mut current = device_stream(&app, 8).await;
+    current.assert_quiet(Duration::from_millis(500)).await;
+
+    // A gap: the instance may have missed messages.
+    app.bus().await.gap().await;
+    behind.wait_for("rwfw-resync").await;
+    current.wait_for("rwfw-resync").await;
+}
+
+#[rwfw_macros::test]
+async fn the_routes_check_stops_a_data_stream_at_its_notices() {
+    let app = TestApp::boot(build, run_migrations).await;
+    let mut by_key = device_stream(&app, 11).await;
+    let mut by_user = device_stream(&app, 12).await;
+    let mut kept = device_stream(&app, 14).await;
+    REVOKED.lock().unwrap().extend([11, 12]);
+    rwfw_core::streams::recheck_key(&app.state().bus, app.db(), "device:11")
+        .await
+        .unwrap();
+    by_key.assert_stopped("denied").await;
+    rwfw_core::streams::recheck_user(&app.state().bus, app.db(), uuid::Uuid::from_u128(12))
+        .await
+        .unwrap();
+    by_user.assert_stopped("denied").await;
+    kept.assert_quiet(Duration::from_millis(500)).await;
+
+    // The route's own authentication is the route's: no device, no stream.
+    let refused = app.data_stream("/live/sync/15").open().await;
+    assert_eq!(refused.status(), 401);
+}
+
+#[rwfw_macros::test]
+async fn a_data_stream_is_refused_as_a_page_is() {
+    let app = TestApp::boot(build, run_migrations).await;
+    // Another site's page.
+    let mut stream = app
+        .data_stream("/live/sync/16")
+        .header("x-device", "16")
+        .header("origin", "https://elsewhere.test")
+        .open()
+        .await;
+    assert_eq!(stream.status(), 200);
+    stream.assert_stopped("invalid").await;
+    // A name no pattern matches.
+    app.data_stream("/live/loose")
+        .open()
+        .await
+        .assert_stopped("invalid")
+        .await;
 }

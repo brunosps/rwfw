@@ -9,7 +9,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 
-use super::machine::{self, Decision, Live, PageCheck, RuleCall, Stop, refusal};
+use super::machine::{self, Check, Decision, Live, PageCheck, RuleCall, Stop, refusal};
 use super::registry::Bucket;
 use super::token::{self, TokenError};
 use super::{now_ms, random_ms};
@@ -117,12 +117,15 @@ impl Authority {
     }
 }
 
-fn header(headers: &HeaderMap, name: impl axum::http::header::AsHeaderName) -> Option<&str> {
+pub(crate) fn header(
+    headers: &HeaderMap,
+    name: impl axum::http::header::AsHeaderName,
+) -> Option<&str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
 /// The origin rule. `Err` holds what was seen and what was expected, for the warning.
-fn check_origin(state: &AppState, parts: &Parts) -> Result<(), String> {
+pub(crate) fn check_origin(state: &AppState, parts: &Parts) -> Result<(), String> {
     let headers = &parts.headers;
     if let Some(site) = headers.get("sec-fetch-site") {
         return if site == "same-origin" {
@@ -191,7 +194,7 @@ pub(crate) async fn endpoint(State(state): State<AppState>, request: Request) ->
 }
 
 /// A refusal, logged in `debug` and counted for the warning of once a minute.
-fn refuse(
+pub(crate) fn refuse(
     state: &AppState,
     refresh: bool,
     stop: Stop,
@@ -463,11 +466,11 @@ async fn open(state: &AppState, parts: &Parts) -> Response {
         subscription,
         slot,
         due,
-        check: PageCheck {
+        check: Check::Page(PageCheck {
             session,
             tag,
             calls,
-        },
+        }),
         channels: channels.len(),
     })
 }

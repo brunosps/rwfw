@@ -13,6 +13,7 @@
 //! ```
 
 pub mod channels;
+pub mod data;
 pub(crate) mod endpoint;
 pub(crate) mod machine;
 pub(crate) mod registry;
@@ -26,6 +27,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sea_orm::ConnectionTrait;
 
 pub use channels::{Channels, IntoRule, Listen, Rule, RuleFuture, rules};
+pub use data::Data;
 pub use uses::{__channel, ChannelError, ChannelName, ChannelUse, channel_uses};
 
 use crate::bus::{Bus, BusError, Message};

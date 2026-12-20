@@ -4,6 +4,9 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt::Write as _;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -18,7 +21,8 @@ use super::registry::{NOTICE_WAIT, Slot};
 use super::{now_ms, random_ms};
 use crate::app::AppState;
 use crate::auth::CurrentUser;
-use crate::bus::{Delivery, Phase, Subscription};
+use crate::bus::{Delivery, Freshness, Phase, Subscription};
+use crate::error::AppError;
 
 /// The protocol's version, in `rwfw-open`: a `stream.js` of another version reloads the page.
 pub(crate) const PROTOCOL: u32 = 1;
@@ -237,14 +241,26 @@ pub(crate) struct PageCheck {
     pub(crate) calls: Vec<RuleCall>,
 }
 
+/// The check of a data stream (`streams::Data::recheck`): yes, no, or "cannot say now".
+pub(crate) type RecheckFn = Arc<
+    dyn Fn(AppState) -> Pin<Box<dyn Future<Output = Result<bool, AppError>> + Send>> + Send + Sync,
+>;
+
+/// What a stream checks again: a page's session and rules, or a data stream's closure (none
+/// with `no_recheck`).
+pub(crate) enum Check {
+    Page(PageCheck),
+    Data(Option<RecheckFn>),
+}
+
 /// A stream that passed the opening.
 pub(crate) struct Live {
     pub(crate) state: AppState,
     pub(crate) subscription: Subscription,
     pub(crate) slot: Slot,
-    /// The refresh the opening owes, and after how long.
+    /// The refresh (a page) or resync (data) the opening owes, and after how long.
     pub(crate) due: Option<Duration>,
-    pub(crate) check: PageCheck,
+    pub(crate) check: Check,
     pub(crate) channels: usize,
 }
 
@@ -261,6 +277,61 @@ pub(crate) fn start(live: Live) -> Response {
     tokio::spawn(clock.scope(run(live, sender)));
     let body = Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(receiver));
     response(body)
+}
+
+/// A data stream's response (`streams::Data`): its task subscribes, owes a resync when the
+/// client's `since` is behind what changed or what the instance knows, and runs.
+pub(crate) fn start_data(
+    state: AppState,
+    slot: Slot,
+    channels: Vec<String>,
+    since: Option<u64>,
+    recheck: Option<RecheckFn>,
+) -> Response {
+    let (sender, receiver) = mpsc::channel::<Result<Bytes, Infallible>>(16);
+    let clock = state.clock.clone();
+    tokio::spawn(clock.scope(async move {
+        let subscription = match state.bus.subscribe(channels.clone()).await {
+            Ok(subscription) => subscription,
+            Err(error) => {
+                tracing::debug!(
+                    target: "rwfw::streams",
+                    reason = "renew", error = %error,
+                    "data stream refused"
+                );
+                let stop = Stop::Renew(random_ms(1_000, 10_000)).event();
+                let _ = sender.send(Ok(Bytes::from(stop))).await;
+                return;
+            }
+        };
+        let now = now_ms();
+        let due = since.map(|since| since.min(now)).and_then(|since| {
+            match state
+                .bus
+                .freshness(channels.iter().map(String::as_str), since, now)
+            {
+                Freshness::Fresh => None,
+                Freshness::Changed | Freshness::Unknown { .. } => Some(Duration::ZERO),
+            }
+        });
+        state.streams.registry().opened();
+        let live = Live {
+            state,
+            subscription,
+            slot,
+            due,
+            check: Check::Data(recheck),
+            channels: channels.len(),
+        };
+        run(live, sender).await;
+    }));
+    let body = Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(receiver));
+    response(body)
+}
+
+/// "Fetch again by your cursor": a data stream's refresh.
+fn resync_event(id: Option<u64>) -> String {
+    sse(Some("rwfw-resync"), id, None, "1")
 }
 
 struct Writer {
@@ -306,18 +377,32 @@ async fn run(live: Live, sender: mpsc::Sender<Result<Bytes, Infallible>>) {
     };
     let in_sync =
         |due_at: Option<Instant>, phase: Phase| due_at.is_none() && phase == Phase::Listening;
-    tracing::debug!(target: "rwfw::streams", channels, "live page stream opened");
+    // A data stream sends each message and its resyncs at once, without the page's window.
+    let data_mode = matches!(check, Check::Data(_));
+    let kind = if data_mode { "data" } else { "page" };
+    if matches!(check, Check::Data(None)) {
+        next_check = end_at;
+    }
+    tracing::debug!(target: "rwfw::streams", channels, kind, "stream opened");
 
-    let hide = config.hidden_close(state.config.is_development());
-    let data = serde_json::json!({ "v": PROTOCOL, "hide": hide }).to_string();
+    let open = if data_mode {
+        serde_json::json!({ "v": PROTOCOL })
+    } else {
+        let hide = config.hidden_close(state.config.is_development());
+        serde_json::json!({ "v": PROTOCOL, "hide": hide })
+    };
     let id = in_sync(due_at, *phase.borrow()).then(now_ms);
     let mut first = format!(":{}\n", " ".repeat(PADDING));
     first.push_str(&sse(
         Some("rwfw-open"),
         id,
         Some(random_ms(1_000, 10_000)),
-        &data,
+        &open.to_string(),
     ));
+    if data_mode && due_at.take().is_some() {
+        registry.refreshed();
+        first.push_str(&resync_event(in_sync(None, *phase.borrow()).then(now_ms)));
+    }
     if !out.send(first).await {
         return;
     }
@@ -361,6 +446,23 @@ async fn run(live: Live, sender: mpsc::Sender<Result<Bytes, Infallible>>) {
                     finish(&mut out, due_at.is_some(), Stop::Renew(random_ms(1_000, 10_000))).await;
                     break "the bus closed";
                 }
+                Some(Delivery::Message(message)) if data_mode => {
+                    let event = serde_json::json!({
+                        "channel": message.channel(),
+                        "id": message.id(),
+                    });
+                    let id = in_sync(None, *phase.borrow()).then(now_ms);
+                    if !out.send(sse(None, id, None, &event.to_string())).await {
+                        break "client left";
+                    }
+                }
+                Some(Delivery::Gap(_)) if data_mode => {
+                    registry.refreshed();
+                    let id = in_sync(None, *phase.borrow()).then(now_ms);
+                    if !out.send(resync_event(id)).await {
+                        break "client left";
+                    }
+                }
                 Some(Delivery::Message(message)) => {
                     if due_at.is_none() {
                         let subscribers = state.bus.subscribers(message.channel()) as u64;
@@ -392,7 +494,13 @@ async fn run(live: Live, sender: mpsc::Sender<Result<Bytes, Infallible>>) {
                 if notice_at.is_some_and(|at| at <= now) || now >= next_check {
                     notice_at = None;
                     last_check = Some(now);
-                    match recheck(&state, &check).await {
+                    let checked = match &check {
+                        Check::Page(page) => recheck(&state, page).await,
+                        Check::Data(Some(recheck)) => recheck_data(&state, recheck).await,
+                        Check::Data(None) => Checked::Fine,
+                    };
+                    match checked {
+                        Checked::Fine if matches!(check, Check::Data(None)) => next_check = end_at,
                         Checked::Fine => next_check = Instant::now() + spread(recheck_every),
                         Checked::Retry => next_check = Instant::now() + RETRY_CHECK,
                         Checked::Stop(stop) => {
@@ -413,10 +521,39 @@ async fn run(live: Live, sender: mpsc::Sender<Result<Bytes, Infallible>>) {
     tracing::debug!(
         target: "rwfw::streams",
         channels,
+        kind,
         secs = opened.elapsed().as_secs(),
         reason,
-        "live page stream ended"
+        "stream ended"
     );
+}
+
+/// A data stream's check: its closure, within the rules' deadline.
+async fn recheck_data(state: &AppState, recheck: &RecheckFn) -> Checked {
+    match tokio::time::timeout(RULES_DEADLINE, recheck(state.clone())).await {
+        Err(_) => {
+            tracing::warn!(
+                target: "rwfw::streams",
+                "a data stream's recheck took over 5s; it checks again in 30s"
+            );
+            Checked::Retry
+        }
+        Ok(answer) => match Verdict::of(answer) {
+            Verdict::Yes => Checked::Fine,
+            Verdict::No => {
+                tracing::debug!(target: "rwfw::streams", reason = "denied", "data stream stopped");
+                Checked::Stop(Stop::Denied)
+            }
+            Verdict::Unknown(error) => {
+                tracing::warn!(
+                    target: "rwfw::streams",
+                    error = %error,
+                    "a data stream's recheck failed; it checks again in 30s"
+                );
+                Checked::Retry
+            }
+        },
+    }
 }
 
 /// The last events of a stream: the refresh it owes, then the stop.
