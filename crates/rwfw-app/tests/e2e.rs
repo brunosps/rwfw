@@ -2105,6 +2105,35 @@ struct Board {
     post_ms: u64,
 }
 
+/// What each page of blocks shows and has been asked, by the key of its test.
+#[derive(Clone, Default)]
+struct BlockPage {
+    state: u64,
+    tally: u64,
+    /// The GETs of the page, whatever they asked for: what `#stamp` shows.
+    renders: u64,
+    /// The GETs with `X-Rwfw-Block`, and the last value the header had.
+    block_gets: u64,
+    last_block: Option<String>,
+    /// The GETs of a refresh (`X-Rwfw-Refresh`) without `X-Rwfw-Block`.
+    plain_refreshes: u64,
+}
+
+static BLOCK_PAGES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, BlockPage>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn set_blocks(key: &str, change: impl FnOnce(&mut BlockPage)) -> BlockPage {
+    let mut pages = BLOCK_PAGES.lock().unwrap();
+    let page = pages.entry(key.to_string()).or_default();
+    change(page);
+    page.clone()
+}
+
+fn blocks_of(key: &str) -> BlockPage {
+    set_blocks(key, |_| {})
+}
+
 static BOARDS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Board>>> =
     std::sync::LazyLock::new(Default::default);
 
@@ -2129,6 +2158,8 @@ impl rwfw_core::module::Module for LivePages {
             .route(declare("/board/{key}/slow-post"), post(live_slow_post))
             .route(declare("/other/{key}"), get(live_other))
             .route(declare("/private/{key}"), get(live_private))
+            .route(declare("/blocks/{key}"), get(live_blocks))
+            .route(declare("/bad-blocks/{key}"), get(live_bad_blocks))
     }
 
     fn templates(&self) -> &'static [(&'static str, &'static str)] {
@@ -2155,6 +2186,24 @@ impl rwfw_core::module::Module for LivePages {
 {% endblock %}"#,
             ),
             (
+                "blocks.html.j2",
+                r#"{% extends "layouts/app.html.j2" %}{% block content %}
+<p id="stamp">{{ renders }}</p>
+<details id="outside"><summary>s</summary>x</details>
+{% block items %}<div id="items"><span id="items-state">{{ state }}</span><input id="inside" value=""><x-stream :channel="channel('live.items.{key}', key=key)" block="items" /></div>{% endblock %}
+{% block tally %}<div id="tally">{{ tally }}</div>{% endblock %}
+<x-stream :channel="channel('live.tally.{key}', key=key)" block="tally" />
+<x-stream :channel="channel('live.whole.{key}', key=key)" />
+{% endblock %}"#,
+            ),
+            (
+                "bad_blocks.html.j2",
+                r#"{% extends "layouts/app.html.j2" %}{% block content %}
+<p id="stamp">{{ renders }}</p>
+{% block items %}<div id="items"><span id="items-state">{{ state }}</span><x-stream :channel="channel('live.bad.{key}', key=key)" block="items" /></div>{% endblock %}
+{% endblock %}"#,
+            ),
+            (
                 "private.html.j2",
                 r#"{% extends "layouts/app.html.j2" %}{% block content %}
 <p id="private">private {{ state }}</p>
@@ -2170,6 +2219,10 @@ impl rwfw_core::module::Module for LivePages {
         c.channel("live.extra.{key}", rules::anyone);
         c.channel("live.other.{key}", rules::anyone);
         c.channel("live.private.{key}", rules::authenticated);
+        c.channel("live.items.{key}", rules::anyone);
+        c.channel("live.tally.{key}", rules::anyone);
+        c.channel("live.whole.{key}", rules::anyone);
+        c.channel("live.bad.{key}", rules::anyone);
     }
 }
 
@@ -2240,6 +2293,68 @@ async fn live_private(
     )
 }
 
+/// A page with two blocks and a stream of the whole page. `renders` goes up at each GET.
+async fn live_blocks(
+    v: rwfw_core::view::View,
+    axum::extract::Path(key): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    let asked = headers
+        .get("x-rwfw-block")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let refresh = headers.contains_key("x-rwfw-refresh");
+    let page = set_blocks(&key, |found| {
+        found.renders += 1;
+        if asked.is_some() {
+            found.block_gets += 1;
+            found.last_block = asked.clone();
+        } else if refresh {
+            found.plain_refreshes += 1;
+        }
+    });
+    v.render(
+        "live/blocks",
+        serde_json::json!({
+            "key": key,
+            "state": page.state,
+            "tally": page.tally,
+            "renders": page.renders,
+        }),
+    )
+}
+
+/// A page whose answer to a request for its block is made by hand, with two elements in it.
+async fn live_bad_blocks(
+    v: rwfw_core::view::View,
+    axum::extract::Path(key): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if headers.contains_key("x-rwfw-block") {
+        set_blocks(&key, |found| found.block_gets += 1);
+        return (
+            [
+                ("x-rwfw-block", "items"),
+                ("content-type", "text/html; charset=utf-8"),
+            ],
+            r#"<template data-rwfw-block="items"><p>a</p><p>b</p></template>"#,
+        )
+            .into_response();
+    }
+    let refresh = headers.contains_key("x-rwfw-refresh");
+    let page = set_blocks(&key, |found| {
+        found.renders += 1;
+        if refresh {
+            found.plain_refreshes += 1;
+        }
+    });
+    v.render(
+        "live/bad_blocks",
+        serde_json::json!({ "key": key, "state": page.state, "renders": page.renders }),
+    )
+}
+
 /// The dogfood with the pages of the tests.
 async fn build_live(config: AppConfig) -> anyhow::Result<axum::Router> {
     let mut app = rwfw_core::app::RwfwApp::new(config)
@@ -2275,7 +2390,7 @@ async fn live_app(
 }
 
 /// Record the URL of every `EventSource` the pages of `page` open (`window.__opened`), the
-/// errors they log (`window.__errors`) and the CSP violations.
+/// errors and warnings they log (`window.__errors`, `window.__warns`) and the CSP violations.
 async fn record_streams(page: &chromiumoxide::Page) {
     page.evaluate_on_new_document(
         "window.__opened = []; window.__errors = [];
@@ -2285,7 +2400,10 @@ async fn record_streams(page: &chromiumoxide::Page) {
          };
          window.addEventListener('error', (e) => window.__errors.push(String(e.message)));
          const original = console.error.bind(console);
-         console.error = (...args) => { window.__errors.push(args.map(String).join(' ')); original(...args); };",
+         console.error = (...args) => { window.__errors.push(args.map(String).join(' ')); original(...args); };
+         window.__warns = [];
+         const warn = console.warn.bind(console);
+         console.warn = (...args) => { window.__warns.push(args.map(String).join(' ')); warn(...args); };",
     )
     .await
     .expect("record the streams");
@@ -2824,6 +2942,241 @@ async fn a_refresh_answer_from_before_a_visit_is_dropped_and_asked_again() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+// --- R24: the block of a page, in the browser ----------------------------------------------------
+
+/// Open `/live/blocks/<key>`, mark the document (the `<details>` outside the blocks open) and let
+/// the page age.
+async fn open_blocks(page: &chromiumoxide::Page, base: &str, key: &str) {
+    open_live(page, base, &format!("/live/blocks/{key}")).await;
+    page.evaluate(
+        "document.querySelector('#outside').open = true; window.__mark = 'same document';",
+    )
+    .await
+    .expect("mark the document");
+    // Past the 2 s of slack that `stream.js` allows between the tokens and the page's watermark:
+    // the tokens that stay are older than a block's refresh.
+    tokio::time::sleep(Duration::from_millis(2_300)).await;
+}
+
+#[rwfw_macros::test]
+async fn a_block_refreshes_only_its_element() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_blocks(&page, &base, "apply").await;
+    assert_eq!(text_of(&page, "#stamp").await, "1");
+
+    set_blocks("apply", |found| found.state = 4);
+    publish(&app, "live.items.apply", 4).await;
+    wait_for_text(&page, "#items-state", "4").await;
+
+    // The rest of the page was not touched: not rendered again, and not morphed.
+    assert_eq!(text_of(&page, "#stamp").await, "1");
+    assert_eq!(
+        eval(&page, "document.querySelector('#outside').open").await,
+        true
+    );
+    assert_eq!(eval(&page, "window.__mark").await, "same document");
+    let found = blocks_of("apply");
+    assert_eq!(found.last_block.as_deref(), Some("items"));
+    assert_eq!(found.block_gets, 1);
+    assert_eq!(found.plain_refreshes, 0);
+    assert_eq!(eval(&page, "window.__errors").await, serde_json::json!([]));
+    assert_eq!(eval(&page, "window.__warns").await, serde_json::json!([]));
+    assert_eq!(
+        eval(&page, "window.__violations").await,
+        serde_json::json!([])
+    );
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn a_block_refresh_keeps_the_field_inside_it() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_blocks(&page, &base, "field").await;
+    page.evaluate(
+        "const inside = document.querySelector('#inside'); inside.focus(); inside.value = 'half a thought';",
+    )
+    .await
+    .expect("type");
+
+    set_blocks("field", |found| found.state = 9);
+    publish(&app, "live.items.field", 9).await;
+    wait_for_text(&page, "#items-state", "9").await;
+    assert_eq!(
+        eval(&page, "document.querySelector('#inside').value").await,
+        "half a thought"
+    );
+    assert_eq!(eval(&page, "document.activeElement.id").await, "inside");
+    assert_eq!(blocks_of("field").block_gets, 1);
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn two_channels_in_a_window_ask_for_both_blocks_at_once() {
+    e2e_only!();
+    let (app, base, _bus) =
+        live_app(rwfw_core::testing::TestApp::builder().config("streams.refresh_min_ms", 1_500))
+            .await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_blocks(&page, &base, "batch").await;
+
+    // A first refresh (the whole page) arms the window.
+    publish(&app, "live.whole.batch", 1).await;
+    wait_for_text(&page, "#stamp", "2").await;
+    assert_eq!(blocks_of("batch").block_gets, 0);
+    // The whole page's morph closed it again: open it for the blocks' turn.
+    page.evaluate("document.querySelector('#outside').open = true")
+        .await
+        .expect("open the details");
+
+    // Two messages inside the window: one refresh, of both channels.
+    set_blocks("batch", |found| {
+        found.state = 3;
+        found.tally = 5;
+    });
+    publish(&app, "live.items.batch", 2).await;
+    publish(&app, "live.tally.batch", 3).await;
+    wait_until_within(
+        &page,
+        "document.querySelector('#items-state').textContent.trim() === '3' && document.querySelector('#tally').textContent.trim() === '5'",
+        Duration::from_secs(8),
+    )
+    .await;
+    let found = blocks_of("batch");
+    assert_eq!(found.block_gets, 1, "one GET for the two blocks");
+    let mut asked: Vec<String> = found
+        .last_block
+        .expect("the header")
+        .split(' ')
+        .map(str::to_string)
+        .collect();
+    asked.sort();
+    assert_eq!(asked, ["items", "tally"]);
+    // Neither moved the page: the stamp is what the whole page's refresh left.
+    assert_eq!(text_of(&page, "#stamp").await, "2");
+    assert_eq!(
+        eval(&page, "document.querySelector('#outside').open").await,
+        true
+    );
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn a_channel_without_a_block_refreshes_the_whole_page() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_blocks(&page, &base, "whole").await;
+
+    set_blocks("whole", |found| found.state = 2);
+    publish(&app, "live.whole.whole", 2).await;
+    wait_for_text(&page, "#stamp", "2").await;
+    wait_for_text(&page, "#items-state", "2").await;
+    let found = blocks_of("whole");
+    assert_eq!(found.block_gets, 0, "no request for a block");
+    assert_eq!(found.last_block, None);
+    assert_eq!(found.plain_refreshes, 1);
+    assert_eq!(eval(&page, "window.__warns").await, serde_json::json!([]));
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn after_a_block_the_page_is_not_taken_for_a_cached_one() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_blocks(&page, &base, "fresh").await;
+    assert_eq!(eval(&page, "window.__opened.length").await, 1);
+
+    // The block carries its own <x-stream>: the morph gives it a token of now, past the other
+    // streams' tokens of the page. Without `fresh`, the page looks restored from a cache.
+    set_blocks("fresh", |found| found.state = 1);
+    publish(&app, "live.items.fresh", 1).await;
+    wait_for_text(&page, "#items-state", "1").await;
+    // The check runs when the DOM changes, and the first block's morph runs it before the block
+    // is counted: the second block's morph is the one that sees the watermark it left.
+    set_blocks("fresh", |found| found.state = 2);
+    publish(&app, "live.items.fresh", 2).await;
+    wait_for_text(&page, "#items-state", "2").await;
+    for _ in 0..15 {
+        assert_eq!(
+            eval(&page, "window.__opened.length").await,
+            1,
+            "the stream was opened again: {:?}",
+            eval(&page, "window.__opened").await
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(blocks_of("fresh").block_gets, 2);
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn a_bad_answer_for_a_block_refreshes_the_whole_page() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_live(&page, &base, "/live/bad-blocks/bad").await;
+    assert_eq!(text_of(&page, "#stamp").await, "1");
+
+    set_blocks("bad", |found| found.state = 6);
+    publish(&app, "live.bad.bad", 6).await;
+    // The block comes with two elements: the client asks for the page, and applies it.
+    wait_for_text(&page, "#items-state", "6").await;
+    let found = blocks_of("bad");
+    assert_eq!(found.block_gets, 1, "the block was asked once");
+    assert_eq!(found.plain_refreshes, 1, "and then the whole page");
+    assert_eq!(text_of(&page, "#stamp").await, "2");
+    // Nothing of the bad answer reached the page.
+    assert_eq!(
+        eval(&page, "document.querySelectorAll('#items p').length").await,
+        0
+    );
+    let warns = eval(&page, "window.__warns").await;
+    assert!(
+        warns
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warn| warn.as_str().unwrap().contains("[rwfw-stream]")),
+        "{warns}"
+    );
 
     let _ = browser.close().await;
     handler_task.abort();

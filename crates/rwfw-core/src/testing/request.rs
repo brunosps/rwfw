@@ -102,6 +102,15 @@ impl TestRequest {
         self.header("turbo-frame", id)
     }
 
+    /// Ask for the blocks `names`, as a live page's refresh does (`stream.js`): the headers
+    /// `X-Rwfw-Refresh: 1` and `X-Rwfw-Block: a b`. See [`TestResponse::block`].
+    ///
+    /// [`TestResponse::block`]: super::response::TestResponse::block
+    pub fn blocks(self, names: &[&str]) -> Self {
+        self.header("x-rwfw-refresh", "1")
+            .header("x-rwfw-block", &names.join(" "))
+    }
+
     /// Accept a turbo-stream, as Turbo does when it submits a form.
     pub fn accept_turbo_stream(self) -> Self {
         let accept = format!(

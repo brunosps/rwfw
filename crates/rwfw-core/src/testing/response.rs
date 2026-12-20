@@ -370,6 +370,57 @@ impl TestResponse {
             .unwrap_or(stream)
     }
 
+    // --- blocks (R24) -------------------------------------------------------------------
+
+    /// The HTML of the block `name` in the answer to a [`TestRequest::blocks`] request: what the
+    /// `<template data-rwfw-block="name">` holds. Panics when the answer is the whole page (no
+    /// `X-Rwfw-Block` header) or does not have that block.
+    ///
+    /// [`TestRequest::blocks`]: super::request::TestRequest::blocks
+    #[track_caller]
+    pub fn block(&self, name: &str) -> String {
+        let Some(names) = self.header("x-rwfw-block") else {
+            self.fail(format!(
+                "expected the block {name:?}, but the answer is the whole page (no X-Rwfw-Block header)"
+            ));
+        };
+        let body = self.text();
+        let open = format!("<template data-rwfw-block=\"{name}\">");
+        let Some(start) = body.find(&open).map(|at| at + open.len()) else {
+            self.fail(format!(
+                "expected the block {name:?}; the answer has the blocks {names:?}"
+            ));
+        };
+        // A block can hold a `<template>`: the segment ends where the next block starts, and its
+        // block ends at the last `</template>` before that.
+        let segment = &body[start..];
+        let segment = segment
+            .find("<template data-rwfw-block=")
+            .map_or(segment, |next| &segment[..next]);
+        let Some(end) = segment.rfind("</template>") else {
+            self.fail(format!("the block {name:?} is not closed by a </template>"));
+        };
+        segment[..end].to_string()
+    }
+
+    /// The answer is the whole page: no `X-Rwfw-Block` header and no `<template
+    /// data-rwfw-block` in the body.
+    #[track_caller]
+    pub fn assert_full_page(&self) -> &Self {
+        if let Some(names) = self.header("x-rwfw-block") {
+            self.fail(format!(
+                "expected the whole page, got the blocks {names:?} (X-Rwfw-Block)"
+            ));
+        }
+        if self.text().contains("<template data-rwfw-block") {
+            self.fail(
+                "expected the whole page, but the body has a <template data-rwfw-block>"
+                    .to_string(),
+            );
+        }
+        self
+    }
+
     // --- errors and flash (R12) ---------------------------------------------------------
 
     /// The form failed on `fields` (and maybe others): in the `errors` a redirect back left,

@@ -469,6 +469,46 @@ impl ViewRenderer {
         }
     }
 
+    /// Render the logical template `name` for a stream's refresh that asks for `blocks`
+    /// (`X-Rwfw-Block`): each block when every one qualifies (see [`block_fragment`]), the whole
+    /// page otherwise. The page renders once, and each block from it.
+    pub(crate) fn render_for_blocks(
+        &self,
+        name: &str,
+        blocks: &[String],
+        ctx: minijinja::Value,
+    ) -> Result<BlockAnswer, MjError> {
+        let env = self.env()?;
+        let template = env.get_template(&template_name(name))?;
+        let mut captured = template.render_captured(ctx)?;
+        let mut rendered = Vec::with_capacity(blocks.len());
+        let mut refused: Option<(&str, String)> = None;
+        for block in blocks {
+            match captured.with_state_mut(|state| state.render_block(block)) {
+                Ok(html) => rendered.push((block.clone(), html)),
+                Err(error) => {
+                    refused = Some((block, error.to_string()));
+                    break;
+                }
+            }
+        }
+        let page = captured.into_output();
+        if refused.is_none() {
+            refused = rendered.iter().find_map(|(block, html)| {
+                block_fragment(&page, html, block)
+                    .err()
+                    .map(|reason| (block.as_str(), reason.to_string()))
+            });
+        }
+        match refused {
+            None => Ok(BlockAnswer::Blocks(rendered)),
+            Some((block, reason)) => {
+                refused_block(name, block, &reason);
+                Ok(BlockAnswer::Page(page))
+            }
+        }
+    }
+
     fn env(&self) -> Result<minijinja_autoreload::EnvironmentGuard<'_>, MjError> {
         self.reloader
             .acquire_env()
@@ -476,9 +516,39 @@ impl ViewRenderer {
     }
 }
 
+/// What a stream's refresh that asks for blocks gets.
+pub(crate) enum BlockAnswer {
+    /// Each block, by name, in the order asked.
+    Blocks(Vec<(String, String)>),
+    /// The whole page: a block did not qualify.
+    Page(String),
+}
+
+/// Say why a block answered with the whole page: at `info` the first time for a template and a
+/// block, at `debug` after.
+fn refused_block(template: &str, block: &str, reason: &str) {
+    static SEEN: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+    > = std::sync::OnceLock::new();
+    let first = SEEN
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert((template.to_string(), block.to_string()));
+    if first {
+        tracing::info!(
+            target: "rwfw::streams",
+            template, block, reason,
+            "a live page's block answers with the whole page (docs/STREAMS.md, \"Blocks\")"
+        );
+    } else {
+        tracing::debug!(target: "rwfw::streams", template, block, reason, "block refresh: the whole page");
+    }
+}
+
 /// Whether `name` can be a MiniJinja block name, the only `Turbo-Frame` ids that
 /// can match a block.
-fn is_block_name(name: &str) -> bool {
+pub(crate) fn is_block_name(name: &str) -> bool {
     let mut chars = name.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -512,6 +582,113 @@ fn frame_fragment(page: &str, block: &str, frame: &str) -> Result<(), &'static s
         return Err("page sets turbo-visit-control to reload");
     }
     Ok(())
+}
+
+/// Decide whether the rendered `block` can answer a stream's refresh for `name` in place of
+/// the full `page`; `Err` carries the reason it cannot.
+///
+/// - The block, trimmed, is one element whose `id` is the name, closed with its end tag: the
+///   client morphs the element with that id.
+/// - The page has one element with that id: the client takes the first.
+/// - The block appears verbatim in the page: a block in a false `if`, in a `for`, or that changes
+///   at each render does not answer alone.
+/// - The page does not ask for a reload with `turbo-visit-control`.
+fn block_fragment(page: &str, block: &str, name: &str) -> Result<(), &'static str> {
+    let root = single_root(block.trim()).ok_or("the block is not one element")?;
+    if attr(&root, "id") != Some(name) {
+        return Err("the block's element does not have the block's name as its id");
+    }
+    if !page.contains(block) {
+        return Err("the block is not part of the rendered page, as it renders");
+    }
+    if count_ids(page, name) != 1 {
+        return Err("the page has more than one element with the block's id");
+    }
+    let reloads = start_tags(page, "meta").iter().any(|attrs| {
+        attr(attrs, "name") == Some("turbo-visit-control")
+            && attr(attrs, "content") == Some("reload")
+    });
+    if reloads {
+        return Err("page sets turbo-visit-control to reload");
+    }
+    Ok(())
+}
+
+/// The attributes of the element `html` is, when it is one element: it starts with a start tag
+/// and ends with that element's end tag, the tags of the same name balanced in between. An
+/// element without its end tag, or text or another element after it, is not one.
+fn single_root(html: &str) -> Option<Vec<(String, String)>> {
+    let rest = html.strip_prefix('<')?;
+    let name_len = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        .count();
+    if name_len == 0 || !rest.as_bytes()[0].is_ascii_alphabetic() {
+        return None;
+    }
+    let tag = &rest[..name_len];
+    let delimited = |at: usize| matches!(html.as_bytes().get(at), Some(b) if b.is_ascii_whitespace() || *b == b'>' || *b == b'/');
+    if !delimited(1 + name_len) {
+        return None;
+    }
+    let (attrs, mut at) = parse_attrs(html, 1 + name_len);
+    if html[..at].ends_with("/>") {
+        return None;
+    }
+    let mut depth = 1usize;
+    while let Some(offset) = html[at..].find('<') {
+        let start = at + offset + 1;
+        at = start;
+        let closing = html.as_bytes().get(start) == Some(&b'/');
+        let name_at = if closing { start + 1 } else { start };
+        let named = html
+            .get(name_at..name_at + tag.len())
+            .is_some_and(|name| name.eq_ignore_ascii_case(tag));
+        if !named || !delimited(name_at + tag.len()) {
+            continue;
+        }
+        let (_, next) = parse_attrs(html, name_at + tag.len());
+        at = next;
+        if closing {
+            depth -= 1;
+            if depth == 0 {
+                return html[at..].trim().is_empty().then_some(attrs);
+            }
+        } else if !html[..at].ends_with("/>") {
+            depth += 1;
+        }
+    }
+    None
+}
+
+/// How many start tags in `html` have `id` equal to `id`. A tag inside a comment, a `<script>`
+/// or a `<template>` counts too: the count errs toward the whole page.
+fn count_ids(html: &str, id: &str) -> usize {
+    let bytes = html.as_bytes();
+    let mut count = 0;
+    let mut at = 0;
+    while let Some(offset) = html[at..].find('<') {
+        let start = at + offset + 1;
+        at = start;
+        let name_len = html[start..]
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-')
+            .count();
+        if name_len == 0 || !bytes[start].is_ascii_alphabetic() {
+            continue;
+        }
+        let end = start + name_len;
+        let delimited = matches!(bytes.get(end), Some(b) if b.is_ascii_whitespace() || *b == b'>' || *b == b'/');
+        if !delimited {
+            continue;
+        }
+        let (attrs, next) = parse_attrs(html, end);
+        if attr(&attrs, "id") == Some(id) {
+            count += 1;
+        }
+        at = next;
+    }
+    count
 }
 
 fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -1192,6 +1369,247 @@ mod tests {
     fn frame_request_still_reports_template_errors() {
         let error = frame_renderer()
             .render_for_frame("does-not-exist", "results", page_ctx())
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::TemplateNotFound);
+    }
+
+    fn root_id(html: &str) -> Option<Option<String>> {
+        super::single_root(html).map(|attrs| attr(&attrs, "id").map(str::to_string))
+    }
+
+    #[test]
+    fn single_root_is_one_closed_element() {
+        let some = |id: &str| Some(Some(id.to_string()));
+        assert_eq!(root_id(r#"<div id="a">x</div>"#), some("a"));
+        assert_eq!(root_id(r#"<div id="a"></div>"#), some("a"));
+        // The same tag inside, balanced.
+        assert_eq!(
+            root_id(r#"<div id="a"><div>i</div><div/></div>"#),
+            some("a")
+        );
+        // Another tag whose name starts with the root's is not the root's tag.
+        assert_eq!(
+            root_id(r#"<div id="a"><divider></divider></div>"#),
+            some("a")
+        );
+        // Names and attributes in capitals.
+        assert_eq!(root_id(r#"<DIV ID="a">x</DIV>"#), some("a"));
+        // An element without an id is one element; the caller compares the id.
+        assert_eq!(root_id("<div>x</div>"), Some(None));
+
+        for (html, why) in [
+            (r#"<div id="a">x</div><div>y</div>"#, "two elements"),
+            (r#"<div id="a">x</div> tail"#, "text after"),
+            (r#"<div id="a">x</div><!-- c -->"#, "a comment after"),
+            (r#"<div id="a"/>"#, "self-closed"),
+            (r#"<div id="a">x"#, "not closed"),
+            (
+                r#"<div id="a"><div>x</div>"#,
+                "the inner one closes, not the root",
+            ),
+            (
+                r#"<div id="a"><div>x</div></div><div>y</div>"#,
+                "nested, then another",
+            ),
+            (r#"<!-- c --><div id="a">x</div>"#, "a comment first"),
+            (r#"text<div id="a">x</div>"#, "text first"),
+            ("", "nothing"),
+            ("<>x</>", "no name"),
+        ] {
+            assert_eq!(root_id(html), None, "{why}: {html}");
+        }
+    }
+
+    #[test]
+    fn count_ids_counts_the_start_tags_with_the_id() {
+        assert_eq!(count_ids(r#"<p id="a">x</p>"#, "a"), 1);
+        assert_eq!(count_ids(r#"<p id="a"></p><div id="a"></div>"#, "a"), 2);
+        assert_eq!(count_ids(r#"<p id="b"></p><p class="a"></p>"#, "a"), 0);
+        assert_eq!(count_ids("", "a"), 0);
+        assert_eq!(count_ids("<p id='a'>x</p>", "a"), 1);
+        assert_eq!(count_ids("<p id=a>x</p>", "a"), 1);
+        assert_eq!(count_ids("<p class=x id=a>x</p>", "a"), 1);
+        // Neither a longer id nor another attribute with the id in its name.
+        assert_eq!(count_ids(r#"<p id="ab" data-id="a"></p>"#, "a"), 0);
+        // The text of a page is not a tag.
+        assert_eq!(count_ids(r#"1 < 2 and id="a""#, "a"), 0);
+    }
+
+    /// Pages for the blocks of a live page's refresh.
+    fn blocks_renderer() -> ViewRenderer {
+        let dir = temp_dir();
+        std::fs::write(
+            dir.join("page.html.j2"),
+            r#"<html><head>{% if reload %}<meta name="turbo-visit-control" content="reload">{% endif %}</head><body>
+<p id="stamp">{{ stamp }}</p>
+{% block items %}<div id="items">{{ items | join(",") }}</div>{% endblock %}
+{% block tally %}  <div id="tally"><div>{{ items | length }}</div></div>
+{% endblock %}
+{% block two %}<p id="two">1</p><p>2</p>{% endblock %}
+{% block twin %}<div id="twin">x</div>{% endblock %}<div id="twin">y</div>
+{% if show %}{% block gated %}<div id="gated">g</div>{% endblock %}{% endif %}
+{% for item in items %}{% block row %}<div id="row">{{ item }}</div>{% endblock %}{% endfor %}
+{% block moving %}<div id="moving">{{ tick() }}</div>{% endblock %}
+{% block named %}<div id="other">o</div>{% endblock %}
+{% block text %}hello{% endblock %}
+</body></html>"#,
+        )
+        .unwrap();
+        ViewRenderer::new(vec![TemplateRoot::app(&dir)])
+    }
+
+    fn blocks_ctx() -> minijinja::Value {
+        blocks_ctx_with(false, false)
+    }
+
+    /// The page's context; `tick` changes at each call, as a clock does.
+    fn blocks_ctx_with(show: bool, reload: bool) -> minijinja::Value {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let ticks = std::sync::Arc::new(AtomicUsize::new(0));
+        let tick = minijinja::Value::from_function(move || ticks.fetch_add(1, Ordering::Relaxed));
+        minijinja::context! {
+            items => vec!["a", "b"],
+            stamp => "S",
+            show => show,
+            reload => reload,
+            tick => tick,
+        }
+    }
+
+    fn ask(renderer: &ViewRenderer, template: &str, names: &[&str]) -> BlockAnswer {
+        let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+        renderer
+            .render_for_blocks(template, &names, blocks_ctx())
+            .unwrap()
+    }
+
+    /// The whole page, as a plain render gives it.
+    fn page_of(renderer: &ViewRenderer) -> String {
+        renderer.render_to_string("page", blocks_ctx()).unwrap()
+    }
+
+    fn assert_page(renderer: &ViewRenderer, names: &[&str], why: &str) {
+        match ask(renderer, "page", names) {
+            BlockAnswer::Page(html) => {
+                assert!(html.contains("<p id=\"stamp\">S</p>"), "{why}: {html}");
+                assert!(!html.contains("data-rwfw-block"), "{why}");
+            }
+            BlockAnswer::Blocks(blocks) => panic!("{why}: expected the page, got {blocks:?}"),
+        }
+    }
+
+    #[test]
+    fn blocks_a_one_element_block_with_its_id_answers_alone() {
+        let renderer = blocks_renderer();
+        let BlockAnswer::Blocks(blocks) = ask(&renderer, "page", &["items"]) else {
+            panic!("expected the block");
+        };
+        assert_eq!(
+            blocks,
+            vec![(
+                "items".to_string(),
+                r#"<div id="items">a,b</div>"#.to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn blocks_the_spaces_around_the_element_stay_in_the_answer() {
+        // The check trims; the answer is the block as the page has it.
+        let renderer = blocks_renderer();
+        let BlockAnswer::Blocks(blocks) = ask(&renderer, "page", &["tally"]) else {
+            panic!("expected the block");
+        };
+        assert_eq!(blocks[0].1, "  <div id=\"tally\"><div>2</div></div>\n");
+    }
+
+    #[test]
+    fn blocks_two_good_ones_come_in_the_order_asked() {
+        let renderer = blocks_renderer();
+        let BlockAnswer::Blocks(blocks) = ask(&renderer, "page", &["tally", "items"]) else {
+            panic!("expected the blocks");
+        };
+        let names: Vec<&str> = blocks.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["tally", "items"]);
+    }
+
+    #[test]
+    fn blocks_one_that_does_not_qualify_makes_the_whole_page() {
+        let renderer = blocks_renderer();
+        for (name, why) in [
+            ("gated", "a block in a false if"),
+            ("two", "two elements at the root"),
+            ("twin", "an id the page has twice"),
+            ("row", "a block in a for"),
+            ("moving", "a block that changes at each render"),
+            ("named", "the element's id is not the block's name"),
+            ("text", "text and not an element"),
+            ("missing", "a block that does not exist"),
+        ] {
+            assert_page(&renderer, &[name], why);
+        }
+    }
+
+    #[test]
+    fn blocks_a_block_in_a_true_if_answers_alone() {
+        // `show` true: the block is on the page as it renders, so it answers alone.
+        let renderer = blocks_renderer();
+        let ctx = blocks_ctx_with(true, false);
+        let answer = renderer
+            .render_for_blocks("page", &["gated".to_string()], ctx)
+            .unwrap();
+        let BlockAnswer::Blocks(blocks) = answer else {
+            panic!("expected the block");
+        };
+        assert_eq!(blocks[0].1, r#"<div id="gated">g</div>"#);
+    }
+
+    #[test]
+    fn blocks_a_bad_one_among_good_ones_makes_the_whole_page() {
+        let renderer = blocks_renderer();
+        assert_page(&renderer, &["items", "two"], "a good one, then a bad one");
+        assert_page(&renderer, &["two", "items"], "a bad one, then a good one");
+        assert_page(
+            &renderer,
+            &["items", "missing", "tally"],
+            "a block that is not there",
+        );
+    }
+
+    #[test]
+    fn blocks_a_page_that_asks_for_a_reload_answers_whole() {
+        let renderer = blocks_renderer();
+        let ctx = blocks_ctx_with(false, true);
+        let names = ["items".to_string()];
+        let BlockAnswer::Page(html) = renderer.render_for_blocks("page", &names, ctx).unwrap()
+        else {
+            panic!("expected the page");
+        };
+        assert!(html.contains("turbo-visit-control"), "{html}");
+        // The same page without the meta answers the block.
+        assert!(matches!(
+            ask(&renderer, "page", &["items"]),
+            BlockAnswer::Blocks(_)
+        ));
+    }
+
+    #[test]
+    fn blocks_the_page_in_the_answer_is_the_page_of_a_plain_render() {
+        let renderer = blocks_renderer();
+        let BlockAnswer::Page(html) = ask(&renderer, "page", &["two"]) else {
+            panic!("expected the page");
+        };
+        // `moving` ticks at each render, so compare what does not.
+        let plain = page_of(&renderer);
+        let strip = |html: &str| html.split("id=\"moving\"").next().unwrap().to_string();
+        assert_eq!(strip(&html), strip(&plain));
+    }
+
+    #[test]
+    fn blocks_still_report_template_errors() {
+        let error = blocks_renderer()
+            .render_for_blocks("does-not-exist", &["items".to_string()], blocks_ctx())
+            .map(|_| ())
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::TemplateNotFound);
     }

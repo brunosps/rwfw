@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use std::convert::Infallible;
 
 use super::navigation::Sensitive;
-use super::renderer::ViewRenderer;
+use super::renderer::{BlockAnswer, ViewRenderer};
 use super::shared::SharedProps;
 use crate::app::AppState;
 use crate::assets::importmap::RequestImportMap;
@@ -15,6 +15,31 @@ use crate::assets::importmap::RequestImportMap;
 /// Header Turbo sends with every request made by a `<turbo-frame>`, carrying
 /// the frame's id.
 pub const TURBO_FRAME: HeaderName = HeaderName::from_static("turbo-frame");
+
+/// The header of a live page's refresh (`stream.js`): its GET of the page.
+pub const RWFW_REFRESH: HeaderName = HeaderName::from_static("x-rwfw-refresh");
+
+/// The blocks a live page's refresh asks for, and the header of an answer made of them.
+pub const RWFW_BLOCK: HeaderName = HeaderName::from_static("x-rwfw-block");
+
+/// The most blocks one refresh asks for.
+const MAX_BLOCKS: usize = 8;
+
+/// The blocks of an `X-Rwfw-Block` header: block names, each once, up to [`MAX_BLOCKS`].
+/// Anything else is ignored, and the answer is the whole page.
+fn asked_blocks(headers: &HeaderMap) -> Option<Vec<String>> {
+    let value = headers.get(RWFW_BLOCK)?.to_str().ok()?;
+    let mut blocks: Vec<String> = Vec::new();
+    for name in value.split_ascii_whitespace() {
+        if !super::renderer::is_block_name(name) {
+            return None;
+        }
+        if !blocks.iter().any(|known| known == name) {
+            blocks.push(name.to_string());
+        }
+    }
+    (!blocks.is_empty() && blocks.len() <= MAX_BLOCKS).then_some(blocks)
+}
 
 /// Axum extractor for rendering server-side HTML views.
 ///
@@ -36,6 +61,10 @@ pub struct View {
     reactive_secret_key: Option<Vec<u8>>,
     fragment: Option<String>,
     turbo_frame: Option<String>,
+    /// The blocks a live page's refresh asks for (`X-Rwfw-Block`).
+    blocks: Option<Vec<String>>,
+    /// A live page's refresh: the answer is never stored by a cache.
+    refresh: bool,
     sensitive: bool,
     /// The request's import map, so the page and the response's CSP use the same one.
     import_map: Option<RequestImportMap>,
@@ -56,17 +85,37 @@ impl View {
 
     /// Render with an explicit status (e.g. `422` to re-render a form with errors).
     ///
-    /// Every response carries `Vary: Turbo-Frame`, because the same URL answers
-    /// a frame request with a fragment and a normal request with the page.
+    /// Every response carries `Vary: Turbo-Frame, X-Rwfw-Block`, because the same URL answers
+    /// a frame request and a live page's refresh with fragments and a normal request with the
+    /// page.
     pub fn render_status(&self, status: StatusCode, template: &str, props: Value) -> Response {
         let (ctx, page) = self.context(props);
-        let rendered = self.with_import_map(|| match (&self.fragment, &self.turbo_frame) {
-            (Some(block), _) => self.renderer.render_block(template, block, ctx),
-            (None, Some(frame)) => self.renderer.render_for_frame(template, frame, ctx),
-            (None, None) => self.renderer.render_to_string(template, ctx),
+        let blocks = self.blocks.as_ref().filter(|_| {
+            status == StatusCode::OK && self.fragment.is_none() && self.turbo_frame.is_none()
+        });
+        let rendered = self.with_import_map(|| match (&self.fragment, &self.turbo_frame, blocks) {
+            (Some(block), _, _) => self
+                .renderer
+                .render_block(template, block, ctx)
+                .map(Answer::Html),
+            (None, Some(frame), _) => self
+                .renderer
+                .render_for_frame(template, frame, ctx)
+                .map(Answer::Html),
+            (None, None, Some(blocks)) => self
+                .renderer
+                .render_for_blocks(template, blocks, ctx)
+                .map(Answer::Blocks),
+            (None, None, None) => self
+                .renderer
+                .render_to_string(template, ctx)
+                .map(Answer::Html),
         });
         let mut response = match rendered {
-            Ok(html) => (status, Html(html)).into_response(),
+            Ok(Answer::Html(html) | Answer::Blocks(BlockAnswer::Page(html))) => {
+                (status, Html(html)).into_response()
+            }
+            Ok(Answer::Blocks(BlockAnswer::Blocks(blocks))) => blocks_response(status, &blocks),
             Err(error) => {
                 tracing::error!(
                     template = %template,
@@ -87,6 +136,17 @@ impl View {
         response
             .headers_mut()
             .append(VARY, HeaderValue::from_static("Turbo-Frame"));
+        response
+            .headers_mut()
+            .append(VARY, HeaderValue::from_static("X-Rwfw-Block"));
+        // A refresh's answer, a page or its blocks, is the tab's alone: a CDN that ignores
+        // `Vary` must not keep it in place of the page.
+        if self.refresh || self.blocks.is_some() {
+            response.headers_mut().insert(
+                axum::http::header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            );
+        }
         // A page with a channel's token holds the session's tag and the request's instant: a
         // shared cache would hand both to the next visitor.
         if signed_a_channel(&page)
@@ -223,6 +283,31 @@ impl View {
     }
 }
 
+/// What a render gives: HTML, or a refresh's blocks.
+enum Answer {
+    Html(String),
+    Blocks(BlockAnswer),
+}
+
+/// A refresh's blocks: each in a `<template data-rwfw-block>`, with the header `X-Rwfw-Block`
+/// naming them, which tells `stream.js` the answer is not the page.
+fn blocks_response(status: StatusCode, blocks: &[(String, String)]) -> Response {
+    let mut body = String::new();
+    for (name, html) in blocks {
+        body.push_str("<template data-rwfw-block=\"");
+        body.push_str(name);
+        body.push_str("\">");
+        body.push_str(html);
+        body.push_str("</template>\n");
+    }
+    let names: Vec<&str> = blocks.iter().map(|(name, _)| name.as_str()).collect();
+    let mut response = (status, Html(body)).into_response();
+    if let Ok(value) = HeaderValue::from_str(&names.join(" ")) {
+        response.headers_mut().insert(RWFW_BLOCK, value);
+    }
+    response
+}
+
 /// Whether the render signed a channel.
 fn signed_a_channel(page: &Option<minijinja::Value>) -> bool {
     page.as_ref()
@@ -285,6 +370,8 @@ impl FromRequestParts<AppState> for View {
             .map(|accept| accept.contains("text/vnd.turbo-stream.html"))
             .unwrap_or(false);
 
+        let blocks = asked_blocks(&parts.headers);
+        let refresh = parts.headers.contains_key(RWFW_REFRESH);
         let turbo_frame = parts
             .headers
             .get(TURBO_FRAME)
@@ -316,6 +403,8 @@ impl FromRequestParts<AppState> for View {
             reactive_secret_key: state.reactive_secret_key.clone(),
             fragment: None,
             turbo_frame,
+            blocks,
+            refresh,
             sensitive: parts.extensions.get::<Sensitive>().is_some(),
             import_map: parts.extensions.get::<RequestImportMap>().cloned(),
             stream_page: Some((arrived, user)),
@@ -349,6 +438,11 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
+            dir.join("live.html.j2"),
+            r#"<html><body><h1>{{ title }}</h1>{% block items %}<div id="items">I</div>{% endblock %}{% block tally %}<div id="tally">T</div>{% endblock %}{% block note %}<p>note</p>{% endblock %}</body></html>"#,
+        )
+        .unwrap();
+        std::fs::write(
             dir.join("flag.html.j2"),
             "{% if sensitive %}sensitive{% else %}normal{% endif %}",
         )
@@ -370,6 +464,8 @@ mod tests {
             reactive_secret_key: None,
             fragment: None,
             turbo_frame: turbo_frame.map(str::to_string),
+            blocks: None,
+            refresh: false,
             sensitive: false,
             import_map: None,
             stream_page: None,
@@ -481,5 +577,164 @@ mod tests {
             view(Some("results")).render_fragment("frame_name", props()),
             "results"
         );
+    }
+    fn headers_of(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            RWFW_BLOCK,
+            HeaderValue::from_bytes(value.as_bytes()).unwrap(),
+        );
+        headers
+    }
+
+    fn asked(value: &str) -> Option<Vec<String>> {
+        asked_blocks(&headers_of(value))
+    }
+
+    #[test]
+    fn asked_blocks_are_valid_block_names_without_repeats() {
+        let names = |list: &[&str]| Some(list.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        assert_eq!(asked("items"), names(&["items"]));
+        assert_eq!(asked("items tally"), names(&["items", "tally"]));
+        assert_eq!(asked("  _a1   B2 "), names(&["_a1", "B2"]));
+        // A name asked twice is asked once, in the order it first came.
+        assert_eq!(asked("items tally items"), names(&["items", "tally"]));
+        // Any bad name drops the whole header.
+        assert_eq!(asked("items 1bad"), None);
+        assert_eq!(asked("items a-b"), None);
+        assert_eq!(asked("items a.b"), None);
+        assert_eq!(asked("items \u{e9}"), None);
+        // At most 8, once the repeats are gone.
+        assert_eq!(asked("a b c d e f g h").map(|n| n.len()), Some(8));
+        assert_eq!(asked("a b c d e f g h i"), None);
+        assert_eq!(asked("a b c d e f g h h h").map(|n| n.len()), Some(8));
+        // Empty, blank, or no header.
+        assert_eq!(asked(""), None);
+        assert_eq!(asked("   "), None);
+        assert_eq!(asked_blocks(&HeaderMap::new()), None);
+        // A value that is not text.
+        let mut headers = HeaderMap::new();
+        headers.insert(RWFW_BLOCK, HeaderValue::from_bytes(b"items\xff").unwrap());
+        assert_eq!(asked_blocks(&headers), None);
+    }
+
+    fn asking(names: &[&str]) -> View {
+        View {
+            blocks: Some(names.iter().map(|n| n.to_string()).collect()),
+            refresh: true,
+            ..view(None)
+        }
+    }
+
+    fn vary(response: &Response) -> Vec<String> {
+        response
+            .headers()
+            .get_all(VARY)
+            .iter()
+            .map(|value| value.to_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_refresh_for_blocks_gets_each_in_a_template() {
+        let response = asking(&["items", "tally"]).render("live", props());
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[RWFW_BLOCK], "items tally");
+        assert_eq!(
+            body(response).await,
+            "<template data-rwfw-block=\"items\"><div id=\"items\">I</div></template>\n\
+             <template data-rwfw-block=\"tally\"><div id=\"tally\">T</div></template>\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_block_that_does_not_qualify_answers_the_page_without_the_header() {
+        // `note` is not an element with its id.
+        let response = asking(&["items", "note"]).render("live", props());
+        assert_eq!(response.headers().get(RWFW_BLOCK), None);
+        let html = body(response).await;
+        assert!(
+            html.starts_with("<html>") && html.contains("<h1>Posts</h1>"),
+            "{html}"
+        );
+        assert!(!html.contains("data-rwfw-block"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn blocks_answer_only_a_200() {
+        let response =
+            asking(&["items"]).render_status(StatusCode::UNPROCESSABLE_ENTITY, "live", props());
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(response.headers().get(RWFW_BLOCK), None);
+        let html = body(response).await;
+        assert!(
+            html.starts_with("<html>") && html.contains("<h1>Posts</h1>"),
+            "{html}"
+        );
+        assert!(!html.contains("data-rwfw-block"), "{html}");
+    }
+
+    #[tokio::test]
+    async fn an_explicit_fragment_ignores_the_blocks() {
+        let v = asking(&["items"]);
+        let response = v.fragment("note").render("live", props());
+        assert_eq!(response.headers().get(RWFW_BLOCK), None);
+        assert_eq!(body(response).await, "<p>note</p>");
+    }
+
+    #[tokio::test]
+    async fn a_turbo_frame_goes_before_the_blocks() {
+        let v = View {
+            blocks: Some(vec!["items".to_string()]),
+            refresh: true,
+            ..view(Some("results"))
+        };
+        let response = v.render("page", props());
+        assert_eq!(response.headers().get(RWFW_BLOCK), None);
+        assert_eq!(
+            body(response).await,
+            r#"<turbo-frame id="results">tok</turbo-frame>"#
+        );
+    }
+
+    #[tokio::test]
+    async fn every_answer_varies_on_the_frame_and_the_blocks() {
+        let both = vec!["Turbo-Frame".to_string(), "X-Rwfw-Block".to_string()];
+        assert_eq!(vary(&view(None).render("page", props())), both);
+        assert_eq!(vary(&asking(&["items"]).render("live", props())), both);
+        assert_eq!(vary(&asking(&["note"]).render("live", props())), both);
+        assert_eq!(vary(&view(Some("results")).render("page", props())), both);
+        let failed = view(None).render("missing", props());
+        assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(vary(&failed), both);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_is_never_stored_by_a_cache() {
+        let cache = |response: &Response| {
+            response
+                .headers()
+                .get(axum::http::header::CACHE_CONTROL)
+                .map(|value| value.to_str().unwrap().to_string())
+        };
+        let private = Some("private, no-store".to_string());
+        // A refresh with no blocks: the page.
+        let refresh = View {
+            refresh: true,
+            ..view(None)
+        };
+        assert_eq!(cache(&refresh.render("page", props())), private);
+        // A refresh for blocks, whether they come or the page does.
+        assert_eq!(cache(&asking(&["items"]).render("live", props())), private);
+        assert_eq!(cache(&asking(&["note"]).render("live", props())), private);
+        // The header of the blocks alone is enough.
+        let alone = View {
+            blocks: Some(vec!["items".to_string()]),
+            ..view(None)
+        };
+        assert_eq!(cache(&alone.render("live", props())), private);
+        // Neither: as it was.
+        assert_eq!(cache(&view(None).render("page", props())), None);
+        assert_eq!(cache(&view(Some("results")).render("page", props())), None);
     }
 }

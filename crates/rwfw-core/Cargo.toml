@@ -170,6 +170,10 @@ name = "streams"
 required-features = ["testing"]
 
 [[test]]
+name = "blocks"
+required-features = ["testing"]
+
+[[test]]
 name = "events"
 required-features = ["testing"]
 
