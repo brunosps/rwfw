@@ -3181,3 +3181,229 @@ async fn a_bad_answer_for_a_block_refreshes_the_whole_page() {
     let _ = browser.close().await;
     handler_task.abort();
 }
+
+// --- R24: the blog's list, live, in two tabs ------------------------------------------------------
+//
+// A form in flight in the tab that listens holds the refresh until it ends: the list has no form,
+// so that case is `a_refresh_waits_for_the_form_in_flight_and_goes_when_it_ends`, above.
+
+/// The GETs of `/blog/posts`: the value of `X-Rwfw-Refresh` and of `X-Rwfw-Block`, if any.
+type ListGets = std::sync::Arc<std::sync::Mutex<Vec<(Option<String>, Option<String>)>>>;
+
+/// The real app, a layer in front of it that records the headers of the GETs of the list.
+async fn build_logged_blog(log: ListGets, config: AppConfig) -> anyhow::Result<axum::Router> {
+    let router = rwfw_app::build_router(config).await?;
+    Ok(router.layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let log = log.clone();
+            async move {
+                if request.method() == axum::http::Method::GET
+                    && request.uri().path() == "/blog/posts"
+                {
+                    let header = |name: &str| {
+                        request
+                            .headers()
+                            .get(name)
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_string)
+                    };
+                    log.lock()
+                        .unwrap()
+                        .push((header("x-rwfw-refresh"), header("x-rwfw-block")));
+                }
+                next.run(request).await
+            }
+        },
+    )))
+}
+
+/// The dogfood served on a port, signed in as the admin on the server's side (`app.post` creates a
+/// post), its bus listening and past the first 2 s, as `live_app`.
+async fn blog_app() -> (
+    rwfw_core::testing::TestApp,
+    String,
+    ListGets,
+    rwfw_core::testing::TestBus,
+) {
+    let log = ListGets::default();
+    let app = rwfw_core::testing::TestApp::builder()
+        .config(
+            "security.content_security_policy",
+            STRICT_CONTENT_SECURITY_POLICY,
+        )
+        .boot(
+            {
+                let log = log.clone();
+                async move |config| build_logged_blog(log, config).await
+            },
+            rwfw_app::run_migrations,
+        )
+        .await;
+    app.sign_in_admin().await;
+    let bus = app.bus().await;
+    let base = app.serve().await;
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    (app, base, log, bus)
+}
+
+#[rwfw_macros::test]
+async fn a_post_created_elsewhere_refreshes_only_the_block_of_the_list() {
+    e2e_only!();
+    let (app, base, log, _bus) = blog_app().await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    // Tab B: anonymous, on the list.
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_live(&page, &base, "/blog/posts").await;
+    // Past the slack of `stream.js`, so a block's refresh does not look like a cached page's.
+    tokio::time::sleep(Duration::from_millis(2_300)).await;
+    // A field the server does not have, before the block: a morph of the page would erase it.
+    page.evaluate(
+        "const typed = document.createElement('input');
+         typed.id = 'typed';
+         document.querySelector('#posts').before(typed);
+         typed.value = 'meio digitado';
+         typed.focus();
+         window.__mark = 'same document';",
+    )
+    .await
+    .expect("type outside the block");
+    let gets_before = log.lock().unwrap().len();
+
+    let title = format!("Live block {}", uuid::Uuid::new_v4().simple());
+    app.post("/blog/posts")
+        .form(&[
+            ("title", title.as_str()),
+            ("body", "A body long enough to pass validation."),
+        ])
+        .await
+        .assert_status(303);
+    wait_until_within(
+        &page,
+        &format!(
+            "document.querySelector('#posts').innerText.includes({})",
+            serde_json::to_string(&title).unwrap()
+        ),
+        Duration::from_secs(8),
+    )
+    .await;
+
+    assert_eq!(
+        eval(&page, "document.querySelector('#typed').value").await,
+        "meio digitado"
+    );
+    assert_eq!(eval(&page, "document.activeElement.id").await, "typed");
+    assert_eq!(eval(&page, "window.__mark").await, "same document");
+    // The server saw one refresh, for the block, and none for the page.
+    let gets: Vec<_> = log.lock().unwrap()[gets_before..].to_vec();
+    assert_eq!(
+        gets,
+        [(Some("1".to_string()), Some("posts".to_string()))],
+        "the GETs of the list since the page opened"
+    );
+    assert_eq!(eval(&page, "window.__errors").await, serde_json::json!([]));
+    assert_eq!(eval(&page, "window.__warns").await, serde_json::json!([]));
+    assert_eq!(
+        eval(&page, "window.__violations").await,
+        serde_json::json!([])
+    );
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn a_post_created_in_one_tab_shows_in_the_list_of_the_other() {
+    e2e_only!();
+    let (app, base, log, _bus) = blog_app().await;
+    let session = app
+        .cookie(rwfw_core::auth::SESSION_COOKIE)
+        .expect("the admin's session");
+    // Two browsers, so the tabs share no cookies: A is the admin, B is anonymous.
+    let (mut browser_a, mut handler_a, _profile_a) = launch_browser().await;
+    let task_a = tokio::spawn(async move { while handler_a.next().await.is_some() {} });
+    let (mut browser_b, mut handler_b, _profile_b) = launch_browser().await;
+    let task_b = tokio::spawn(async move { while handler_b.next().await.is_some() {} });
+
+    let tab_b = browser_b.new_page("about:blank").await.expect("tab B");
+    record_streams(&tab_b).await;
+    open_live(&tab_b, &base, "/blog/posts").await;
+    tokio::time::sleep(Duration::from_millis(2_300)).await;
+    tab_b
+        .evaluate("window.__mark = 'same document'")
+        .await
+        .expect("mark B");
+    let gets_before = log.lock().unwrap().len();
+
+    let tab_a = browser_a.new_page("about:blank").await.expect("tab A");
+    let mut cookie = chromiumoxide::cdp::browser_protocol::network::CookieParam::new(
+        rwfw_core::auth::SESSION_COOKIE,
+        session,
+    );
+    cookie.url = Some(format!("{base}/"));
+    tab_a.set_cookie(cookie).await.expect("A's session");
+    tab_a
+        .goto(format!("{base}/blog/posts/create"))
+        .await
+        .expect("goto create");
+    tab_a.wait_for_navigation().await.expect("create loaded");
+    wait_until(
+        &tab_a,
+        "!!window.Turbo && !!document.querySelector('textarea[name=body]')",
+    )
+    .await;
+    let title = format!("Two tabs {}", uuid::Uuid::new_v4().simple());
+    tab_a
+        .evaluate(format!(
+            "document.querySelector('input[name=title]').value = {};
+             document.querySelector('textarea[name=body]').value = 'A body long enough to pass validation.';",
+            serde_json::to_string(&title).unwrap()
+        ))
+        .await
+        .expect("fill the form");
+    tab_a
+        .find_element("form[action='/blog/posts'] button[type=submit]")
+        .await
+        .expect("create button")
+        .click()
+        .await
+        .expect("click create");
+
+    // A went to the post; B, which never navigated, shows it in its list.
+    wait_until_within(
+        &tab_a,
+        &format!(
+            "/^\\/blog\\/posts\\/[^/]+$/.test(location.pathname) && document.body.innerText.includes({})",
+            serde_json::to_string(&title).unwrap()
+        ),
+        Duration::from_secs(8),
+    )
+    .await;
+    wait_until_within(
+        &tab_b,
+        &format!(
+            "document.querySelector('#posts').innerText.includes({})",
+            serde_json::to_string(&title).unwrap()
+        ),
+        Duration::from_secs(8),
+    )
+    .await;
+    assert_eq!(eval(&tab_b, "window.__mark").await, "same document");
+    assert_eq!(eval(&tab_b, "location.pathname").await, "/blog/posts");
+    let refreshes: Vec<_> = log.lock().unwrap()[gets_before..]
+        .iter()
+        .filter(|(refresh, _)| refresh.is_some())
+        .cloned()
+        .collect();
+    assert_eq!(
+        refreshes,
+        [(Some("1".to_string()), Some("posts".to_string()))]
+    );
+    assert_eq!(eval(&tab_b, "window.__errors").await, serde_json::json!([]));
+
+    let _ = browser_a.close().await;
+    let _ = browser_b.close().await;
+    task_a.abort();
+    task_b.abort();
+}
