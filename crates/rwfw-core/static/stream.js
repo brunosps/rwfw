@@ -613,9 +613,9 @@ class Manager {
       this.refreshBackoff = Math.min(this.refreshBackoff * 2, 30000);
     } finally {
       this.refreshing = false;
+      // Owed again: the answer was stale. A `return` in the `try` comes through here too.
+      if (again) this.refresh();
     }
-    // Owed again: the answer was stale.
-    if (again) this.refresh();
   }
 }
 

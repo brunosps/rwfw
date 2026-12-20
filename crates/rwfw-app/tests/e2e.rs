@@ -2097,6 +2097,12 @@ struct Board {
     slow_ms: u64,
     /// The next GETs of a refresh (`X-Rwfw-Refresh`) that answer 500.
     fails: u64,
+    /// The GETs of a refresh (`X-Rwfw-Refresh`) the board received.
+    refreshes: u64,
+    /// How long only the GETs of a refresh take (after the state is read, as `slow_ms`).
+    refresh_slow_ms: u64,
+    /// How long the board's slow POST takes.
+    post_ms: u64,
 }
 
 static BOARDS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Board>>> =
@@ -2116,10 +2122,11 @@ impl rwfw_core::module::Module for LivePages {
     }
 
     fn routes(&self) -> axum::Router<rwfw_core::app::AppState> {
-        use axum::routing::get;
+        use axum::routing::{get, post};
         use rwfw_core::routes::declare;
         axum::Router::new()
             .route(declare("/board/{key}"), get(live_board))
+            .route(declare("/board/{key}/slow-post"), post(live_slow_post))
             .route(declare("/other/{key}"), get(live_other))
             .route(declare("/private/{key}"), get(live_private))
     }
@@ -2131,6 +2138,10 @@ impl rwfw_core::module::Module for LivePages {
                 r#"{% extends "layouts/app.html.j2" %}{% block content %}
 <p id="state">{{ state }}</p>
 <input id="note" type="text" value="">
+<form id="slow-form" method="post" action="/live/board/{{ key }}/slow-post">
+  <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+  <button id="slow-send" type="submit">Send</button>
+</form>
 <a id="to-other" href="{{ route('/live/other/{key}', key=key) }}">Other</a>
 <x-stream :channel="channel('live.board.{key}', key=key)" />
 <x-stream :channel="channel('live.extra.{key}', key=key)" />
@@ -2172,6 +2183,9 @@ async fn live_board(
     let mut fail = false;
     let mut board = Board::default();
     set_board(&key, |found| {
+        if refresh {
+            found.refreshes += 1;
+        }
         if refresh && found.fails > 0 {
             found.fails -= 1;
             fail = true;
@@ -2183,10 +2197,29 @@ async fn live_board(
     }
     // The state is read before the wait: a slow page shows what was there when it began.
     tokio::time::sleep(Duration::from_millis(board.slow_ms)).await;
+    if refresh {
+        tokio::time::sleep(Duration::from_millis(board.refresh_slow_ms)).await;
+    }
     v.render(
         "live/board",
         serde_json::json!({ "key": key, "state": board.state }),
     )
+}
+
+/// A form that takes `post_ms` and answers 422 with the same page: Turbo renders it in place.
+async fn live_slow_post(
+    v: rwfw_core::view::View,
+    axum::extract::Path(key): axum::extract::Path<String>,
+) -> axum::response::Response {
+    let mut board = Board::default();
+    set_board(&key, |found| board = found.clone());
+    tokio::time::sleep(Duration::from_millis(board.post_ms)).await;
+    let mut response = v.render(
+        "live/board",
+        serde_json::json!({ "key": key, "state": board.state }),
+    );
+    *response.status_mut() = axum::http::StatusCode::UNPROCESSABLE_ENTITY;
+    response
 }
 
 async fn live_other(
@@ -2690,6 +2723,107 @@ async fn another_version_of_the_script_in_the_tab_keeps_the_first() {
     publish(&app, "live.board.twice", 6).await;
     wait_for_text(&page, "#state", "6").await;
     assert_eq!(open_streams(&base).await, 1);
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+fn refreshes_of(key: &str) -> u64 {
+    BOARDS.lock().unwrap().get(key).map_or(0, |b| b.refreshes)
+}
+
+#[rwfw_macros::test]
+async fn a_refresh_waits_for_the_form_in_flight_and_goes_when_it_ends() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_live(&page, &base, "/live/board/form").await;
+
+    set_board("form", |board| board.post_ms = 2_000);
+    let before = refreshes_of("form");
+    page.evaluate("document.querySelector('#slow-send').click()")
+        .await
+        .expect("send the form");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    set_board("form", |board| board.state = 5);
+    publish(&app, "live.board.form", 5).await;
+
+    // The form is in flight: the refresh is owed, not sent.
+    for _ in 0..10 {
+        assert_eq!(
+            refreshes_of("form"),
+            before,
+            "a refresh left during the form"
+        );
+        assert_eq!(text_of(&page, "#state").await, "0");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // The POST answers (422, rendered in place) and the owed refresh goes.
+    wait_until_within(
+        &page,
+        "document.querySelector('#state').textContent.trim() === '5'",
+        Duration::from_secs(8),
+    )
+    .await;
+    assert!(refreshes_of("form") > before, "the owed refresh went");
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn a_refresh_answer_from_before_a_visit_is_dropped_and_asked_again() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_live(&page, &base, "/live/board/gen").await;
+
+    set_board("gen", |board| {
+        board.refresh_slow_ms = 1_500;
+        board.state = 1;
+    });
+    publish(&app, "live.board.gen", 1).await;
+    // The first refresh's GET is on its way, and will take 1.5 s.
+    for _ in 0..50 {
+        if refreshes_of("gen") == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(refreshes_of("gen"), 1, "the first refresh is in flight");
+
+    // Meanwhile a visit brings the new state and moves the generation.
+    set_board("gen", |board| {
+        board.state = 2;
+        board.refresh_slow_ms = 0;
+    });
+    page.evaluate("Turbo.visit(location.pathname + '?again=1')")
+        .await
+        .expect("visit");
+    wait_for_text(&page, "#state", "2").await;
+
+    // The old answer (state 1) is dropped and the batch is asked again.
+    for _ in 0..100 {
+        if refreshes_of("gen") >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(refreshes_of("gen") >= 2, "the refresh was asked again");
+    for _ in 0..20 {
+        assert_eq!(
+            text_of(&page, "#state").await,
+            "2",
+            "the old answer was applied"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 
     let _ = browser.close().await;
     handler_task.abort();
