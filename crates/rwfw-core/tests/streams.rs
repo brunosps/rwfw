@@ -539,17 +539,31 @@ async fn a_full_bucket_stops_its_oldest_stream() {
 async fn too_many_opens_are_refused() {
     let app = TestApp::boot(build, run_migrations).await;
     let token = app.channel_token("live.orders.{id}", &[("id", "4")], None);
+    // A burst of 20, then one a second: open until the rate refuses, and count against the clock,
+    // since a slow machine gets a token back each second it spends opening.
+    let started = std::time::Instant::now();
     let mut open = Vec::new();
-    for _ in 0..20 {
-        open.push(opened(&app, &[&token]).await);
+    loop {
+        let mut stream = app.stream(&[&token]).open().await;
+        let first = stream.next_event().await.expect("an event");
+        match first.name.as_deref() {
+            Some("rwfw-open") => open.push(stream),
+            Some("rwfw-stop") => {
+                assert_eq!(first.json()["reason"], "full", "{first:?}");
+                break;
+            }
+            _ => panic!("neither open nor stop: {first:?}"),
+        }
+        assert!(open.len() <= 80, "the rate never refused");
     }
-    app.stream(&[&token])
-        .open()
-        .await
-        .assert_stopped("full")
-        .await;
+    let allowed = 20 + started.elapsed().as_secs() as usize + 1;
+    assert!(
+        (20..=allowed).contains(&open.len()),
+        "{} opened, {allowed} at most",
+        open.len()
+    );
     let health = app.get("/health").send().await.assert_ok().json_value();
-    assert_eq!(health["streams"]["open"], 20);
+    assert_eq!(health["streams"]["open"], open.len());
     assert!(health["streams"]["known_since"].as_u64().unwrap() > 0);
 }
 
