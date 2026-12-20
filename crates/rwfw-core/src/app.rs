@@ -57,6 +57,8 @@ pub struct AppState {
     pub mail: crate::mail::Mail,
     /// The trusted proxies, for the client's address.
     pub(crate) client_ip: Arc<crate::client_ip::ClientIpSettings>,
+    /// The live pages: the channels, their key and the `streams:` section (`docs/STREAMS.md`).
+    pub streams: crate::streams::Streams,
 }
 
 /// A hook of [`RwfwApp::on_worker`].
@@ -132,11 +134,14 @@ pub struct RwfwApp {
     on_worker: Vec<WorkerHook>,
     schedules: Vec<ScheduleHook>,
     limits: Vec<LimitsHook>,
+    channels: Vec<ChannelsHook>,
+    streams_key: Option<Vec<u8>>,
     mail_transports: std::collections::HashMap<String, Arc<dyn crate::mail::Transport>>,
 }
 
 type ScheduleHook = Box<dyn FnOnce(&mut crate::schedule::Schedule) + Send>;
 type LimitsHook = Box<dyn FnOnce(&mut crate::limits::Limits) + Send>;
+type ChannelsHook = Box<dyn FnOnce(&mut crate::streams::Channels) + Send>;
 
 impl RwfwApp {
     pub fn new(config: AppConfig) -> Self {
@@ -153,8 +158,34 @@ impl RwfwApp {
             on_worker: Vec::new(),
             schedules: Vec::new(),
             limits: Vec::new(),
+            channels: Vec::new(),
+            streams_key: None,
             mail_transports: std::collections::HashMap::new(),
         }
+    }
+
+    /// Declare channels that belong to no module, or depend on the config (docs/STREAMS.md).
+    /// May be called more than once.
+    ///
+    /// ```ignore
+    /// RwfwApp::new(config).channels(|c| {
+    ///     c.channel("admin.dashboard", rules::can("admin.view"));
+    /// })
+    /// ```
+    pub fn channels(
+        mut self,
+        declare: impl FnOnce(&mut crate::streams::Channels) + Send + 'static,
+    ) -> Self {
+        self.channels.push(Box::new(declare));
+        self
+    }
+
+    /// The base of the streams' key when the config has no `secret_key`: the desktop gives one
+    /// of its own, random per run, and leaves `secret_key` alone.
+    #[doc(hidden)]
+    pub fn streams_key(mut self, key: impl Into<Vec<u8>>) -> Self {
+        self.streams_key = Some(key.into());
+        self
     }
 
     /// A mail transport of the app's own, named in `mail.transports` with `driver: app`
@@ -426,6 +457,38 @@ impl RwfwApp {
             None => {}
         }
         crate::limits::check_all(&limits, &limits_config)?;
+
+        // The channels of the modules and of the app (docs/STREAMS.md), checked with every
+        // problem in one message, and the key their tokens are signed with.
+        let streams_config = self.config.streams()?;
+        let mut channels = crate::streams::Channels::new();
+        for module in &self.modules {
+            channels.module = module.name().to_string();
+            module.channels(&mut channels);
+        }
+        channels.module = "app".to_string();
+        for declare in std::mem::take(&mut self.channels) {
+            declare(&mut channels);
+        }
+        let channel_table = crate::streams::channels::ChannelTable::build(channels)?;
+        let streams_key = crate::streams::resolve_key(
+            &self.config,
+            &channel_table,
+            role,
+            self.streams_key.as_deref(),
+        )?;
+        if !channel_table.is_empty()
+            && role != crate::config::Role::All
+            && db.get_database_backend() == sea_orm::DatabaseBackend::Sqlite
+        {
+            tracing::warn!(
+                target: "rwfw::streams",
+                "the app declares channels on SQLite with role {role}: the bus lives in one \
+                 process, so what a worker in another process publishes never reaches the \
+                 pages; run the worker in the same process (role all)"
+            );
+        }
+        let streams = crate::streams::Streams::new(channel_table, streams_key, streams_config);
         let rates = crate::limits::check(std::mem::take(&mut limits.rates), &limits_config, false)?;
         let budgets = crate::budget::check(
             std::mem::take(&mut limits.budgets),
@@ -582,6 +645,11 @@ impl RwfwApp {
         crate::routes::check(&routes, &templates, crate::routes::route_uses())?;
         tracing::debug!(routes = routes.len(), "Route table checked");
         crate::assets::check(&assets, &templates)?;
+        crate::streams::template::check(
+            streams.table(),
+            &templates,
+            crate::streams::channel_uses(),
+        )?;
         // A layout with `importmap()` needs the lock to read and every JS file it names.
         let uses_import_map = templates
             .iter()
@@ -591,6 +659,7 @@ impl RwfwApp {
         }
         let view = ViewRenderer::layered_for_app(layers, Arc::new(routes), assets.clone());
         view.set_app_url(app_url.clone());
+        view.set_streams(streams.clone());
         crate::mail::boot::check_templates(&view, &mailables)?;
         let mail = match mail_config {
             Some(config) => {
@@ -653,6 +722,7 @@ impl RwfwApp {
             budgets,
             client_ip,
             mail,
+            streams,
         };
 
         // Dev-only: watch the app + module `web/` dirs and push reload signals to

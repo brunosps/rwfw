@@ -39,6 +39,9 @@ pub struct View {
     sensitive: bool,
     /// The request's import map, so the page and the response's CSP use the same one.
     import_map: Option<RequestImportMap>,
+    /// When the request arrived and whose session it is, for `channel()`: `None` outside a
+    /// request.
+    stream_page: Option<(u64, Option<uuid::Uuid>)>,
     pub url: String,
     pub is_turbo_stream: bool,
     pub headers: HeaderMap,
@@ -56,7 +59,7 @@ impl View {
     /// Every response carries `Vary: Turbo-Frame`, because the same URL answers
     /// a frame request with a fragment and a normal request with the page.
     pub fn render_status(&self, status: StatusCode, template: &str, props: Value) -> Response {
-        let ctx = minijinja::Value::from_serialize(self.merge(props));
+        let (ctx, page) = self.context(props);
         let rendered = self.with_import_map(|| match (&self.fragment, &self.turbo_frame) {
             (Some(block), _) => self.renderer.render_block(template, block, ctx),
             (None, Some(frame)) => self.renderer.render_for_frame(template, frame, ctx),
@@ -84,13 +87,44 @@ impl View {
         response
             .headers_mut()
             .append(VARY, HeaderValue::from_static("Turbo-Frame"));
+        // A page with a channel's token holds the session's tag and the request's instant: a
+        // shared cache would hand both to the next visitor.
+        if signed_a_channel(&page)
+            && !response
+                .headers()
+                .contains_key(axum::http::header::CACHE_CONTROL)
+        {
+            response.headers_mut().insert(
+                axum::http::header::CACHE_CONTROL,
+                HeaderValue::from_static("private"),
+            );
+        }
         response
+    }
+
+    /// The template's context: the props over the shared props, and the hidden variable
+    /// `channel()` reads.
+    fn context(&self, props: Value) -> (minijinja::Value, Option<minijinja::Value>) {
+        let ctx = minijinja::Value::from_serialize(self.merge(props));
+        match self.stream_page {
+            Some((t, user)) => {
+                let page = minijinja::Value::from_object(
+                    crate::streams::template::PageStream::new(t, user),
+                );
+                let ctx = minijinja::context! {
+                    __rwfw_stream => page.clone(),
+                    ..ctx
+                };
+                (ctx, Some(page))
+            }
+            None => (ctx, None),
+        }
     }
 
     /// Render a template fragment (no surrounding layout) to a raw HTML string,
     /// e.g. for Turbo Stream payloads. With [`View::fragment`], only that block.
     pub fn render_fragment(&self, template: &str, props: Value) -> String {
-        let ctx = minijinja::Value::from_serialize(self.merge(props));
+        let (ctx, _page) = self.context(props);
         let rendered = self.with_import_map(|| match &self.fragment {
             Some(block) => self.renderer.render_block(template, block, ctx),
             None => self.renderer.render_to_string(template, ctx),
@@ -189,6 +223,13 @@ impl View {
     }
 }
 
+/// Whether the render signed a channel.
+fn signed_a_channel(page: &Option<minijinja::Value>) -> bool {
+    page.as_ref()
+        .and_then(|page| page.downcast_object_ref::<crate::streams::template::PageStream>())
+        .is_some_and(crate::streams::template::PageStream::used)
+}
+
 /// The error followed by each cause under it. An error inside a component or another
 /// `include` reaches the page as "could not render include", with the reason (an
 /// undefined filter, a `duration_ms` with no unit) only in its source chain, which
@@ -252,6 +293,23 @@ impl FromRequestParts<AppState> for View {
             .filter(|frame| !frame.is_empty())
             .map(str::to_string);
 
+        // The session's user, pending or not, from the extensions shared props put: never the
+        // `auth.user` of the props, which a pending user also fills.
+        let user = parts
+            .extensions
+            .get::<crate::auth::CurrentUser>()
+            .map(|user| user.id)
+            .or_else(|| {
+                parts
+                    .extensions
+                    .get::<crate::auth::PendingUser>()
+                    .map(|pending| pending.0.id)
+            });
+        let arrived = parts
+            .extensions
+            .get::<crate::streams::Arrival>()
+            .map_or_else(crate::streams::now_ms, |arrival| arrival.0);
+
         Ok(View {
             renderer: state.view.clone(),
             shared,
@@ -260,6 +318,7 @@ impl FromRequestParts<AppState> for View {
             turbo_frame,
             sensitive: parts.extensions.get::<Sensitive>().is_some(),
             import_map: parts.extensions.get::<RequestImportMap>().cloned(),
+            stream_page: Some((arrived, user)),
             url,
             is_turbo_stream,
             headers: parts.headers.clone(),
@@ -313,6 +372,7 @@ mod tests {
             turbo_frame: turbo_frame.map(str::to_string),
             sensitive: false,
             import_map: None,
+            stream_page: None,
             url: "/page".to_string(),
             is_turbo_stream: false,
             headers: HeaderMap::new(),

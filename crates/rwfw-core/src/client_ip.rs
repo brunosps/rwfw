@@ -409,6 +409,11 @@ pub(crate) async fn middleware(
     let probe = request.uri().path() == "/health";
     let client = settings.of_request(request.extensions(), request.headers(), probe);
     request.extensions_mut().insert(client);
+    // When the request arrived, before any extractor reads the database: the `t` of the
+    // channels its page signs.
+    request
+        .extensions_mut()
+        .insert(crate::streams::Arrival::now());
     next.run(request).await
 }
 

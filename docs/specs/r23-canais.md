@@ -142,9 +142,11 @@ async fn order_owner(l: Listen) -> Result<bool, AppError> {
     dois têm o mesmo número de segmentos, e em cada posição um dos lados é parâmetro ou os dois literais são
     iguais. Como não há ambiguidade, o nome concreto acha o padrão sozinho, e o token não precisa levá-lo (item 2).
 - **A regra** é `async fn(Listen) -> Result<bool, AppError>`, com três saídas: `Ok(true)` deixa ouvir, `Ok(false)`
-  recusa, e `Err` é "não se sabe agora" (banco fora, prazo estourado). O `Err` nunca vira recusa: na abertura, a
-  conexão fecha e o JS tenta de novo; na reconferência, a conexão fica e a regra roda de novo em 30 s (item 8). As
-  prontas ficam em `rwfw_core::streams::rules`:
+  recusa, e `Err` é "não se sabe agora" (banco fora, prazo estourado). Exceção: um `Err` de pedido (`NotFound`,
+  `Unauthorized`, `Forbidden`, `BadRequest`, `Validation`) é recusa, porque é o que `l.param::<i64>("id")?` dá
+  com um valor que não lê e o que a regra devolve com `?` sobre a busca de um registro que não existe. Qualquer
+  outro `Err` nunca vira recusa: na abertura, a conexão fecha e o JS tenta de novo; na reconferência, a conexão
+  fica e a regra roda de novo em 30 s (item 8). As prontas ficam em `rwfw_core::streams::rules`:
   - `anyone`: qualquer um, com ou sem sessão, pendente incluído;
   - `authenticated`: quem tem sessão admitida;
   - `can("permissão")`: quem tem a permissão (o papel `admin` tem todas);

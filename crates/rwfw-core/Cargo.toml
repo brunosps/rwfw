@@ -158,6 +158,12 @@ required-features = ["testing"]
 name = "mail"
 required-features = ["testing"]
 
+# Its own binary: every `channel!` linked into a test binary must name a channel each app of that
+# binary declares.
+[[test]]
+name = "streams"
+required-features = ["testing"]
+
 [dev-dependencies]
 # `#[input]` from the outside: the macro with its runtime, and the code it refuses.
 rwfw-macros = { path = "../rwfw-macros" }

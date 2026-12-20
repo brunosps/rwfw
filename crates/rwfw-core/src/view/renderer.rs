@@ -240,6 +240,8 @@ pub struct ViewRenderer {
     assets: Option<Arc<AssetStore>>,
     /// `app.url`, for `absolute_url()` in a page: set at the boot.
     app_url: Arc<std::sync::RwLock<Option<String>>>,
+    /// The channels and the key `channel()` signs with: set at the boot.
+    streams: crate::streams::template::StreamsCell,
 }
 
 impl ViewRenderer {
@@ -280,6 +282,8 @@ impl ViewRenderer {
         let store = assets.clone();
         let app_url: Arc<std::sync::RwLock<Option<String>>> = Arc::default();
         let base = app_url.clone();
+        let streams: crate::streams::template::StreamsCell = Arc::default();
+        let channels = streams.clone();
         let reloader = AutoReloader::new(move |notifier| {
             let mut env = Environment::new();
             // Forgiving for HTML authors: `undefined.attr` yields undefined.
@@ -314,6 +318,10 @@ impl ViewRenderer {
                 "absolute_url",
                 super::absolute::absolute_url_function(base.clone()),
             );
+            env.add_function(
+                "channel",
+                crate::streams::template::channel_function(channels.clone()),
+            );
 
             let layers = layers.clone();
             env.set_loader(move |name| match load_template_layered(&layers, name) {
@@ -328,7 +336,13 @@ impl ViewRenderer {
             routes,
             assets,
             app_url,
+            streams,
         }
+    }
+
+    /// The channels and the key `channel()` signs with.
+    pub(crate) fn set_streams(&self, streams: crate::streams::Streams) {
+        *self.streams.write().unwrap_or_else(|e| e.into_inner()) = Some(streams);
     }
 
     /// The URL `absolute_url()` puts before a path in a page (`app.url`).

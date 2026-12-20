@@ -205,11 +205,12 @@ impl TestAppBuilder {
             Some(dir) => dir,
             None => package_dir()?,
         };
-        // A small pool and a refresh of the bus with no wait by default; the builder's
-        // overrides win, and the env stays `test`.
+        // A small pool, and a refresh of the bus and of a live page with no wait by default;
+        // the builder's overrides win, and the env stays `test`.
         let mut config = AppConfig::load_for_test(&dir)?
             .with_override("database.max_connections", 4)?
-            .with_override("bus.refresh_jitter_ms", 0)?;
+            .with_override("bus.refresh_jitter_ms", 0)?
+            .with_override("streams.refresh_min_ms", 0)?;
         for (key, value) in self.overrides {
             config = config.with_override(&key, value)?;
         }
