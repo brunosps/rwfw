@@ -359,7 +359,7 @@ navegador por um cookie. Vieram com ele o `when` nos Mailables e nos jobs, os ga
 |---|---|---|---|---|
 | R23 | Canais: `<x-stream>` assinado, `channels.rs` por módulo, endpoint SSE único | R18 | ✅ | [r23-canais](specs/r23-canais.md) |
 | R24 | Eventos: `#[derive(Event)]`, listeners na transação e em fila, refresh por morph ou pedaço por aba | R04, R23 | ✅ | [r24-eventos](specs/r24-eventos.md) |
-| R25 | WebSocket como transporte opcional | R23 | ⬜ | — |
+| R25 | Hub de devices: `streams::Socket` com chamadas do cliente e presença (WebSocket opcional) | R18, R23 | 🟨 | [r25-sockets](specs/r25-sockets.md) |
 
 O R23 ficou pronto e saiu na 0.1.0-alpha.25 em 20/12/2026. Cada módulo declara no `channels.rs` os seus canais e quem ouve cada um
 (`anyone`, `authenticated`, `can`, `nobody` ou uma função), e a página ouve com
@@ -568,6 +568,11 @@ studio só começa com o roadmap inteiro pronto, então a onda 6 vem no fim sem 
   milhares de abas e o GET por aba pesar.
 - **A trilha de eventos (`rwfw_events`)** (R24, escolha 3). O evento não é gravado; quem quer auditoria escreve um
   listener na transação. Volta quando dois apps quiserem a mesma auditoria pronta.
+- **O handler saber quais blocos o refresh pediu (`v.blocks()`)** (R25, escolha 4). Hoje o refresh de um bloco roda o
+  handler inteiro, com as mesmas queries, e renderiza a página toda para conferir o bloco. O pedaço poupa a rede e o
+  navegador, não o servidor. Com `v.blocks()` o handler pularia as queries que o bloco não usa, como o
+  `turbo_frame_request?` do Rails. Volta quando um canal movimentado pesar no servidor ou quando a medição do R32
+  mostrar o custo.
 
 - **i18n.** O Coffrebox tem um módulo i18n próprio que injeta locale nas props compartilhadas; é candidato a
   subir para o rwfw.
