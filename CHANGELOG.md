@@ -4,6 +4,60 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.26 (2026-12-20)
+
+### Added
+
+- Events ([docs/EVENTS.md](docs/EVENTS.md), `rwfw docs events`). `#[derive(Event)]` with
+  `#[event(broadcast = "shop.orders.{order_id}", id = order_id, name = "..")]` (up to 8 `broadcast`s, each
+  parameter a field, checked at compile time; each channel checked at boot), and
+  `state.dispatch(&db, event)` on any connection `enqueue_in` takes. The dispatch runs the event's listeners
+  in a savepoint of the connection's transaction (or a transaction of its own on the pool and on SQLite),
+  enqueues its queued listeners there, and publishes its `broadcast`s with `publish_in` after them. Exports:
+  `rwfw_core::events::{Event, EventContext, EventDb, EventError, MAX_DEPTH}` and `rwfw_core::listener`. (R24)
+- Listeners: `#[listener(name = "shop.record_shipment")]` on an
+  `async fn(&E, &EventContext<'_>) -> Result<(), impl Into<AppError>>` runs in the dispatch's transaction, in
+  the order of the names; `#[listener(queued, name = "..", queue, attempts, backoff, timeout, unique,
+  sensitive, when)]` on an `async fn(E, JobContext) -> Result<(), impl Into<JobError>>` is a job named
+  `listener:<name>`, enqueued with the dispatch's scope and run by the worker after the commit. Two
+  listeners with one name stop the boot. (R24)
+- A dispatch catches a listener that swallowed an SQL error on Postgres (`EventError::Aborted`) and a chain of
+  dispatches from listeners deeper than 8, through the queue too (`EventError::Depth`). A listener that takes
+  over 1 s logs a `warn`. (R24)
+- Blocks of a live page: `<x-stream :channel=".." block="posts" />` makes the refresh ask for the template's
+  block `posts` alone (`X-Rwfw-Block`), when every channel of the refresh has a block on the page. The `View`
+  answers with one `<template data-rwfw-block>` per block when each is one element whose `id` is its name,
+  is in the rendered page as it is, and has the only element with that `id`; otherwise with the whole page,
+  and says why in the log (`rwfw::streams`, `info` the first time). The script applies each block by morph,
+  keeping the field in focus and what was typed, and leaves the rest of the page alone. (R24)
+- The `rwfw-refresh` event names the channels that changed, `{"c":["shop.board"]}`, or is of everything,
+  `1` (a gap, the opening, a stop, past 32 channels). (R24)
+- `stream.js` holds a refresh while a form of the tab is in flight (30 s at most) and drops the answer of a
+  refresh that arrives after a visit or a form started. (R24)
+- Tests: `app.events()` (`assert_dispatched`, `assert_dispatched_where`, `assert_dispatched_times`,
+  `assert_not_dispatched`, `assert_nothing_dispatched`, `assert_dispatched_undone`, `assert_listener_queued`),
+  which records each dispatch and whether it held; `TestJobs::assert_enqueued_named(name)`;
+  `StreamEvent::channels()`; `TestRequest::blocks(&[..])`, `TestResponse::block(name)` and
+  `assert_full_page()`. (R24)
+- `rwfw new module` writes `src/events.rs` and `src/listeners.rs`, declared in `lib.rs`. A new agent skill,
+  `rwfw-events`, and the block's rule that a follow-up of a write is a listener, not a copied call. (R24)
+- The dogfood: the blog dispatches `PostCreated`, `PostUpdated` and `PostDeleted`; its list refreshes the
+  block `posts`, and a post's page listens to `blog.posts.{post_id}`. `demo.export` ends with
+  `ExportFinished`: `demo.mark_finished` writes `finished_at` in the job's transaction, and the queued
+  `demo.export_ready_mail` sends the mail. (R24)
+
+### Changed
+
+- Every `View` answer has `Vary: Turbo-Frame` and `Vary: X-Rwfw-Block` (it had `Vary: Turbo-Frame`), and the
+  answer to a request with `X-Rwfw-Refresh` or `X-Rwfw-Block` has `Cache-Control: private, no-store`, over
+  the handler's own. (R24)
+- The job names that start with `listener:` are the framework's: `#[job(name = "listener:..")]` does not
+  compile, and the registry refuses them. (R24)
+- mod-demo: the mail `demo.export_ready` goes from the queued listener `demo.export_ready_mail` instead of the
+  body of `demo.export`; the table `demo_exports` gains `finished_at` (migration `202612200002`). (R24)
+- The blog's edit and delete publish on `blog.posts` too, and the edit on `blog.posts.{post_id}`, a new
+  channel (`rules::anyone`). (R24)
+
 ## 0.1.0-alpha.25 (2026-12-20)
 
 ### Added

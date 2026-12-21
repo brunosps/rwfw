@@ -1,8 +1,10 @@
 //! `demo.export`, the example of `docs/JOBS.md` and `docs/STREAMS.md`: a job that builds an export
 //! in steps. `POST /demo/export` enqueues one and writes its row in the request's transaction, and
 //! goes to `GET /demo/exports/{id}`, a live page: each step writes its percent and then publishes
-//! on `demo.exports.{id}`, and the page refreshes. With `notify`, the end sends the mail
-//! `demo.export_ready` (`docs/MAIL.md`) in the job's transaction.
+//! on `demo.exports.{id}`, and the page refreshes: a hint, not a fact. The end is a fact, the event
+//! `ExportFinished` (`src/events.rs`, docs/EVENTS.md), dispatched in the job's transaction: it marks
+//! the export finished, sends `demo.export_ready` (docs/MAIL.md) with `notify`, and refreshes the
+//! page.
 
 use std::time::Duration;
 
@@ -19,7 +21,7 @@ use rwfw_core::view::View;
 use rwfw_macros::route;
 use serde::{Deserialize, Serialize};
 
-use crate::mail::ExportReady;
+use crate::events::ExportFinished;
 
 /// Build an export of `rows` rows, a millisecond a row (up to 40,000), in four steps.
 #[derive(Debug, Serialize, Deserialize)]
@@ -55,19 +57,15 @@ impl Job for ExportDemo {
                 .publish(Message::new(channel.clone(), percent))
                 .await?;
         }
-        if let Some(to) = self.notify {
-            let ready = ExportReady {
-                to,
-                export_id: id,
-                rows: self.rows,
-            };
-            ctx.state().mail.send_in(ctx.db(), ready).await?;
-        }
-        // The end goes out with the job's completion: the page then reads "done".
-        ctx.state()
-            .bus
-            .publish_in(ctx.db(), Message::new(channel, "done"))
-            .await?;
+        // In the job's transaction on Postgres: `finished_at`, the mail's job and the message go
+        // with the job's completion, or not at all, and the page then reads "done". On SQLite
+        // the dispatch commits its own transaction.
+        let finished = ExportFinished {
+            id,
+            rows: self.rows,
+            notify: self.notify,
+        };
+        ctx.state().dispatch(ctx.db(), finished).await?;
         Ok(())
     }
 }

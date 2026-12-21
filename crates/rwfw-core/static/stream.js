@@ -1,8 +1,10 @@
 // The live pages of rwfw (docs/STREAMS.md, `rwfw docs streams`). Every <rwfw-stream> of a
 // document joins one connection to /__rwfw/stream; a `rwfw-refresh` from it makes this script GET
 // the page again and apply it with Turbo's morph, keeping the field in focus and what the person
-// typed. Protocol 1. It uses window.Turbo and never imports it, so an app without Turbo Drive
-// keeps it off.
+// typed. A refresh names the channels that changed (`{"c":[..]}`), or is of everything (`1`);
+// when every channel that changed has a `block` here, only those blocks come and are morphed.
+// Protocol 1. It uses window.Turbo and never imports it, so an app without Turbo Drive keeps it
+// off.
 
 const PROTOCOL = 1;
 // The slack of "changed since", as the server's.
@@ -17,6 +19,14 @@ const SWAP_MS = 10000;
 const BREAKER = { count: 5, windowMs: 10000, pauseMs: 30000 };
 // A token of another key reloads the page at most once a tab in this long.
 const KEY_RELOAD_MS = 10 * 60 * 1000;
+// A form in flight holds the refresh at most this long: its `turbo:submit-end` may never come.
+const SUBMIT_MS = 30000;
+// The most blocks one refresh asks for, and a block's name (a MiniJinja block's).
+const MAX_BLOCKS = 8;
+const BLOCK_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// A block's morph that never ends (another listener cancelled it, its target went) stops
+// protecting the fields after this.
+const APPLY_MS = 5000;
 const STORE = "rwfw-stream:";
 
 const LOCAL = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
@@ -74,6 +84,9 @@ class Manager {
     this.pending = null;
     // "Until this instant the page knows everything": the `since` of the next opening.
     this.watermark = 0;
+    // Until when the page as a whole is current, past its tokens: blocks applied since it
+    // loaded. Zero after each visit.
+    this.fresh = 0;
     // The id of the refresh owed, adopted when it is applied.
     this.owed = 0;
     this.stopped = null;
@@ -87,7 +100,14 @@ class Manager {
     this.navigated = false;
     this.applying = false;
     this.refreshOwed = false;
+    // What the owed refresh is for: some channels by name, or everything.
+    this.owedAll = false;
+    this.owedChannels = new Set();
     this.refreshing = false;
+    // The forms in flight, with when they went: the refresh waits for them.
+    this.submitting = new Map();
+    // Goes up at each visit and each form sent: a refresh's answer from before is stale.
+    this.generation = 0;
     this.refreshBackoff = 1000;
     this.refreshTimer = null;
     this.refreshes = [];
@@ -98,6 +118,8 @@ class Manager {
 
   listen() {
     document.addEventListener("turbo:visit", (event) => {
+      this.generation += 1;
+      this.fresh = 0;
       this.visiting = true;
       if (!this.applying) this.navigated = true;
       this.restoring = event.detail?.action === "restore";
@@ -105,7 +127,18 @@ class Manager {
     document.addEventListener("turbo:load", () => {
       this.visiting = false;
       this.applying = false;
+      this.submitting.clear();
       this.schedule();
+      if (this.refreshOwed) this.refresh();
+    });
+    // A refresh does not land on a form the person is sending: it waits for the answer.
+    document.addEventListener("turbo:submit-start", (event) => {
+      this.generation += 1;
+      this.submitting.set(event.target, Date.now());
+    });
+    // The answer may not visit (a 422, a form in a frame): the owed refresh goes now.
+    document.addEventListener("turbo:submit-end", (event) => {
+      this.submitting.delete(event.target);
       if (this.refreshOwed) this.refresh();
     });
     document.addEventListener("turbo:before-cache", () => {
@@ -132,6 +165,7 @@ class Manager {
     window.addEventListener("pagehide", () => {
       this.closeAll();
       this.closedHidden = true;
+      this.submitting.clear();
     });
     window.addEventListener("pageshow", (event) => {
       if (event.persisted) {
@@ -240,7 +274,7 @@ class Manager {
       this.open(tokens, restoring ? "back" : null, oldest);
       return;
     }
-    if (oldest < this.watermark - SLACK_MS) {
+    if (Math.max(oldest, this.fresh) < this.watermark - SLACK_MS) {
       // A page restored from Turbo's cache: it knows only what it knew then.
       this.watermark = oldest;
       this.open(tokens, "back", oldest);
@@ -353,8 +387,130 @@ class Manager {
     if (!this.known(connection)) return;
     const at = Number(event.lastEventId);
     if (Number.isFinite(at)) this.owed = Math.max(this.owed, at);
+    this.owe(event.data);
     this.refreshOwed = true;
     this.refresh();
+  }
+
+  // Add a refresh's channels to the one owed. `1`, and any data this script does not read, is
+  // everything.
+  owe(data) {
+    let channels = null;
+    try {
+      const parsed = JSON.parse(data);
+      if (parsed && Array.isArray(parsed.c) && parsed.c.every((name) => typeof name === "string")) {
+        channels = parsed.c;
+      }
+    } catch {
+      // Not JSON: everything.
+    }
+    if (!channels || !channels.length) this.owedAll = true;
+    else for (const name of channels) this.owedChannels.add(name);
+  }
+
+  // The owed refresh's batch, taken: a refresh owed with no channel is of everything.
+  takeBatch() {
+    const batch = { all: this.owedAll || !this.owedChannels.size, channels: Array.from(this.owedChannels) };
+    this.owedAll = false;
+    this.owedChannels = new Set();
+    return batch;
+  }
+
+  // A batch that did not apply is owed again.
+  oweAgain(batch) {
+    this.refreshOwed = true;
+    if (batch.all) this.owedAll = true;
+    else for (const name of batch.channels) this.owedChannels.add(name);
+  }
+
+  // The blocks a batch's refresh can ask for: each channel of the batch has <rwfw-stream>s here,
+  // all with a `block` whose element is on the page, up to 8 names. Otherwise null: the page.
+  blocksFor(batch) {
+    if (batch.all || !batch.channels.length) return null;
+    const names = new Set();
+    for (const channel of batch.channels) {
+      let found = false;
+      for (const element of this.elements) {
+        const parsed = parseToken(element.getAttribute("channel") || "");
+        if (!parsed || parsed.name !== channel) continue;
+        const block = element.getAttribute("block");
+        if (!block || !BLOCK_NAME.test(block) || !document.getElementById(block)) return null;
+        names.add(block);
+        found = true;
+      }
+      if (!found) return null;
+    }
+    return names.size <= MAX_BLOCKS ? Array.from(names) : null;
+  }
+
+  // The blocks of an answer, each a <turbo-stream> that morphs its element; null when one is
+  // not one element with its name as id, on this page.
+  streamsOf(html, asked) {
+    const answer = new DOMParser().parseFromString(html, "text/html");
+    const streams = [];
+    for (const template of answer.querySelectorAll("template[data-rwfw-block]")) {
+      const name = template.getAttribute("data-rwfw-block");
+      if (!BLOCK_NAME.test(name) || !asked.includes(name) || !document.getElementById(name)) return null;
+      const nodes = Array.from(template.content.childNodes);
+      const element = template.content.firstElementChild;
+      const alone =
+        template.content.childElementCount === 1 &&
+        nodes.every((node) => node === element || (node.nodeType === Node.TEXT_NODE && !node.textContent.trim()));
+      if (!alone || element.id !== name || element.localName === "script") return null;
+      // A <turbo-stream> would run the block's scripts, which the page's morph leaves inert.
+      for (const script of element.querySelectorAll("script")) script.remove();
+      const stream = document.createElement("turbo-stream");
+      stream.setAttribute("action", "replace");
+      stream.setAttribute("method", "morph");
+      stream.setAttribute("target", name);
+      const content = document.createElement("template");
+      content.content.append(document.importNode(element, true));
+      stream.append(content);
+      streams.push(stream);
+    }
+    return streams.length ? streams : null;
+  }
+
+  // Morph each block, protecting the field in focus and what was typed as the page's refresh
+  // does; resolves when every one is done.
+  applyBlocks(streams) {
+    return Promise.all(
+      streams.map(
+        (stream) =>
+          new Promise((resolve) => {
+            const cap = setTimeout(() => {
+              this.applying = false;
+              resolve();
+            }, APPLY_MS);
+            stream.addEventListener(
+              "turbo:before-stream-render",
+              (event) => {
+                const render = event.detail.render;
+                event.detail.render = async (element) => {
+                  this.applying = true;
+                  try {
+                    await render(element);
+                  } finally {
+                    this.applying = false;
+                    clearTimeout(cap);
+                    resolve();
+                  }
+                };
+              },
+              { once: true },
+            );
+            document.body.append(stream);
+          }),
+      ),
+    );
+  }
+
+  // Whether a form is in flight; one past `SUBMIT_MS` no longer counts.
+  sending(now) {
+    for (const [form, at] of this.submitting) {
+      if (now - at >= SUBMIT_MS) this.submitting.delete(form);
+    }
+    return this.submitting.size > 0;
   }
 
   tick(connection, event) {
@@ -488,7 +644,8 @@ class Manager {
     }
   }
 
-  // GET the page and apply it, after the visit in course; a failure keeps the page and tries again.
+  // GET the page and apply it, after the visit and the forms in course; a failure keeps the page
+  // and tries again.
   async refresh() {
     clearTimeout(this.refreshTimer);
     if (this.visiting || this.refreshing) {
@@ -496,6 +653,12 @@ class Manager {
       return;
     }
     const now = Date.now();
+    if (this.sending(now)) {
+      this.refreshOwed = true;
+      const oldest = Math.min(...this.submitting.values());
+      this.refreshTimer = setTimeout(() => this.refresh(), oldest + SUBMIT_MS - now);
+      return;
+    }
     if (now < this.pausedUntil) {
       this.refreshTimer = setTimeout(() => this.refresh(), this.pausedUntil - now);
       return;
@@ -511,17 +674,36 @@ class Manager {
     this.refreshOwed = false;
     this.refreshing = true;
     const owed = this.owed;
+    const batch = this.takeBatch();
+    const blocks = this.blocksFor(batch);
+    const generation = this.generation;
+    let again = false;
     try {
-      const response = await fetch(location.href, {
-        headers: { Accept: "text/html, application/xhtml+xml", "X-Rwfw-Refresh": "1" },
-        credentials: "same-origin",
-      });
+      const headers = { Accept: "text/html, application/xhtml+xml", "X-Rwfw-Refresh": "1" };
+      if (blocks) headers["X-Rwfw-Block"] = blocks.join(" ");
+      const response = await fetch(location.href, { headers, credentials: "same-origin" });
       if (response.status >= 500) throw new Error(`HTTP ${response.status}`);
       const html = await response.text();
       this.refreshBackoff = 1000;
-      if (this.visiting) {
-        // The person went somewhere meanwhile: that page is newer.
-        this.refreshOwed = true;
+      if (this.visiting || this.generation !== generation) {
+        // The person went somewhere or sent a form meanwhile: that page is newer, and the
+        // refresh is still owed on it.
+        this.oweAgain(batch);
+        again = !this.visiting;
+        return;
+      }
+      if (blocks && response.headers.has("X-Rwfw-Block")) {
+        const streams = response.redirected ? null : this.streamsOf(html, blocks);
+        if (!streams) {
+          if (LOCAL) console.warn("[rwfw-stream] the blocks of a refresh are not one element each with the block's name as id; the page refreshes whole (docs/STREAMS.md, \"Blocks\")");
+          this.oweAgain({ all: true, channels: [] });
+          again = true;
+          return;
+        }
+        await this.applyBlocks(streams);
+        this.watermark = Math.max(this.watermark, owed);
+        this.fresh = Math.max(this.fresh, owed);
+        again = this.refreshOwed;
         return;
       }
       this.applying = true;
@@ -533,11 +715,13 @@ class Manager {
       });
     } catch (error) {
       log("the refresh failed; the page stays and tries again:", error);
-      this.refreshOwed = true;
+      this.oweAgain(batch);
       this.refreshTimer = setTimeout(() => this.refresh(), jitter(this.refreshBackoff, 0.3));
       this.refreshBackoff = Math.min(this.refreshBackoff * 2, 30000);
     } finally {
       this.refreshing = false;
+      // Owed again: the answer was stale, the blocks did not fit, or another came meanwhile. A `return` in the `try` comes through here too.
+      if (again) this.refresh();
     }
   }
 }

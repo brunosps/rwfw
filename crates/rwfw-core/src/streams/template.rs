@@ -223,11 +223,14 @@ pub(crate) fn check<'a>(
     }
     for found in uses {
         if table.get(found.pattern).is_none() {
+            let what = match found.owner {
+                Some(event) => format!("event {event} broadcasts on \"{}\"", found.pattern),
+                None => format!("channel!(\"{}\")", found.pattern),
+            };
             problems.push(format!(
-                "{}:{}: channel!(\"{}\"): {}",
+                "{}:{}: {what}: {}",
                 found.file,
                 found.line,
-                found.pattern,
                 no_such_channel(table, found.pattern)
             ));
         }
@@ -267,5 +270,27 @@ mod tests {
              no such channel; did you mean \"shop.orders.{id}\"?"
         );
         assert!(check(&table, &[], uses[..1].iter()).is_ok());
+    }
+
+    #[test]
+    fn the_check_reads_the_broadcasts_of_an_event() {
+        let mut channels = Channels::new();
+        channels.channel("shop.orders.{id}", rules::anyone);
+        let table = ChannelTable::build(channels).unwrap();
+        let uses = [ChannelUse::event(
+            "shop.orders.{order_id}",
+            "shop::events::OrderShipped",
+            "src/events.rs",
+            4,
+        )];
+        let error = check(&table, &[], uses.iter()).unwrap_err().to_string();
+        assert!(
+            error.contains(
+                "src/events.rs:4: event shop::events::OrderShipped broadcasts on \
+                 \"shop.orders.{order_id}\""
+            ),
+            "{error}"
+        );
+        assert!(error.contains("did you mean"), "{error}");
     }
 }

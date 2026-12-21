@@ -642,7 +642,31 @@ nothing comes in 5 s.
 | `next_message().await` | the next message of a data stream, an unnamed event, skipping ticks |
 | `status()`, `header(name)` | the answer's status and a header, for a refusal that is not a stream |
 
-A `StreamEvent` has `name`, `id`, `retry` and `data`, and `json()` reads the data.
+A `StreamEvent` has `name`, `id`, `retry` and `data`, and `json()` reads the data. `channels()` reads
+a refresh's channels, `Some(vec!["blog.posts"])`, and gives `None` for a refresh of everything.
+
+### Blocks
+
+A page whose `<x-stream>` has `block="posts"` answers its refresh with that block alone
+([STREAMS.md](STREAMS.md#blocks)). The request and the response have helpers for it:
+
+```rust
+#[rwfw_macros::test]
+async fn the_list_refreshes_its_block(app: TestApp) {
+    PostFactory::new().title("Live Post").create(&app).await;
+    let answer = app.get("/blog/posts").blocks(&["posts"]).await.assert_ok();
+    assert!(answer.block("posts").contains("Live Post"));
+
+    // A name the template does not have as a block: the whole page.
+    app.get("/blog/posts").blocks(&["nope"]).await.assert_full_page();
+}
+```
+
+- `TestRequest::blocks(&["posts"])` sends `X-Rwfw-Refresh: 1` and `X-Rwfw-Block: posts`, as the
+  script does.
+- `TestResponse::block("posts")` gives the HTML inside `<template data-rwfw-block="posts">`, and
+  fails when the whole page came or the block is not in the answer.
+- `assert_full_page()` checks that no block came.
 
 ### Access that changes
 
@@ -712,11 +736,53 @@ name = "streams"
 required-features = ["testing"]
 ```
 
+An [event](EVENTS.md) with `broadcast` counts as a `channel!`: the app of every binary it is linked
+into declares its channels.
+
 ### In the browser
 
 `crates/rwfw-app/tests/e2e.rs` drives `<x-stream>` in Chromium, for what only a browser shows: the
-morph of a refresh, two streams of a page sharing one connection, a stream that ends and opens again.
+morph of a refresh, two streams of a page sharing one connection, a stream that ends and opens again,
+a block applied with the rest of the page left alone, a refresh that waits for a form in flight.
 It runs with `RWFW_E2E=1` ([A real server](#a-real-server)) and skips without it.
+
+## Events
+
+`app.events()` records each `state.dispatch` of the app since it was built, with the typed event and
+its outcome ([EVENTS.md](EVENTS.md)). The listeners run for real: those of the transaction inside the
+dispatch, the queued ones with `app.jobs().drain()`. There is no fake that cuts them off.
+
+```rust
+#[rwfw_macros::test]
+async fn an_edit_dispatches_post_updated(app: TestApp) {
+    app.sign_in_admin().await;
+    let post = PostFactory::new().create(&app).await;
+    let location = format!("/blog/posts/{}", post.id);
+    app.put(&location)
+        .form(&[("title", "After"), ("body", BODY)])
+        .await
+        .assert_redirect(&location);
+    app.events()
+        .assert_dispatched_where::<PostUpdated>(|event| event.post_id == post.id)
+        .assert_not_dispatched::<PostCreated>();
+}
+```
+
+| Method | What it checks |
+|---|---|
+| `assert_dispatched::<E>()` | at least one `E` held |
+| `assert_dispatched_where::<E>(\|e\| ..)` | one that held passes the check |
+| `assert_dispatched_times::<E>(n)` | exactly `n` held |
+| `assert_not_dispatched::<E>()` | none held |
+| `assert_nothing_dispatched()` | no event held |
+| `assert_dispatched_undone::<E>()` | one was undone |
+| `assert_listener_queued(name).await` | the job of the queued listener `name` went in, in any state |
+
+A dispatch is **undone** when a listener of its own failed, when an outer dispatch rolled back, or
+when the request's transaction rolled back (Postgres; on SQLite a request has no transaction, so its
+dispatches stay). The asserts leave the undone ones out, except `assert_dispatched_undone`, which
+tests the error path. What reached the live pages is `app.bus()`, which on Postgres sees only what
+committed. Without the router of `RwfwApp::build`, `app.events()` panics.
 
 ## Jobs
 

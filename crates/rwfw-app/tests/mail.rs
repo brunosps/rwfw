@@ -1,6 +1,8 @@
 //! R22: the dogfood's mail. `demo.export` ends and sends `demo.export_ready`, with an absolute
-//! link back to the export's page; the preview renders without sending.
+//! link back to the export's page; the preview renders without sending. Since R24 the mail goes
+//! from the queued listener `demo.export_ready_mail` of `ExportFinished`, in a job of its own.
 
+use mod_demo::events::ExportFinished;
 use mod_demo::export::ExportDemo;
 use mod_demo::mail::ExportReady;
 use rwfw_core::mail::{Address, MailState, Mailable};
@@ -19,6 +21,14 @@ async fn an_export_that_ends_sends_its_mail(app: TestApp) {
         .unwrap();
     let export_id = enqueued.id().unwrap().get();
     app.jobs().drain().await.assert_all_completed();
+    app.events()
+        .assert_dispatched_where::<ExportFinished>(|event| {
+            event.id == export_id
+                && event.notify.as_ref().map(|to| to.email()) == Some("ana@example.com")
+        });
+    app.events()
+        .assert_listener_queued("demo.export_ready_mail")
+        .await;
 
     let mail = app.mail();
     let sent = mail.last_to("ana@example.com");

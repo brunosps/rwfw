@@ -1,4 +1,5 @@
 pub mod channels;
+pub mod events;
 #[cfg(feature = "testing")]
 pub mod factories;
 pub mod migrations;

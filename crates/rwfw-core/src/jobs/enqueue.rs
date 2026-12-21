@@ -41,6 +41,18 @@ pub trait JobConnection: sealed::Sealed + Send + Sync {
     /// The scope the job inherits, `None` for a raw connection.
     #[doc(hidden)]
     fn __scope(&self) -> Option<&Scope>;
+    /// The transaction of a dispatch's listeners, when this is one: an event dispatched in it
+    /// goes in its savepoint and its messages out with the outer dispatch's.
+    #[doc(hidden)]
+    fn __event_db(&self) -> Option<&crate::events::EventDb> {
+        None
+    }
+    /// Run `undo` if the transaction this connection's statements go into rolls back later,
+    /// out of the caller's hands: the request's, for the test harness's record of a dispatch.
+    #[doc(hidden)]
+    fn __on_rollback(&self, undo: Box<dyn FnOnce() + Send>) {
+        drop(undo);
+    }
 }
 
 impl sealed::Sealed for ScopedDb {}
@@ -51,6 +63,9 @@ impl JobConnection for ScopedDb {
     }
     fn __scope(&self) -> Option<&Scope> {
         Some(self.scope())
+    }
+    fn __on_rollback(&self, undo: Box<dyn FnOnce() + Send>) {
+        self.on_rollback(undo);
     }
 }
 
@@ -95,6 +110,26 @@ impl<T: JobConnection + ?Sized> JobConnection for &T {
     }
     fn __scope(&self) -> Option<&Scope> {
         (**self).__scope()
+    }
+    fn __event_db(&self) -> Option<&crate::events::EventDb> {
+        (**self).__event_db()
+    }
+    fn __on_rollback(&self, undo: Box<dyn FnOnce() + Send>) {
+        (**self).__on_rollback(undo);
+    }
+}
+
+impl sealed::Sealed for crate::events::EventDb {}
+impl JobConnection for crate::events::EventDb {
+    type Conn = DatabaseTransaction;
+    fn __connection(&self) -> &DatabaseTransaction {
+        self.__transaction()
+    }
+    fn __scope(&self) -> Option<&Scope> {
+        self.scope()
+    }
+    fn __event_db(&self) -> Option<&crate::events::EventDb> {
+        Some(self)
     }
 }
 

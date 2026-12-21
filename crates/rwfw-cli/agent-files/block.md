@@ -41,6 +41,8 @@ Rules:
   an e-mail provider's SDK of the app's own.
 - A page that shows what others or a job change is `<x-stream>` with a channel declared in the module's
   `channels.rs` (`rwfw docs streams`), never a hand-written SSE route.
+- What other code does after a write is a listener of an event (`rwfw docs events`), not a call copied
+  into each handler that writes.
 - Tests of routes are `#[rwfw_macros::test]` with `TestApp` (`rwfw docs testing`): the app in memory, a
   database per test. Code reads the time with `rwfw_core::clock::now()`, which a test can move.
 

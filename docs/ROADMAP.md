@@ -353,7 +353,7 @@ navegador por um cookie. Vieram com ele o `when` nos Mailables e nos jobs, os ga
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
 | R23 | Canais: `<x-stream>` assinado, `channels.rs` por módulo, endpoint SSE único | R18 | ✅ | [r23-canais](specs/r23-canais.md) |
-| R24 | Eventos: `#[derive(Event)]` dispara refresh por morph (padrão) ou turbo-streams | R04, R23 | ⬜ | — |
+| R24 | Eventos: `#[derive(Event)]`, listeners na transação e em fila, refresh por morph ou pedaço por aba | R04, R23 | ✅ | [r24-eventos](specs/r24-eventos.md) |
 | R25 | WebSocket como transporte opcional | R23 | ⬜ | — |
 
 O R23 ficou pronto e saiu na 0.1.0-alpha.25 em 20/12/2026. Cada módulo declara no `channels.rs` os seus canais e quem ouve cada um
@@ -367,6 +367,18 @@ tempos e quando chega um aviso (o `auth.signed_out` do logout, o `recheck_user`)
 refresh e cai no login. Fora do navegador, o `streams::Data` serve o mesmo protocolo numa rota do app, com
 autenticação própria. Com ele vieram o `channel!`, a seção `streams:`, os ajudantes `app.stream(..)` dos testes, o
 blog e o demo ao vivo e o livereload com geração. O guia é `rwfw docs streams`.
+
+O R24 ficou pronto para a 0.1.0-alpha.26. Um evento é uma struct com `#[derive(Event)]` no `events.rs` do módulo,
+com os canais das páginas que o mostram (`broadcast`), e o handler o dispara uma vez com `state.dispatch(&db, ..)`.
+Os listeners do `listeners.rs` rodam na transação do `dispatch`, num savepoint, ou viram um job `listener:<nome>`
+que o worker roda depois do commit. O `broadcast` sai depois deles. No Postgres, com o `ScopedDb` da requisição,
+é tudo ou nada; o listener que engole um erro SQL é pego (`Aborted`), e a cadeia de eventos para em 8. O refresh
+passa a dizer quais canais mudaram, e a página que marca `<x-stream block="posts">` busca e aplica só esse bloco
+do template, um elemento com o `id` do nome, deixando o resto da página como está. O `stream.js` espera o
+formulário em envio e descarta a resposta de antes de uma visita. Nos testes, `app.events()` grava cada
+`dispatch` e o desfecho. O blog dispara `PostCreated`, `PostUpdated` e `PostDeleted` e atualiza só a lista; a
+exportação do demo termina com `ExportFinished`, um listener na transação e outro em fila. O guia é
+`rwfw docs events`.
 
 ### Onda 5 — serviços e recursos avançados
 
@@ -443,9 +455,11 @@ blog e o demo ao vivo e o livereload com geração. O guia é `rwfw docs streams
   novo enquanto o stream vive: a cada `streams.recheck_secs`, no aviso do logout ou do `recheck_user` e no fim da
   vida máxima (escolha 3 da spec). Um endpoint SSE único no lugar do endpoint por módulo. Presença fica para
   depois.
-- **Eventos (R24):** `#[derive(Event)] #[event(broadcast = "orders.{order_id}")]`. Por padrão manda
-  `<turbo-stream action="refresh">` e a página se recarrega por morph (o `.live()` do Laravel, sem montar HTML
-  no evento). Quando quiser, o evento manda turbo-streams específicos.
+- **Eventos (R24):** `#[derive(Event)] #[event(broadcast = "orders.{order_id}")]`, disparado com
+  `state.dispatch(&db, ..)`. Os listeners rodam na transação ou em fila (escolha 2 da spec). O `broadcast` manda
+  o refresh, e a página o aplica por morph, inteira ou só nos blocos que marca (escolha 1): o HTML sai do GET de
+  cada aba, com a sessão dela, nunca do evento. O turbo-stream montado no servidor e mandado a todos ficou fora
+  (ver "Ainda não discutido"), e a trilha de eventos também (escolha 3).
 - **Várias instâncias (R18):** driver em memória + Postgres LISTEN/NOTIFY. O payload leva só canal e id
   (limite de 8 KB do NOTIFY). Sem Redis. O pg-boss não serve aqui: é fila (com NOTIFY opcional desde a 12.21)
   e entrega cada job a um consumidor só, e o tempo real precisa entregar cada mensagem a todas as instâncias.
@@ -539,6 +553,16 @@ studio só começa com o roadmap inteiro pronto, então a onda 6 vem no fim sem 
 - Qualquer caminho React, Inertia, Vite ou Echo.
 
 ## Ainda não discutido
+
+- **A aba autora poupada do refresh** (R24, escolha 4). Hoje a aba que fez a mudança recarrega pelo redirect do
+  formulário e depois recebe o refresh, que não acha nada para mudar. O desenho seguro está na spec do R24
+  ("Fora do R24"): o request-id selado por HMAC, guardado em cada `<rwfw-stream>`, e o pulo só quando o lote veio
+  todo daquele pedido. Volta quando um app medir o refresh duplo como problema.
+- **O turbo-stream renderizado no servidor e mandado pelo barramento** (R24). O HTML sairia com o contexto de quem
+  dispara, não de quem vê, e não cabe nos 8 KB do NOTIFY. Volta quando um app precisar mandar a mesma mudança a
+  milhares de abas e o GET por aba pesar.
+- **A trilha de eventos (`rwfw_events`)** (R24, escolha 3). O evento não é gravado; quem quer auditoria escreve um
+  listener na transação. Volta quando dois apps quiserem a mesma auditoria pronta.
 
 - **i18n.** O Coffrebox tem um módulo i18n próprio que injeta locale nas props compartilhadas; é candidato a
   subir para o rwfw.

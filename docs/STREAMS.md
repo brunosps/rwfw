@@ -18,9 +18,12 @@ pub fn declare(c: &mut Channels) {
 ```
 
 ```rust
-// POST /blog/posts, after the post is written.
+// POST /blog/posts, after the post is written: publish on the channel...
 let channel = rwfw_core::channel!("blog.posts")?;
 state.bus.publish(Message::new(channel, post_id)).await?;
+
+// ...or dispatch an event whose `broadcast` is the channel (docs/EVENTS.md), as the dogfood does.
+state.dispatch(&state.db, PostCreated { post_id }).await?;
 ```
 
 Every `<x-stream>` of a tab shares one connection to `GET /__rwfw/stream`. The connection is
@@ -121,6 +124,8 @@ template shop/orders/show.html.j2:12: channel('shop.order.{id}'): no such channe
 - **One connection a tab.** The `<rwfw-stream>` elements of a document join one `EventSource`, with
   the newest token of each name, whatever renders them: the layout, the page, a frame. A morph
   that renders new tokens for the same names keeps the connection.
+- **`block="name"`** asks the refresh for that block of the template instead of the whole page
+  ([Blocks](#blocks)).
 - **Its state.** `connected` is on the elements while the stream listens, and `stalled` when it
   did not open in 10 s (a proxy that buffers). The element is hidden; show the state with a
   sibling or `:has()`:
@@ -151,20 +156,28 @@ script.
 
 On each `rwfw-refresh` the script:
 
-1. **Waits for the visit in course.** Between `turbo:visit` and `turbo:load` a refresh waits, and
-   refreshes that wait join into one.
+1. **Waits for the visit and the forms in course.** Between `turbo:visit` and `turbo:load`, and
+   while a form of the tab is being sent (`turbo:submit-start` to `turbo:submit-end`, 30 s at
+   most), a refresh waits, and refreshes that wait join into one. The end of the form lets it go,
+   which covers a 422 that stays on the page and a form inside a frame.
 2. **GETs the page**, `fetch(location.href)` with `Accept: text/html, application/xhtml+xml` and
    `X-Rwfw-Refresh: 1`. That header leaves the flash alone, as a prefetch does: the flash may be
-   the answer to a form sent from another tab.
-3. **Applies it** when the answer is 2xx, a followed redirect or 4xx:
+   the answer to a form sent from another tab. When every channel of the refresh has a `block`
+   here, it asks for the blocks alone ([Blocks](#blocks)).
+3. **Drops an answer from before a visit.** A counter goes up at each `turbo:visit` and
+   `turbo:submit-start`; an answer that arrives after the counter moved is dropped, and the refresh
+   is owed again. The answer of an old refresh does not land on the page a form's redirect just
+   brought.
+4. **Applies it** when the answer is 2xx, a followed redirect or 4xx:
    `Turbo.visit(response.url, { action: "replace", response })`. A redirect to the login
    replaces the page and the history entry; a page on the same path morphs.
-4. **Keeps the page** on a 5xx or a network failure: nothing changes on screen, and the refresh
+5. **Keeps the page** on a 5xx or a network failure: nothing changes on screen, and the refresh
    tries again after 1 s, doubling up to 30 s. A new message joins it.
-5. **Keeps what the person types.** During the morph of a stream's refresh, the field in focus and
+6. **Keeps what the person types.** During the morph of a stream's refresh, the field in focus and
    every field whose value is not the one its HTML gave (`defaultValue`, `defaultChecked`, the
    selected options) stay as they are. The rest of the page updates.
-6. **Stops a loop.** More than 5 refreshes in 10 s pause them for 30 s, with a console warning:
+7. **Stops a loop.** More than 5 refreshes in 10 s (blocks included) pause them for 30 s, with a
+   console warning:
    some GET publishes on a channel its own page listens to ([GET does not publish](#get-does-not-publish)).
 
 What JavaScript controls (an open menu, a component's tab) goes back to the server's HTML in a
@@ -173,6 +186,75 @@ morph. Mark it `data-turbo-permanent` (with an `id`) to keep it.
 **On the server**, messages that come together become one refresh: after a refresh, the next one
 waits at least `streams.refresh_min_ms` (1000), and the first waits up to 2 ms per subscriber of
 the channel (5 s at most), so a channel with 2,000 pages open does not GET at the same millisecond.
+The refresh names the channels of the messages it waited for, `{"c":["shop.board"]}`, or is of
+everything, `1`: after a gap of the bus, at the opening ([Changed since](#changed-since)), before a
+stop, or past 32 channels.
+
+The tab whose form made the change refreshes too: its redirect already brought the new page, and
+the refresh that follows finds nothing to change. Sparing it is not done (ROADMAP, "Ainda não
+discutido").
+
+## Blocks
+
+A page whose live part is one piece (the list of a page with filters, a menu and a form) asks the
+refresh for that piece alone. The piece is a block of the template, one element whose `id` is the
+block's name:
+
+```jinja
+{% block posts %}
+<div id="posts" class="space-y-4">
+  {% for post in posts %}{% include "blog/posts/_card.html.j2" %}{% endfor %}
+  {% if posts | length == 0 %}<p>No posts yet.</p>{% endif %}
+</div>
+{% endblock %}
+
+<x-stream :channel="channel('blog.posts')" block="posts" />
+```
+
+The script asks for blocks when every channel of the refresh has an `<rwfw-stream>` with a `block`
+whose element is on the page, up to 8 names: `X-Rwfw-Block: posts` along with `X-Rwfw-Refresh: 1`.
+Otherwise (a channel without `block`, a refresh of everything, a reopening) it asks for the page.
+The page chooses: two pages on one channel can each ask for their own block, or for the whole page.
+
+**On the server**, a `View` that renders with 200, without `View::fragment` and without
+`Turbo-Frame`, renders the page once and each block. A block comes alone when:
+
+1. it is one element, closed, whose `id` is its name;
+2. it is in the rendered page as it is: a block inside a false `if`, inside a `for`, or that changes
+   at each render (an hour, a random id) does not;
+3. the page has one element with that `id`;
+4. the page does not ask for a reload (`turbo-visit-control`).
+
+Then the answer is one `<template data-rwfw-block="name">` per block, with the header
+`X-Rwfw-Block: posts`. When one fails, the answer is the whole page, and the log (target
+`rwfw::streams`) says why at `info` the first time per template and block, at `debug` after:
+
+```text
+a live page's block answers with the whole page (docs/STREAMS.md, "Blocks") template=blog/posts/index block=posts reason="the block is not part of the rendered page, as it renders"
+```
+
+A header with an invalid name or more than 8 names is ignored. A handler without `View` ignores it
+too, and the script takes what it gets as the whole page. Every `View` answer has
+`Vary: Turbo-Frame` and `Vary: X-Rwfw-Block`, and an answer to `X-Rwfw-Refresh` or
+`X-Rwfw-Block` has `Cache-Control: private, no-store`.
+
+**In the browser**, each block is checked again (one element with its `id`), loses its `<script>`s
+and is applied as a `<turbo-stream action="replace" method="morph">` built through the DOM. The
+field in focus and what the person typed inside the block stay, as in a page's refresh; the rest of
+the page is not touched, so a `<details>` left open, a scroll inside a list or a controller's state
+outside the block stay as they were. A block that does not pass makes the script refresh the whole
+page, with a warning on `localhost`:
+
+```text
+[rwfw-stream] the blocks of a refresh are not one element each with the block's name as id; the page refreshes whole (docs/STREAMS.md, "Blocks")
+```
+
+**The cost:** the handler runs whole and the server renders the page and then the blocks, so it
+spends more CPU, not less. The gain is in the browser: less HTML, a smaller morph, and the rest of
+the page left alone.
+
+The frames of R03 (`Turbo-Frame`) are not used for this: the links inside a frame navigate inside
+it.
 
 ## Publishing: `channel!`
 
@@ -196,9 +278,12 @@ is declared. It encodes each value as a channel does and gives
 only an empty or too long value fails. `Message::new("shop.orders.42", id)` with a plain string
 still works, but nothing checks it: `1.2` would go to `shop.orders.1.2`, which no page hears.
 
+An [event](EVENTS.md)'s `broadcast` publishes the same way, with `publish_in` on the connection
+of the dispatch, after its listeners.
+
 A job that reports progress does the same (the dogfood's `demo.export`,
 `crates/modules/demo/src/export.rs`): each step writes its percent through `ctx.state().db` and
-then publishes on `demo.exports.{id}`; the end publishes with `publish_in(ctx.db(), ..)`, which goes
+then publishes on `demo.exports.{id}`; the end dispatches `ExportFinished`, whose `broadcast` goes
 out with the job's completion, so the page reads "done".
 
 Every `channel!` linked into a binary is checked at the boot of every app built in that binary.
@@ -230,7 +315,7 @@ reconnects with the same URL, and the `u` and the rule at each connection do tha
 | Event | Data | When |
 |---|---|---|
 | `rwfw-open` | `{"v":1,"hide":30}` | first, after a 2 KB comment that goes through proxies' buffers; `retry:` 1 to 10 s |
-| `rwfw-refresh` | `1` | GET the page again |
+| `rwfw-refresh` | `{"c":[…]}` or `1` | GET the page again: the channels that changed, or everything |
 | `rwfw-tick` | `0` | every `streams.tick_secs` (15) of silence |
 | `rwfw-stop` | `{"reason":…}` | the last event ([Stops](#stops)) |
 
@@ -471,7 +556,10 @@ async fn a_new_post_refreshes_the_list(app: TestApp) {
 - `app.data_stream("/sync/events")` opens a route of the app's own ([`streams::Data`](#outside-the-browser-streamsdata)).
 - A `TestStream` has `next_event()`, `wait_for(name)`, `assert_refresh()`,
   `assert_stopped("denied")`, `assert_quiet(duration)` (ticks allowed) and `next_message()` (a data
-  stream's message).
+  stream's message). `StreamEvent::channels()` reads a refresh's channels; `None` is "everything".
+- Blocks: `app.get(path).blocks(&["posts"])` sends the two headers, `response.block("posts")` gives
+  the block's HTML (and fails when the whole page came), and `assert_full_page()` checks that the
+  whole page came.
 - `rwfw_core::streams::recheck_user(&app.state().bus, app.db(), user)` sends the notice a role
   change would; `app.sign_out()` publishes `auth.signed_out` as the logout does; `app.travel(..)`
   moves the clock the checks read.
@@ -485,4 +573,5 @@ async fn a_new_post_refreshes_the_list(app: TestApp) {
 
 A GET that publishes on a channel its own page listens to makes a loop: the page refreshes, its GET
 publishes, the page refreshes. The script stops it after 5 refreshes in 10 s and says so in the
-console. Publish where the data changes: in the POST, the job, the command.
+console. Publish where the data changes: in the POST, the job, the command. The same goes for an
+[event](EVENTS.md) with `broadcast`.

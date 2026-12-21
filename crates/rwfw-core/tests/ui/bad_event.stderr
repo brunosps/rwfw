@@ -1,0 +1,60 @@
+error: "{order}" is not a field of NotAField; the fields are order_id, carrier
+ --> tests/ui/bad_event.rs:4:21
+  |
+4 | #[event(broadcast = "shop.orders.{order}")]
+  |                     ^^^^^^^^^^^^^^^^^^^^^
+
+error: an event has at most 8 broadcasts
+  --> tests/ui/bad_event.rs:20:17
+   |
+20 |     broadcast = "a.9"
+   |                 ^^^^^
+
+error: `missing` is not a field of NoIdField; the fields are order_id
+  --> tests/ui/bad_event.rs:25:14
+   |
+25 | #[event(id = missing)]
+   |              ^^^^^^^
+
+error: #[derive(Event)] needs a struct with named fields, or a unit struct, not an enum
+  --> tests/ui/bad_event.rs:31:6
+   |
+31 | enum AnEnum {
+   |      ^^^^^^
+
+error: #[derive(Event)] needs a struct with named fields, or a unit struct, not a tuple struct
+  --> tests/ui/bad_event.rs:36:8
+   |
+36 | struct ATuple(i64);
+   |        ^^^^^^
+
+error: an event has no generics or lifetimes: it is stored and serialized as it is
+  --> tests/ui/bad_event.rs:39:15
+   |
+39 | struct Generic<T> {
+   |               ^
+
+error: unknown key; the keys are broadcast, id and name
+  --> tests/ui/bad_event.rs:44:9
+   |
+44 | #[event(color = "red")]
+   |         ^^^^^
+
+error: `{a b}`: a parameter's name is lower-case letters, digits and `_`
+  --> tests/ui/bad_event.rs:50:21
+   |
+50 | #[event(broadcast = "shop.{a b}")]
+   |                     ^^^^^^^^^^^^
+
+error[E0277]: `Opaque` doesn't implement `std::fmt::Display`
+  --> tests/ui/bad_event.rs:60:5
+   |
+60 |     thing: Opaque,
+   |     ^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `std::fmt::Display` is not implemented for `Opaque`
+  --> tests/ui/bad_event.rs:55:1
+   |
+55 | struct Opaque;
+   | ^^^^^^^^^^^^^
+   = note: required for the cast from `&Opaque` to `&dyn std::fmt::Display`

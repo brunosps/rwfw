@@ -673,8 +673,9 @@ the `if` or `for` around it: a block inside `{% if user.is_admin %}` would other
 who asks for it. Keep the condition inside the block. A block inside a `for` loop never qualifies.
 
 `render_status` works the same way, so a form inside a frame that fails validation gets its block back with
-status 422. Every response from `render` and `render_status` carries `Vary: Turbo-Frame`, so no cache hands
-a fragment to a normal page load.
+status 422. Every response from `render` and `render_status` carries `Vary: Turbo-Frame` and
+`Vary: X-Rwfw-Block` (a live page's blocks, [STREAMS.md](STREAMS.md#blocks)), so no cache hands a fragment to a
+normal page load.
 
 **Pick a block yourself** with `v.fragment(..)`, which also works for Turbo Stream payloads:
 

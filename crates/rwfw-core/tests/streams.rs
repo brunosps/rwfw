@@ -381,7 +381,12 @@ async fn a_message_refreshes_the_page() {
         .await
         .unwrap();
     let refresh = stream.assert_refresh().await;
-    assert_eq!(refresh.data, "1");
+    // R24: the refresh names the channel whose message came.
+    assert_eq!(refresh.data, r#"{"c":["live.domains.acme:2Ecom"]}"#);
+    assert_eq!(
+        refresh.channels(),
+        Some(vec!["live.domains.acme:2Ecom".to_string()])
+    );
     let id: u64 = refresh.id.unwrap().parse().unwrap();
     assert!(id <= rwfw_core::streams::now_ms());
     // Another channel is not this page's.
@@ -409,7 +414,10 @@ async fn a_page_older_than_a_message_refreshes_at_once() {
     let mut stream = app.stream(&[&token]).since(page).open().await;
     let open = stream.wait_for("rwfw-open").await;
     assert_eq!(open.id, None, "a refresh is owed: not in sync");
-    stream.assert_refresh().await;
+    // "Changed since" does not say which channel: everything.
+    let refresh = stream.assert_refresh().await;
+    assert_eq!(refresh.data, "1");
+    assert_eq!(refresh.channels(), None);
 
     // Nothing new since a later instant: in sync, no refresh.
     let later = rwfw_core::streams::now_ms() + 2_100;
@@ -590,7 +598,7 @@ async fn a_gap_refreshes_and_the_end_of_the_bus_stops() {
     let token = app.channel_token("live.orders.{id}", &[("id", "6")], None);
     let mut stream = opened(&app, &[&token]).await;
     app.bus().await.gap().await;
-    stream.assert_refresh().await;
+    assert_eq!(stream.assert_refresh().await.data, "1");
 
     app.state().bus.close();
     let stop = stream.assert_stopped("renew").await;
@@ -632,6 +640,7 @@ async fn the_window_joins_the_next_messages() {
     }
     // One refresh at the end of the window, for the four.
     let second = stream.assert_refresh().await;
+    assert_eq!(second.channels(), Some(vec!["live.orders.30".to_string()]));
     let gap =
         second.id.unwrap().parse::<u64>().unwrap() - first.id.unwrap().parse::<u64>().unwrap();
     assert!(gap >= 900, "{gap}");
@@ -698,7 +707,52 @@ async fn the_lifetime_sends_the_owed_refresh_first() {
         .unwrap();
     let event = stream.next_within(Duration::from_secs(5)).await.unwrap();
     assert_eq!(event.name.as_deref(), Some("rwfw-refresh"), "{event:?}");
+    // The last refresh before a stop is of everything.
+    assert_eq!(event.data, "1");
     stream.assert_stopped("renew").await;
+}
+
+#[rwfw_macros::test]
+async fn a_refresh_names_the_channels_of_the_messages_it_waited_for() {
+    let app = TestApp::builder()
+        .config("streams.refresh_min_ms", 1_000)
+        .boot(build, run_migrations)
+        .await;
+    let forty = app.channel_token("live.orders.{id}", &[("id", "40")], None);
+    let forty_one = app.channel_token("live.orders.{id}", &[("id", "41")], None);
+    let mut stream = opened(&app, &[&forty, &forty_one]).await;
+    let bus = &app.state().bus;
+    bus.publish(Message::new("live.orders.40", "1"))
+        .await
+        .unwrap();
+    let first = stream.assert_refresh().await;
+    assert_eq!(first.channels(), Some(vec!["live.orders.40".to_string()]));
+    // Inside the window: both channels, once each, in one refresh.
+    bus.publish(Message::new("live.orders.41", "2"))
+        .await
+        .unwrap();
+    bus.publish(Message::new("live.orders.40", "3"))
+        .await
+        .unwrap();
+    bus.publish(Message::new("live.orders.41", "4"))
+        .await
+        .unwrap();
+    let second = stream.assert_refresh().await;
+    assert_eq!(
+        second.channels(),
+        Some(vec![
+            "live.orders.40".to_string(),
+            "live.orders.41".to_string()
+        ])
+    );
+    // A gap in the window makes the next one a refresh of everything.
+    bus.publish(Message::new("live.orders.40", "5"))
+        .await
+        .unwrap();
+    app.bus().await.gap().await;
+    let third = stream.assert_refresh().await;
+    assert_eq!(third.data, "1");
+    stream.assert_quiet(Duration::from_millis(1_300)).await;
 }
 
 #[rwfw_macros::test]

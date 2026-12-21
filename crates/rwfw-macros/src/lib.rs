@@ -2,9 +2,11 @@ use proc_macro::TokenStream;
 
 mod channel;
 mod embed_templates;
+mod event;
 mod factory;
 mod input;
 mod job;
+mod listener;
 mod mailable;
 mod reactive;
 mod route;
@@ -230,4 +232,57 @@ pub fn action(_attr: TokenStream, item: TokenStream) -> TokenStream {
         #item
     }
     .into()
+}
+
+/// An event: `#[derive(Event)]` with `#[event(broadcast = "shop.orders.{order_id}", id = order_id)]`.
+///
+/// - `broadcast = "pattern"` (up to 8, repeatable): one bus message each time the event is
+///   dispatched. Each `{param}` must be a field of the struct (checked at compile time, with the
+///   rules of `channel!`), and the field must be `Display`.
+/// - `id = field` (optional): the message's `id`. Without it the `id` is empty.
+/// - `name = "shop.order_shipped"` (optional): the name in logs and test failures. Without it, the
+///   path of the type.
+/// - It applies to a struct with named fields, or a unit struct, with no generics.
+/// - `RwfwApp::build` checks each `broadcast` against the declared channels.
+///
+/// ```ignore
+/// #[derive(Event)]
+/// #[event(broadcast = "shop.orders.{order_id}", broadcast = "shop.board", id = order_id)]
+/// pub struct OrderShipped {
+///     pub order_id: i64,
+///     pub carrier: String,
+/// }
+/// ```
+///
+/// The guide is `docs/EVENTS.md`.
+#[proc_macro_derive(Event, attributes(event))]
+pub fn derive_event(item: TokenStream) -> TokenStream {
+    event::derive_event(item)
+}
+
+/// A listener of the transaction: `#[listener(name = "shop.record_shipment")]` on an
+/// `async fn(event: &OrderShipped, ctx: &EventContext<'_>) -> Result<(), E>` with
+/// `E: Into<AppError>`.
+///
+/// - `name` is required: `[a-z0-9_.:-]`, 1 to 91 bytes, unique in the program. It is the name in
+///   logs and in tests.
+/// - The listener runs inside `state.dispatch(..)`, in the transaction of the dispatch, in the
+///   order of the names; an error rolls back what the listeners did.
+/// - The function stays as written; the macro registers it for the event type.
+///
+/// With `queued`, the listener runs in the worker, after the commit, with retries:
+/// `#[listener(queued, name = "shop.email_customer", queue = "mail", attempts = 5)]` on an
+/// `async fn(event: OrderShipped, ctx: JobContext) -> Result<(), E>` with `E: Into<JobError>`.
+///
+/// - The event goes by value, and must be `Serialize + DeserializeOwned`: it is the job's args
+///   (`jobs.max_args_bytes` applies; an event over it makes the dispatch fail, and nothing runs).
+/// - The dispatch enqueues the job, named `listener:<name>`, in its own transaction, with the
+///   scope of the connection, and the depth the event was dispatched at.
+/// - The keys `queue`, `attempts`, `backoff`, `timeout`, `unique` (`"pending"` or `"active"`),
+///   `sensitive` and `when` are those of `#[job]`; they are errors without `queued`.
+///
+/// The guide is `docs/EVENTS.md`.
+#[proc_macro_attribute]
+pub fn listener(attr: TokenStream, item: TokenStream) -> TokenStream {
+    listener::listener_impl(attr, item)
 }

@@ -15,6 +15,7 @@ pub mod csrf;
 pub mod db;
 pub mod dev_reload;
 pub mod error;
+pub mod events;
 pub mod flash;
 pub mod forms;
 pub mod health;
@@ -53,6 +54,11 @@ pub use rwfw_macros::sql;
 /// `Result<`[`streams::ChannelName`]`, `[`streams::ChannelError`]`>`; the guide is
 /// `docs/STREAMS.md`.
 pub use rwfw_macros::channel;
+
+/// A listener of the transaction: `#[listener(name = "shop.record_shipment")]` on an
+/// `async fn(event: &OrderShipped, ctx: &EventContext<'_>)`, run by `state.dispatch(..)`; the
+/// guide is `docs/EVENTS.md`.
+pub use rwfw_macros::listener;
 
 /// Not public API: what the `rwfw-macros` expansions name.
 #[doc(hidden)]

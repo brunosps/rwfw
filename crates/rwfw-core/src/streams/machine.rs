@@ -1,7 +1,7 @@
 //! One stream's life: the events it sends, the refresh it owes, its timers, its checks and its
 //! end (`docs/STREAMS.md`, "The protocol").
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt::Write as _;
 use std::future::Future;
@@ -52,9 +52,59 @@ pub(crate) fn sse(name: Option<&str>, id: Option<u64>, retry: Option<u64>, data:
     out
 }
 
-/// `rwfw-refresh`, with the instant it is sent: the GET it causes reads after it.
+/// `rwfw-refresh`, with the instant it is sent: the GET it causes reads after it. `data: 1` is
+/// a refresh of everything.
 pub(crate) fn refresh_event() -> String {
     sse(Some("rwfw-refresh"), Some(now_ms()), None, "1")
+}
+
+/// A batch of more channels than this is a refresh of everything.
+const MAX_BATCH: usize = 32;
+
+/// What a page's owed refresh is for: the channels whose messages came while it waited, or
+/// everything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Batch {
+    Channels(BTreeSet<String>),
+    /// A gap, the opening's "changed since", or more than [`MAX_BATCH`] channels.
+    All,
+}
+
+impl Batch {
+    fn empty() -> Self {
+        Batch::Channels(BTreeSet::new())
+    }
+
+    /// Add a message's channel; "everything" takes in the rest.
+    fn add(&mut self, channel: &str) {
+        let Batch::Channels(channels) = self else {
+            return;
+        };
+        if channels.contains(channel) {
+            return;
+        }
+        if channels.len() >= MAX_BATCH {
+            *self = Batch::All;
+        } else {
+            channels.insert(channel.to_string());
+        }
+    }
+
+    /// The `rwfw-refresh` of the batch: `data: {"c":[..]}`, or `data: 1` for everything.
+    fn event(&self) -> String {
+        match self {
+            Batch::Channels(channels) if !channels.is_empty() => {
+                let data = serde_json::json!({ "c": channels });
+                sse(
+                    Some("rwfw-refresh"),
+                    Some(now_ms()),
+                    None,
+                    &data.to_string(),
+                )
+            }
+            _ => refresh_event(),
+        }
+    }
 }
 
 /// Why a stream stops (`docs/STREAMS.md`, "Stops").
@@ -369,6 +419,12 @@ async fn run(live: Live, sender: mpsc::Sender<Result<Bytes, Infallible>>) {
     let mut notice_at: Option<Instant> = None;
     let mut last_check: Option<Instant> = None;
     let mut due_at = due.map(|wait| opened + wait);
+    // The opening's "changed since" does not know which channels changed.
+    let mut batch = if due.is_some() {
+        Batch::All
+    } else {
+        Batch::empty()
+    };
     let mut last_refresh: Option<Instant> = None;
     let mut out = Writer {
         sender,
@@ -470,11 +526,13 @@ async fn run(live: Live, sender: mpsc::Sender<Result<Bytes, Infallible>>) {
                         let at = Instant::now() + Duration::from_millis(fan_out);
                         due_at = Some(not_before(at, last_refresh, refresh_min));
                     }
+                    batch.add(message.channel());
                 }
                 Some(Delivery::Gap(_)) => {
                     let wait = unknown_wait(&state);
                     let at = not_before(Instant::now() + wait, last_refresh, refresh_min);
                     due_at = Some(due_at.map_or(at, |old| old.min(at)));
+                    batch = Batch::All;
                 }
             },
             () = tokio::time::sleep_until(wake) => {
@@ -483,7 +541,8 @@ async fn run(live: Live, sender: mpsc::Sender<Result<Bytes, Infallible>>) {
                     due_at = None;
                     last_refresh = Some(now);
                     registry.refreshed();
-                    if !out.send(refresh_event()).await {
+                    let event = std::mem::replace(&mut batch, Batch::empty()).event();
+                    if !out.send(event).await {
                         break "client left";
                     }
                 }
@@ -670,6 +729,34 @@ mod tests {
                 .unwrap();
         let retry = data["retry"].as_u64().unwrap();
         assert!((60_000..=300_000).contains(&retry), "{retry}");
+    }
+
+    #[test]
+    fn a_batch_names_its_channels_up_to_32() {
+        let mut batch = Batch::empty();
+        assert!(batch.event().contains("data: 1\n"));
+        batch.add("shop.orders.42");
+        batch.add("shop.board");
+        batch.add("shop.board");
+        assert!(
+            batch
+                .event()
+                .contains("data: {\"c\":[\"shop.board\",\"shop.orders.42\"]}\n"),
+            "{}",
+            batch.event()
+        );
+        let mut batch = Batch::empty();
+        for n in 0..MAX_BATCH {
+            batch.add(&format!("c.{n}"));
+        }
+        assert!(matches!(&batch, Batch::Channels(channels) if channels.len() == MAX_BATCH));
+        batch.add("c.0");
+        assert_ne!(batch, Batch::All);
+        batch.add("c.extra");
+        assert_eq!(batch, Batch::All);
+        assert!(batch.event().contains("data: 1\n"));
+        batch.add("c.more");
+        assert_eq!(batch, Batch::All);
     }
 
     #[test]

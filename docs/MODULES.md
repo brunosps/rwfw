@@ -20,6 +20,8 @@ crates/modules/blog/
 │   ├── schedule.rs             # the module's schedules (SCHEDULE.md)
 │   ├── limits.rs               # the module's rate limits and outbound budgets (LIMITS.md)
 │   ├── channels.rs             # the channels its live pages listen to, and who may (STREAMS.md)
+│   ├── events.rs               # what happens in the module: its events (EVENTS.md)
+│   ├── listeners.rs            # what reacts to them, in the transaction or queued (EVENTS.md)
 │   ├── mail.rs                 # the module's Mailables (MAIL.md)
 │   ├── migrations/
 │   │   ├── mod.rs              # the ordered list of migrations
@@ -406,6 +408,36 @@ ctx.state().bus.publish(Message::new(channel, percent)).await?;
 - A channel that belongs to no module, or depends on the config, goes in `RwfwApp::channels(|c| ..)`
   in `build_app`.
 
+## Events
+
+What happens in the module (a post created, an export finished) is an event in `src/events.rs`, and
+the code that reacts to it is a listener in `src/listeners.rs`, both declared in `lib.rs`
+(`pub mod events; pub mod listeners;`). A handler or a job dispatches the event once; the listeners
+run in its transaction or in the worker, and the event's `broadcast` refreshes the live pages
+(`rwfw docs events`):
+
+```rust
+// crates/modules/blog/src/events.rs
+#[derive(Event)]
+#[event(broadcast = "blog.posts", id = post_id)]
+#[event(broadcast = "blog.posts.{post_id}")]
+pub struct PostUpdated {
+    pub post_id: i32,
+}
+```
+
+```rust
+// the handler, after the post is written
+state.dispatch(&state.db, PostUpdated { post_id }).await?;
+```
+
+- What other code does after a write is a listener of an event, not a call copied into each
+  handler that writes.
+- A listener of another module's event lives in the module that reacts, with that module's name
+  (`billing.on_order_shipped`): listeners are found in every linked crate.
+- The boot checks that every `broadcast` names a declared channel, and that no two listeners share a
+  name.
+
 ## Mail
 
 A module declares its Mailables in `src/mail.rs`, with `#[mailable(name = "<module>.<mail>")]`
@@ -647,6 +679,7 @@ It creates `crates/modules/billing/` with:
 - `src/schedule.rs` with an empty `declare`, called by `Module::schedule`;
 - `src/limits.rs` with an empty `declare`, called by `Module::limits`;
 - `src/channels.rs` with an empty `declare`, called by `Module::channels`, and an example in a comment;
+- `src/events.rs` and `src/listeners.rs`, each with an example in a comment, declared in `lib.rs`;
 - `src/mail.rs` with a Mailable in a comment, and `web/templates/mail/` (with a `.gitkeep`);
 - `src/routes/index.rs` and `web/templates/index.html.j2`, the page at `/billing`;
 - `fn templates()` with `embed_templates!("web/templates")`, and the `build.rs` that rebuilds the crate when

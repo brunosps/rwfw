@@ -1,6 +1,6 @@
 ---
 name: rwfw-testing
-description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, turbo-streams, the database, the bus and live pages (streams), jobs and schedules, the cache, rate limits and budgets, two instances of the app, or anything that depends on the time. Use before adding a test or changing code that reads the current time."
+description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, turbo-streams, the database, the bus and live pages (streams, blocks), events and listeners, jobs and schedules, the cache, rate limits and budgets, two instances of the app, or anything that depends on the time. Use before adding a test or changing code that reads the current time."
 ---
 <!-- rwfw:generated -->
 
@@ -45,8 +45,14 @@ description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, 
      &[("id", "42")], Some(user.id));`, `let mut stream = app.stream(&[&token]).open().await;`,
      `stream.wait_for("rwfw-open").await`, then the write, then `stream.assert_refresh().await`. Also
      `assert_stopped(reason)`, `assert_quiet(duration)`, `app.data_stream(path)` and `next_message()`;
-     `recheck_user`, `app.sign_out()` and `app.travel(..)` move the checks. A test that uses `channel!`
-     may need a `[[test]]` of its own (`rwfw docs testing`, "Live pages");
+     `recheck_user`, `app.sign_out()` and `app.travel(..)` move the checks. A refresh's `channels()` names
+     what changed (`None` is everything). A block: `app.get(path).blocks(&["posts"]).await` and
+     `.block("posts")`, or `.assert_full_page()`. A test that uses `channel!`, or an event with
+     `broadcast`, may need a `[[test]]` of its own (`rwfw docs testing`, "Live pages");
+   - events: `app.events().assert_dispatched_where::<E>(|e| ..)`, `assert_dispatched_times::<E>(n)`,
+     `assert_not_dispatched::<E>()`, `assert_dispatched_undone::<E>()` for the error path, and
+     `assert_listener_queued("<module>.<listener>").await`; the listeners run for real, the queued ones
+     with `app.jobs().drain()` (`rwfw docs testing`, "Events");
    - a test of jobs takes `let jobs = app.jobs();` and runs them with `jobs.run_due()`, `jobs.drain()` or
      `jobs.perform(job)`; never a worker of its own. A fake service goes in with
      `TestApp::builder().provide(..)` (the `rwfw-jobs` skill);

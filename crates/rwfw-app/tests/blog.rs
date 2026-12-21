@@ -7,6 +7,7 @@
 //! Postgres with `RWFW_TEST_DATABASE_URL`. A post or a user that only sets the scene comes
 //! from a factory (R14a).
 
+use mod_blog::events::{PostCreated, PostDeleted, PostUpdated};
 use mod_blog::factories::PostFactory;
 use rwfw_core::testing::{TestApp, UserFactory};
 use sea_orm::ConnectionTrait as _;
@@ -167,13 +168,16 @@ fn list_token(page: &str) -> String {
     page[start..start + page[start..].find('"').unwrap()].to_string()
 }
 
-/// The list is a live page on `blog.posts`: anyone may listen, as anyone may read it.
+/// The list is a live page on `blog.posts`: anyone may listen, as anyone may read it. A new
+/// post is the event `PostCreated`, whose message names the channel, and the list's refresh
+/// asks only for its block `posts` (R24).
 #[rwfw_macros::test]
 async fn the_list_listens_to_new_posts(app: TestApp) {
     let page = app.get("/blog/posts").await.assert_ok();
     let token = list_token(&page.text());
     assert!(token.contains(".blog.posts."), "{token}");
     assert_eq!(page.header("cache-control"), Some("private"));
+    page.assert_select(r#"rwfw-stream[block="posts"]"#);
 
     let mut stream = app.stream(&[&token]).open().await;
     stream.wait_for("rwfw-open").await;
@@ -182,12 +186,57 @@ async fn the_list_listens_to_new_posts(app: TestApp) {
         .form(&[("title", "Live Post"), ("body", BODY)])
         .await
         .assert_status(303);
-    // The refresh: the page's GET brings the new card at the top, by morph.
-    stream.assert_refresh().await;
-    app.get("/blog/posts")
+    // The refresh names `blog.posts`; the page asks for its block, which brings the new card
+    // at the top, by morph.
+    let refresh = stream.assert_refresh().await;
+    assert_eq!(refresh.channels(), Some(vec!["blog.posts".to_string()]));
+    app.events()
+        .assert_dispatched_times::<PostCreated>(1)
+        .assert_not_dispatched::<PostUpdated>();
+    let answer = app.get("/blog/posts").blocks(&["posts"]).await.assert_ok();
+    assert!(
+        answer.block("posts").contains("Live Post"),
+        "{}",
+        answer.text()
+    );
+}
+
+/// The block `posts` comes alone also when the list is empty: its one element holds the note.
+#[rwfw_macros::test]
+async fn the_empty_list_is_a_block_too(app: TestApp) {
+    let answer = app.get("/blog/posts").blocks(&["posts"]).await.assert_ok();
+    let block = answer.block("posts");
+    assert!(
+        block.trim_start().starts_with("<div id=\"posts\""),
+        "{block}"
+    );
+    assert!(block.contains("No posts yet"), "{block}");
+}
+
+/// An edit is `PostUpdated`: the lists refresh, and so does the post's own page, a live page on
+/// `blog.posts.{post_id}`.
+#[rwfw_macros::test]
+async fn an_edit_refreshes_the_post_page(app: TestApp) {
+    app.sign_in_admin().await;
+    let location = a_post(&app, "Before").await;
+    let page = app.get(&location).await.assert_ok();
+    let token = list_token(&page.text());
+    let id = location.rsplit('/').next().unwrap();
+    assert!(token.contains(&format!(".blog.posts.{id}.")), "{token}");
+
+    let mut stream = app.stream(&[&token]).open().await;
+    stream.wait_for("rwfw-open").await;
+    app.put(&location)
+        .form(&[("title", "After"), ("body", BODY)])
         .await
-        .assert_ok()
-        .assert_see_text("Live Post");
+        .assert_redirect(&location);
+    let refresh = stream.assert_refresh().await;
+    assert_eq!(refresh.channels(), Some(vec![format!("blog.posts.{id}")]));
+    let id: i32 = id.parse().unwrap();
+    app.events()
+        .assert_dispatched_where::<PostUpdated>(|event| event.post_id == id)
+        .assert_not_dispatched::<PostCreated>();
+    app.get(&location).await.assert_see_text("After");
 }
 
 /// Two instances of the app on one database: a post created on one refreshes a list open on
@@ -217,6 +266,7 @@ async fn delete_post(app: TestApp) {
     let location = a_post(&app, "To Delete").await;
 
     app.delete(&location).await.assert_redirect("/blog/posts");
+    app.events().assert_dispatched_times::<PostDeleted>(1);
     app.get(&location).await.assert_not_found();
     app.assert_database_missing("blog_posts", json!({"title": "To Delete"}))
         .await;

@@ -461,12 +461,23 @@ sql!("UPDATE demo_exports SET percent = {percent}, updated_at = {now} WHERE id =
     .execute(&ctx.state().db)
     .await?;
 ctx.state().bus.publish(Message::new(channel.clone(), percent)).await?;
-// the end: the message goes out with the job's completion, so the page reads "done"
-ctx.state().bus.publish_in(ctx.db(), Message::new(channel, "done")).await?;
+// the end, a fact: an event in the job's transaction, whose listeners mark the export finished
+// and queue the mail, and whose `broadcast` goes out with the job's completion
+ctx.state().dispatch(ctx.db(), ExportFinished { id, rows: self.rows, notify: self.notify }).await?;
 ```
 
 `POST /demo/export` writes the export's row and enqueues the job in the request's transaction, and
 answers 303 to `/demo/exports/{id}`, a live page that refreshes at each step.
+
+## Listeners
+
+A queued listener of an event ([EVENTS.md](EVENTS.md), `rwfw docs events`) is a job named
+`listener:<name>`, with the listener's options and the args `{"event": .., "depth": n}`; the
+dispatch enqueues it in its transaction, with its connection's scope. `rwfw jobs list --name
+listener:shop.email_customer` shows one listener's queue. The prefix `listener:` is the
+framework's, as `mail:` is: `#[job(name = "listener:..")]` does not compile, and the registry
+refuses it. The first queued listener of an app registers a job, so its `main.rs` then needs
+`rwfw_core::process::run` ([Roles, the process and the shutdown](#roles-the-process-and-the-shutdown)).
 
 ## Mail
 

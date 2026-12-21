@@ -27,6 +27,9 @@ pub struct JobRegistration {
     /// The job of a Mailable (`mail:<name>`), which `#[mailable]` registers: only these may
     /// use the `mail:` prefix.
     pub(crate) mailable: bool,
+    /// The job of a queued listener (`listener:<name>`), which `#[listener(queued)]`
+    /// registers: only these may use the `listener:` prefix.
+    pub(crate) listener: bool,
     /// [`Job::WHEN`]: whether the type is on in an app.
     pub(crate) when: Option<fn(&crate::config::AppConfig) -> bool>,
 }
@@ -43,6 +46,7 @@ impl JobRegistration {
             on_dead: on_dead_erased::<J>,
             key: key_erased::<J>,
             mailable: false,
+            listener: false,
             when: J::WHEN,
         }
     }
@@ -51,6 +55,13 @@ impl JobRegistration {
     pub const fn mailable<J: Job>(type_name: &'static str, module_path: &'static str) -> Self {
         let mut registration = Self::new::<J>(type_name, module_path);
         registration.mailable = true;
+        registration
+    }
+
+    /// The job of a queued listener, `listener:<name>`: `#[listener(queued)]` registers it.
+    pub const fn listener<J: Job>(type_name: &'static str, module_path: &'static str) -> Self {
+        let mut registration = Self::new::<J>(type_name, module_path);
+        registration.listener = true;
         registration
     }
 }
@@ -99,6 +110,8 @@ pub(crate) struct Registry {
 
 /// The prefix of the jobs of the Mailables.
 pub(crate) const MAIL_PREFIX: &str = "mail:";
+
+use crate::events::LISTENER_PREFIX;
 
 /// The crates whose jobs may use the `rwfw.` prefix.
 const FRAMEWORK_CRATES: [&str; 4] = ["rwfw_core", "rwfw_tauri", "rwfw_cli", "rwfw_shared"];
@@ -181,10 +194,26 @@ impl Registry {
                     qualified(registration)
                 );
             }
+            if name.starts_with(LISTENER_PREFIX) != registration.listener {
+                if registration.listener {
+                    anyhow::bail!(
+                        "the job of a queued listener is named `listener:<name>`, not `{name}` \
+                         ({})",
+                        qualified(registration)
+                    );
+                }
+                anyhow::bail!(
+                    "job name `{name}` is reserved for queued listeners ({})",
+                    qualified(registration)
+                );
+            }
             let framework = FRAMEWORK_CRATES
                 .iter()
                 .any(|krate| registration.module_path.split("::").next() == Some(krate));
-            let bare = name.strip_prefix(MAIL_PREFIX).unwrap_or(name);
+            let bare = name
+                .strip_prefix(MAIL_PREFIX)
+                .or_else(|| name.strip_prefix(LISTENER_PREFIX))
+                .unwrap_or(name);
             if bare.starts_with("rwfw.") && !framework {
                 anyhow::bail!(
                     "job name `{name}` is reserved for rwfw ({})",
@@ -342,6 +371,9 @@ mod tests {
     job_named!(OldReceipt, "mail:billing.receipt");
     job_named!(NoPrefix, "billing.receipt");
     job_named!(Framework, "mail:rwfw.notice");
+    job_named!(ListenerByHand, "listener:shop.email_customer");
+    job_named!(EmailCustomer, "listener:shop.email_customer");
+    job_named!(PlainListener, "shop.email_customer");
 
     static BY_HAND: JobRegistration =
         JobRegistration::new::<MailByHand>("MailByHand", "mod_billing::jobs");
@@ -355,6 +387,13 @@ mod tests {
         JobRegistration::mailable::<Framework>("Framework", "mod_billing::mail");
     static CORE_FRAMEWORK: JobRegistration =
         JobRegistration::mailable::<Framework>("Framework", "rwfw_core::mail");
+
+    static LISTENER_BY_HAND: JobRegistration =
+        JobRegistration::new::<ListenerByHand>("ListenerByHand", "mod_shop::jobs");
+    static EMAIL_CUSTOMER: JobRegistration =
+        JobRegistration::listener::<EmailCustomer>("email_customer", "mod_shop::listeners");
+    static PLAIN_LISTENER: JobRegistration =
+        JobRegistration::listener::<PlainListener>("plain", "mod_shop::listeners");
 
     fn load(registrations: Vec<&'static JobRegistration>) -> anyhow::Result<Registry> {
         Registry::from_registrations(registrations, &JobsConfig::default())
@@ -376,6 +415,17 @@ mod tests {
         );
         assert!(error(vec![&NO_PREFIX]).contains("is named `mail:<name>`"));
         assert!(load(vec![&RECEIPT]).is_ok());
+    }
+
+    #[test]
+    fn the_listener_prefix_belongs_to_the_queued_listeners() {
+        assert_eq!(
+            error(vec![&LISTENER_BY_HAND]),
+            "job name `listener:shop.email_customer` is reserved for queued listeners \
+             (mod_shop::jobs::ListenerByHand)"
+        );
+        assert!(error(vec![&PLAIN_LISTENER]).contains("is named `listener:<name>`"));
+        assert!(load(vec![&EMAIL_CUSTOMER]).is_ok());
     }
 
     #[test]
