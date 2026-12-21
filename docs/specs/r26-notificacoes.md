@@ -1,6 +1,6 @@
 # R26 — Notificações: e-mail e sininho ao vivo, com opt-out
 
-Status: reescrita de 21/12/2026, depois da revisão adversarial; espera a aprovação do Bruno. Depende do R19 (fila), do
+Status: aprovada em 21/12/2026 (reescrita depois da revisão adversarial), para a 0.1.0-alpha.28. Depende do R19 (fila), do
 R22 (e-mail), do R23 (canais) e do R24 (eventos), prontos na 0.1.0-alpha.27.
 
 Os levantamentos, as revisões e as resoluções estão em `~/trabalho/rwfw/r26/`: `pesquisa-codigo.md`,
