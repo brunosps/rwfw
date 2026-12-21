@@ -704,6 +704,7 @@ impl Supervisor {
             }
             crate::services::maintain(&self.state).await;
             crate::mail::maintain::maintain(&self.state, &self.control).await;
+            crate::notifications::maintain::maintain(&self.state, &self.control).await;
         }
     }
 

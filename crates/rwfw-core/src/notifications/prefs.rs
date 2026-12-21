@@ -192,3 +192,17 @@ pub(crate) async fn clear(
     .await?;
     Ok(())
 }
+
+/// How many rows each notification name has: the boot looks for the names no type has.
+pub(crate) async fn by_name(db: &impl ConnectionTrait) -> Result<Vec<(String, i64)>, DbErr> {
+    let table = table(db.get_database_backend());
+    let rows = sql!(
+        "SELECT notification, COUNT(*) AS n FROM {table}
+          GROUP BY notification ORDER BY notification LIMIT 1000"
+    )
+    .all(db)
+    .await?;
+    rows.iter()
+        .map(|row| Ok((row.try_get("", "notification")?, row.try_get("", "n")?)))
+        .collect()
+}

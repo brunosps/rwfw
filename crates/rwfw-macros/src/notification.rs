@@ -239,8 +239,6 @@ fn expand(attr: proc_macro2::TokenStream, item: ItemImpl) -> syn::Result<proc_ma
             ::rwfw_core::notifications::NotificationRegistration::new::<#self_ty>(
                 #has_database,
                 #has_mail,
-                ::core::stringify!(#self_ty),
-                ::core::module_path!(),
             )
         }
     })

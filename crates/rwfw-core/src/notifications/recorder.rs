@@ -15,7 +15,6 @@ pub(crate) struct Sending {
     pub(crate) name: &'static str,
     pub(crate) notification: Box<dyn Any + Send + Sync>,
     pub(crate) recipients: Vec<Recipient>,
-    pub(crate) delivery: Uuid,
     /// The rows: their id and their user.
     pub(crate) stored: Vec<(Uuid, Uuid)>,
     /// The jobs: their id, the index of their recipient and their channel.

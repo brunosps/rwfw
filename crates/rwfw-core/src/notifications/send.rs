@@ -267,7 +267,7 @@ impl Notifications {
             .iter()
             .all(|plan| plan.database.is_none() && plan.outside.is_empty())
         {
-            self.record(notify.notification, &planned, id, Vec::new(), Vec::new());
+            self.record(notify.notification, &planned, Vec::new(), Vec::new());
             return Ok(sent);
         }
         if self.missing_now() {
@@ -281,6 +281,9 @@ impl Notifications {
             .collect();
         let tx = conn.__connection().begin().await?;
         let written = async {
+            if inner.recorder.is_on() {
+                strangers_fail_the_test(&tx, &users, N::NAME).await?;
+            }
             let prefs = if N::MANDATORY {
                 prefs::Prefs::default()
             } else {
@@ -374,7 +377,7 @@ impl Notifications {
             queued = sent.queued,
             "notification sent"
         );
-        self.record(notify.notification, &planned, id, stored, queued);
+        self.record(notify.notification, &planned, stored, queued);
         Ok(sent)
     }
 
@@ -394,7 +397,6 @@ impl Notifications {
         &self,
         notification: N,
         planned: &[Planned],
-        delivery: Uuid,
         stored: Vec<(Uuid, Uuid)>,
         queued: Vec<(i64, usize, &'static str)>,
     ) {
@@ -406,7 +408,6 @@ impl Notifications {
             name: N::NAME,
             notification: Box::new(notification),
             recipients: planned.iter().map(|plan| plan.recipient.clone()).collect(),
-            delivery,
             stored,
             queued,
         });
@@ -485,4 +486,27 @@ fn scope_of<'a, C: JobConnection>(
         return Err(NotifyError::Queue(QueueError::Unscoped(reason)));
     }
     Ok(scope)
+}
+
+/// Under the harness, a `Recipient::user` without a row in `auth_users` (when the table is
+/// there) fails the test: a `vault_id` passed for a `user_id` does not go by in silence. Read
+/// on the caller's connection, from the catalog first: nothing here aborts its transaction.
+async fn strangers_fail_the_test(
+    conn: &impl sea_orm::ConnectionTrait,
+    users: &[Uuid],
+    name: &str,
+) -> Result<(), NotifyError> {
+    if users.is_empty() {
+        return Ok(());
+    }
+    let Some(found) = crate::auth::existing_users(conn, users).await? else {
+        return Ok(());
+    };
+    if let Some(stranger) = users.iter().find(|user| !found.contains(user)) {
+        panic!(
+            "notification {name}: Recipient::user({stranger}) has no row in auth_users; a \
+             Recipient::user takes the id of the user"
+        );
+    }
+    Ok(())
 }

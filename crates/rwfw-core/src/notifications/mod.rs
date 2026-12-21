@@ -10,7 +10,8 @@ pub(crate) mod channel;
 mod config;
 pub(crate) mod database;
 mod job;
-mod mail;
+pub(crate) mod mail;
+pub(crate) mod maintain;
 pub(crate) mod prefs;
 pub(crate) mod recorder;
 mod send;
@@ -485,8 +486,6 @@ pub enum NotifyError {
 #[doc(hidden)]
 pub struct NotificationRegistration {
     pub(crate) name: &'static str,
-    pub(crate) type_name: &'static str,
-    pub(crate) module_path: &'static str,
     pub(crate) mandatory: bool,
     pub(crate) database: bool,
     pub(crate) mail: bool,
@@ -496,16 +495,9 @@ pub struct NotificationRegistration {
 }
 
 impl NotificationRegistration {
-    pub const fn new<N: Notification>(
-        database: bool,
-        mail: bool,
-        type_name: &'static str,
-        module_path: &'static str,
-    ) -> Self {
+    pub const fn new<N: Notification>(database: bool, mail: bool) -> Self {
         Self {
             name: N::NAME,
-            type_name,
-            module_path,
             mandatory: N::MANDATORY,
             database,
             mail,

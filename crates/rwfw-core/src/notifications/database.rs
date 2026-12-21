@@ -735,6 +735,22 @@ pub(crate) async fn forget_about(db: &impl ConnectionTrait, about: &str) -> Resu
         .await
 }
 
+/// Delete the rows created before `before`, read or not, `batch` at a time.
+pub(crate) async fn prune(
+    db: &impl ConnectionTrait,
+    before: DateTime<Utc>,
+    batch: u32,
+) -> Result<u64, DbErr> {
+    let table = table(db.get_database_backend());
+    let before = Sql::time(before);
+    sql!(
+        "DELETE FROM {table} WHERE id IN (
+            SELECT id FROM {table} WHERE created_at < {before} LIMIT {batch})"
+    )
+    .execute(db)
+    .await
+}
+
 /// Whether the three tables are there.
 pub(crate) async fn tables_exist(db: &impl ConnectionTrait) -> bool {
     let schema = match db.get_database_backend() {

@@ -1133,4 +1133,7 @@ async fn without_a_notification_in_the_bell_there_is_no_bell() {
         response.text(),
         "<turbo-frame id=\"rwfw-bell-abc\"></turbo-frame>"
     );
+    // Nor a key in `/health`.
+    let health = app.get("/health").send().await.json_value();
+    assert!(health.get("notifications").is_none(), "{health}");
 }

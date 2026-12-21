@@ -79,6 +79,45 @@ pub(crate) trait ErasedMail: Send + Sync {
     fn recipients(&self) -> Vec<String>;
     fn sensitive(&self) -> bool;
     fn send<'a>(self: Box<Self>, mail: &'a Mail, db: &'a ScopedDb, scope: Scope) -> SendFuture<'a>;
+    /// The mail rendered as the worker would, without sending: `app.notifications().render`.
+    #[cfg(feature = "testing")]
+    fn render(self: Box<Self>, state: crate::app::AppState) -> RenderFuture;
+}
+
+#[cfg(feature = "testing")]
+pub(crate) type RenderFuture = crate::mail::transport::BoxFuture<
+    'static,
+    anyhow::Result<crate::mail::transport::OutgoingMessage>,
+>;
+
+/// The action of a plain mail, as the mail keeps it: a path of the app.
+pub(crate) fn check_action(message: &mut MailMessage) -> Result<(), &'static str> {
+    if let Some((label, path)) = message.action.take() {
+        let Some(path) = crate::flash::local_path(&path) else {
+            return Err("invalid_url: the action of the mail is not a path of the app");
+        };
+        message.action = Some((label, path));
+    }
+    Ok(())
+}
+
+/// A notification's own Mailable: its envelope goes to `address` alone, and a sensitive
+/// notification needs a sensitive Mailable.
+pub(crate) fn check_mailable(
+    mail: &dyn ErasedMail,
+    address: &Address,
+    sensitive: bool,
+) -> Result<(), &'static str> {
+    let mut recipients = mail.recipients();
+    recipients.sort();
+    recipients.dedup();
+    if recipients != [address.email().to_ascii_lowercase()] {
+        return Err("recipient_mismatch: the Mailable's envelope must go to to.address() alone");
+    }
+    if sensitive && !mail.sensitive() {
+        return Err("not_sensitive: a sensitive notification needs a sensitive Mailable");
+    }
+    Ok(())
 }
 
 impl<M: Mailable> ErasedMail for M {
@@ -95,6 +134,11 @@ impl<M: Mailable> ErasedMail for M {
 
     fn send<'a>(self: Box<Self>, mail: &'a Mail, db: &'a ScopedDb, scope: Scope) -> SendFuture<'a> {
         Box::pin(async move { mail.send_in(db, Delivery::new(*self).scope(scope)).await })
+    }
+
+    #[cfg(feature = "testing")]
+    fn render(self: Box<Self>, state: crate::app::AppState) -> RenderFuture {
+        Box::pin(crate::mail::preview::render_value(state, *self, None))
     }
 }
 

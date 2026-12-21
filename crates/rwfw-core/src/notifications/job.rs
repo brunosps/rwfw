@@ -8,11 +8,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::channel::NotifyContext;
-use super::mail::{MailKind, NotificationMail};
+use super::mail::{MailKind, NotificationMail, check_action, check_mailable};
 use super::recorder::Ran;
 use super::{MAIL, MailTo, Notification, Outcome, Recipient, Skip, prefs};
 use crate::jobs::{Failure, Job, JobContext, JobError, JobOptions};
-use crate::mail::{Address, Delivery, MailSendError};
+use crate::mail::{Delivery, MailSendError};
 use crate::scope::Scope;
 
 const TARGET: &str = "rwfw::notifications";
@@ -132,11 +132,9 @@ impl<N: Notification> NotificationJob<N> {
                 if required && !found.verified {
                     return self.skip(ctx, Skip::Unconfirmed);
                 }
-                let address = match &found.name {
-                    Some(name) => Address::named(name.clone(), &found.email),
-                    None => Address::new(&found.email),
-                };
-                address.map_err(|error| fatal(format!("the user's address: {error}")))?
+                found
+                    .address()
+                    .map_err(|error| fatal(format!("the user's address: {error}")))?
             }
         };
         let to = MailTo {
@@ -148,14 +146,7 @@ impl<N: Notification> NotificationJob<N> {
         let state = ctx.state();
         let sent = match notification.to_mail(&to).kind {
             MailKind::Message(mut message) => {
-                if let Some((label, path)) = message.action.take() {
-                    let Some(path) = crate::flash::local_path(&path) else {
-                        return Err(fatal(
-                            "invalid_url: the action of the mail is not a path of the app",
-                        ));
-                    };
-                    message.action = Some((label, path));
-                }
+                check_action(&mut message).map_err(fatal)?;
                 let mail = NotificationMail {
                     to: address,
                     notification: N::NAME.to_string(),
@@ -168,19 +159,7 @@ impl<N: Notification> NotificationJob<N> {
                     .await
             }
             MailKind::Mailable(mail) => {
-                let mut recipients = mail.recipients();
-                recipients.sort();
-                recipients.dedup();
-                if recipients != [address.email().to_ascii_lowercase()] {
-                    return Err(fatal(
-                        "recipient_mismatch: the Mailable's envelope must go to to.address() alone",
-                    ));
-                }
-                if N::options().sensitive && !mail.sensitive() {
-                    return Err(fatal(
-                        "not_sensitive: a sensitive notification needs a sensitive Mailable",
-                    ));
-                }
+                check_mailable(&*mail, &address, N::options().sensitive).map_err(fatal)?;
                 mail.send(&state.mail, ctx.db(), scope).await
             }
         };

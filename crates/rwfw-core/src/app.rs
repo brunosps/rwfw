@@ -574,6 +574,8 @@ impl RwfwApp {
                 tracing::error!(
                     "the rwfw_notifications table is missing: run the app's migrate command"
                 );
+            } else {
+                crate::notifications::maintain::warn_orphans(&notify).await;
             }
         }
         let security = self.config.security();
@@ -1021,7 +1023,8 @@ async fn health_handler(
     axum::extract::State(state): axum::extract::State<AppState>,
 ) -> axum::Json<serde_json::Value> {
     let health = state.jobs.health();
-    axum::Json(serde_json::json!({
+    let notifications = crate::notifications::maintain::health(&state).await;
+    let mut body = serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
         "role": state.role().as_str(),
@@ -1036,7 +1039,12 @@ async fn health_handler(
         "budgets": state.budgets.health(),
         "mail": crate::mail::maintain::health(&state).await,
         "streams": state.streams.health(&state.bus),
-    }))
+    });
+    // Without a notification, no key.
+    if let (Some(notifications), Some(body)) = (notifications, body.as_object_mut()) {
+        body.insert("notifications".to_string(), notifications);
+    }
+    axum::Json(body)
 }
 
 /// Dev-only live-reload stream. Pushes `"css"` / `"reload"` tokens (produced by

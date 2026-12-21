@@ -10,9 +10,11 @@ use uuid::Uuid;
 
 use super::TestApp;
 use crate::app::AppState;
+use crate::mail::SentMail;
+use crate::notifications::mail::{MailKind, NotificationMail, check_action, check_mailable};
 use crate::notifications::recorder::Sending;
 use crate::notifications::{
-    Notification, Notifications, Outcome, Recipient, Skip, StoredNotification,
+    MailTo, Notification, Notifications, Outcome, Recipient, Skip, StoredNotification,
 };
 use crate::sql;
 use crate::sql::Sql;
@@ -47,6 +49,27 @@ pub struct NotificationRun {
     pub recipient: Recipient,
     pub channel: String,
     pub outcome: Outcome,
+}
+
+/// A notification through every path it has: [`TestNotifications::render`].
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct RenderedNotification {
+    /// The bell's row, as `send_in` keeps it: `None` without `to_database`.
+    pub database: Option<RenderedRow>,
+    /// The mail, rendered as the worker would: `None` without `to_mail`.
+    pub mail: Option<SentMail>,
+}
+
+/// The bell's row of a [`RenderedNotification`]: the title and the body cut, the url checked.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct RenderedRow {
+    pub title: String,
+    pub body: Option<String>,
+    pub url: Option<String>,
+    pub data: Option<serde_json::Value>,
+    pub about: Option<String>,
 }
 
 /// A send, with what of it is still in the database.
@@ -274,6 +297,92 @@ impl TestNotifications {
             N::NAME,
             reason.as_str()
         );
+    }
+
+    /// `value` for `to` through every path its impl has, whatever its `via` says: `to_database`
+    /// checked as `send_in` checks it, and `to_mail` rendered as the worker would, without
+    /// sending. A text that breaks fails here, before production. The address of a
+    /// `Recipient::user` comes from `auth_users`.
+    #[track_caller]
+    pub fn render<N: Notification>(
+        &self,
+        value: N,
+        to: Recipient,
+    ) -> impl Future<Output = RenderedNotification> + '_ {
+        let caller = Location::caller();
+        async move {
+            let Some(registration) = crate::notifications::registrations()
+                .find(|registration| (registration.type_id)() == TypeId::of::<N>())
+            else {
+                panic!("{caller}: notification {} is not registered", N::NAME);
+            };
+            let database = registration.database.then(|| {
+                let message = value
+                    .to_database(&to)
+                    .checked(N::NAME)
+                    .unwrap_or_else(|reason| {
+                        panic!("{caller}: notification {}: {reason}", N::NAME)
+                    });
+                RenderedRow {
+                    title: message.title,
+                    body: message.body,
+                    url: message.url,
+                    data: message.data,
+                    about: message.about,
+                }
+            });
+            let mail = if registration.mail {
+                Some(self.render_mail(&value, &to, caller).await)
+            } else {
+                None
+            };
+            RenderedNotification { database, mail }
+        }
+    }
+
+    async fn render_mail<N: Notification>(
+        &self,
+        value: &N,
+        to: &Recipient,
+        caller: &Location<'_>,
+    ) -> SentMail {
+        let fail = |reason: &dyn std::fmt::Display| -> ! {
+            panic!("{caller}: notification {}: {reason}", N::NAME)
+        };
+        let address = match (to.address(), to.user_id()) {
+            (Some(address), _) => address.clone(),
+            (None, Some(user)) => {
+                let found = crate::auth::user_address(&self.state.db, user)
+                    .await
+                    .unwrap_or_else(|error| fail(&error))
+                    .unwrap_or_else(|| fail(&format!("the user {user} has no row in auth_users")));
+                found.address().unwrap_or_else(|error| fail(&error))
+            }
+            (None, None) => fail(&"a recipient without a user nor an address"),
+        };
+        let mail_to = MailTo {
+            address: address.clone(),
+            user: to.user_id(),
+            locale: to.language().map(str::to_string),
+        };
+        let rendered = match value.to_mail(&mail_to).kind {
+            MailKind::Message(mut message) => {
+                check_action(&mut message).unwrap_or_else(|reason| fail(&reason));
+                let mail = NotificationMail {
+                    to: address,
+                    notification: N::NAME.to_string(),
+                    message,
+                    locale: mail_to.locale.clone(),
+                };
+                crate::mail::preview::render_value(self.state.clone(), mail, None).await
+            }
+            MailKind::Mailable(mail) => {
+                check_mailable(&*mail, &address, N::options().sensitive)
+                    .unwrap_or_else(|reason| fail(&reason));
+                mail.render(self.state.clone()).await
+            }
+        };
+        SentMail::rendered(rendered.unwrap_or_else(|error| fail(&format!("{error:#}"))))
     }
 
     /// The bell's rows of `user`, the newest first.

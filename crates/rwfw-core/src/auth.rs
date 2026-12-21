@@ -697,24 +697,23 @@ pub(crate) struct UserAddress {
     pub(crate) verified: bool,
 }
 
+impl UserAddress {
+    /// The address, with the user's name when it has one.
+    pub(crate) fn address(&self) -> Result<crate::mail::Address, crate::mail::AddressError> {
+        match &self.name {
+            Some(name) => crate::mail::Address::named(name.clone(), &self.email),
+            None => crate::mail::Address::new(&self.email),
+        }
+    }
+}
+
 /// The address of `user_id` in `auth_users`: `None` without the table (an app without mod-auth)
 /// or without the user. The id is bound as mod-auth writes it.
 pub(crate) async fn user_address(
     db: &impl ConnectionTrait,
     user_id: uuid::Uuid,
 ) -> anyhow::Result<Option<UserAddress>> {
-    let physical = "auth_users";
-    let table = match db.get_database_backend() {
-        sea_orm::DatabaseBackend::Sqlite => {
-            sql!("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = {physical} LIMIT 1")
-        }
-        _ => sql!(
-            "SELECT 1 FROM information_schema.tables \
-              WHERE table_name = {physical} AND table_schema = ANY (current_schemas(false)) \
-              LIMIT 1"
-        ),
-    };
-    if table.optional(db).await?.is_none() {
+    if !users_table(db).await? {
         return Ok(None);
     }
     let row = sql!(
@@ -732,6 +731,45 @@ pub(crate) async fn user_address(
         email: row.try_get("", "email")?,
         verified: crate::sql::get_bool(&row, "email_verified")?,
     }))
+}
+
+/// Whether `auth_users` is there, read from the catalog: on Postgres a statement on a missing
+/// table would abort the caller's transaction.
+async fn users_table(db: &impl ConnectionTrait) -> Result<bool, sea_orm::DbErr> {
+    let physical = "auth_users";
+    let table = match db.get_database_backend() {
+        sea_orm::DatabaseBackend::Sqlite => {
+            sql!("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = {physical} LIMIT 1")
+        }
+        _ => sql!(
+            "SELECT 1 FROM information_schema.tables \
+              WHERE table_name = {physical} AND table_schema = ANY (current_schemas(false)) \
+              LIMIT 1"
+        ),
+    };
+    Ok(table.optional(db).await?.is_some())
+}
+
+/// Which of `users` have a row in `auth_users`: `None` without the table. The ids are bound as
+/// mod-auth writes them.
+pub(crate) async fn existing_users(
+    db: &impl ConnectionTrait,
+    users: &[uuid::Uuid],
+) -> Result<Option<std::collections::HashSet<uuid::Uuid>>, sea_orm::DbErr> {
+    if !users_table(db).await? {
+        return Ok(None);
+    }
+    let mut found = std::collections::HashSet::new();
+    for chunk in users.chunks(500) {
+        let ids = chunk.to_vec();
+        let rows = sql!("SELECT u.id FROM auth_users u WHERE u.id IN ({ids:list})")
+            .all(db)
+            .await?;
+        for row in rows {
+            found.insert(row.try_get::<uuid::Uuid>("", "id")?);
+        }
+    }
+    Ok(Some(found))
 }
 
 /// The `CurrentUser` of a row with `id`, `name`, `email` and `email_verified`, with roles and
