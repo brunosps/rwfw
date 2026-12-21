@@ -202,6 +202,7 @@ pub struct TestSocket {
     /// Frames read while waiting for a reply.
     frames: VecDeque<Value>,
     closed: Option<Closed>,
+    pings: u64,
 }
 
 impl TestSocket {
@@ -211,7 +212,13 @@ impl TestSocket {
             next_ref: 1,
             frames: VecDeque::new(),
             closed: None,
+            pings: 0,
         }
+    }
+
+    /// The protocol Pings of the server read so far (the client answers them by itself).
+    pub fn pings(&self) -> u64 {
+        self.pings
     }
 
     /// The next frame from the wire within `wait`; `None` once closed or when nothing came.
@@ -238,6 +245,7 @@ impl TestSocket {
                     });
                     return None;
                 }
+                Some(Ok(Message::Ping(_))) => self.pings += 1,
                 Some(Ok(_)) => {}
                 Some(Err(_)) | None => {
                     self.closed = Some(Closed::Dropped);
@@ -371,6 +379,30 @@ impl TestSocket {
             .stream
             .send(Message::Binary(bytes.to_vec().into()))
             .await;
+    }
+
+    /// A text frame whose bytes are not UTF-8.
+    pub async fn send_invalid_utf8(&mut self) {
+        use tokio_tungstenite::tungstenite::protocol::frame::Frame;
+        use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
+        let frame = Frame::message(vec![0xff, 0xfe, 0xfd], OpCode::Data(Data::Text), true);
+        let _ = self.stream.send(Message::Frame(frame)).await;
+    }
+
+    /// Read what comes for `wait`, keeping the frames for later: to count the Pings, for
+    /// instance.
+    pub async fn listen(&mut self, wait: Duration) {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            match self.read_within(left).await {
+                Some(frame) => self.frames.push_back(frame),
+                None => return,
+            }
+        }
     }
 
     /// The client's sign of life.

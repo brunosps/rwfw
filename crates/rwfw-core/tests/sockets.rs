@@ -424,6 +424,14 @@ async fn a_call_over_its_deadline_is_a_504_and_the_next_waits() {
 }
 
 #[rwfw_macros::test]
+async fn bad_utf8_closes_with_1007() {
+    let app = app().await;
+    let mut socket = open(&app, 7).await;
+    socket.send_invalid_utf8().await;
+    socket.assert_closed(1007).await;
+}
+
+#[rwfw_macros::test]
 async fn a_reply_over_the_limit_is_a_500() {
     let app = TestApp::builder()
         .config("streams.socket_max_reply_bytes", 1024)
