@@ -449,6 +449,12 @@ async fn events(data: streams::Data, device: DeviceAuth) -> Result<Response, App
   once and without joining, as an unnamed event, `{"channel":"sync.users.42","id":"9001"}`, with the
   instant it arrived as its `id`; and `rwfw-resync` instead of the refresh: "fetch again by your
   cursor", on an opening that is behind ([Changed since](#changed-since)) and after a gap.
+- **Presence**: `.presence(channels)` keeps the `.key` online in `rwfw_presence` while the stream
+  lives, and tells `channels` when it comes and goes; without a key it is a 500. The reads,
+  `state.streams.online(&db, key)` and `connected`, are in [Sockets](SOCKETS.md#presence).
+
+A client that also calls the server, over the same connection, uses a WebSocket:
+[Sockets](SOCKETS.md).
 
 **The client**:
 
@@ -470,10 +476,11 @@ async fn events(data: streams::Data, device: DeviceAuth) -> Result<Response, App
   `X-Forwarded-For`) shares 30 × `max_per_ip`, with a warning once. A full bucket gives its oldest
   stream `full` and takes the new one: a dead connection (a closed laptop) does not hold the slot
   of whoever comes back.
-- **The instance's ceiling**, `streams.max_total`: `auto` is 80% of the open files the process may
-  have. At boot, when the app declares a channel, rwfw raises the soft `RLIMIT_NOFILE` to the hard
-  one (Unix); set `LimitNOFILE` in the systemd unit ([Distribution](DISTRIBUTION.md)). Full, the
-  new stream gets `full`.
+- **The instance's ceiling**, `streams.max_total`, counts the pages, the data streams and the
+  [sockets](SOCKETS.md): `auto` is 80% of the open files the process may have. rwfw raises the soft
+  `RLIMIT_NOFILE` to the hard one (Unix) and reads it at boot when the app declares a channel, with
+  any rule, and else at the first stream (a socket of calls only); set `LimitNOFILE` in the systemd
+  unit ([Distribution](DISTRIBUTION.md)). Full, the new stream gets `full`.
 - **The rate** of openings, 60 a minute per user or address with bursts of 20; above it, `full`
   (a 429 would end the `EventSource`).
 - **A hidden tab** closes its stream after `streams.hidden_close_secs` (30; 5 in a declared
@@ -521,6 +528,19 @@ streams:
   max_per_ip: 200          # 1 to 100000, without a session, per instance
   max_total: auto          # auto (80% of the open files) or 1 to 1000000
   max_channels: 50         # 1 to 200
+  # The sockets and the presence: docs/SOCKETS.md, "Configuration".
+  socket_max_message_bytes: 16384
+  socket_max_reply_bytes: 262144
+  socket_queue: 16
+  socket_calls_per_minute: 120
+  socket_calls_in_flight: 32
+  socket_call_secs: 30
+  socket_call_recheck_secs: 5
+  socket_drain_secs: 5
+  socket_write_secs: 10
+  socket_max_per_key: 2
+  presence_ttl_secs: 60
+  presence_grace_secs: 15
 bus:
   history_secs: 600        # 60 to 86400
   history_max: 100000      # 1000 to 1000000

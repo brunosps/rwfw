@@ -223,6 +223,32 @@ pub struct StreamsConfig {
     pub max_total: MaxTotal,
     /// Channels one stream listens to: 1 to 200.
     pub max_channels: u32,
+    /// The largest message a socket's client may send, in bytes: 1 KiB to 16 MiB.
+    pub socket_max_message_bytes: u64,
+    /// The largest reply of a socket call, in bytes: 1 KiB to 16 MiB.
+    pub socket_max_reply_bytes: u64,
+    /// The calls a socket may have waiting: 1 to 1024 (and 128 KiB).
+    pub socket_queue: u32,
+    /// The calls one key may make a minute on this instance, after a burst of 20: 1 to 100000.
+    pub socket_calls_per_minute: u32,
+    /// The socket calls this instance runs at once: 1 to 10000.
+    pub socket_calls_in_flight: u32,
+    /// How long a socket call may run before its reply is a 504: 1 to 300.
+    pub socket_call_secs: u64,
+    /// A socket call checks the route's recheck first when the last check is older than this:
+    /// 0 (every call) to 300.
+    pub socket_call_recheck_secs: u64,
+    /// How long a closing socket waits for its call in flight: 0 to 60.
+    pub socket_drain_secs: u64,
+    /// How long a socket's frame may wait to go out before the socket stops with `slow`: 1 to
+    /// 300.
+    pub socket_write_secs: u64,
+    /// Sockets of one key on this instance; one more takes the oldest one's place: 1 to 100.
+    pub socket_max_per_key: u32,
+    /// How long a presence row lives without its instance renewing it: 15 to 3600.
+    pub presence_ttl_secs: u64,
+    /// How long a key stays online after its last connection closed: 0 to 600, under the TTL.
+    pub presence_grace_secs: u64,
 }
 
 /// `streams.max_total`: `auto`, or a number.
@@ -266,6 +292,18 @@ impl Default for StreamsConfig {
             max_per_ip: 200,
             max_total: MaxTotal::Auto,
             max_channels: 50,
+            socket_max_message_bytes: 16 * 1024,
+            socket_max_reply_bytes: 256 * 1024,
+            socket_queue: 16,
+            socket_calls_per_minute: 120,
+            socket_calls_in_flight: 32,
+            socket_call_secs: 30,
+            socket_call_recheck_secs: 5,
+            socket_drain_secs: 5,
+            socket_write_secs: 10,
+            socket_max_per_key: 2,
+            presence_ttl_secs: 60,
+            presence_grace_secs: 15,
         }
     }
 }
@@ -300,6 +338,70 @@ impl StreamsConfig {
             range("max_total", total.into(), 1, 1_000_000, false)?;
         }
         range("max_channels", self.max_channels.into(), 1, 200, false)?;
+        const MIB_16: u64 = 16 * 1024 * 1024;
+        range(
+            "socket_max_message_bytes",
+            self.socket_max_message_bytes,
+            1024,
+            MIB_16,
+            false,
+        )?;
+        range(
+            "socket_max_reply_bytes",
+            self.socket_max_reply_bytes,
+            1024,
+            MIB_16,
+            false,
+        )?;
+        range("socket_queue", self.socket_queue.into(), 1, 1024, false)?;
+        range(
+            "socket_calls_per_minute",
+            self.socket_calls_per_minute.into(),
+            1,
+            100_000,
+            false,
+        )?;
+        range(
+            "socket_calls_in_flight",
+            self.socket_calls_in_flight.into(),
+            1,
+            10_000,
+            false,
+        )?;
+        range("socket_call_secs", self.socket_call_secs, 1, 300, false)?;
+        range(
+            "socket_call_recheck_secs",
+            self.socket_call_recheck_secs,
+            0,
+            300,
+            false,
+        )?;
+        range("socket_drain_secs", self.socket_drain_secs, 0, 60, false)?;
+        range("socket_write_secs", self.socket_write_secs, 1, 300, false)?;
+        range(
+            "socket_max_per_key",
+            self.socket_max_per_key.into(),
+            1,
+            100,
+            false,
+        )?;
+        range(
+            "presence_ttl_secs",
+            self.presence_ttl_secs,
+            15,
+            3600,
+            harness,
+        )?;
+        range(
+            "presence_grace_secs",
+            self.presence_grace_secs,
+            0,
+            600,
+            false,
+        )?;
+        if self.presence_grace_secs >= self.presence_ttl_secs {
+            anyhow::bail!("streams.presence_grace_secs must be under streams.presence_ttl_secs");
+        }
         Ok(())
     }
 
@@ -1356,6 +1458,73 @@ mod tests {
         assert!(harness.streams().is_err());
         harness.test_harness = true;
         assert_eq!(harness.streams().unwrap().max_lifetime_secs, 2);
+    }
+
+    #[test]
+    fn the_socket_and_presence_keys_have_ranges() {
+        let streams = from_yaml("server:\n  port: 1\n").streams().unwrap();
+        assert_eq!(
+            (
+                streams.socket_max_message_bytes,
+                streams.socket_max_reply_bytes,
+                streams.socket_queue,
+                streams.socket_calls_per_minute,
+                streams.socket_calls_in_flight,
+                streams.socket_call_secs,
+            ),
+            (16_384, 262_144, 16, 120, 32, 30)
+        );
+        assert_eq!(
+            (
+                streams.socket_call_recheck_secs,
+                streams.socket_drain_secs,
+                streams.socket_write_secs,
+                streams.socket_max_per_key,
+                streams.presence_ttl_secs,
+                streams.presence_grace_secs,
+            ),
+            (5, 5, 10, 2, 60, 15)
+        );
+        let streams = from_yaml(
+            "streams:\n  socket_call_recheck_secs: 0\n  socket_drain_secs: 0\n  \
+             presence_grace_secs: 0\n",
+        )
+        .streams()
+        .unwrap();
+        assert_eq!(streams.socket_call_recheck_secs, 0);
+        for (yaml, error) in [
+            (
+                "socket_max_message_bytes: 100",
+                "streams.socket_max_message_bytes must be from 1024 to 16777216",
+            ),
+            (
+                "socket_queue: 0",
+                "streams.socket_queue must be from 1 to 1024",
+            ),
+            (
+                "socket_max_per_key: 101",
+                "streams.socket_max_per_key must be from 1 to 100",
+            ),
+            (
+                "presence_ttl_secs: 10",
+                "streams.presence_ttl_secs must be from 15 to 3600",
+            ),
+            (
+                "presence_ttl_secs: 30\n  presence_grace_secs: 30",
+                "streams.presence_grace_secs must be under streams.presence_ttl_secs",
+            ),
+        ] {
+            let found = from_yaml(&format!("streams:\n  {yaml}\n"))
+                .streams()
+                .unwrap_err()
+                .to_string();
+            assert_eq!(found, error, "{yaml}");
+        }
+        // The harness goes under the least TTL.
+        let mut harness = from_yaml("streams:\n  presence_ttl_secs: 3\n  presence_grace_secs: 1\n");
+        assert!(harness.streams().is_err());
+        harness.test_harness = true;
+        assert_eq!(harness.streams().unwrap().presence_ttl_secs, 3);
     }
 
     #[test]

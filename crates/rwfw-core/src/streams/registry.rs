@@ -2,11 +2,11 @@
 //! caches of the rules and of the session's user, and the counters of `/health`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use uuid::Uuid;
 
 use super::{RECHECK, SESSIONS_REVOKED, SIGNED_OUT};
@@ -24,6 +24,8 @@ const WARN_EVERY: Duration = Duration::from_secs(60);
 pub(crate) const NOTICE_WAIT: Duration = Duration::from_secs(2);
 /// A gap of the notices spreads the checks of every stream over this.
 pub(crate) const GAP_SPREAD: Duration = Duration::from_secs(30);
+/// The calls of one key: a burst of this many, then `streams.socket_calls_per_minute`.
+pub(crate) const CALL_BURST: f64 = 20.0;
 
 /// Whose slot a stream takes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -33,6 +35,8 @@ pub(crate) enum Bucket {
     Ip(String),
     /// A client whose address is unknown: one shared bucket.
     Unknown,
+    /// The sockets of a key (`streams::Socket`): they never take a page's slot.
+    Key(String),
 }
 
 impl Bucket {
@@ -41,6 +45,7 @@ impl Bucket {
             Bucket::User(id) => format!("u:{id}"),
             Bucket::Ip(key) => format!("ip:{key}"),
             Bucket::Unknown => "?".to_string(),
+            Bucket::Key(key) => format!("k:{key}"),
         }
     }
 }
@@ -170,11 +175,22 @@ struct Aggregate {
 pub(crate) struct Ceilings {
     pub(crate) per_user: usize,
     pub(crate) per_ip: usize,
-    pub(crate) total: usize,
+    /// The sockets of one key.
+    pub(crate) per_key: usize,
+    pub(crate) total: Total,
+}
+
+/// The instance's ceiling: a number, or `auto` read at the first slot.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Total {
+    Fixed(usize),
+    Auto,
 }
 
 pub(crate) struct Registry {
     ceilings: Ceilings,
+    /// `Total::Auto`, once read.
+    auto_total: OnceLock<usize>,
     conns: Mutex<Conns>,
     opens: Window,
     refreshes: Window,
@@ -185,6 +201,13 @@ pub(crate) struct Registry {
     notices: AtomicBool,
     refusals: Mutex<Aggregate>,
     warned_unknown: AtomicBool,
+    /// The sockets of this instance, and the calls that outlived theirs.
+    sockets: AtomicUsize,
+    sockets_gone: Notify,
+    /// The calls of each key: tokens and when they were counted.
+    calls: Mutex<HashMap<String, (f64, Instant)>>,
+    /// `streams.socket_calls_in_flight`.
+    pub(crate) in_flight: Arc<Semaphore>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -192,9 +215,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Registry {
-    pub(crate) fn new(ceilings: Ceilings, recheck: Duration) -> Arc<Self> {
+    pub(crate) fn new(ceilings: Ceilings, recheck: Duration, in_flight: usize) -> Arc<Self> {
         Arc::new(Self {
             ceilings,
+            auto_total: OnceLock::new(),
             conns: Mutex::default(),
             opens: Window::new(),
             refreshes: Window::new(),
@@ -208,6 +232,10 @@ impl Registry {
                 since: Instant::now(),
             }),
             warned_unknown: AtomicBool::new(false),
+            sockets: AtomicUsize::new(0),
+            sockets_gone: Notify::new(),
+            calls: Mutex::default(),
+            in_flight: Arc::new(Semaphore::new(in_flight.max(1))),
         })
     }
 
@@ -223,6 +251,7 @@ impl Registry {
         let limit = match &bucket {
             Bucket::User(_) => self.ceilings.per_user,
             Bucket::Ip(_) => self.ceilings.per_ip,
+            Bucket::Key(_) => self.ceilings.per_key,
             Bucket::Unknown => {
                 if !self.warned_unknown.swap(true, Ordering::Relaxed) {
                     tracing::warn!(
@@ -236,6 +265,7 @@ impl Registry {
             }
         }
         .max(1);
+        let total = self.total();
         let mut conns = lock(&self.conns);
         let Conns {
             next_id,
@@ -251,7 +281,7 @@ impl Registry {
                 conn.signal.evict();
             }
         }
-        if by_id.len() >= self.ceilings.total {
+        if by_id.len() >= total {
             if ids.is_empty() {
                 buckets.remove(&bucket);
             }
@@ -278,6 +308,14 @@ impl Registry {
         })
     }
 
+    /// The instance's ceiling.
+    fn total(&self) -> usize {
+        match self.ceilings.total {
+            Total::Fixed(total) => total.max(1),
+            Total::Auto => *self.auto_total.get_or_init(super::auto_total),
+        }
+    }
+
     fn remove(&self, id: u64) {
         let mut conns = lock(&self.conns);
         let Some(conn) = conns.by_id.remove(&id) else {
@@ -294,6 +332,56 @@ impl Registry {
     /// The streams open on this instance.
     pub(crate) fn open(&self) -> usize {
         lock(&self.conns).by_id.len()
+    }
+
+    /// A socket, or a call that outlived its socket, counted until the guard goes.
+    pub(crate) fn socket(self: &Arc<Self>) -> SocketGuard {
+        self.sockets.fetch_add(1, Ordering::AcqRel);
+        SocketGuard {
+            registry: self.clone(),
+        }
+    }
+
+    /// The sockets of this instance and the calls that outlived them.
+    pub(crate) fn sockets(&self) -> usize {
+        self.sockets.load(Ordering::Acquire)
+    }
+
+    /// Wait until no socket is left, up to `deadline`; whether none is.
+    pub(crate) async fn sockets_drained(&self, deadline: Duration) -> bool {
+        let wait = async {
+            loop {
+                let gone = self.sockets_gone.notified();
+                tokio::pin!(gone);
+                gone.as_mut().enable();
+                if self.sockets() == 0 {
+                    return;
+                }
+                gone.await;
+            }
+        };
+        tokio::time::timeout(deadline, wait).await.is_ok()
+    }
+
+    /// Whether `key` may make one more call now; else how long until it may.
+    pub(crate) fn allow_call(&self, key: &str, per_minute: u32) -> Result<(), Duration> {
+        let per_second = f64::from(per_minute.max(1)) / 60.0;
+        let now = Instant::now();
+        let mut calls = lock(&self.calls);
+        if calls.len() > 10_000 {
+            calls.retain(|_, (tokens, at)| {
+                *tokens + now.duration_since(*at).as_secs_f64() * per_second < CALL_BURST
+            });
+        }
+        let (tokens, at) = calls.entry(key.to_string()).or_insert((CALL_BURST, now));
+        *tokens = (*tokens + now.duration_since(*at).as_secs_f64() * per_second).min(CALL_BURST);
+        *at = now;
+        if *tokens >= 1.0 {
+            *tokens -= 1.0;
+            Ok(())
+        } else {
+            Err(Duration::from_secs_f64((1.0 - *tokens) / per_second))
+        }
     }
 
     /// Whether `bucket` may open one more stream now.
@@ -484,6 +572,19 @@ impl Registry {
     }
 }
 
+/// A socket of the instance ([`Registry::socket`]).
+pub(crate) struct SocketGuard {
+    registry: Arc<Registry>,
+}
+
+impl Drop for SocketGuard {
+    fn drop(&mut self) {
+        if self.registry.sockets.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.registry.sockets_gone.notify_waiters();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,9 +594,11 @@ mod tests {
             Ceilings {
                 per_user,
                 per_ip: 2,
-                total,
+                per_key: 2,
+                total: Total::Fixed(total),
             },
             Duration::from_secs(300),
+            32,
         )
     }
 
@@ -549,6 +652,65 @@ mod tests {
         }
         assert!(!registry.allow_open(&bucket));
         assert!(registry.allow_open(&Bucket::Ip("8.8.8.8".into())));
+    }
+
+    #[test]
+    fn a_key_evicts_only_its_own_sockets() {
+        let registry = registry(5, 10);
+        let user = Uuid::now_v7();
+        let page = registry
+            .reserve(Bucket::User(user), Some(user), None, None)
+            .unwrap();
+        let key = |name: &str| Bucket::Key(name.to_string());
+        let first = registry
+            .reserve(key("device:7"), Some(user), None, Some("device:7".into()))
+            .unwrap();
+        let other = registry
+            .reserve(key("device:9"), Some(user), None, Some("device:9".into()))
+            .unwrap();
+        let second = registry
+            .reserve(key("device:7"), Some(user), None, Some("device:7".into()))
+            .unwrap();
+        assert!(!first.signal.is_evicted());
+        let third = registry
+            .reserve(key("device:7"), Some(user), None, Some("device:7".into()))
+            .unwrap();
+        assert!(first.signal.is_evicted());
+        for kept in [&page, &other, &second, &third] {
+            assert!(!kept.signal.is_evicted());
+        }
+    }
+
+    #[test]
+    fn a_key_has_a_rate_of_calls() {
+        let registry = registry(5, 10);
+        for _ in 0..20 {
+            assert!(registry.allow_call("device:7", 60).is_ok());
+        }
+        let wait = registry.allow_call("device:7", 60).unwrap_err();
+        assert!(
+            wait <= Duration::from_secs(1) && wait > Duration::ZERO,
+            "{wait:?}"
+        );
+        assert!(registry.allow_call("device:9", 60).is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_sockets_are_counted_until_they_go() {
+        let registry = registry(5, 10);
+        assert!(registry.sockets_drained(Duration::ZERO).await);
+        let a = registry.socket();
+        let b = registry.socket();
+        assert_eq!(registry.sockets(), 2);
+        assert!(!registry.sockets_drained(Duration::from_millis(10)).await);
+        drop(a);
+        let waiting = {
+            let registry = registry.clone();
+            tokio::spawn(async move { registry.sockets_drained(Duration::from_secs(5)).await })
+        };
+        tokio::task::yield_now().await;
+        drop(b);
+        assert!(waiting.await.unwrap());
     }
 
     #[test]

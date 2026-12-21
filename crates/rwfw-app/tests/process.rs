@@ -344,3 +344,121 @@ async fn the_web_role_runs_no_scheduler() {
         place.log("web.log")
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_shutdown_leaves_the_presence_in_its_grace() {
+    use futures::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let place = Place::new("presence-shutdown");
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port().to_string()
+    };
+    let mut all = place.spawn(
+        &[],
+        "all.log",
+        &[
+            ("RWFW__SERVER__HOST", "127.0.0.1"),
+            ("RWFW__SERVER__PORT", &port),
+        ],
+    );
+    let url = format!("http://127.0.0.1:{port}/health");
+    until("the server to answer", async || {
+        reqwest::get(&url).await.is_ok()
+    })
+    .await;
+
+    // A device of the demo, by its row: only the hash of its token is stored.
+    let web = place.web().await;
+    let hash = rwfw_core::auth::token_hash("demo_shutdown");
+    let now = rwfw_core::sql::Sql::now();
+    sql!(
+        "INSERT INTO demo_devices (name, token_hash, created_at) VALUES ('shutdown', {hash}, {now})"
+    )
+    .execute(&web.state().db)
+    .await
+    .unwrap();
+    let id = sql!("SELECT id FROM demo_devices WHERE token_hash = {hash}")
+        .one(&web.state().db)
+        .await
+        .unwrap()
+        .try_get::<i64>("", "id")
+        .unwrap();
+
+    let mut request = format!("ws://127.0.0.1:{port}/api/demo/devices/socket")
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", "Bearer demo_shutdown".parse().unwrap());
+    let tcp = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
+        .await
+        .unwrap();
+    let (mut socket, _) = tokio_tungstenite::client_async(request, tcp).await.unwrap();
+    let Some(Ok(Message::Text(open))) = socket.next().await else {
+        panic!("no open frame\n{}", place.log("all.log"));
+    };
+    let open: serde_json::Value = serde_json::from_str(open.as_str()).unwrap();
+    assert_eq!(open["t"], "open", "{open}");
+
+    // The presence actor writes the connection's row shortly after the open.
+    let key = format!("device:{id}");
+    until("the presence row", async || {
+        sql!("SELECT id FROM rwfw_presence WHERE key = {key}")
+            .optional(&web.state().db)
+            .await
+            .unwrap()
+            .is_some()
+    })
+    .await;
+
+    terminate(&all);
+    // The server asks the client to come back (`renew`), then closes with 4012.
+    let mut stop = None;
+    let mut close = None;
+    while close.is_none() {
+        match tokio::time::timeout(Duration::from_secs(6), socket.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) => {
+                let frame: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+                if frame["t"] == "stop" {
+                    stop = Some(frame);
+                }
+            }
+            Ok(Some(Ok(Message::Close(frame)))) => {
+                close = Some(frame.map(|frame| u16::from(frame.code)));
+            }
+            Ok(Some(Ok(_))) => {}
+            other => panic!("the socket ended without a Close: {other:?}"),
+        }
+    }
+    let stop = stop.expect("a stop frame before the Close");
+    assert_eq!(stop["reason"], "renew", "{stop}");
+    assert_eq!(close, Some(Some(4012)));
+    assert_eq!(
+        exit_within(&mut all, Duration::from_secs(6)),
+        Some(0),
+        "{}",
+        place.log("all.log")
+    );
+
+    // The row stays, closing, for the grace (15 s by default).
+    let row = sql!("SELECT closing, expires_at FROM rwfw_presence WHERE key = {key}")
+        .one(&web.state().db)
+        .await
+        .unwrap_or_else(|error| panic!("the row is gone: {error}\n{}", place.log("all.log")));
+    let closing = row
+        .try_get::<i64>("", "closing")
+        .map(|n| n != 0)
+        .or_else(|_| row.try_get::<bool>("", "closing"))
+        .unwrap();
+    assert!(closing, "{}", place.log("all.log"));
+    let expires: String = row.try_get("", "expires_at").unwrap();
+    let expires = chrono::DateTime::parse_from_rfc3339(&expires).unwrap();
+    let left = expires.signed_duration_since(chrono::Utc::now());
+    assert!(
+        left <= chrono::Duration::seconds(16),
+        "expires_at is {left} away"
+    );
+}

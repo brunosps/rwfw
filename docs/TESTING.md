@@ -716,7 +716,9 @@ stream.assert_stopped("signed_out").await;
 
 - It sets `streams.refresh_min_ms: 0`, so a refresh does not wait after the one before.
 - It accepts `streams.*` values below their range, which the boot refuses elsewhere: a lifetime
-  (`max_lifetime_secs: 3`) or a check (`recheck_secs: 1`) in seconds, and a tick (`tick_secs: 1`).
+  (`max_lifetime_secs: 3`) or a check (`recheck_secs: 1`) in seconds, a tick (`tick_secs: 1`) and
+  a presence TTL (`presence_ttl_secs: 1`).
+- It never starts the presence actor: a test runs its rounds with `app.streams().sweep()`.
 - A page rendered in the instance's first 2 s refreshes once when its stream opens
   ([STREAMS.md](STREAMS.md#changed-since)). A test that checks for silence opens the stream without
   `since`, or waits that long first.
@@ -738,6 +740,28 @@ required-features = ["testing"]
 
 An [event](EVENTS.md) with `broadcast` counts as a `channel!`: the app of every binary it is linked
 into declares its channels.
+
+### Sockets and presence
+
+`app.socket(path)` opens a real WebSocket on a route that answers with
+[`streams::Socket`](SOCKETS.md), and `app.streams()` runs the presence's rounds:
+
+```rust
+let mut socket = app
+    .socket("/api/wired/socket")
+    .header("authorization", &format!("Bearer {token}"))
+    .open()
+    .await;
+socket.assert_open().await;
+let tasks: Vec<Task> = socket.call("wired.pending", json!(null)).await.unwrap();
+app.streams().sweep().await;
+app.streams().assert_online("device:7").await;
+```
+
+`TestSocket` has `assert_message`, `assert_resync`, `assert_stop`, `assert_closed(code)`,
+`call::<T>` with a `CallError { status, body }`, `send_call` and `reply(ref)`, `ping`, `close` and
+`drop_connection`; `.refused()` reads an answer before the upgrade. The whole list, and what
+`app.travel(..)` moves, are in [SOCKETS.md](SOCKETS.md#testing).
 
 ### In the browser
 

@@ -19,7 +19,7 @@ default = ["postgres", "sqlite"]
 postgres = ["sea-orm/sqlx-postgres"]
 sqlite = ["sea-orm/sqlx-sqlite"]
 # Test support (`rwfw_core::testing`): an app turns it on in its dev-dependencies only.
-testing = ["dep:scraper", "dep:fake"]
+testing = ["dep:scraper", "dep:fake", "dep:tokio-tungstenite"]
 # The `ses` mail driver (R22): SigV4 signing without the AWS SDK. Off by default, so an app that
 # does not send through SES does not build the signer.
 ses = ["dep:aws-sigv4", "dep:aws-credential-types", "dep:aws-smithy-runtime-api"]
@@ -28,7 +28,14 @@ ses = ["dep:aws-sigv4", "dep:aws-credential-types", "dep:aws-smithy-runtime-api"
 # The checksum of a migration: SipHash-1-3 with zero keys, which is what `DefaultHasher` gives
 # today, fixed by this crate so a new Rust cannot change it (R15).
 siphasher = "1"
-axum = { workspace = true }
+# `ws`: the WebSocket of `streams::Socket` (R25), on always, reached only by a route the app
+# writes.
+axum = { workspace = true, features = ["ws"] }
+# The two halves of a socket (already in the tree through axum).
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# A socket's read errors: a message over the limit (1009) and bad UTF-8 (1007), which axum's
+# error wraps (already in the tree through axum's `ws`).
+tungstenite = { version = "0.29", default-features = false }
 axum-extra = { workspace = true }
 tokio = { workspace = true }
 tower = { workspace = true }
@@ -69,7 +76,7 @@ minijinja-autoreload = "2"
 notify = "8"
 tokio-stream = { version = "0.1", features = ["sync"] }
 validator = { version = "0.20", features = ["derive"] }
-rwfw-shared = { path = "../rwfw-shared", version = "=0.1.0-alpha.26" }
+rwfw-shared = { path = "../rwfw-shared", version = "=0.1.0-alpha.27" }
 hyper = "1"
 http = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
@@ -86,6 +93,8 @@ idna = "1"
 aws-sigv4 = { version = "1.7", optional = true }
 aws-credential-types = { version = "1", optional = true }
 aws-smithy-runtime-api = { version = "1", features = ["client"], optional = true }
+# The client of `TestApp::socket` (feature `testing`).
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"], optional = true }
 # The CSS selectors of the test asserts (feature `testing`).
 scraper = { version = "0.29", optional = true }
 # Factories (feature `testing`): the sample data, and `#[derive(Factory)]` re-exported next to
@@ -104,7 +113,7 @@ quick_cache = { version = "~0.8.0", default-features = false, features = ["custo
 # `Retry-After` as an HTTP date, for the budgets (already in the tree through hyper).
 httpdate = "1"
 # `sql!` (R16), which the core uses too, and the macros of `testing`.
-rwfw-macros = { path = "../rwfw-macros", version = "=0.1.0-alpha.26" }
+rwfw-macros = { path = "../rwfw-macros", version = "=0.1.0-alpha.27" }
 
 # The open files of the process (R23): the boot raises the soft limit for the live pages
 # (already in the tree through tokio).
@@ -171,6 +180,15 @@ required-features = ["testing"]
 
 [[test]]
 name = "blocks"
+required-features = ["testing"]
+
+# Their own binaries, as `streams`: each declares the channels its `channel!` name.
+[[test]]
+name = "sockets"
+required-features = ["testing"]
+
+[[test]]
+name = "presence"
 required-features = ["testing"]
 
 [[test]]

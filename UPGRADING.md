@@ -3,6 +3,53 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.26 → 0.1.0-alpha.27
+
+Sockets for devices and their presence ([docs/SOCKETS.md](docs/SOCKETS.md), `rwfw docs sockets`). An app that
+opens no socket keeps working as it was; the changes below reach some apps anyway.
+
+1. **Run `migrate`.** The core migration `202612210001_create_rwfw_presence` creates `rwfw_presence`. Until it
+   runs, the boot logs the pending core migration and a route with `.presence(..)` answers 500 ("the
+   rwfw_presence table is missing: run the app's migrate command"); nothing else depends on it.
+2. **`streams.max_total: auto` is no longer 1** for an app whose channels are all `rules::nobody` (a
+   `streams::Data` route, say): it is 80% of the open files, as for any other app, and the boot raises the
+   soft `RLIMIT_NOFILE`. An app that relied on the single slot sets `streams.max_total` to the number it
+   wants.
+3. **New dependencies.** `rwfw-core` builds axum's `ws` feature and `tungstenite`; an app that vendors its
+   crates (`cargo vendor`) vendors again.
+4. **The shutdown waits for the sockets**, up to `streams.socket_drain_secs` + 2 s (7 s by default), after the
+   bus closes. A container's stop timeout already above `jobs.shutdown_secs` needs nothing.
+5. **mod-demo**, for an app that registers it: run `migrate` (`demo_devices` and `demo_device_jobs`); it adds
+   the page `/demo/devices` and the route `GET /api/demo/devices/socket`.
+6. **The agent skills**: `rwfw agents sync` writes the new `rwfw-sockets`.
+
+To move a device hub onto `streams::Socket` (optional):
+
+1. **The route**, after the app's extractor that authenticates the device, in `api_routes`:
+
+   ```rust
+   socket
+       .channels([channel!("wired.devices.{id}", id)?])
+       .key(format!("device:{id}"))
+       .presence([channel!("wired.workspaces.{ws}", ws = device.workspace_id)?])
+       .with(device)
+       .on("wired.pending", pending)
+       .on("wired.done", done)
+       .recheck(move |state| async move { DeviceRepository::new(state.db.clone()).is_active(id).await })
+       .response()
+   ```
+2. **The calls** replace the hub's message types: each is an `async fn(Call<Device>, T) -> Result<O,
+   AppError>` that writes through `call.db()` and is idempotent by its data's id.
+3. **What the hub kept in memory goes**: the registry of connections in a static, the heartbeat that wrote
+   presence, the code that sent a task to a socket. A task is a row plus `publish_in` on the device's channel,
+   and `state.streams.connected(&db, &key)` tells the user whether the device was there; the client calls
+   `pending` on each `open` and `resync`.
+4. **Revocation** calls `streams::recheck_key(&state.bus, &db, &key)` in the transaction that revokes.
+5. **The page** listens with `<x-stream>` on the presence channel and reads `state.streams.online_keys(..)`.
+6. **The proxy** passes the upgrade on the socket's location ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md),
+   "Sockets behind a proxy").
+7. **The tests** use `app.socket(path)` and `app.streams().sweep()`.
+
 ## 0.1.0-alpha.25 → 0.1.0-alpha.26
 
 Events, their listeners and the blocks of a live page ([docs/EVENTS.md](docs/EVENTS.md), `rwfw docs events`).

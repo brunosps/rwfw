@@ -9,8 +9,9 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 
-use super::machine::{self, Check, Decision, Live, PageCheck, RuleCall, Stop, refusal};
+use super::machine::{self, Check, Decision, Live, PageCheck, RuleCall, Stop};
 use super::registry::Bucket;
+use super::sse::refusal;
 use super::token::{self, TokenError};
 use super::{now_ms, random_ms};
 use crate::app::AppState;
@@ -463,7 +464,7 @@ async fn open(state: &AppState, parts: &Parts) -> Response {
 
     machine::start(Live {
         state: state.clone(),
-        subscription,
+        subscription: Some(subscription),
         slot,
         due,
         check: Check::Page(PageCheck {
@@ -472,6 +473,7 @@ async fn open(state: &AppState, parts: &Parts) -> Response {
             calls,
         }),
         channels: channels.len(),
+        presence: None,
     })
 }
 

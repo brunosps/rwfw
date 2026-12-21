@@ -1,4 +1,5 @@
 pub mod channels;
+pub mod devices;
 pub mod events;
 pub mod export;
 pub mod mail;
@@ -89,6 +90,12 @@ impl Module for DemoModule {
             .route(declare("/poll/broken"), axum::routing::get(broken))
             .route(declare("/export"), axum::routing::post(export::start))
             .route(declare("/exports/{id}"), axum::routing::get(export::show))
+            .merge(devices::page_routes())
+    }
+
+    /// The fake device's socket: `GET /api/demo/devices/socket`.
+    fn api_routes(&self) -> Option<Router<AppState>> {
+        Some(devices::api_routes())
     }
 
     fn channels(&self, c: &mut Channels) {
@@ -124,6 +131,11 @@ impl Module for DemoModule {
             NavItem {
                 label: "Polling".to_string(),
                 href: route!("/demo/poll"),
+                icon: None,
+            },
+            NavItem {
+                label: "Devices".to_string(),
+                href: route!("/demo/devices"),
                 icon: None,
             },
         ]

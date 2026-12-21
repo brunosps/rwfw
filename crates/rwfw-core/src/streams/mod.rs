@@ -16,18 +16,23 @@ pub mod channels;
 pub mod data;
 pub(crate) mod endpoint;
 pub(crate) mod machine;
+pub(crate) mod presence;
 pub(crate) mod registry;
+pub mod socket;
+pub(crate) mod sse;
 pub(crate) mod template;
 pub(crate) mod token;
 mod uses;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use sea_orm::ConnectionTrait;
+use sea_orm::{ConnectionTrait, DbErr};
 
 pub use channels::{Channels, IntoRule, Listen, Rule, RuleFuture, rules};
-pub use data::Data;
+pub use data::{Data, RecheckMissing, RecheckSet};
+pub use socket::{Call, CallPresence, Fresh, Socket, SocketStream, Taken};
 pub use uses::{__channel, ChannelError, ChannelName, ChannelUse, channel_uses};
 
 use crate::bus::{Bus, BusError, Message};
@@ -111,29 +116,44 @@ struct Inner {
     key: Option<[u8; 32]>,
     config: StreamsConfig,
     registry: Arc<registry::Registry>,
+    /// The presence of this instance; its id is the instance's.
+    presence: presence::Presence,
 }
 
 impl Streams {
-    pub(crate) fn new(table: ChannelTable, key: Option<[u8; 32]>, config: StreamsConfig) -> Self {
+    pub(crate) fn new(
+        table: ChannelTable,
+        key: Option<[u8; 32]>,
+        config: StreamsConfig,
+        clock: crate::clock::Clock,
+        harness: bool,
+    ) -> Self {
+        // `auto` reads the open files at boot when the app declares a channel, any rule, and
+        // else at the first slot (a socket with calls only), so a process that opens no stream
+        // keeps its limit.
         let total = match config.max_total {
-            MaxTotal::Fixed(total) => total as usize,
-            MaxTotal::Auto if table.has_listenable() => open_files() / 10 * 8,
-            MaxTotal::Auto => 1,
+            MaxTotal::Fixed(total) => registry::Total::Fixed(total as usize),
+            MaxTotal::Auto if !table.is_empty() => registry::Total::Fixed(auto_total()),
+            MaxTotal::Auto => registry::Total::Auto,
         };
         let registry = registry::Registry::new(
             registry::Ceilings {
                 per_user: config.max_per_user as usize,
                 per_ip: config.max_per_ip as usize,
-                total: total.max(1),
+                per_key: config.socket_max_per_key as usize,
+                total,
             },
             Duration::from_secs(config.recheck_secs),
+            config.socket_calls_in_flight as usize,
         );
+        let presence = presence::Presence::new(&config, clock, harness);
         Self {
             inner: Arc::new(Inner {
                 table,
                 key,
                 config,
                 registry,
+                presence,
             }),
         }
     }
@@ -147,9 +167,52 @@ impl Streams {
     pub(crate) fn health(&self, bus: &Bus) -> serde_json::Value {
         serde_json::json!({
             "open": self.inner.registry.open(),
+            "sockets": self.inner.registry.sockets(),
             "refreshes_per_second": self.inner.registry.refreshes_per_second(),
             "known_since": bus.known_since(),
+            "presence": self.inner.presence.health(),
         })
+    }
+
+    /// This process's id among the instances.
+    pub(crate) fn instance(&self) -> uuid::Uuid {
+        self.inner.presence.instance()
+    }
+
+    pub(crate) fn presence(&self) -> &presence::Presence {
+        &self.inner.presence
+    }
+
+    /// Whether `key` is online: a connection with `.presence` keeps it, or one that closed
+    /// less than `streams.presence_grace_secs` ago (a reconnection does not blink). Not an
+    /// ack: a dead connection the sign of life has not caught yet still counts. `db` is the
+    /// pool, a `ScopedDb` or a transaction.
+    pub async fn online<C: ConnectionTrait + ?Sized>(
+        &self,
+        db: &C,
+        key: &str,
+    ) -> Result<bool, DbErr> {
+        self.inner.presence.has(db, key, false).await
+    }
+
+    /// Whether `key` has a connection that is not closing: for "delivered". Not an ack either.
+    pub async fn connected<C: ConnectionTrait + ?Sized>(
+        &self,
+        db: &C,
+        key: &str,
+    ) -> Result<bool, DbErr> {
+        self.inner.presence.has(db, key, true).await
+    }
+
+    /// The keys of `keys` that are [`online`](Self::online), in one query.
+    pub async fn online_keys<C, I, S>(&self, db: &C, keys: I) -> Result<HashSet<String>, DbErr>
+    where
+        C: ConnectionTrait + ?Sized,
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let keys: Vec<String> = keys.into_iter().map(Into::into).collect();
+        self.inner.presence.online_keys(db, &keys).await
     }
 
     pub(crate) fn table(&self) -> &ChannelTable {
@@ -169,6 +232,11 @@ impl Streams {
     pub fn serves_pages(&self) -> bool {
         self.inner.table.has_listenable()
     }
+}
+
+/// `streams.max_total: auto`: 80% of the open files.
+pub(crate) fn auto_total() -> usize {
+    (open_files() / 10 * 8).max(1)
 }
 
 /// The open files this process may have: the soft limit, raised to the hard one first (Unix),
@@ -277,6 +345,54 @@ mod tests {
             config = config.with_override(key, *value).unwrap();
         }
         config
+    }
+
+    #[test]
+    fn an_app_of_nobody_channels_holds_more_than_one_stream() {
+        // `auto` was 1 when no page could listen: the second data stream got `full`.
+        let streams = Streams::new(
+            table(rules::nobody),
+            None,
+            StreamsConfig::default(),
+            crate::clock::Clock::current(),
+            true,
+        );
+        let registry = streams.registry();
+        let first = registry.reserve(
+            registry::Bucket::Ip("1.1.1.1".into()),
+            None,
+            None,
+            Some("device:1".into()),
+        );
+        let second = registry.reserve(
+            registry::Bucket::Ip("2.2.2.2".into()),
+            None,
+            None,
+            Some("device:2".into()),
+        );
+        assert!(first.is_some() && second.is_some());
+        assert_eq!(registry.open(), 2);
+        // No channel at all: `auto` is read at the first slot.
+        let empty = ChannelTable::build(Channels::new()).unwrap();
+        let streams = Streams::new(
+            empty,
+            None,
+            StreamsConfig::default(),
+            crate::clock::Clock::current(),
+            true,
+        );
+        let registry = streams.registry();
+        let slots: Vec<_> = (0..3)
+            .map(|n| {
+                registry.reserve(
+                    registry::Bucket::Ip(format!("10.0.0.{n}")),
+                    None,
+                    None,
+                    None,
+                )
+            })
+            .collect();
+        assert!(slots.iter().all(Option::is_some));
     }
 
     #[test]

@@ -26,7 +26,9 @@ description: "Make an RWFW page live: it refreshes by itself when other people o
    - when someone's access changes (a role taken away, a membership ended), call
      `rwfw_core::streams::recheck_user(&state.bus, &db, user_id)` in the same transaction;
    - a client without a browser (a desktop app, a script) takes a route that answers with
-     `streams::Data`, with `.recheck(..)` or `.no_recheck()`, and its own authentication;
+     `streams::Data`, with `.recheck(..)` or `.no_recheck()`, and its own authentication; a device that
+     also calls the server over the connection, or must show as online, takes `streams::Socket` (the
+     `rwfw-sockets` skill);
    - tests: `app.channel_token(..)`, `app.stream(&[&token]).open().await`, `wait_for("rwfw-open")`, the
      write, `assert_refresh()` and its `channels()`; a block with `app.get(..).blocks(&["posts"])` and
      `.block("posts")` (the `rwfw-testing` skill; `rwfw docs testing`, "Live pages").

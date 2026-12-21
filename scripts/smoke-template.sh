@@ -108,7 +108,7 @@ if grep -Eq "^ +(created|updated|removed) " "$TMP_DIR/agents-sync.log"; then
 fi
 run_rwfw docs >"$TMP_DIR/docs.txt"
 for topic in architecture auth cache changelog cli-contract distribution events frontend limits mail modules reactive \
-  sso template-contract testing upgrading; do
+  sockets sso template-contract testing upgrading; do
   grep -Eq "^  $topic " "$TMP_DIR/docs.txt"
 done
 run_rwfw docs auth | cmp - "$ROOT_DIR/docs/AUTH.md"
