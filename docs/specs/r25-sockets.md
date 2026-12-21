@@ -702,6 +702,36 @@ O e2e do Chromium não muda, porque a página é SSE.
 - `crates/modules/demo/`: o extrator, as tabelas, as chamadas, a página e os testes.
 - Docs, skill e CLI do item 13.
 
+## O que a implementação mudou
+
+- **A tabela `rwfw_presence` ganhou `ends_at`**, o teto (`opened_at` + 1,2 × `max_lifetime_secs`) gravado na
+  entrada. A renovação faz `expires_at = LEAST(agora + ttl, ends_at)`: no SQLite o tempo é texto, e somar segundos a
+  `opened_at` em SQL seria frágil.
+- **O teto vale também no conjunto.** A entrada mais velha que o teto sai do conjunto na rodada completa, com um
+  `warn`. Sem isso, a reinserção (a linha que outra instância varreu volta) anularia o teto de uma conexão que
+  nunca saiu.
+- **A conexão entra no conjunto logo antes do `open`**, e não depois. Assim a primeira chamada já acha a conexão
+  para o `call.presence().channels(..)`. O ator junta por 100 ms antes de escrever, e o cliente que some antes do
+  `open` não deixa linha.
+- **As rodadas disparadas por entrada e saída** fazem só entradas, canais e saídas. A renovação e a varredura vêm
+  na rodada do timer (`ttl/3`) e no `app.streams().sweep()`. As rodadas usam o pool do app (`state.db`).
+- **A tabela ausente** é conhecida por uma consulta no boot e por uma rodada que falha com a tabela ausente. A
+  marca sai com uma rodada que rodou um comando, ou com uma nova consulta, que a recusa dispara em segundo plano a
+  cada 5 s no máximo: o `migrate` feito depois do boot vale na próxima tentativa do cliente, sem reiniciar. O `/health` mostra `streams.presence` com `connections`, `table` e `failing`.
+- **O código da presença** ficou em `streams/presence/{mod,postgres,sqlite}.rs`, sem a pasta `driver/`.
+- **O `max_total` auto** é lido no boot quando o app declara qualquer canal, e na primeira vaga quando não declara
+  nenhum (o socket só de chamadas).
+- **O `Socket`** é um alias de `SocketStream<(), Fresh, RecheckMissing>`. Os erros de leitura são classificados
+  pelo `tungstenite` (`Capacity` e `Utf8`), que entrou como dependência direta.
+- **O harness:** `TestSocket::next_frame` no lugar de `next` (o clippy confunde com o `Iterator`), e ainda
+  `pings()`, `listen(..)`, `send_invalid_utf8()` e `TestStreams::try_sweep()`. O `Refused` traz o corpo como texto.
+- **O teste do logout com cookie** saiu do `tests/sockets.rs` do core, que precisaria das migrações do `mod-auth`,
+  e foi para os testes do demo no `rwfw-app`.
+- **Não testado:** o "agora" do banco com o `Clock` não controlado, porque o harness sempre controla o relógio.
+- **Achado na implementação:** a tarefa que ouve os avisos se inscreve um instante depois do primeiro stream da
+  instância, e um aviso publicado nesse intervalo só chega na reconferência periódica. Vem do R23 e ficou em "Ainda
+  não discutido" na ROADMAP.
+
 ## Alternativas descartadas
 
 - **O `<x-stream>` por WebSocket** (escolha 1). Custaria de 800 a 1.200 linhas sem consumidor.

@@ -228,7 +228,8 @@ impl DataStream<RecheckSet> {
             return refuse(Stop::Invalid, None, &format!("data stream origin: {seen}"));
         }
         if let Some(channels) = &presence
-            && let Some(problem) = super::presence::problem(streams, key.as_deref(), channels)
+            && let Some(problem) =
+                super::presence::problem(streams, &state.db, key.as_deref(), channels)
         {
             return super::presence::refusal("a data stream", problem);
         }

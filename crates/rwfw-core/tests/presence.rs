@@ -339,6 +339,43 @@ async fn a_failed_round_keeps_the_set_and_the_missing_table_answers_500() {
 }
 
 #[rwfw_macros::test]
+async fn a_refusal_looks_for_the_table_again() {
+    let app = app().await;
+    sql!("DROP TABLE rwfw_presence")
+        .execute(app.db())
+        .await
+        .unwrap();
+    assert!(app.streams().try_sweep().await.is_err());
+    // A migrate after the boot, and no round since.
+    let create = if postgres(&app) {
+        include_str!("../src/migrations/202612210001_create_rwfw_presence.sql")
+    } else {
+        include_str!("../src/migrations/202612210001_create_rwfw_presence.sqlite.sql")
+    };
+    use sea_orm::ConnectionTrait;
+    app.db().execute_unprepared(create).await.unwrap();
+
+    // The refusal still answers 500, and looks for the table behind it.
+    let refused = app.socket("/dev/devices/9/socket").refused().await;
+    assert_eq!(refused.status, 500);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let health = app.get("/health").await.json_value();
+        if health["streams"]["presence"]["table"] == json!("ok") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the table is still missing"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let _socket = open(&app, 9).await;
+    app.streams().sweep().await;
+    app.streams().assert_connected("device:9").await;
+}
+
+#[rwfw_macros::test]
 async fn online_keys_reads_many_at_once() {
     let app = app().await;
     let _seven = open(&app, 7).await;

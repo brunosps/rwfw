@@ -40,6 +40,7 @@ pub(crate) const MISSING: &str =
 /// of the route), or the table missing.
 pub(crate) fn problem(
     streams: &super::Streams,
+    db: &DatabaseConnection,
     key: Option<&str>,
     channels: &[String],
 ) -> Option<String> {
@@ -54,7 +55,10 @@ pub(crate) fn problem(
             "with presence channel {channel:?} that no declared pattern matches"
         ));
     }
-    streams.presence().missing().then(|| MISSING.to_string())
+    streams
+        .presence()
+        .missing_now(db)
+        .then(|| MISSING.to_string())
 }
 
 /// The 500 of a [`problem`]: the log says which; the body says the missing table, else nothing.
@@ -73,6 +77,10 @@ pub(crate) fn refusal(what: &str, problem: String) -> axum::response::Response {
     )
         .into_response()
 }
+
+/// How often a refusal for the missing table looks for it again: the `migrate` of a deploy may
+/// run after the instance started.
+const PROBE_EVERY: Duration = Duration::from_secs(5);
 
 /// How long the actor waits after an entry or a departure, to take the others of a deploy in
 /// the same round.
@@ -118,6 +126,8 @@ struct Inner {
     started: AtomicBool,
     /// The table is missing: `.presence` answers 500.
     missing: AtomicBool,
+    /// When a refusal last looked for the table.
+    probed_at: Mutex<Option<std::time::Instant>>,
     /// The last round failed.
     failing: AtomicBool,
     /// The shutdown closed the rows: no more rounds.
@@ -169,6 +179,7 @@ impl Presence {
                 wake: Notify::new(),
                 started: AtomicBool::new(false),
                 missing: AtomicBool::new(false),
+                probed_at: Mutex::new(None),
                 failing: AtomicBool::new(false),
                 closed: AtomicBool::new(false),
                 rounds: tokio::sync::Mutex::new(()),
@@ -194,13 +205,37 @@ impl Presence {
         self.inner.missing.load(Ordering::Relaxed)
     }
 
-    /// Look for the table, at the boot.
+    /// Look for the table: at the boot, and again from a refusal.
     pub(crate) async fn probe(&self, db: &impl ConnectionTrait) {
         let table = table(db.get_database_backend());
         let statement = format!("SELECT 1 FROM {table} WHERE 1 = 0");
-        if let Err(error) = db.execute_unprepared(&statement).await {
-            self.note(&error);
+        match db.execute_unprepared(&statement).await {
+            Ok(_) => self.inner.missing.store(false, Ordering::Relaxed),
+            Err(error) => self.note(&error),
         }
+    }
+
+    /// Whether the table is missing, for an opening with `.presence`. While it is, a refusal
+    /// looks for it again in the background, every 5 s at most, so a `migrate` that ran after
+    /// the boot takes effect without a restart: the client's next attempt opens.
+    pub(crate) fn missing_now(&self, db: &DatabaseConnection) -> bool {
+        if !self.missing() {
+            return false;
+        }
+        let now = std::time::Instant::now();
+        let due = {
+            let mut probed_at = self.inner.probed_at.lock().expect("presence probe");
+            let due = probed_at.is_none_or(|at| now.duration_since(at) >= PROBE_EVERY);
+            if due {
+                *probed_at = Some(now);
+            }
+            due
+        };
+        if due {
+            let (presence, db) = (self.clone(), db.clone());
+            tokio::spawn(async move { presence.probe(&db).await });
+        }
+        true
     }
 
     fn note(&self, error: &DbErr) {
@@ -304,20 +339,25 @@ impl Presence {
         }
         let result = self.steps(db, bus, round).await;
         match &result {
-            Ok(()) => {
+            Ok(wrote) => {
                 self.inner.failing.store(false, Ordering::Relaxed);
-                self.inner.missing.store(false, Ordering::Relaxed);
+                // A round that ran a statement saw the table.
+                if *wrote {
+                    self.inner.missing.store(false, Ordering::Relaxed);
+                }
             }
             Err(error) => {
                 self.inner.failing.store(true, Ordering::Relaxed);
                 self.note(error);
             }
         }
-        result
+        result.map(|_| ())
     }
 
-    async fn steps(&self, db: &DatabaseConnection, bus: &Bus, round: Round) -> Result<(), DbErr> {
+    /// The steps of a round; whether one ran a statement.
+    async fn steps(&self, db: &DatabaseConnection, bus: &Bus, round: Round) -> Result<bool, DbErr> {
         let instance = self.inner.instance.to_string();
+        let mut wrote = false;
         let (ttl, cap) = (self.inner.ttl, self.inner.cap);
         if round == Round::Full {
             self.retire();
@@ -332,6 +372,7 @@ impl Presence {
             notify(&txn, bus, entries.iter().flat_map(|taken| &taken.channels)).await?;
             txn.commit().await?;
             self.written(entries);
+            wrote = true;
         }
 
         // 2. The renewal of the rows of the set; a row another instance swept comes back.
@@ -396,8 +437,9 @@ impl Presence {
         // 5. The sweep.
         if round == Round::Full {
             self.sweep_step(db, bus).await?;
+            wrote = true;
         }
-        Ok(())
+        Ok(wrote)
     }
 
     async fn sweep_step(&self, db: &DatabaseConnection, bus: &Bus) -> Result<(), DbErr> {

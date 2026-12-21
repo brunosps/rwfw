@@ -318,7 +318,9 @@ not for people on pages.
 
 **The table.** `rwfw_presence` comes with `migrate`. An app that does not use presence keeps it
 empty; `/health` shows `streams.presence` with the instance's connections, whether the table is
-there, and whether the last round failed.
+there, and whether the last round failed. While the table is missing, a route with `.presence`
+answers 500 and looks for it again, every 5 s at most: a `migrate` that runs after the instance
+started takes effect at the client's next attempt, with no restart.
 
 ## Sending to a device
 

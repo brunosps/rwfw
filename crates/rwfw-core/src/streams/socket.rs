@@ -442,7 +442,10 @@ impl<I: Send + Sync + 'static, C> SocketStream<I, C, RecheckSet> {
                 ));
             }
         }
-        if problems.is_empty() && setup.presence.is_some() && streams.presence().missing() {
+        if problems.is_empty()
+            && setup.presence.is_some()
+            && streams.presence().missing_now(&state.db)
+        {
             return super::presence::refusal("a socket", super::presence::MISSING.to_string());
         }
         if !problems.is_empty() {
