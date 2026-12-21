@@ -1,7 +1,9 @@
 # R25 — O hub de devices: `streams::Socket`, chamadas do cliente e presença
 
-Status: aprovada pelo Bruno em 21/12/2026, depois da revisão adversarial (20/12/2026). Depende do R18
-(barramento), do R19 (jobs, o `ScopedDb` dos jobs) e do R23 (canais e `streams::Data`), prontos na 0.1.0-alpha.25.
+Status: pronta em 21/12/2026, saiu na 0.1.0-alpha.27; o que a implementação mudou está em "O que a implementação
+mudou", antes das alternativas descartadas. Aprovada pelo Bruno em 21/12/2026, depois da revisão adversarial
+(20/12/2026). Depende do R18 (barramento), do R19 (jobs, o `ScopedDb` dos jobs) e do R23 (canais e
+`streams::Data`), prontos na 0.1.0-alpha.25.
 
 Os levantamentos estão em `~/trabalho/rwfw/r25/`: `pesquisa-codigo.md`, `levantamento-apps.md` e
 `pesquisa-referencias.md`. As revisões estão em `revisao-fatos.md`, `revisao-codigo.md` e `revisao-falhas.md`, e
@@ -728,6 +730,9 @@ O e2e do Chromium não muda, porque a página é SSE.
 - **O teste do logout com cookie** saiu do `tests/sockets.rs` do core, que precisaria das migrações do `mod-auth`,
   e foi para os testes do demo no `rwfw-app`.
 - **Não testado:** o "agora" do banco com o `Clock` não controlado, porque o harness sempre controla o relógio.
+- **O gate:** o `check-sqlite-only` continua vermelho em `tests/schedule.rs:1413`, que o R25 não tocou. O
+  `notices_in_a_burst_make_one_check` (R23) falhou uma vez no Postgres com a máquina em carga 30 e passou em 10
+  rodadas depois: o primeiro aviso pode disparar a conferência antes de os outros chegarem.
 - **Achado na implementação:** a tarefa que ouve os avisos se inscreve um instante depois do primeiro stream da
   instância, e um aviso publicado nesse intervalo só chega na reconferência periódica. Vem do R23 e ficou em "Ainda
   não discutido" na ROADMAP.

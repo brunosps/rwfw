@@ -385,7 +385,7 @@ formulário em envio e descarta a resposta de antes de uma visita. Nos testes, `
 exportação do demo termina com `ExportFinished`, um listener na transação e outro em fila. O guia é
 `rwfw docs events`.
 
-O R25 ficou pronto e sai na 0.1.0-alpha.27. Uma rota do app abre um WebSocket com `streams::Socket`, atrás da
+O R25 ficou pronto e saiu na 0.1.0-alpha.27 em 21/12/2026. Uma rota do app abre um WebSocket com `streams::Socket`, atrás da
 autenticação dela, para um cliente fora do navegador, como o desktop do clia. Pela conexão passam três coisas: o
 aviso de cada mensagem dos canais, como no `streams::Data`; as chamadas do cliente, registradas com `.on(nome,
 handler)`, que rodam como uma requisição (com escopo, transação comitada no `Ok`, reconferência da credencial,
