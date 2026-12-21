@@ -157,6 +157,11 @@ Avisos enviados:
 | 20/12/2026 | alpha.26 | `brunosps-neodrive` | alpha.26 no ar; `server/` na alpha.7, passos do meio antes; o "índice mudou" como evento com `broadcast` em `sync.users.{user}`; o que vem depois do push como listener |
 | 20/12/2026 | alpha.26 | `brunosps-coffrebox` | alpha.26 no ar; app na alpha.7, passos do meio antes; sem Turbo, bloco não serve; a revisão do cofre como evento em `vault.{vault_id}` com `id = revision`; o `Vary` novo não toca o Inertia |
 | 20/12/2026 | alpha.26 | `brunosps-clia-wks` | alpha.26 pela main (path dep); o portal compila (só o aviso do `proc-macro-error2`); listener em fila pede o `process::run`, que segue pendente desde a alpha.23 |
+| 21/12/2026 | alpha.27 | `brunosps-clia-wks` | alpha.27 pela main (path dep); o portal compila (só o aviso do `proc-macro-error2`); `migrate` para a `rwfw_presence`; o hub do WIRED pode ir para o `streams::Socket` (chamadas, presença por workspace, entrega pela linha, `recheck_key`); o desligamento ordenado pede o `process::run`, pendente desde a alpha.23 |
+| 21/12/2026 | alpha.27 | `brunosps-neodrive` | alpha.27 no ar; `server/` na alpha.7, passos do meio antes; `migrate`; o acordar do pull segue no `streams::Data`; socket só se o push for pela conexão |
+| 21/12/2026 | alpha.27 | `brunosps-coffrebox` | alpha.27 no ar; app na alpha.7, passos do meio antes; `migrate`; nada pede socket |
+| 21/12/2026 | alpha.27 | `brunosps-lettrebox` | alpha.27 no ar; app na alpha.3, passos do meio antes; `migrate`; nada pede socket nem presença |
+| 21/12/2026 | alpha.27 | `brunosps-vizzita` | alpha.27 no ar; api-broker no rev alpha.5, passos do meio antes; `migrate`; o Connect fica no NestJS; o edge-agent não é afetado |
 
 ## Ordem
 
