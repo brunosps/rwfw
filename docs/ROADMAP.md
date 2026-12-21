@@ -405,7 +405,7 @@ ganhou um device de mentira. O guia é `rwfw docs sockets`.
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R26 | Notificações: e-mail, banco (sininho ao vivo) e webhook/Slack | R22, R24 | ⬜ | — |
+| R26 | Notificações: e-mail e banco (sininho ao vivo), opt-out e canal do app | R22, R24 | 🟨 | [r26-notificacoes](specs/r26-notificacoes.md) |
 | R27 | Storage local/S3 com URLs assinadas e upload multipart | — | ⬜ | — |
 | R28 | Chains e batches de jobs | R19 | ⬜ | — |
 | R29 | Workflows duráveis (`#[workflow]`, `run.step`, `run.sleep`) | R19, R20 | ⬜ | — |
@@ -518,8 +518,11 @@ ganhou um device de mentira. O guia é `rwfw docs sockets`.
   prazo; a UNLOGGED zerava no failover e não ia para a réplica). Limites de taxa e orçamentos de saída no
   Postgres, entre instâncias.
 - **Storage (R27):** local e S3-compatível (AWS, MinIO, R2), URLs assinadas, upload multipart.
-- **Notificações (R26):** uma struct entrega por e-mail, banco (sininho ao vivo via SSE) e webhook/Slack,
-  sempre pela fila.
+- **Notificações (R26):** uma struct entrega por e-mail e banco (sininho ao vivo via SSE), e o app escreve os
+  seus canais (push, Slack do time). A linha do banco é gravada na transação de quem notifica; os canais que
+  falam com fora vão pela fila, enfileirados na mesma transação (escolha 4 da spec, que mudou o "sempre pela
+  fila"). O usuário desliga por notificação e canal; a obrigatória ignora. Webhook de saída e Slack prontos ficaram
+  para depois (escolha 1).
 - **Feature flags (R31):** no Postgres, com rollout por usuário, papel RBAC ou percentual; `feature("x")` no
   template.
 - **OpenTelemetry (R32):** traces OTLP de requests, queries e jobs com o mesmo correlation id, ligado por
@@ -588,6 +591,10 @@ studio só começa com o roadmap inteiro pronto, então a onda 6 vem no fim sem 
   milhares de abas e o GET por aba pesar.
 - **A trilha de eventos (`rwfw_events`)** (R24, escolha 3). O evento não é gravado; quem quer auditoria escreve um
   listener na transação. Volta quando dois apps quiserem a mesma auditoria pronta.
+- **Webhook de saída e Slack prontos** (R26, escolha 1). Nenhum dos cinco apps manda webhook de saída nem Slack
+  hoje. O desenho está em `~/trabalho/rwfw/r26/pesquisa-referencias.md`: o formato Standard Webhooks, as
+  retentativas em dias, a desativação do endpoint e a defesa contra SSRF na URL do cliente. Volta quando um app
+  pedir; até lá, o app escreve um `Channel`.
 - **O handler saber quais blocos o refresh pediu (`v.blocks()`)** (R25, escolha 4). Hoje o refresh de um bloco roda o
   handler inteiro, com as mesmas queries, e renderiza a página toda para conferir o bloco. O pedaço poupa a rede e o
   navegador, não o servidor. Com `v.blocks()` o handler pularia as queries que o bloco não usa, como o
