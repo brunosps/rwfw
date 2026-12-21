@@ -11,6 +11,7 @@
 //! The "now" of the SQL is the database's (Postgres) or the system's (SQLite), or the test
 //! clock's when it is controlled: an instance with a wrong clock does not sweep the others.
 
+#[cfg(feature = "postgres")]
 mod postgres;
 mod sqlite;
 
@@ -207,9 +208,11 @@ impl Presence {
 
     /// Look for the table: at the boot, and again from a refusal.
     pub(crate) async fn probe(&self, db: &impl ConnectionTrait) {
-        let table = table(db.get_database_backend());
-        let statement = format!("SELECT 1 FROM {table} WHERE 1 = 0");
-        match db.execute_unprepared(&statement).await {
+        let statement = match db.get_database_backend() {
+            DatabaseBackend::Postgres => "SELECT 1 FROM public.rwfw_presence WHERE 1 = 0",
+            _ => "SELECT 1 FROM rwfw_presence WHERE 1 = 0",
+        };
+        match db.execute_unprepared(statement).await {
             Ok(_) => self.inner.missing.store(false, Ordering::Relaxed),
             Err(error) => self.note(&error),
         }
@@ -605,13 +608,6 @@ async fn notify<'a>(
         }
     }
     Ok(())
-}
-
-fn table(backend: DatabaseBackend) -> &'static str {
-    match backend {
-        DatabaseBackend::Postgres => "public.rwfw_presence",
-        _ => "rwfw_presence",
-    }
 }
 
 /// Postgres's `undefined_table`, SQLite's "no such table".
