@@ -17,6 +17,7 @@ pub mod data;
 pub(crate) mod endpoint;
 pub(crate) mod machine;
 pub(crate) mod registry;
+pub mod socket;
 pub(crate) mod sse;
 pub(crate) mod template;
 pub(crate) mod token;
@@ -28,7 +29,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sea_orm::ConnectionTrait;
 
 pub use channels::{Channels, IntoRule, Listen, Rule, RuleFuture, rules};
-pub use data::Data;
+pub use data::{Data, RecheckMissing, RecheckSet};
+pub use socket::{Call, Fresh, Socket, SocketStream, Taken};
 pub use uses::{__channel, ChannelError, ChannelName, ChannelUse, channel_uses};
 
 use crate::bus::{Bus, BusError, Message};
@@ -112,6 +114,8 @@ struct Inner {
     key: Option<[u8; 32]>,
     config: StreamsConfig,
     registry: Arc<registry::Registry>,
+    /// This process's id among the instances, random: the presence rows it keeps.
+    instance: uuid::Uuid,
 }
 
 impl Streams {
@@ -128,9 +132,11 @@ impl Streams {
             registry::Ceilings {
                 per_user: config.max_per_user as usize,
                 per_ip: config.max_per_ip as usize,
+                per_key: config.socket_max_per_key as usize,
                 total,
             },
             Duration::from_secs(config.recheck_secs),
+            config.socket_calls_in_flight as usize,
         );
         Self {
             inner: Arc::new(Inner {
@@ -138,6 +144,7 @@ impl Streams {
                 key,
                 config,
                 registry,
+                instance: uuid::Uuid::new_v4(),
             }),
         }
     }
@@ -151,9 +158,15 @@ impl Streams {
     pub(crate) fn health(&self, bus: &Bus) -> serde_json::Value {
         serde_json::json!({
             "open": self.inner.registry.open(),
+            "sockets": self.inner.registry.sockets(),
             "refreshes_per_second": self.inner.registry.refreshes_per_second(),
             "known_since": bus.known_since(),
         })
+    }
+
+    /// This process's id among the instances.
+    pub(crate) fn instance(&self) -> uuid::Uuid {
+        self.inner.instance
     }
 
     pub(crate) fn table(&self) -> &ChannelTable {

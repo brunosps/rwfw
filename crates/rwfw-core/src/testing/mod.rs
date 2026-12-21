@@ -24,6 +24,7 @@ mod mail;
 mod request;
 mod response;
 mod schedule;
+mod socket;
 mod sql_guard;
 mod stream;
 mod tenant_guard;
@@ -58,6 +59,7 @@ pub use response::{Node, TestResponse};
 /// `#[derive(Factory)]`: see [`Factory`].
 pub use rwfw_macros::Factory;
 pub use schedule::{Fired, TestSchedule};
+pub use socket::{CallError, Closed, Refused, SocketRequest, TestSocket};
 pub use sql_guard::assert_sql_is_bound;
 pub use stream::{StreamEvent, StreamRequest, TestStream};
 pub use tenant_guard::assert_tenant_tables_protected;

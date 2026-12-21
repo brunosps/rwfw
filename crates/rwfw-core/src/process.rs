@@ -252,10 +252,26 @@ pub async fn serve(app: App, role: Role) -> anyhow::Result<()> {
     let worker = worker.map(|worker| tokio::spawn(worker.shutdown(deadline)));
     state.bus.close();
 
-    let drain = async {
-        if let Some(server) = &mut server {
-            let _ = tokio::time::timeout(deadline, server).await;
+    // The sockets see the bus closed: each sends `stop renew`, lets its call in flight answer
+    // and goes. axum's graceful shutdown does not wait for a connection that upgraded.
+    let streams = state.streams.clone();
+    let sockets = async move {
+        let wait = Duration::from_secs(streams.config().socket_drain_secs + 2);
+        if !streams.registry().sockets_drained(wait).await {
+            tracing::warn!(
+                target: "rwfw::streams",
+                left = streams.registry().sockets(),
+                "sockets still open at the shutdown's deadline"
+            );
         }
+    };
+    let drain = async {
+        let http = async {
+            if let Some(server) = &mut server {
+                let _ = tokio::time::timeout(deadline, server).await;
+            }
+        };
+        tokio::join!(http, sockets);
         if let Some(worker) = worker {
             let _ = worker.await;
         }

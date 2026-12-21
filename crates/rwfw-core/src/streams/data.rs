@@ -60,17 +60,7 @@ impl FromRequestParts<AppState> for Data {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let last_event_id = header(&parts.headers, "last-event-id").and_then(|id| id.parse().ok());
-        let query_since = parts.uri.query().and_then(|query| {
-            query
-                .split('&')
-                .find_map(|pair| pair.strip_prefix("since="))
-                .and_then(|since| since.parse().ok())
-        });
-        let since = match (query_since, last_event_id) {
-            (Some(a), Some(b)) => Some(u64::max(a, b)),
-            (a, b) => a.or(b),
-        };
+        let since = read_since(parts);
         let bucket = match parts.extensions.get::<ClientIp>().and_then(ClientIp::key) {
             Some(address) => Bucket::Ip(address.to_string()),
             None => Bucket::Unknown,
@@ -81,6 +71,21 @@ impl FromRequestParts<AppState> for Data {
             since,
             bucket,
         })
+    }
+}
+
+/// `Last-Event-ID` or `?since=`, the later one.
+pub(crate) fn read_since(parts: &Parts) -> Option<u64> {
+    let last_event_id = header(&parts.headers, "last-event-id").and_then(|id| id.parse().ok());
+    let query_since = parts.uri.query().and_then(|query| {
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("since="))
+            .and_then(|since| since.parse().ok())
+    });
+    match (query_since, last_event_id) {
+        (Some(a), Some(b)) => Some(u64::max(a, b)),
+        (a, b) => a.or(b),
     }
 }
 
@@ -120,7 +125,7 @@ impl Data {
 pub struct RecheckMissing;
 
 /// A data stream with its check: it can [`respond`](DataStream::response).
-pub struct RecheckSet(Option<RecheckFn>);
+pub struct RecheckSet(pub(crate) Option<RecheckFn>);
 
 /// A data stream about to open: [`Data::channels`].
 #[must_use = "a data stream does nothing until .response()"]

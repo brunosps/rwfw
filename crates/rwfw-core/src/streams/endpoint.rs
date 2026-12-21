@@ -464,7 +464,7 @@ async fn open(state: &AppState, parts: &Parts) -> Response {
 
     machine::start(Live {
         state: state.clone(),
-        subscription,
+        subscription: Some(subscription),
         slot,
         due,
         check: Check::Page(PageCheck {

@@ -241,17 +241,30 @@ pub(crate) type RecheckFn = Arc<
     dyn Fn(AppState) -> Pin<Box<dyn Future<Output = Result<bool, AppError>> + Send>> + Send + Sync,
 >;
 
-/// What a stream checks again: a page's session and rules, or a data stream's closure (none
-/// with `no_recheck`).
+/// What a stream checks again: a page's session and rules, a data stream's closure (none
+/// with `no_recheck`), or a socket's closure and session.
 pub(crate) enum Check {
     Page(PageCheck),
     Data(Option<RecheckFn>),
+    Socket(Arc<super::socket::SocketCheck>),
+}
+
+impl Check {
+    /// Nothing to check: the stream checks only at its end.
+    fn is_none(&self) -> bool {
+        match self {
+            Check::Page(_) => false,
+            Check::Data(recheck) => recheck.is_none(),
+            Check::Socket(socket) => socket.is_none(),
+        }
+    }
 }
 
 /// A stream that passed the opening.
 pub(crate) struct Live {
     pub(crate) state: AppState,
-    pub(crate) subscription: Subscription,
+    /// `None` for a socket of calls only.
+    pub(crate) subscription: Option<Subscription>,
     pub(crate) slot: Slot,
     /// The refresh (a page) or resync (data) the opening owes, and after how long.
     pub(crate) due: Option<Duration>,
@@ -259,7 +272,7 @@ pub(crate) struct Live {
     pub(crate) channels: usize,
 }
 
-enum Checked {
+pub(crate) enum Checked {
     Fine,
     Retry,
     Stop(Stop),
@@ -312,7 +325,7 @@ pub(crate) fn start_data(
         state.streams.registry().opened();
         let live = Live {
             state,
-            subscription,
+            subscription: Some(subscription),
             slot,
             due,
             check: Check::Data(recheck),
@@ -356,13 +369,24 @@ pub(crate) enum Out {
 /// Why a transport says the stream is over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum End {
+    /// The client went, or closed.
     ClientLeft,
+    /// A frame waited over `streams.socket_write_secs` to go out: the socket is gone.
+    Slow,
+    /// The client sent what the protocol does not have: it stops with `invalid`.
+    Invalid,
+    /// A message over the limit (1009) or of bad UTF-8 (1007): a Close with the code.
+    Protocol(u16),
+    /// A call's check said no: the stream stops with this.
+    Stop(Stop),
 }
 
 /// Where a stream writes.
 pub(crate) enum Transport {
     /// The body of a `text/event-stream` response.
     Sse(mpsc::Sender<Result<Bytes, Infallible>>),
+    /// The frames of a socket.
+    Socket(super::socket::SocketOut),
 }
 
 impl Transport {
@@ -370,16 +394,40 @@ impl Transport {
     async fn send(&mut self, out: Out) -> bool {
         match self {
             Transport::Sse(sender) => sender.send(Ok(Bytes::from(sse::encode(out)))).await.is_ok(),
+            Transport::Socket(socket) => socket.send(out).await,
         }
     }
 
-    /// Resolves when the stream is over for the transport: the client went.
+    /// Resolves when the stream is over for the transport.
     async fn ended(&self) -> End {
         match self {
             Transport::Sse(sender) => {
                 sender.closed().await;
                 End::ClientLeft
             }
+            Transport::Socket(socket) => socket.ended().await,
+        }
+    }
+
+    /// Before the stop: the socket's call in flight answers first.
+    async fn quiesce(&mut self) {
+        if let Transport::Socket(socket) = self {
+            socket.quiesce().await;
+        }
+    }
+
+    /// Until when the client is alive without another sign of life (a socket).
+    fn alive_until(&self) -> Option<Instant> {
+        match self {
+            Transport::Sse(_) => None,
+            Transport::Socket(socket) => Some(socket.alive_until()),
+        }
+    }
+
+    /// A Close without a stop (a socket).
+    async fn close(&mut self, code: u16) {
+        if let Transport::Socket(socket) = self {
+            socket.close(code).await;
         }
     }
 }
@@ -398,7 +446,9 @@ impl Writer {
     }
 }
 
-async fn run(live: Live, transport: Transport) {
+/// The stream until its end; why it ended. A page and a data stream log their opening and end
+/// here, a socket in its own module.
+pub(crate) async fn run(live: Live, transport: Transport) -> &'static str {
     let Live {
         state,
         mut subscription,
@@ -433,13 +483,21 @@ async fn run(live: Live, transport: Transport) {
     };
     let in_sync =
         |due_at: Option<Instant>, phase: Phase| due_at.is_none() && phase == Phase::Listening;
-    // A data stream sends each message and its resyncs at once, without the page's window.
-    let data_mode = matches!(check, Check::Data(_));
-    let kind = if data_mode { "data" } else { "page" };
-    if matches!(check, Check::Data(None)) {
+    // A data stream and a socket send each message and their resyncs at once, without the
+    // page's window.
+    let data_mode = !matches!(check, Check::Page(_));
+    let kind = match check {
+        Check::Page(_) => "page",
+        Check::Data(_) => "data",
+        Check::Socket(_) => "socket",
+    };
+    let checks_nothing = check.is_none();
+    if checks_nothing {
         next_check = end_at;
     }
-    tracing::debug!(target: "rwfw::streams", channels, kind, "stream opened");
+    if kind != "socket" {
+        tracing::debug!(target: "rwfw::streams", channels, kind, "stream opened");
+    }
 
     let hide = (!data_mode).then(|| config.hidden_close(state.config.is_development()));
     let at = in_sync(due_at, *phase.borrow()).then(now_ms);
@@ -449,7 +507,7 @@ async fn run(live: Live, transport: Transport) {
         resync = Some(in_sync(None, *phase.borrow()).then(now_ms));
     }
     if !out.send(Out::Open { at, hide, resync }).await {
-        return;
+        return "client left";
     }
 
     let reason = loop {
@@ -459,6 +517,7 @@ async fn run(live: Live, transport: Transport) {
             notice_at,
             due_at,
             Some(end_at),
+            out.transport.alive_until(),
         ]
         .into_iter()
         .flatten()
@@ -468,6 +527,19 @@ async fn run(live: Live, transport: Transport) {
             biased;
             end = out.transport.ended() => match end {
                 End::ClientLeft => break "client left",
+                End::Slow => break "slow",
+                End::Invalid => {
+                    finish(&mut out, false, Stop::Invalid).await;
+                    break "invalid";
+                }
+                End::Protocol(code) => {
+                    out.transport.close(code).await;
+                    break if code == 1009 { "a message over the limit" } else { "bad UTF-8" };
+                }
+                End::Stop(stop) => {
+                    finish(&mut out, true, stop).await;
+                    break stop.reason();
+                }
             },
             changed = phase.changed() => {
                 if changed.is_err() || *phase.borrow() == Phase::Closed {
@@ -477,7 +549,7 @@ async fn run(live: Live, transport: Transport) {
             }
             () = slot.signal.notified() => {
                 if slot.signal.is_evicted() {
-                    out.send(Out::Stop(Stop::Full)).await;
+                    finish(&mut out, false, Stop::Full).await;
                     break "a newer stream took the slot";
                 }
                 if let Some(within) = slot.signal.take_recheck() {
@@ -488,7 +560,7 @@ async fn run(live: Live, transport: Transport) {
                     notice_at = Some(notice_at.map_or(at, |old| old.min(at)));
                 }
             }
-            delivery = subscription.recv() => match delivery {
+            delivery = next_delivery(&mut subscription) => match delivery {
                 None => {
                     finish(&mut out, due_at.is_some(), Stop::Renew(random_ms(1_000, 10_000))).await;
                     break "the bus closed";
@@ -529,6 +601,10 @@ async fn run(live: Live, transport: Transport) {
             },
             () = tokio::time::sleep_until(wake) => {
                 let now = Instant::now();
+                if out.transport.alive_until().is_some_and(|until| until <= now) {
+                    // No frame: the client is gone, or as good as.
+                    break "no sign of life";
+                }
                 if due_at.is_some_and(|at| at <= now) {
                     due_at = None;
                     last_refresh = Some(now);
@@ -547,11 +623,15 @@ async fn run(live: Live, transport: Transport) {
                     last_check = Some(now);
                     let checked = match &check {
                         Check::Page(page) => recheck(&state, page).await,
-                        Check::Data(Some(recheck)) => recheck_data(&state, recheck).await,
+                        Check::Data(Some(recheck)) => recheck_data(&state, recheck, "data stream").await,
                         Check::Data(None) => Checked::Fine,
+                        Check::Socket(socket) => socket.run(&state).await,
                     };
+                    if let Check::Socket(socket) = &check {
+                        socket.checked();
+                    }
                     match checked {
-                        Checked::Fine if matches!(check, Check::Data(None)) => next_check = end_at,
+                        Checked::Fine if checks_nothing => next_check = end_at,
                         Checked::Fine => next_check = Instant::now() + spread(recheck_every),
                         Checked::Retry => next_check = Instant::now() + RETRY_CHECK,
                         Checked::Stop(stop) => {
@@ -569,37 +649,49 @@ async fn run(live: Live, transport: Transport) {
             }
         }
     };
-    tracing::debug!(
-        target: "rwfw::streams",
-        channels,
-        kind,
-        secs = opened.elapsed().as_secs(),
-        reason,
-        "stream ended"
-    );
+    if kind != "socket" {
+        tracing::debug!(
+            target: "rwfw::streams",
+            channels,
+            kind,
+            secs = opened.elapsed().as_secs(),
+            reason,
+            "stream ended"
+        );
+    }
+    reason
 }
 
-/// A data stream's check: its closure, within the rules' deadline.
-async fn recheck_data(state: &AppState, recheck: &RecheckFn) -> Checked {
+/// The next delivery of `subscription`; never, without one (a socket of calls only, which
+/// ends with the bus through its phase).
+async fn next_delivery(subscription: &mut Option<Subscription>) -> Option<Delivery> {
+    match subscription {
+        Some(subscription) => subscription.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// A data stream's or a socket's check (`what`): its closure, within the rules' deadline.
+pub(crate) async fn recheck_data(state: &AppState, recheck: &RecheckFn, what: &str) -> Checked {
     match tokio::time::timeout(RULES_DEADLINE, recheck(state.clone())).await {
         Err(_) => {
             tracing::warn!(
                 target: "rwfw::streams",
-                "a data stream's recheck took over 5s; it checks again in 30s"
+                "a {what}'s recheck took over 5s; it checks again in 30s"
             );
             Checked::Retry
         }
         Ok(answer) => match Verdict::of(answer) {
             Verdict::Yes => Checked::Fine,
             Verdict::No => {
-                tracing::debug!(target: "rwfw::streams", reason = "denied", "data stream stopped");
+                tracing::debug!(target: "rwfw::streams", reason = "denied", "{what} stopped");
                 Checked::Stop(Stop::Denied)
             }
             Verdict::Unknown(error) => {
                 tracing::warn!(
                     target: "rwfw::streams",
                     error = %error,
-                    "a data stream's recheck failed; it checks again in 30s"
+                    "a {what}'s recheck failed; it checks again in 30s"
                 );
                 Checked::Retry
             }
@@ -607,8 +699,10 @@ async fn recheck_data(state: &AppState, recheck: &RecheckFn) -> Checked {
     }
 }
 
-/// The last events of a stream: the refresh it owes, then the stop.
+/// The last events of a stream: the refresh it owes, then the stop. A socket's call in flight
+/// answers before them.
 async fn finish(out: &mut Writer, refresh: bool, stop: Stop) {
+    out.transport.quiesce().await;
     if refresh && !out.send(Out::Refresh(Batch::All)).await {
         return;
     }
