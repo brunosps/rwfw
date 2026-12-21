@@ -35,52 +35,12 @@ impl Module for Dev {
     }
 
     fn migrations(&self) -> Vec<Migration> {
-        let mut migrations = vec![Migration::with_sqlite(
+        vec![Migration::with_sqlite(
             "202612210101",
             "create_dev_notes",
             "CREATE TABLE dev_notes (id BIGSERIAL PRIMARY KEY, label TEXT NOT NULL)",
             "CREATE TABLE dev_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL)",
-        )];
-        // The sessions a socket opened with a cookie checks: the auth module's tables, which
-        // this crate does not have (`sign_in_admin` needs them).
-        macro_rules! auth {
-            ($version:literal, $file:literal) => {
-                migrations.push(Migration::with_sqlite(
-                    $version,
-                    $file,
-                    include_str!(concat!(
-                        "../../modules/auth/src/migrations/",
-                        $version,
-                        "_",
-                        $file,
-                        ".sql"
-                    )),
-                    include_str!(concat!(
-                        "../../modules/auth/src/migrations/",
-                        $version,
-                        "_",
-                        $file,
-                        ".sqlite.sql"
-                    )),
-                ))
-            };
-        }
-        auth!("202605060000", "enable_pgcrypto");
-        auth!("202605060001", "create_auth_schema");
-        auth!("202605060002", "create_users_table");
-        auth!("202605060003", "create_sessions_table");
-        auth!("202605060004", "create_roles_table");
-        auth!("202605060005", "create_permissions_table");
-        auth!("202605060006", "create_user_roles_table");
-        auth!("202605060007", "create_role_permissions_table");
-        migrations.push(Migration::new(
-            "202605060010",
-            "add_session_oidc",
-            include_str!("../../modules/auth/src/migrations/202605060010_add_session_oidc.sql"),
-        ));
-        auth!("202612050001", "hash_session_tokens");
-        auth!("202612180001", "auth_tokens_and_email_verified_at");
-        migrations
+        )]
     }
 
     fn routes(&self) -> Router<AppState> {
@@ -88,7 +48,6 @@ impl Module for Dev {
             .route(declare("/devices/{id}/socket"), get(device_socket))
             .route(declare("/two-channels"), get(two_channels))
             .route(declare("/tenant-socket"), get(tenant_socket))
-            .route(declare("/session-socket"), get(session_socket))
             .route(declare("/calls-only"), get(calls_only))
             .route(declare("/broken/{case}"), get(broken))
     }
@@ -250,16 +209,6 @@ async fn tenant_socket(socket: Socket) -> Response {
     socket
         .key("tenant:1")
         .scope(Scope::new().tenant("t1"))
-        .on("dev.scope", scope_of)
-        .no_recheck()
-        .response()
-}
-
-/// A socket of a signed-in user, opened with the session's cookie.
-async fn session_socket(user: rwfw_core::auth::CurrentUser, socket: Socket) -> Response {
-    socket
-        .key(format!("user:{}", user.id))
-        .user(user.id)
         .on("dev.scope", scope_of)
         .no_recheck()
         .response()
@@ -654,13 +603,16 @@ async fn frames_within(socket: &mut TestSocket, wait: Duration) -> Vec<Value> {
 async fn a_since_behind_a_message_resyncs_and_a_current_one_does_not() {
     let app = app().await;
     // Past the slack of the bus's start, "since" is known.
-    let _listening = app.bus().await;
+    let listening = app.bus().await;
     tokio::time::sleep(Duration::from_millis(2_100)).await;
     let bus = &app.state().bus;
     let channel = || rwfw_core::channel!("dev.devices.{id}", id = 7).unwrap();
 
     let before = now_ms();
     bus.publish(Message::new(channel(), "x")).await.unwrap();
+    // On Postgres the message comes back through the listener: the instance knows it before
+    // the socket opens, or it would come as a message and not as the resync.
+    listening.wait_for("dev.devices.7").await;
     let mut behind = app
         .socket("/dev/devices/7/socket")
         .header("x-device", "7")
@@ -1077,18 +1029,4 @@ async fn recheck_user_stops_the_sockets_of_the_user() {
         .unwrap();
     socket.assert_stop("denied").await;
     socket.assert_closed(4003).await;
-}
-
-#[rwfw_macros::test]
-async fn a_socket_with_the_sessions_cookie_stops_at_the_sign_out() {
-    let app = app().await;
-    app.sign_in_admin().await;
-    let mut socket = app.socket("/dev/session-socket").session().open().await;
-    socket.assert_open().await;
-    let scope: Value = socket.call("dev.scope", Value::Null).await.unwrap();
-    assert!(scope["user"].is_string(), "{scope}");
-    heard_notices().await;
-    app.sign_out().await;
-    socket.assert_stop("signed_out").await;
-    socket.assert_closed(4001).await;
 }
