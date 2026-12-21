@@ -59,6 +59,9 @@ pub struct AppState {
     pub(crate) client_ip: Arc<crate::client_ip::ClientIpSettings>,
     /// The live pages: the channels, their key and the `streams:` section (`docs/STREAMS.md`).
     pub streams: crate::streams::Streams,
+    /// The app's notifications: `state.notify.send_in(&db, to, notification)` (see
+    /// [`crate::notifications`] and `docs/NOTIFICATIONS.md`).
+    pub notify: crate::notifications::Notifications,
     /// Each dispatch, for `app.events()`: on only when the test harness builds the app.
     pub(crate) events: crate::events::Recorder,
 }
@@ -531,6 +534,24 @@ impl RwfwApp {
         }
         // `.presence` answers 500 while the table is missing.
         streams.presence().probe(&db).await;
+        // The notifications: `send_in` refuses while their tables are missing.
+        let notify = crate::notifications::Notifications::new(
+            self.config.notifications()?,
+            &self.config,
+            Default::default(),
+            jobs.clone(),
+            bus.clone(),
+            db.clone(),
+            under_test(),
+        );
+        if notify.is_used() {
+            notify.probe().await;
+            if notify.is_missing() {
+                tracing::error!(
+                    "the rwfw_notifications table is missing: run the app's migrate command"
+                );
+            }
+        }
         let security = self.config.security();
         let reactive_secret_key = self
             .config
@@ -719,6 +740,7 @@ impl RwfwApp {
             client_ip,
             mail,
             streams,
+            notify,
             events: crate::events::Recorder::new(under_test()),
         };
 

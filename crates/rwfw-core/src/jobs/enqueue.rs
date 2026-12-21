@@ -349,6 +349,47 @@ impl Jobs {
         Ok(outcome.enqueued)
     }
 
+    /// Insert prepared jobs without a key (`Dedupe::None`) in `connection`, 1000 to a statement,
+    /// and wake their queues at the commit: their ids, in order.
+    pub(crate) async fn enqueue_prepared_many<C: ConnectionTrait + TransactionTrait>(
+        &self,
+        connection: &C,
+        prepared: &[&Prepared],
+    ) -> Result<Vec<i64>, QueueError> {
+        let now = self.now();
+        let mut out = Vec::with_capacity(prepared.len());
+        let mut wake: Vec<String> = Vec::new();
+        for batch in prepared.chunks(1000) {
+            debug_assert!(batch.iter().all(|p| matches!(p.dedupe, Dedupe::None)));
+            let rows: Vec<NewJob> = batch.iter().map(|p| p.job.clone()).collect();
+            let ids = dispatch!(connection, insert_many(connection, &rows, now))?;
+            if ids.len() != rows.len() {
+                return Err(QueueError::Database(DbErr::Custom(format!(
+                    "{} jobs went in of {}; a tenant guard refused the rest",
+                    ids.len(),
+                    rows.len()
+                ))));
+            }
+            for (index, (id, available)) in ids.into_iter().enumerate() {
+                out.push(id);
+                if available {
+                    wake.push(batch[index].job.queue.clone());
+                }
+            }
+        }
+        wake.sort();
+        wake.dedup();
+        self.wake(connection, wake.iter().map(String::as_str))
+            .await?;
+        Ok(out)
+    }
+
+    /// Whether the breaker of the notices is open: Postgres's notification queue is over half
+    /// full, and what can wait does not publish.
+    pub(crate) fn notify_quiet(&self) -> bool {
+        self.inner.quiet.load(Ordering::Relaxed)
+    }
+
     /// Enqueue now, on the app's pool, as a statement of its own, with the empty scope unless
     /// the enqueue has `.scope(..)`. Inside a request that writes, use
     /// [`enqueue_in`](Self::enqueue_in): this one may run the job before the request commits.

@@ -154,6 +154,32 @@ impl PgDriver {
             .map_err(|error| self.shared.error(error))
     }
 
+    /// Many notices in one statement: `pg_notify` over the payloads.
+    pub(crate) async fn notify_many<C: ConnectionTrait>(
+        &self,
+        conn: &C,
+        messages: &[Message],
+    ) -> Result<(), BusError> {
+        let mut values: Vec<sea_orm::Value> = vec![self.shared.pg_channel.clone().into()];
+        let mut rows = Vec::with_capacity(messages.len());
+        for message in messages {
+            values.push(wire::encode(message)?.into());
+            rows.push(format!("(${})", values.len()));
+        }
+        let sql = format!(
+            "SELECT pg_notify($1, v.p) FROM (VALUES {}) AS v (p)",
+            rows.join(", ")
+        );
+        conn.execute(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            sql,
+            values,
+        ))
+        .await
+        .map(drop)
+        .map_err(|error| self.shared.error(error))
+    }
+
     /// Open the listener and its tasks, the first time.
     pub(crate) fn start(&self, registry: &Arc<Registry>) {
         if *self.shared.closed.borrow() || self.started.swap(true, Ordering::SeqCst) {

@@ -27,6 +27,7 @@ pub mod mail;
 pub mod method_override;
 pub mod migration;
 pub mod module;
+pub mod notifications;
 pub mod pagination;
 pub mod precognition;
 pub mod process;

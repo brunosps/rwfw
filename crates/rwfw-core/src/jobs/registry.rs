@@ -30,6 +30,9 @@ pub struct JobRegistration {
     /// The job of a queued listener (`listener:<name>`), which `#[listener(queued)]`
     /// registers: only these may use the `listener:` prefix.
     pub(crate) listener: bool,
+    /// The job of a notification (`notification:<name>`, or the name it was renamed from),
+    /// which `#[notification]` registers: only these may use the `notification:` prefix.
+    pub(crate) notification: bool,
     /// [`Job::WHEN`]: whether the type is on in an app.
     pub(crate) when: Option<fn(&crate::config::AppConfig) -> bool>,
 }
@@ -47,6 +50,7 @@ impl JobRegistration {
             key: key_erased::<J>,
             mailable: false,
             listener: false,
+            notification: false,
             when: J::WHEN,
         }
     }
@@ -62,6 +66,25 @@ impl JobRegistration {
     pub const fn listener<J: Job>(type_name: &'static str, module_path: &'static str) -> Self {
         let mut registration = Self::new::<J>(type_name, module_path);
         registration.listener = true;
+        registration
+    }
+
+    /// The job of a notification, `notification:<name>`: `#[notification]` registers it.
+    pub const fn notification<J: Job>(type_name: &'static str, module_path: &'static str) -> Self {
+        let mut registration = Self::new::<J>(type_name, module_path);
+        registration.notification = true;
+        registration
+    }
+
+    /// The same job under the name a renamed notification had (`renamed_from`): the jobs
+    /// enqueued before the deploy run.
+    pub const fn notification_renamed<J: Job>(
+        name: &'static str,
+        type_name: &'static str,
+        module_path: &'static str,
+    ) -> Self {
+        let mut registration = Self::notification::<J>(type_name, module_path);
+        registration.name = name;
         registration
     }
 }
@@ -110,6 +133,9 @@ pub(crate) struct Registry {
 
 /// The prefix of the jobs of the Mailables.
 pub(crate) const MAIL_PREFIX: &str = "mail:";
+
+/// The prefix of the jobs of the notifications.
+pub(crate) const NOTIFICATION_PREFIX: &str = "notification:";
 
 use crate::events::LISTENER_PREFIX;
 
@@ -176,6 +202,18 @@ impl Registry {
                         qualified(registration)
                     );
                 }
+                if let (true, true, Some(notification)) = (
+                    other.notification,
+                    registration.notification,
+                    name.strip_prefix(NOTIFICATION_PREFIX),
+                ) {
+                    anyhow::bail!(
+                        "notification {notification} is declared twice ({}, {}), or one names \
+                         it in renamed_from",
+                        qualified(other),
+                        qualified(registration)
+                    );
+                }
                 anyhow::bail!(
                     "job `{name}` is declared twice: {} and {}",
                     qualified(other),
@@ -207,12 +245,26 @@ impl Registry {
                     qualified(registration)
                 );
             }
+            if name.starts_with(NOTIFICATION_PREFIX) != registration.notification {
+                if registration.notification {
+                    anyhow::bail!(
+                        "the job of a notification is named `notification:<name>`, not `{name}` \
+                         ({})",
+                        qualified(registration)
+                    );
+                }
+                anyhow::bail!(
+                    "job name `{name}` is reserved for notifications ({})",
+                    qualified(registration)
+                );
+            }
             let framework = FRAMEWORK_CRATES
                 .iter()
                 .any(|krate| registration.module_path.split("::").next() == Some(krate));
             let bare = name
                 .strip_prefix(MAIL_PREFIX)
                 .or_else(|| name.strip_prefix(LISTENER_PREFIX))
+                .or_else(|| name.strip_prefix(NOTIFICATION_PREFIX))
                 .unwrap_or(name);
             if bare.starts_with("rwfw.") && !framework {
                 anyhow::bail!(
@@ -434,6 +486,44 @@ mod tests {
             error(vec![&RECEIPT, &OLD_RECEIPT]),
             "two mailables are named `billing.receipt`: mod_billing::mail::OldReceipt and \
              mod_billing::mail::Receipt"
+        );
+    }
+
+    job_named!(NotificationByHand, "notification:shop.order_shipped");
+    job_named!(Shipped, "notification:shop.order_shipped");
+    job_named!(OldShipped, "notification:shop.order_shipped");
+    job_named!(PlainNotification, "shop.order_shipped");
+
+    static NOTIFICATION_BY_HAND: JobRegistration =
+        JobRegistration::new::<NotificationByHand>("NotificationByHand", "mod_shop::jobs");
+    static SHIPPED: JobRegistration =
+        JobRegistration::notification::<Shipped>("Shipped", "mod_shop::notifications");
+    static OLD_SHIPPED: JobRegistration = JobRegistration::notification_renamed::<OldShipped>(
+        "notification:shop.order_shipped",
+        "OldShipped",
+        "mod_orders::notifications",
+    );
+    static PLAIN_NOTIFICATION: JobRegistration =
+        JobRegistration::notification::<PlainNotification>("Plain", "mod_shop::notifications");
+
+    #[test]
+    fn the_notification_prefix_belongs_to_the_notifications() {
+        assert_eq!(
+            error(vec![&NOTIFICATION_BY_HAND]),
+            "job name `notification:shop.order_shipped` is reserved for notifications \
+             (mod_shop::jobs::NotificationByHand)"
+        );
+        assert!(error(vec![&PLAIN_NOTIFICATION]).contains("is named `notification:<name>`"));
+        assert!(load(vec![&SHIPPED]).is_ok());
+    }
+
+    #[test]
+    fn two_notifications_with_one_name() {
+        assert_eq!(
+            error(vec![&SHIPPED, &OLD_SHIPPED]),
+            "notification shop.order_shipped is declared twice \
+             (mod_orders::notifications::OldShipped, mod_shop::notifications::Shipped), or one \
+             names it in renamed_from"
         );
     }
 

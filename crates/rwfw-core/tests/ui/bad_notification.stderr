@@ -1,0 +1,83 @@
+error: #[notification] does not know `retries`; its keys are name, mandatory, queue, attempts, backoff, timeout, sensitive, unscoped, when, renamed_from
+  --> tests/ui/bad_notification.rs:21:45
+   |
+21 | #[notification(name = "shop.order_shipped", retries = 3)]
+   |                                             ^^^^^^^
+
+error: a notification's name is segments of lower-case letters, digits and `_` joined by `.`, 1 to 87 bytes; by convention `<module>.<notification>`
+  --> tests/ui/bad_notification.rs:28:23
+   |
+28 | #[notification(name = "Shop.Order-Shipped")]
+   |                       ^^^^^^^^^^^^^^^^^^^^
+
+error: the `rwfw.` prefix belongs to the framework's notifications: name yours `<module>.<notification>`
+  --> tests/ui/bad_notification.rs:35:23
+   |
+35 | #[notification(name = "rwfw.shipped")]
+   |                       ^^^^^^^^^^^^^^
+
+error: #[notification] needs `fn via(&self, to: &Recipient) -> Via<Self>`: the channels of each recipient
+  --> tests/ui/bad_notification.rs:43:23
+   |
+43 | impl Notification for NoVia {
+   |                       ^^^^^
+
+error: renamed_from is the name the notification had, not the one it has
+  --> tests/ui/bad_notification.rs:83:51
+   |
+83 | #[notification(name = "shop.same", renamed_from = "shop.same")]
+   |                                                   ^^^^^^^^^^^
+
+error: the `notification:` prefix belongs to the jobs of the notifications: declare one with #[notification(name = "..")], or name the job `<module>.<job>`
+  --> tests/ui/bad_notification.rs:93:14
+   |
+93 | #[job(name = "notification:shop.order_shipped")]
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0277]: `NoToMail` has no `to_mail`: write it in its `impl Notification`
+  --> tests/ui/bad_notification.rs:52:31
+   |
+52 |         Via::new().database().mail()
+   |                               ^^^^ `.mail()` needs `fn to_mail`
+   |
+help: the trait `rwfw_core::notifications::HasToMail` is not implemented for `NoToMail`
+  --> tests/ui/bad_notification.rs:14:13
+   |
+14 |             struct $name;
+   |             ^^^^^^^^^^^^^
+...
+19 | notifications!(UnknownKey, BadName, RwfwPrefix, NoVia, NoToMail, NoTo, SameName);
+   | -------------------------------------------------------------------------------- in this macro invocation
+note: required by a bound in `Via::<N>::mail`
+  --> src/notifications/mod.rs
+   |
+   |     pub fn mail(mut self) -> Self
+   |            ---- required by a bound in this associated function
+   |     where
+   |         N: HasToMail,
+   |            ^^^^^^^^^ required by this bound in `Via::<N>::mail`
+   = note: this error originates in the macro `notifications` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `NoTo` does not go to the channel `Push`
+  --> tests/ui/bad_notification.rs:79:20
+   |
+79 |         Via::new().to::<Push>()
+   |                    ^^ `.to::<Push>()` needs `impl To<Push> for NoTo`
+   |
+help: the trait `To<Push>` is not implemented for `NoTo`
+  --> tests/ui/bad_notification.rs:14:13
+   |
+14 |             struct $name;
+   |             ^^^^^^^^^^^^^
+...
+19 | notifications!(UnknownKey, BadName, RwfwPrefix, NoVia, NoToMail, NoTo, SameName);
+   | -------------------------------------------------------------------------------- in this macro invocation
+note: required by a bound in `Via::<N>::to`
+  --> src/notifications/mod.rs
+   |
+   |     pub fn to<C: Channel>(mut self) -> Self
+   |            -- required by a bound in this associated function
+   |     where
+   |         N: To<C>,
+   |            ^^^^^ required by this bound in `Via::<N>::to`
+   = note: this error originates in the macro `notifications` (in Nightly builds, run with -Z macro-backtrace for more info)

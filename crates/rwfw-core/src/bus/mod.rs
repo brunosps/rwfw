@@ -390,6 +390,31 @@ impl Bus {
         self.send(conn, message).await
     }
 
+    /// [`publish_in`](Self::publish_in) for many messages, in one statement on Postgres.
+    pub(crate) async fn publish_many_in<C: ConnectionTrait>(
+        &self,
+        conn: &C,
+        messages: Vec<Message>,
+    ) -> Result<(), BusError> {
+        for message in &messages {
+            message.check()?;
+        }
+        if messages.is_empty() {
+            return Ok(());
+        }
+        match &self.inner.driver {
+            Driver::Memory => {
+                let _ = conn;
+                for message in messages {
+                    self.inner.registry.dispatch(message);
+                }
+                Ok(())
+            }
+            #[cfg(feature = "postgres")]
+            Driver::Postgres(pg) => pg.notify_many(conn, &messages).await,
+        }
+    }
+
     /// Publish without the checks of an app's message: the bus's own channels.
     async fn send<C: ConnectionTrait>(&self, conn: &C, message: Message) -> Result<(), BusError> {
         match &self.inner.driver {
