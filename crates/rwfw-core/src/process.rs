@@ -37,6 +37,9 @@ type CommandFn = Box<dyn FnOnce(AppConfig, Vec<String>) -> LocalFuture<anyhow::R
 /// How long the pools get to close at the end.
 const CLOSE_POOLS: Duration = Duration::from_secs(1);
 
+/// How long the shutdown waits for the statement that closes the presence rows.
+const CLOSE_PRESENCE: Duration = Duration::from_secs(5);
+
 /// What [`run`] needs of the app: its `build_app`, and optionally its migrations, its modules
 /// and its own commands.
 #[must_use]
@@ -208,6 +211,15 @@ pub async fn serve(app: App, role: Role) -> anyhow::Result<()> {
         let addr = format!("{}:{}", server.host, server.port);
         let listener = tokio::net::TcpListener::bind(&addr).await?;
         tracing::info!(addr = %addr, role = %role, "Server listening");
+        // The presence rows an instance left behind (it fell, and was the only one): swept now,
+        // with their notices. Nothing when the app has no `rwfw_presence` table.
+        let boot = state.clone();
+        tokio::spawn(state.clock.clone().scope(async move {
+            boot.streams
+                .presence()
+                .sweep_expired(&boot.db, &boot.bus)
+                .await;
+        }));
         let stopped = stopped.clone();
         Some(tokio::spawn(async move {
             axum::serve(
@@ -253,8 +265,11 @@ pub async fn serve(app: App, role: Role) -> anyhow::Result<()> {
     state.bus.close();
 
     // The sockets see the bus closed: each sends `stop renew`, lets its call in flight answer
-    // and goes. axum's graceful shutdown does not wait for a connection that upgraded.
+    // and goes. axum's graceful shutdown does not wait for a connection that upgraded. Then the
+    // presence rows of this instance close: they live the grace more, so the connections come
+    // back on another instance before the pages see them go.
     let streams = state.streams.clone();
+    let db = state.db.clone();
     let sockets = async move {
         let wait = Duration::from_secs(streams.config().socket_drain_secs + 2);
         if !streams.registry().sockets_drained(wait).await {
@@ -263,6 +278,10 @@ pub async fn serve(app: App, role: Role) -> anyhow::Result<()> {
                 left = streams.registry().sockets(),
                 "sockets still open at the shutdown's deadline"
             );
+        }
+        let closing = streams.presence().close_instance(&db);
+        if tokio::time::timeout(CLOSE_PRESENCE, closing).await.is_err() {
+            tracing::warn!(target: "rwfw::presence", "presence: closing the instance's rows took too long");
         }
     };
     let drain = async {

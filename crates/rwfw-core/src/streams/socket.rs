@@ -442,6 +442,9 @@ impl<I: Send + Sync + 'static, C> SocketStream<I, C, RecheckSet> {
                 ));
             }
         }
+        if problems.is_empty() && setup.presence.is_some() && streams.presence().missing() {
+            return super::presence::refusal("a socket", super::presence::MISSING.to_string());
+        }
         if !problems.is_empty() {
             for problem in &problems {
                 tracing::error!(target: "rwfw::streams", "a socket {problem}");
@@ -481,6 +484,7 @@ impl<I: Send + Sync + 'static, C> SocketStream<I, C, RecheckSet> {
             who,
             calls: Arc::new(calls.into_iter().collect()),
             recheck: recheck.0,
+            presence: setup.presence,
         };
         let max_message = config.socket_max_message_bytes as usize;
         let clock = state.clock.clone();
@@ -508,6 +512,7 @@ struct Opening<I> {
     who: Arc<I>,
     calls: Arc<HashMap<String, Handler<I>>>,
     recheck: Option<RecheckFn>,
+    presence: Option<Vec<String>>,
 }
 
 /// The code of a Close for `stop`.
@@ -922,6 +927,7 @@ struct CallInner<I> {
     user: Option<Uuid>,
     key: Arc<str>,
     db: ScopedDb,
+    presence: Option<(super::presence::Presence, Uuid)>,
 }
 
 impl<I> Clone for Call<I> {
@@ -962,6 +968,52 @@ impl<I> Call<I> {
     /// The call's scope. Another one: `call.scope().clone().tenant(..).begin(&state.db)`.
     pub fn scope(&self) -> &Scope {
         self.inner.db.scope()
+    }
+
+    /// The socket's presence: [`channels`](CallPresence::channels) changes the channels that
+    /// hear the key come and go.
+    pub fn presence(&self) -> CallPresence<'_> {
+        CallPresence {
+            state: &self.inner.state,
+            presence: self.inner.presence.as_ref(),
+        }
+    }
+}
+
+/// The presence of a socket, from [`Call::presence`].
+pub struct CallPresence<'a> {
+    state: &'a AppState,
+    presence: Option<&'a (super::presence::Presence, Uuid)>,
+}
+
+impl CallPresence<'_> {
+    /// Tell `channels`, from now on, when the key comes and goes: the hello of a device that
+    /// says which workspace it is in. The old channels and the new ones hear the change. The
+    /// channel comes from the database, never from the call's `data`; rwfw checks only that a
+    /// declared pattern matches it. A 500 when the socket has no `.presence`.
+    pub async fn channels<N>(&self, channels: N) -> Result<(), AppError>
+    where
+        N: IntoIterator<Item = super::ChannelName>,
+    {
+        let Some((presence, id)) = self.presence else {
+            return Err(AppError::Internal(anyhow::anyhow!(
+                "call.presence().channels() on a socket without .presence"
+            )));
+        };
+        let mut names: Vec<String> = Vec::new();
+        for name in channels {
+            let name = String::from(name);
+            if self.state.streams.table().find(&name).is_none() {
+                return Err(AppError::Internal(anyhow::anyhow!(
+                    "presence channel {name:?} that no declared pattern matches"
+                )));
+            }
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        presence.set_channels(*id, names);
+        Ok(())
     }
 }
 
@@ -1201,6 +1253,7 @@ struct Calls<I> {
     user: Option<Uuid>,
     key: Arc<str>,
     scope: Scope,
+    presence: Option<(super::presence::Presence, Uuid)>,
 }
 
 impl<I: Send + Sync + 'static> Calls<I> {
@@ -1316,6 +1369,7 @@ impl<I: Send + Sync + 'static> Calls<I> {
                 user: self.user,
                 key: self.key.clone(),
                 db: ScopedDb::for_call(self.scope.clone(), &self.state),
+                presence: self.presence.clone(),
             }),
         };
         let clock = self.state.clock.clone();
@@ -1478,6 +1532,7 @@ async fn serve<I: Send + Sync + 'static>(socket: WebSocket, opening: Opening<I>)
         who,
         calls,
         recheck,
+        presence,
     } = opening;
     let registry = state.streams.registry().clone();
     let _guard = registry.socket();
@@ -1586,6 +1641,7 @@ async fn serve<I: Send + Sync + 'static>(socket: WebSocket, opening: Opening<I>)
         session,
         link: link.clone(),
     });
+    let ticket = presence.map(|channels| state.streams.presence().ticket(key.clone(), channels));
     let clock = state.clock.clone();
     let calls_task = tokio::spawn(
         clock.scope(
@@ -1599,6 +1655,9 @@ async fn serve<I: Send + Sync + 'static>(socket: WebSocket, opening: Opening<I>)
                 user,
                 key: key.clone(),
                 scope,
+                presence: ticket
+                    .as_ref()
+                    .map(|ticket| (ticket.presence().clone(), ticket.id())),
             }
             .run(queued),
         ),
@@ -1617,6 +1676,7 @@ async fn serve<I: Send + Sync + 'static>(socket: WebSocket, opening: Opening<I>)
         due,
         check: Check::Socket(check),
         channels: channels.len(),
+        presence: ticket,
     };
     let transport = Transport::Socket(SocketOut {
         frames,

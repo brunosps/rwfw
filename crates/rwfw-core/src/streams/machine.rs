@@ -270,6 +270,8 @@ pub(crate) struct Live {
     pub(crate) due: Option<Duration>,
     pub(crate) check: Check,
     pub(crate) channels: usize,
+    /// The presence the connection keeps once open (`.presence`).
+    pub(crate) presence: Option<super::presence::Ticket>,
 }
 
 pub(crate) enum Checked {
@@ -295,6 +297,7 @@ pub(crate) fn start_data(
     channels: Vec<String>,
     since: Option<u64>,
     recheck: Option<RecheckFn>,
+    presence: Option<super::presence::Ticket>,
 ) -> Response {
     let (sender, receiver) = mpsc::channel::<Result<Bytes, Infallible>>(16);
     let clock = state.clock.clone();
@@ -330,6 +333,7 @@ pub(crate) fn start_data(
             due,
             check: Check::Data(recheck),
             channels: channels.len(),
+            presence,
         };
         run(live, Transport::Sse(sender)).await;
     }));
@@ -456,6 +460,7 @@ pub(crate) async fn run(live: Live, transport: Transport) -> &'static str {
         due,
         check,
         channels,
+        presence,
     } = live;
     let config = state.streams.config().clone();
     let registry = state.streams.registry().clone();
@@ -506,6 +511,10 @@ pub(crate) async fn run(live: Live, transport: Transport) -> &'static str {
         registry.refreshed();
         resync = Some(in_sync(None, *phase.borrow()).then(now_ms));
     }
+    // Online with the `open`: in the set before it goes, so a socket's first call finds its
+    // connection there; the actor gathers for 100 ms, so a client gone before the `open`
+    // leaves no row. The guard's `Drop` takes it out, however the stream ends.
+    let _present = presence.map(|ticket| ticket.join(&state.db, &state.bus));
     if !out.send(Out::Open { at, hide, resync }).await {
         return "client left";
     }

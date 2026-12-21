@@ -115,6 +115,7 @@ impl Data {
             channels,
             user: None,
             key: None,
+            presence: None,
             recheck: RecheckMissing,
         }
     }
@@ -134,6 +135,7 @@ pub struct DataStream<R> {
     channels: Vec<String>,
     user: Option<Uuid>,
     key: Option<String>,
+    presence: Option<Vec<String>>,
     recheck: R,
 }
 
@@ -150,6 +152,24 @@ impl<R> DataStream<R> {
     /// the check.
     pub fn key(mut self, key: impl Into<String>) -> Self {
         self.key = Some(key.into());
+        self
+    }
+
+    /// Keep the [`key`](Self::key) online in `rwfw_presence` while the stream lives, and tell
+    /// `channels` when it comes and goes (`docs/SOCKETS.md`, "Presence"). Without a key the
+    /// stream answers 500.
+    pub fn presence<N>(mut self, channels: N) -> Self
+    where
+        N: IntoIterator<Item = super::ChannelName>,
+    {
+        let mut names: Vec<String> = Vec::new();
+        for name in channels {
+            let name = String::from(name);
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        self.presence = Some(names);
         self
     }
 }
@@ -169,6 +189,7 @@ impl DataStream<RecheckMissing> {
             channels: self.channels,
             user: self.user,
             key: self.key,
+            presence: self.presence,
             recheck: RecheckSet(Some(check)),
         }
     }
@@ -181,6 +202,7 @@ impl DataStream<RecheckMissing> {
             channels: self.channels,
             user: self.user,
             key: self.key,
+            presence: self.presence,
             recheck: RecheckSet(None),
         }
     }
@@ -194,6 +216,7 @@ impl DataStream<RecheckSet> {
             channels,
             user,
             key,
+            presence,
             recheck,
         } = self;
         let state = &data.state;
@@ -203,6 +226,11 @@ impl DataStream<RecheckSet> {
         };
         if let Err(seen) = data.origin {
             return refuse(Stop::Invalid, None, &format!("data stream origin: {seen}"));
+        }
+        if let Some(channels) = &presence
+            && let Some(problem) = super::presence::problem(streams, key.as_deref(), channels)
+        {
+            return super::presence::refusal("a data stream", problem);
         }
         if channels.is_empty() {
             return refuse(Stop::Invalid, None, "a data stream without channels");
@@ -230,10 +258,12 @@ impl DataStream<RecheckSet> {
         if !registry.allow_open(&bucket) {
             return refuse(Stop::Full, None, "too many opens");
         }
+        let presence_key: std::sync::Arc<str> = key.as_deref().unwrap_or_default().into();
         let Some(slot) = registry.reserve(bucket, user, None, key) else {
             return refuse(Stop::Full, None, "streams.max_total reached");
         };
         registry.hear_notices(&state.bus);
-        machine::start_data(state.clone(), slot, channels, data.since, recheck.0)
+        let ticket = presence.map(|channels| streams.presence().ticket(presence_key, channels));
+        machine::start_data(state.clone(), slot, channels, data.since, recheck.0, ticket)
     }
 }

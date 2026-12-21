@@ -21,6 +21,7 @@ mod factory;
 mod jar;
 mod jobs;
 mod mail;
+mod presence;
 mod request;
 mod response;
 mod schedule;
@@ -54,6 +55,7 @@ pub use events::TestEvents;
 pub use factory::{Factory, FactoryBuilder, Row, TEST_SEED};
 pub use jobs::{Perform, Performed, Queued, Ran, TestJobs, WorkerGuard};
 pub use mail::{TestMail, TestTransport};
+pub use presence::TestStreams;
 pub use request::TestRequest;
 pub use response::{Node, TestResponse};
 /// `#[derive(Factory)]`: see [`Factory`].

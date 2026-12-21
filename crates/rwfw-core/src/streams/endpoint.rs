@@ -473,6 +473,7 @@ async fn open(state: &AppState, parts: &Parts) -> Response {
             calls,
         }),
         channels: channels.len(),
+        presence: None,
     })
 }
 

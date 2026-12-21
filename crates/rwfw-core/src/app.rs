@@ -475,7 +475,13 @@ impl RwfwApp {
                  pages; run the worker in the same process (role all)"
             );
         }
-        let streams = crate::streams::Streams::new(channel_table, streams_key, streams_config);
+        let streams = crate::streams::Streams::new(
+            channel_table,
+            streams_key,
+            streams_config,
+            crate::clock::Clock::current(),
+            self.config.is_test_harness(),
+        );
         let rates = crate::limits::check(std::mem::take(&mut limits.rates), &limits_config, false)?;
         let budgets = crate::budget::check(
             std::mem::take(&mut limits.budgets),
@@ -523,6 +529,8 @@ impl RwfwApp {
             Ok(_) => {}
             Err(error) => tracing::warn!("could not read the migrations' ledger: {error}"),
         }
+        // `.presence` answers 500 while the table is missing.
+        streams.presence().probe(&db).await;
         let security = self.config.security();
         let reactive_secret_key = self
             .config
