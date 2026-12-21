@@ -476,6 +476,13 @@ impl RwfwApp {
         for declare in std::mem::take(&mut self.channels) {
             declare(&mut channels);
         }
+        // The bell's channel, only with a notification in the bell (docs/NOTIFICATIONS.md).
+        if crate::notifications::any_database(&self.config) {
+            channels.framework_channel(
+                crate::notifications::BELL_CHANNEL,
+                crate::notifications::bell::owner,
+            );
+        }
         let channel_table = crate::streams::channels::ChannelTable::build(channels)?;
         let streams_key = crate::streams::resolve_key(&self.config, &channel_table, role)?;
         if !channel_table.is_empty()
@@ -963,6 +970,7 @@ fn framework_routes() -> Router<AppState> {
         )
         .route(declare("/__rwfw/assets/{file}"), get(framework_asset))
         .merge(crate::mail::dev::routes())
+        .merge(crate::notifications::bell::routes())
         .route(
             declare("/__rwfw/reactive/actions"),
             post(crate::reactive::endpoint::actions),

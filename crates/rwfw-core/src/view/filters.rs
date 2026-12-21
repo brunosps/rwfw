@@ -23,6 +23,16 @@ pub fn striptags(value: &Value) -> String {
     decode_entities(&collapsed)
 }
 
+/// `{{ link | local_path }}`: a path of the app as it is, `#` for anything else (another site,
+/// `//host`, a scheme): for a link from data the template does not trust, such as a
+/// notification's `data`.
+pub fn local_path(value: &Value) -> Value {
+    match value.as_str().and_then(crate::flash::local_path) {
+        Some(path) => Value::from(path),
+        None => Value::from("#"),
+    }
+}
+
 /// `{{ text | truncate(length=255, killwords=false, end="...", leeway=5) }}`: a text
 /// longer than `length + leeway` characters is cut so that, with `end`, it fits in
 /// `length`. Without `killwords` the cut falls back to the last space. Counts
@@ -234,6 +244,7 @@ mod tests {
         env.add_filter("striptags", super::striptags);
         env.add_filter("truncate", super::truncate);
         env.add_filter("duration_ms", super::duration_ms);
+        env.add_filter("local_path", super::local_path);
         env
     }
 

@@ -3548,7 +3548,11 @@ async fn a_message_for_a_frame_reloads_the_frame_and_not_the_page() {
     wait_for_text(&page, "#side-count", "2").await;
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     let found = frames_of("only");
-    assert_eq!((found.renders, found.refreshes), (1, 0), "the page was not asked again");
+    assert_eq!(
+        (found.renders, found.refreshes),
+        (1, 0),
+        "the page was not asked again"
+    );
     assert_eq!(found.side_gets, 2);
     assert_eq!(eval(&page, "window.__mark").await, "same document");
     assert_eq!(eval(&page, "window.__opened.length").await, 1);
@@ -3638,7 +3642,10 @@ async fn the_token_of_a_permanent_frame_does_not_age_the_next_page() {
     // The frame came along without a reload, and the second page was not refreshed: the
     // stream opened with the second page's age, not the frame's.
     let found = frames_of("aged");
-    assert_eq!(found.side_gets, 1, "the permanent frame was not asked again");
+    assert_eq!(
+        found.side_gets, 1,
+        "the permanent frame was not asked again"
+    );
     assert_eq!(
         (found.second_renders, found.second_refreshes),
         (1, 0),
@@ -3671,7 +3678,11 @@ async fn a_held_frame_reloads_once_the_page_lets_it() {
 
     publish(&app, "live.side.held", 1).await;
     tokio::time::sleep(Duration::from_millis(3_500)).await;
-    assert_eq!(text_of(&page, "#side-count").await, "1", "held, the frame waits");
+    assert_eq!(
+        text_of(&page, "#side-count").await,
+        "1",
+        "held, the frame waits"
+    );
     page.evaluate("window.__hold = false;")
         .await
         .expect("let it go");

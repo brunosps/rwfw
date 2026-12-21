@@ -5,6 +5,7 @@
 //! guide is `docs/NOTIFICATIONS.md` (`rwfw docs notifications`).
 
 mod api;
+pub(crate) mod bell;
 pub(crate) mod channel;
 mod config;
 pub(crate) mod database;
@@ -546,6 +547,15 @@ pub(crate) fn new_id(now: chrono::DateTime<chrono::Utc>) -> Uuid {
         now.timestamp_subsec_nanos(),
     );
     Uuid::new_v7(timestamp)
+}
+
+/// The pattern of the framework's channel of a user's bell.
+pub(crate) const BELL_CHANNEL: &str = "rwfw.notifications.{user}";
+
+/// Whether a notification that is on has a row in the bell: the channel and the routes exist
+/// only then, so an app without a bell serves no live page for it.
+pub(crate) fn any_database(config: &crate::config::AppConfig) -> bool {
+    registrations().any(|registration| registration.database && registration.is_on(config))
 }
 
 /// The framework's channel of a user's bell.

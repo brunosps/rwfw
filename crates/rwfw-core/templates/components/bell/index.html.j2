@@ -1,0 +1,16 @@
+{#- The bell (docs/NOTIFICATIONS.md): the notifications of the session's user, live. One a page,
+    in the layout, next to the user's name. Nothing without an admitted user, without a
+    notification in the bell (`to_database`), and in a second <x-bell> of the page.
+
+    The frame stays between Turbo's visits (data-turbo-permanent) and loads once a page load; the
+    channel is signed with the page and lives outside the frame, so its token has the page's age.
+    A message on it reloads only the frame. An app's own `bell` component replaces this one. -#}
+{% set bell = rwfw_bell() %}
+{% if bell %}
+<span class="rwfw-bell-slot"{{ __attrs | attrs }}>
+<turbo-frame id="{{ bell.frame }}" src="/__rwfw/notifications/bell" target="_top" refresh="morph" data-turbo-permanent></turbo-frame>
+</span>
+<x-stream :channel="bell.channel" :frame="bell.frame" />
+<link rel="stylesheet" href="{{ rwfw_asset('bell.css') }}">
+<script type="module" src="{{ rwfw_asset('bell.js') }}"></script>
+{% endif %}

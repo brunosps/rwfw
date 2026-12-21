@@ -1,0 +1,42 @@
+{#- The bell's frame (GET /__rwfw/notifications/bell), without `src`: the badge of the unseen,
+    the newest `notifications.bell_items` and "mark all as read". An app replaces it with its own
+    rwfw/notifications/bell.html.j2, which keeps:
+    - the <turbo-frame id="{{ frame }}">;
+    - the <details data-rwfw-bell data-seen-url data-upto> bell.js opens and marks as seen;
+    - each row as a form POST to its read_url (a link would be read by Turbo's prefetch);
+    - the forms' `_csrf` field.
+    `item.data` is the notification's data, which the template does not trust: a link from it goes
+    through `| local_path`. -#}
+<turbo-frame id="{{ frame }}" target="_top">
+<details class="rwfw-bell" data-rwfw-bell data-seen-url="{{ seen_url }}" data-upto="{{ upto or '' }}">
+  <summary class="rwfw-bell-button" aria-label="Notifications{% if unseen %}: {{ badge }} new{% endif %}">
+    <svg class="rwfw-bell-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22Zm7-6V11a7 7 0 0 0-5.5-6.84V3a1.5 1.5 0 0 0-3 0v1.16A7 7 0 0 0 5 11v5l-2 2v1h18v-1Z"/></svg>
+    <span class="rwfw-bell-badge" data-rwfw-bell-badge{% if not unseen %} hidden{% endif %}>{{ badge }}</span>
+  </summary>
+  <div class="rwfw-bell-panel">
+    {% if items %}
+    <ul class="rwfw-bell-list">
+      {% for item in items %}
+      <li class="rwfw-bell-item{% if not item.read %} rwfw-bell-unread{% endif %}">
+        <form method="post" action="{{ item.read_url }}">
+          <input type="hidden" name="_csrf" value="{{ csrf or '' }}">
+          <button type="submit" class="rwfw-bell-open">
+            <span class="rwfw-bell-title">{{ item.title }}</span>
+            {% if item.body %}<span class="rwfw-bell-body">{{ item.body }}</span>{% endif %}
+            <time class="rwfw-bell-time" datetime="{{ item.created_at }}">{{ item.when }}</time>
+          </button>
+        </form>
+      </li>
+      {% endfor %}
+    </ul>
+    <form method="post" action="{{ read_all_url }}" data-turbo-frame="{{ frame }}" class="rwfw-bell-all">
+      <input type="hidden" name="_csrf" value="{{ csrf or '' }}">
+      <input type="hidden" name="upto" value="{{ upto or '' }}">
+      <button type="submit">Mark all as read</button>
+    </form>
+    {% else %}
+    <p class="rwfw-bell-empty">No notifications.</p>
+    {% endif %}
+  </div>
+</details>
+</turbo-frame>

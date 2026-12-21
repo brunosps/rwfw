@@ -43,6 +43,9 @@
           <p class="truncate text-sm font-medium text-white">{{ auth.user.name }}</p>
           <p class="truncate text-xs text-slate-400">{{ auth.user.email }}</p>
         </div>
+        {#- The notifications of the user, live (rwfw docs notifications): nothing without a
+            notification in the bell. #}
+        <x-bell class="rwfw-bell-up rwfw-bell-start text-slate-300" />
         {#- A normal form post, not a Turbo one: the SSO logout redirects to the
             IdP, which Turbo's fetch cannot follow, and a full page load drops
             Turbo's snapshot and prefetch caches. #}

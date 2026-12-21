@@ -24,6 +24,14 @@ const TEMPLATES: &[(&str, &str)] = &[
         include_str!("../../templates/rwfw/mail/layout.txt.j2"),
     ),
     (
+        "components/bell/index.html.j2",
+        include_str!("../../templates/components/bell/index.html.j2"),
+    ),
+    (
+        "rwfw/notifications/bell.html.j2",
+        include_str!("../../templates/rwfw/notifications/bell.html.j2"),
+    ),
+    (
         "rwfw/mail/notification.html.j2",
         include_str!("../../templates/rwfw/mail/notification.html.j2"),
     ),
@@ -55,11 +63,23 @@ pub(crate) struct StaticFile {
 
 /// The files of the framework, by their name.
 static FILES: LazyLock<Vec<(&'static str, StaticFile)>> = LazyLock::new(|| {
-    [(
-        "stream.js",
-        include_str!("../../static/stream.js"),
-        "text/javascript; charset=utf-8",
-    )]
+    [
+        (
+            "stream.js",
+            include_str!("../../static/stream.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        (
+            "bell.js",
+            include_str!("../../static/bell.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        (
+            "bell.css",
+            include_str!("../../static/bell.css"),
+            "text/css; charset=utf-8",
+        ),
+    ]
     .into_iter()
     .map(|(name, source, mime)| {
         let version = crate::assets::version_of(source.as_bytes());

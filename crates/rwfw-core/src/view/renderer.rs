@@ -323,6 +323,11 @@ impl ViewRenderer {
                 crate::streams::template::channel_function(channels.clone()),
             );
             env.add_function("rwfw_asset", crate::streams::template::rwfw_asset);
+            env.add_function(
+                "rwfw_bell",
+                crate::streams::template::bell_function(channels.clone()),
+            );
+            env.add_filter("local_path", super::filters::local_path);
 
             let layers = layers.clone();
             env.set_loader(move |name| match load_template_layered(&layers, name) {
