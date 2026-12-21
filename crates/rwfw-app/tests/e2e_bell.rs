@@ -418,3 +418,40 @@ async fn the_safety_net_reloads_an_old_bell_on_a_visit() {
     assert_eq!(eval(&page, "window.__errors").await, serde_json::json!([]));
     chromium.close().await;
 }
+
+#[rwfw_macros::test]
+async fn an_export_lands_in_the_bell_of_who_asked() {
+    e2e_only!();
+    let (app, base) = served().await;
+    let (_ana, session) = user(&app).await;
+    let chromium = Chromium::launch().await;
+    let page = chromium.page().await;
+    sign_in(&page, &base, &session).await;
+    open_home(&page, &base).await;
+
+    // The dogfood: start an export from its form, and land on its page.
+    page.evaluate("window.Turbo.visit('/demo/poll')")
+        .await
+        .expect("visit");
+    wait_until(&page, "!!document.querySelector('#start-export button')").await;
+    page.evaluate("document.querySelector('#start-export button').click()")
+        .await
+        .expect("start the export");
+    wait_until(
+        &page,
+        "location.pathname.startsWith('/demo/exports/') \
+         && [...document.querySelectorAll('rwfw-stream')].every((s) => s.hasAttribute('connected'))",
+    )
+    .await;
+
+    app.jobs().drain().await.assert_all_completed();
+    wait_until(&page, &badge_is("1")).await;
+    wait_until(
+        &page,
+        "[...document.querySelectorAll('.rwfw-bell-title')]\
+         .some((t) => /^Export #\\d+ is ready$/.test(t.textContent.trim()))",
+    )
+    .await;
+    assert_clean(&page).await;
+    chromium.close().await;
+}

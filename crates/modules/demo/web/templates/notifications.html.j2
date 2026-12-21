@@ -1,0 +1,45 @@
+{% extends "layouts/app.html.j2" %}
+
+{% block title %}Notifications{% endblock %}
+
+{% block content %}
+<section class="mx-auto flex max-w-xl flex-col gap-6 px-4 py-12">
+  <div>
+    <h1 class="text-2xl font-semibold text-slate-900">Notifications</h1>
+    <p class="mt-2 text-sm text-slate-600">
+      What reaches you, and where. Each switch is a row of <code>rwfw_notification_prefs</code>, written by
+      <code>state.notify.set_preference</code>; with no row, a notification is on. The bell in the sidebar
+      is <code>&lt;x-bell /&gt;</code>: start an export in <a class="underline" href="{{ route('/demo/poll') }}">Polling</a>
+      and it lands there when it ends.
+    </p>
+  </div>
+
+  {% for notification in notifications %}
+  <div class="rounded-lg border border-slate-200 bg-white p-4" id="notification-{{ notification.name | replace('.', '-') }}">
+    <p class="text-sm font-medium text-slate-900">{{ notification.label }}</p>
+    <p class="text-xs text-slate-500"><code>{{ notification.name }}</code>{% if notification.mandatory %} · always sent{% endif %}</p>
+    <ul class="mt-3 flex flex-col gap-2">
+      {% for switch in notification.switches %}
+      <li class="flex items-center justify-between gap-4">
+        <span class="text-sm text-slate-700">{{ switch.label }}{% if switch.from_all %} <span class="text-xs text-slate-500">(from "all")</span>{% endif %}</span>
+        <form method="post" action="{{ route('/demo/notifications') }}">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <input type="hidden" name="notification" value="{{ notification.name }}">
+          <input type="hidden" name="channel" value="{{ switch.channel }}">
+          <input type="hidden" name="enabled" value="{{ 'false' if switch.enabled else 'true' }}">
+          <button type="submit" role="switch" aria-checked="{{ 'true' if switch.enabled else 'false' }}"
+                  aria-label="{{ switch.label }}: {{ notification.label }}"
+                  {% if switch.locked %}disabled{% endif %}
+                  class="rounded-full px-3 py-1 text-xs font-semibold {{ 'bg-indigo-600 text-white' if switch.enabled else 'bg-slate-200 text-slate-700' }} disabled:opacity-60">
+            {{ 'On' if switch.enabled else 'Off' }}
+          </button>
+        </form>
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% else %}
+  <p class="text-sm text-slate-600">The app has no notification.</p>
+  {% endfor %}
+</section>
+{% endblock %}

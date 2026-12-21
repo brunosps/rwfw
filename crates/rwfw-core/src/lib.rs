@@ -61,6 +61,10 @@ pub use rwfw_macros::channel;
 /// guide is `docs/EVENTS.md`.
 pub use rwfw_macros::listener;
 
+/// A notification: `#[notification(name = "shop.order_shipped")]` on its `impl Notification`, sent
+/// with `state.notify.send_in(..)`; the guide is `docs/NOTIFICATIONS.md`.
+pub use rwfw_macros::notification;
+
 /// Not public API: what the `rwfw-macros` expansions name.
 #[doc(hidden)]
 pub mod __private {

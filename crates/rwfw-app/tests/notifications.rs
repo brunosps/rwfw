@@ -1,9 +1,11 @@
 //! R26: the bell with real sessions, from mod-auth: its frame, its three POST routes and its
-//! channel. SQLite by default; Postgres with `RWFW_TEST_DATABASE_URL`.
+//! channel; and the dogfood: the export that tells who asked for it, and the screen of
+//! preferences. SQLite by default; Postgres with `RWFW_TEST_DATABASE_URL`.
 
 use std::path::PathBuf;
 
 use axum::Router;
+use mod_demo::notifications::ExportReadyNotice;
 use rwfw_core::app::RwfwApp;
 use rwfw_core::config::AppConfig;
 use rwfw_core::notifications::{DatabaseMessage, Notification, Recipient, Via, notification};
@@ -361,4 +363,120 @@ async fn a_bell_of_the_app_keeps_private() {
         .assert_ok()
         .assert_header("cache-control", "private, no-store")
         .assert_select_text(".custom-bell", "1 new");
+}
+
+/// The export of the session's user, by its page's form: its id.
+async fn export(app: &TestApp) -> i64 {
+    let response = app.post("/demo/export").send().await.assert_status(303);
+    let location = response.header("location").expect("a redirect").to_string();
+    let id = location
+        .strip_prefix("/demo/exports/")
+        .and_then(|id| id.parse().ok())
+        .unwrap_or_else(|| panic!("the export's page: {location}"));
+    app.jobs().drain().await.assert_all_completed();
+    id
+}
+
+#[rwfw_macros::test]
+async fn an_export_reaches_who_asked_in_the_bell_and_by_mail() {
+    let app = TestApp::boot(build, rwfw_app::run_migrations).await;
+    let ana = UserFactory::new().name("Ana").create(&app).await;
+    app.sign_in(ana.id).await;
+    let id = export(&app).await;
+
+    app.notifications()
+        .assert_notified_where::<ExportReadyNotice>(Recipient::user(ana.id), |notice| {
+            notice.export_id == id
+        })
+        .await;
+    let rows = app.notifications().stored(ana.id).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, format!("Export #{id} is ready"));
+    assert_eq!(
+        rows[0].url.as_deref(),
+        Some(format!("/demo/exports/{id}").as_str())
+    );
+    let mail = app.mail().last_to(&ana.email);
+    assert_eq!(mail.mailable(), "demo.export_ready");
+    assert_eq!(mail.subject(), format!("Export #{id} is ready"));
+    // The bell shows it.
+    app.get("/__rwfw/notifications/bell")
+        .send()
+        .await
+        .assert_select_text(".rwfw-bell-badge", "1")
+        .assert_see(&format!("Export #{id} is ready"));
+}
+
+#[rwfw_macros::test]
+async fn an_export_without_a_session_tells_nobody() {
+    let app = TestApp::boot(build, rwfw_app::run_migrations).await;
+    export(&app).await;
+    app.notifications().assert_nothing_notified().await;
+    app.mail().assert_nothing_sent();
+}
+
+#[rwfw_macros::test]
+async fn the_screen_of_preferences_turns_a_switch() {
+    let app = TestApp::boot(build, rwfw_app::run_migrations).await;
+    // Signed out, the screen asks for the login.
+    app.get("/demo/notifications")
+        .send()
+        .await
+        .assert_redirect("/auth/login");
+    let ana = UserFactory::new().create(&app).await;
+    app.sign_in(ana.id).await;
+    let switch = |channel: &str, on: bool| {
+        format!(
+            "#notification-demo-export_ready button[aria-label^=\"{}\"][aria-checked=\"{on}\"]",
+            if channel == "mail" { "E-mail" } else { "Bell" }
+        )
+    };
+    app.get("/demo/notifications")
+        .send()
+        .await
+        .assert_ok()
+        .assert_see("An export you asked for is ready")
+        .assert_select(&switch("database", true))
+        .assert_select(&switch("mail", true));
+
+    app.post("/demo/notifications")
+        .form(&[
+            ("notification", "demo.export_ready"),
+            ("channel", "mail"),
+            ("enabled", "false"),
+        ])
+        .send()
+        .await
+        .assert_redirect("/demo/notifications");
+    app.get("/demo/notifications")
+        .send()
+        .await
+        .assert_select(&switch("database", true))
+        .assert_select(&switch("mail", false));
+
+    // The export still reaches the bell; the mail is left out at the send.
+    export(&app).await;
+    assert_eq!(app.notifications().stored(ana.id).await.len(), 1);
+    app.mail().assert_nothing_sent();
+
+    // A name outside the catalog, and the form without its token.
+    app.post("/demo/notifications")
+        .form(&[
+            ("notification", "demo.nope"),
+            ("channel", "mail"),
+            ("enabled", "false"),
+        ])
+        .send()
+        .await
+        .assert_status(400);
+    app.post("/demo/notifications")
+        .form(&[
+            ("notification", "demo.export_ready"),
+            ("channel", "mail"),
+            ("enabled", "true"),
+        ])
+        .without_csrf()
+        .send()
+        .await
+        .assert_forbidden();
 }

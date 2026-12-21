@@ -4,6 +4,8 @@ pub mod events;
 pub mod export;
 pub mod mail;
 pub mod migrations;
+pub mod notifications;
+pub mod preferences;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -90,6 +92,10 @@ impl Module for DemoModule {
             .route(declare("/poll/broken"), axum::routing::get(broken))
             .route(declare("/export"), axum::routing::post(export::start))
             .route(declare("/exports/{id}"), axum::routing::get(export::show))
+            .route(
+                declare("/notifications"),
+                axum::routing::get(preferences::show).post(preferences::set),
+            )
             .merge(devices::page_routes())
     }
 
@@ -136,6 +142,11 @@ impl Module for DemoModule {
             NavItem {
                 label: "Devices".to_string(),
                 href: route!("/demo/devices"),
+                icon: None,
+            },
+            NavItem {
+                label: "Notifications".to_string(),
+                href: route!("/demo/notifications"),
                 icon: None,
             },
         ]
