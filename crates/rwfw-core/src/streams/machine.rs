@@ -3,21 +3,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
-use std::fmt::Write as _;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::channels::{Listen, Rule, Verdict};
 use super::registry::{NOTICE_WAIT, Slot};
+use super::sse::{self, refresh_event, response, sse};
 use super::{now_ms, random_ms};
 use crate::app::AppState;
 use crate::auth::CurrentUser;
@@ -30,41 +28,13 @@ pub(crate) const PROTOCOL: u32 = 1;
 const RULES_DEADLINE: Duration = Duration::from_secs(5);
 /// A check that could not decide is tried again after this.
 const RETRY_CHECK: Duration = Duration::from_secs(30);
-/// The comment that opens a stream: it goes through the small buffers of antivirus and proxies.
-const PADDING: usize = 2048;
-
-/// One SSE event.
-pub(crate) fn sse(name: Option<&str>, id: Option<u64>, retry: Option<u64>, data: &str) -> String {
-    let mut out = String::new();
-    if let Some(name) = name {
-        let _ = writeln!(out, "event: {name}");
-    }
-    if let Some(id) = id {
-        let _ = writeln!(out, "id: {id}");
-    }
-    if let Some(retry) = retry {
-        let _ = writeln!(out, "retry: {retry}");
-    }
-    for line in data.split('\n') {
-        let _ = writeln!(out, "data: {line}");
-    }
-    out.push('\n');
-    out
-}
-
-/// `rwfw-refresh`, with the instant it is sent: the GET it causes reads after it. `data: 1` is
-/// a refresh of everything.
-pub(crate) fn refresh_event() -> String {
-    sse(Some("rwfw-refresh"), Some(now_ms()), None, "1")
-}
-
 /// A batch of more channels than this is a refresh of everything.
 const MAX_BATCH: usize = 32;
 
 /// What a page's owed refresh is for: the channels whose messages came while it waited, or
 /// everything.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Batch {
+pub(crate) enum Batch {
     Channels(BTreeSet<String>),
     /// A gap, the opening's "changed since", or more than [`MAX_BATCH`] channels.
     All,
@@ -91,7 +61,7 @@ impl Batch {
     }
 
     /// The `rwfw-refresh` of the batch: `data: {"c":[..]}`, or `data: 1` for everything.
-    fn event(&self) -> String {
+    pub(crate) fn event(&self) -> String {
         match self {
             Batch::Channels(channels) if !channels.is_empty() => {
                 let data = serde_json::json!({ "c": channels });
@@ -147,31 +117,6 @@ impl Stop {
         };
         sse(Some("rwfw-stop"), None, None, &data.to_string())
     }
-}
-
-/// A stream's response around `body`.
-pub(crate) fn response(body: Body) -> Response {
-    let mut response = Response::new(body);
-    *response.status_mut() = StatusCode::OK;
-    let headers = response.headers_mut();
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
-    headers.insert(
-        CACHE_CONTROL,
-        HeaderValue::from_static("no-cache, no-transform"),
-    );
-    headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
-    response
-}
-
-/// A refusal: a 200 with the events of the stop, since any other status ends an `EventSource`
-/// for good. With `refresh`, the page goes to its GET first.
-pub(crate) fn refusal(refresh: bool, stop: Stop) -> Response {
-    let mut text = String::new();
-    if refresh {
-        text.push_str(&refresh_event());
-    }
-    text.push_str(&stop.event());
-    response(Body::from(text))
 }
 
 /// One channel of a stream and its rule.
@@ -324,7 +269,7 @@ enum Checked {
 pub(crate) fn start(live: Live) -> Response {
     let (sender, receiver) = mpsc::channel::<Result<Bytes, Infallible>>(16);
     let clock = live.state.clock.clone();
-    tokio::spawn(clock.scope(run(live, sender)));
+    tokio::spawn(clock.scope(run(live, Transport::Sse(sender))));
     let body = Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(receiver));
     response(body)
 }
@@ -349,8 +294,8 @@ pub(crate) fn start_data(
                     reason = "renew", error = %error,
                     "data stream refused"
                 );
-                let stop = Stop::Renew(random_ms(1_000, 10_000)).event();
-                let _ = sender.send(Ok(Bytes::from(stop))).await;
+                let stop = Out::Stop(Stop::Renew(random_ms(1_000, 10_000)));
+                let _ = Transport::Sse(sender).send(stop).await;
                 return;
             }
         };
@@ -373,32 +318,87 @@ pub(crate) fn start_data(
             check: Check::Data(recheck),
             channels: channels.len(),
         };
-        run(live, sender).await;
+        run(live, Transport::Sse(sender)).await;
     }));
     let body = Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(receiver));
     response(body)
 }
 
-/// "Fetch again by your cursor": a data stream's refresh.
-fn resync_event(id: Option<u64>) -> String {
-    sse(Some("rwfw-resync"), id, None, "1")
+/// What a stream sends, before its transport writes it: SSE for the pages and
+/// `streams::Data`, WebSocket frames for `streams::Socket`. `at` is the `id` of an SSE event,
+/// `None` when the instance cannot say it is up to date.
+pub(crate) enum Out {
+    /// The first thing a stream sends, with the page's `hide`; `resync` when the opening owes
+    /// one (a data stream), with its `at`.
+    Open {
+        at: Option<u64>,
+        hide: Option<u64>,
+        resync: Option<Option<u64>>,
+    },
+    /// A message of a channel, at once (a data stream).
+    Message {
+        channel: String,
+        id: String,
+        at: Option<u64>,
+    },
+    /// "Fetch again by your cursor" (a data stream).
+    Resync {
+        at: Option<u64>,
+    },
+    /// A page's refresh. A socket has none.
+    Refresh(Batch),
+    Tick {
+        at: Option<u64>,
+    },
+    Stop(Stop),
+}
+
+/// Why a transport says the stream is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum End {
+    ClientLeft,
+}
+
+/// Where a stream writes.
+pub(crate) enum Transport {
+    /// The body of a `text/event-stream` response.
+    Sse(mpsc::Sender<Result<Bytes, Infallible>>),
+}
+
+impl Transport {
+    /// Write `out`; false when the client went.
+    async fn send(&mut self, out: Out) -> bool {
+        match self {
+            Transport::Sse(sender) => sender.send(Ok(Bytes::from(sse::encode(out)))).await.is_ok(),
+        }
+    }
+
+    /// Resolves when the stream is over for the transport: the client went.
+    async fn ended(&self) -> End {
+        match self {
+            Transport::Sse(sender) => {
+                sender.closed().await;
+                End::ClientLeft
+            }
+        }
+    }
 }
 
 struct Writer {
-    sender: mpsc::Sender<Result<Bytes, Infallible>>,
+    transport: Transport,
     next_tick: Instant,
     tick: Duration,
 }
 
 impl Writer {
-    /// Send `text`; false when the client went.
-    async fn send(&mut self, text: String) -> bool {
+    /// Send `out`; false when the client went.
+    async fn send(&mut self, out: Out) -> bool {
         self.next_tick = Instant::now() + self.tick;
-        self.sender.send(Ok(Bytes::from(text))).await.is_ok()
+        self.transport.send(out).await
     }
 }
 
-async fn run(live: Live, sender: mpsc::Sender<Result<Bytes, Infallible>>) {
+async fn run(live: Live, transport: Transport) {
     let Live {
         state,
         mut subscription,
@@ -427,7 +427,7 @@ async fn run(live: Live, sender: mpsc::Sender<Result<Bytes, Infallible>>) {
     };
     let mut last_refresh: Option<Instant> = None;
     let mut out = Writer {
-        sender,
+        transport,
         next_tick: opened + tick,
         tick,
     };
@@ -441,25 +441,14 @@ async fn run(live: Live, sender: mpsc::Sender<Result<Bytes, Infallible>>) {
     }
     tracing::debug!(target: "rwfw::streams", channels, kind, "stream opened");
 
-    let open = if data_mode {
-        serde_json::json!({ "v": PROTOCOL })
-    } else {
-        let hide = config.hidden_close(state.config.is_development());
-        serde_json::json!({ "v": PROTOCOL, "hide": hide })
-    };
-    let id = in_sync(due_at, *phase.borrow()).then(now_ms);
-    let mut first = format!(":{}\n", " ".repeat(PADDING));
-    first.push_str(&sse(
-        Some("rwfw-open"),
-        id,
-        Some(random_ms(1_000, 10_000)),
-        &open.to_string(),
-    ));
+    let hide = (!data_mode).then(|| config.hidden_close(state.config.is_development()));
+    let at = in_sync(due_at, *phase.borrow()).then(now_ms);
+    let mut resync = None;
     if data_mode && due_at.take().is_some() {
         registry.refreshed();
-        first.push_str(&resync_event(in_sync(None, *phase.borrow()).then(now_ms)));
+        resync = Some(in_sync(None, *phase.borrow()).then(now_ms));
     }
-    if !out.send(first).await {
+    if !out.send(Out::Open { at, hide, resync }).await {
         return;
     }
 
@@ -477,7 +466,9 @@ async fn run(live: Live, sender: mpsc::Sender<Result<Bytes, Infallible>>) {
         .unwrap_or(end_at);
         tokio::select! {
             biased;
-            () = out.sender.closed() => break "client left",
+            end = out.transport.ended() => match end {
+                End::ClientLeft => break "client left",
+            },
             changed = phase.changed() => {
                 if changed.is_err() || *phase.borrow() == Phase::Closed {
                     finish(&mut out, due_at.is_some(), Stop::Renew(random_ms(1_000, 10_000))).await;
@@ -486,7 +477,7 @@ async fn run(live: Live, sender: mpsc::Sender<Result<Bytes, Infallible>>) {
             }
             () = slot.signal.notified() => {
                 if slot.signal.is_evicted() {
-                    out.send(Stop::Full.event()).await;
+                    out.send(Out::Stop(Stop::Full)).await;
                     break "a newer stream took the slot";
                 }
                 if let Some(within) = slot.signal.take_recheck() {
@@ -503,19 +494,20 @@ async fn run(live: Live, sender: mpsc::Sender<Result<Bytes, Infallible>>) {
                     break "the bus closed";
                 }
                 Some(Delivery::Message(message)) if data_mode => {
-                    let event = serde_json::json!({
-                        "channel": message.channel(),
-                        "id": message.id(),
-                    });
-                    let id = in_sync(None, *phase.borrow()).then(now_ms);
-                    if !out.send(sse(None, id, None, &event.to_string())).await {
+                    let at = in_sync(None, *phase.borrow()).then(now_ms);
+                    let message = Out::Message {
+                        channel: message.channel().to_string(),
+                        id: message.id().to_string(),
+                        at,
+                    };
+                    if !out.send(message).await {
                         break "client left";
                     }
                 }
                 Some(Delivery::Gap(_)) if data_mode => {
                     registry.refreshed();
-                    let id = in_sync(None, *phase.borrow()).then(now_ms);
-                    if !out.send(resync_event(id)).await {
+                    let at = in_sync(None, *phase.borrow()).then(now_ms);
+                    if !out.send(Out::Resync { at }).await {
                         break "client left";
                     }
                 }
@@ -541,8 +533,8 @@ async fn run(live: Live, sender: mpsc::Sender<Result<Bytes, Infallible>>) {
                     due_at = None;
                     last_refresh = Some(now);
                     registry.refreshed();
-                    let event = std::mem::replace(&mut batch, Batch::empty()).event();
-                    if !out.send(event).await {
+                    let batch = std::mem::replace(&mut batch, Batch::empty());
+                    if !out.send(Out::Refresh(batch)).await {
                         break "client left";
                     }
                 }
@@ -569,8 +561,8 @@ async fn run(live: Live, sender: mpsc::Sender<Result<Bytes, Infallible>>) {
                     }
                 }
                 if Instant::now() >= out.next_tick {
-                    let id = in_sync(due_at, *phase.borrow()).then(now_ms);
-                    if !out.send(sse(Some("rwfw-tick"), id, None, "0")).await {
+                    let at = in_sync(due_at, *phase.borrow()).then(now_ms);
+                    if !out.send(Out::Tick { at }).await {
                         break "client left";
                     }
                 }
@@ -617,10 +609,10 @@ async fn recheck_data(state: &AppState, recheck: &RecheckFn) -> Checked {
 
 /// The last events of a stream: the refresh it owes, then the stop.
 async fn finish(out: &mut Writer, refresh: bool, stop: Stop) {
-    if refresh && !out.send(refresh_event()).await {
+    if refresh && !out.send(Out::Refresh(Batch::All)).await {
         return;
     }
-    out.send(stop.event()).await;
+    out.send(Out::Stop(stop)).await;
 }
 
 /// Check the session and the rules again.

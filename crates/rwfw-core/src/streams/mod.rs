@@ -17,6 +17,7 @@ pub mod data;
 pub(crate) mod endpoint;
 pub(crate) mod machine;
 pub(crate) mod registry;
+pub(crate) mod sse;
 pub(crate) mod template;
 pub(crate) mod token;
 mod uses;
