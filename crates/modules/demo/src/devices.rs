@@ -323,7 +323,7 @@ async fn send_job(
         .await?;
     let back = Redirect::to(&route!("/demo/devices"));
     Ok(if connected {
-        back.with_success(format!("Job {job} delivered to the device's socket."))
+        back.with_success(format!("Job {job} sent: the device is connected."))
     } else {
         back.with_info(format!(
             "Job {job}: the device is not connected. It gets it at its next demo.pending."

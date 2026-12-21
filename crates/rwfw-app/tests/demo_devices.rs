@@ -161,10 +161,12 @@ async fn revoking_a_device_closes_its_socket(app: TestApp) {
         .assert_redirect("/demo/devices");
     socket.assert_stop("denied").await;
     socket.assert_closed(4003).await;
-    app.socket(SOCKET)
+    let refused = app
+        .socket(SOCKET)
         .header("authorization", &format!("Bearer {token}"))
         .refused()
         .await;
+    assert_eq!(refused.status, 401, "{refused:?}");
     app.get("/demo/devices")
         .await
         .assert_ok()
@@ -191,7 +193,7 @@ async fn a_job_reaches_the_device_or_waits_for_its_pending(app: TestApp) {
         flash
             .as_ref()
             .and_then(|flash| flash.success.as_deref())
-            .is_some_and(|text| text.contains("delivered")),
+            .is_some_and(|text| text.contains("is connected")),
         "{flash:?}"
     );
     let message = socket.assert_message(&format!("demo.devices.{id}")).await;
@@ -282,7 +284,7 @@ async fn the_socket_on_one_instance_and_the_job_on_another(app: TestApp) {
         flash
             .as_ref()
             .and_then(|flash| flash.success.as_deref())
-            .is_some_and(|text| text.contains("delivered")),
+            .is_some_and(|text| text.contains("is connected")),
         "{flash:?}"
     );
     socket.assert_message(&format!("demo.devices.{id}")).await;
