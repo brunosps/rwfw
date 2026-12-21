@@ -4,6 +4,7 @@
 //! channels in the sender's transaction, and tells the user's open tabs at the commit. The
 //! guide is `docs/NOTIFICATIONS.md` (`rwfw docs notifications`).
 
+mod api;
 pub(crate) mod channel;
 mod config;
 pub(crate) mod database;
@@ -22,9 +23,10 @@ use uuid::Uuid;
 
 pub use channel::{Channel, NotifyContext, NotifyFailure, To};
 pub use config::NotificationsConfig;
-pub use database::{DatabaseMessage, StoredNotification};
+pub use database::{BadMark, DatabaseMessage, Feed, FeedPage, Mark, Read, StoredNotification};
 pub use job::NotificationJob;
 pub use mail::{MailMessage, MailOut, MailTo, NotificationMail};
+pub use prefs::{CatalogEntry, Origin, Preference};
 pub use send::{Notifications, OptedOut, Sent};
 
 /// `#[notification(name = "module.notification", ..)]` on an `impl Notification for T` block.

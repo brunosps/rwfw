@@ -95,3 +95,100 @@ pub(crate) async fn read(
     }
     Ok(prefs)
 }
+
+/// Where the value of a [`Preference`] comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Origin {
+    /// No row: on.
+    Default,
+    /// The row of the notification's name, or of the name it was renamed from.
+    Name,
+    /// The row of `*`: every notification of the channel.
+    All,
+}
+
+/// One switch of a user's preferences: a notification in a channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Preference {
+    pub notification: &'static str,
+    pub channel: &'static str,
+    pub enabled: bool,
+    pub origin: Origin,
+    /// A `mandatory` notification: always on, the switch does nothing.
+    pub locked: bool,
+}
+
+/// A notification of the app that is on, as the screen of preferences lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CatalogEntry {
+    pub name: &'static str,
+    pub mandatory: bool,
+    /// `database` and `mail` when it has `to_database` and `to_mail`, then the app's channels,
+    /// which any notification may go to.
+    pub channels: Vec<&'static str>,
+}
+
+/// The rows of `user`: (notification, channel) → enabled.
+pub(crate) async fn of_user(
+    db: &impl ConnectionTrait,
+    user: Uuid,
+) -> Result<HashMap<(String, String), bool>, DbErr> {
+    let backend = db.get_database_backend();
+    let (table, user) = (table(backend), uuid_sql(backend, user));
+    let rows = sql!("SELECT notification, channel, enabled FROM {table} WHERE user_id = {user}")
+        .all(db)
+        .await?;
+    let mut map = HashMap::new();
+    for row in rows {
+        let notification: String = row.try_get("", "notification")?;
+        let channel: String = row.try_get("", "channel")?;
+        map.insert(
+            (notification, channel),
+            crate::sql::get_bool(&row, "enabled")?,
+        );
+    }
+    Ok(map)
+}
+
+/// Write the row of `user`, `notification` (or `*`) and `channel`.
+pub(crate) async fn set(
+    db: &impl ConnectionTrait,
+    user: Uuid,
+    notification: &str,
+    channel: &str,
+    enabled: bool,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(), DbErr> {
+    let backend = db.get_database_backend();
+    let (table, user, now) = (table(backend), uuid_sql(backend, user), Sql::time(now));
+    sql!(
+        "INSERT INTO {table} (user_id, notification, channel, enabled, updated_at)
+         VALUES ({user}, {notification}, {channel}, {enabled}, {now})
+         ON CONFLICT (user_id, notification, channel) DO UPDATE SET
+            enabled = excluded.enabled, updated_at = excluded.updated_at"
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Delete the row: the switch goes back to what `*`, or the default, says.
+pub(crate) async fn clear(
+    db: &impl ConnectionTrait,
+    user: Uuid,
+    notification: &str,
+    channel: &str,
+) -> Result<(), DbErr> {
+    let backend = db.get_database_backend();
+    let (table, user) = (table(backend), uuid_sql(backend, user));
+    sql!(
+        "DELETE FROM {table}
+          WHERE user_id = {user} AND notification = {notification} AND channel = {channel}"
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}

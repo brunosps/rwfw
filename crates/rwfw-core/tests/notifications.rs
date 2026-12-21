@@ -16,8 +16,9 @@ use rwfw_core::mail::{
 use rwfw_core::migration::{Migration, MigrationReport, run_pending_migrations};
 use rwfw_core::module::Module;
 use rwfw_core::notifications::{
-    Channel, DatabaseMessage, MailMessage, MailOut, MailTo, Notification, NotifyContext,
-    NotifyError, NotifyFailure, Outcome, Recipient, Skip, To, Via, notification,
+    Channel, DatabaseMessage, Feed, MailMessage, MailOut, MailTo, Mark, Notification, Notify,
+    NotifyContext, NotifyError, NotifyFailure, Origin, Outcome, Recipient, Skip, To, Via,
+    notification,
 };
 use rwfw_core::scope::Scope;
 use rwfw_core::sql::sql;
@@ -66,6 +67,8 @@ impl Notification for OrderShipped {
 struct Linked {
     title: String,
     url: String,
+    #[serde(default)]
+    about: Option<String>,
 }
 
 #[notification(name = "shop.linked")]
@@ -75,7 +78,11 @@ impl Notification for Linked {
     }
 
     fn to_database(&self, _to: &Recipient) -> DatabaseMessage {
-        DatabaseMessage::new(self.title.clone()).url(self.url.clone())
+        let message = DatabaseMessage::new(self.title.clone()).url(self.url.clone());
+        match &self.about {
+            Some(about) => message.about(about.clone()),
+            None => message,
+        }
     }
 }
 
@@ -824,6 +831,7 @@ async fn a_url_outside_the_app_refuses_before_any_sql(app: TestApp) {
                 Linked {
                     title: "Hi".into(),
                     url: url.into(),
+                    about: None,
                 },
             )
             .await
@@ -843,6 +851,7 @@ async fn a_url_outside_the_app_refuses_before_any_sql(app: TestApp) {
             Linked {
                 title: "Hi".into(),
                 url: "/inbox".into(),
+                about: None,
             },
         )
         .await
@@ -863,6 +872,7 @@ async fn a_long_title_is_cut_and_an_empty_one_refuses(app: TestApp) {
             Linked {
                 title: "é".repeat(250),
                 url: "/x".into(),
+                about: None,
             },
         )
         .await
@@ -877,6 +887,7 @@ async fn a_long_title_is_cut_and_an_empty_one_refuses(app: TestApp) {
             Linked {
                 title: " ".into(),
                 url: "/x".into(),
+                about: None,
             },
         )
         .await
@@ -1448,4 +1459,463 @@ async fn a_channel_a_deploy_took_out_of_via_is_skipped(app: TestApp) {
     app.notifications()
         .assert_skipped::<Paged>(to, "pager", Skip::ViaChanged);
     assert!(paged(text).is_empty());
+}
+
+// --- the preferences ----------------------------------------------------------------------
+
+#[rwfw_macros::test(app = boot)]
+async fn the_catalog_has_the_notifications_that_are_on(app: TestApp) {
+    let notify = app.notifications().handle().clone();
+    let catalog = notify.catalog();
+    let names: Vec<&str> = catalog.iter().map(|entry| entry.name).collect();
+    assert!(!names.contains(&"shop.switched"), "{names:?}");
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    assert_eq!(names, sorted);
+    let shipped = catalog
+        .iter()
+        .find(|entry| entry.name == "shop.order_shipped")
+        .unwrap();
+    assert_eq!(shipped.channels, ["database", "mail", "pager"]);
+    assert!(!shipped.mandatory);
+    let payment = catalog
+        .iter()
+        .find(|entry| entry.name == "billing.payment_failed")
+        .unwrap();
+    assert!(payment.mandatory);
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn set_preference_refuses_what_has_no_switch(app: TestApp) {
+    let notify = app.notifications().handle().clone();
+    let user = Uuid::new_v4();
+    let error = notify
+        .set_preference(app.db(), user, "billing.payment_failed", "mail", false)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "notification billing.payment_failed is mandatory: it has no preference"
+    );
+    let error = notify
+        .set_preference(app.db(), user, "shop.nothing", "mail", false)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, NotifyError::UnknownNotification(_)),
+        "{error}"
+    );
+    let error = notify
+        .set_preference(app.db(), user, "*", "sms", false)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, NotifyError::UnknownPreferenceChannel(_)),
+        "{error}"
+    );
+    // `*` and an app's channel are switches.
+    notify
+        .set_preference(app.db(), user, "*", "pager", false)
+        .await
+        .unwrap();
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn the_preferences_say_where_each_switch_comes_from(app: TestApp) {
+    let notify = app.notifications().handle().clone();
+    let user = Uuid::new_v4();
+    let db = app.db();
+    notify
+        .set_preference(db, user, "*", "mail", false)
+        .await
+        .unwrap();
+    notify
+        .set_preference(db, user, "shop.order_shipped", "mail", true)
+        .await
+        .unwrap();
+    // A row of the old name counts for the new one.
+    prefer(&app, user, "shop.order_sent", "database", false).await;
+    let preferences = notify.preferences(db, user).await.unwrap();
+    let find = |notification: &str, channel: &str| {
+        preferences
+            .iter()
+            .find(|p| p.notification == notification && p.channel == channel)
+            .unwrap_or_else(|| panic!("{notification} {channel}: {preferences:?}"))
+            .clone()
+    };
+    let shipped_mail = find("shop.order_shipped", "mail");
+    assert!(shipped_mail.enabled);
+    assert_eq!(shipped_mail.origin, Origin::Name);
+    let shipped_db = find("shop.order_shipped", "database");
+    assert!(shipped_db.enabled);
+    assert_eq!(shipped_db.origin, Origin::Default);
+    let dispatched_mail = find("shop.order_dispatched", "mail");
+    assert!(!dispatched_mail.enabled);
+    assert_eq!(dispatched_mail.origin, Origin::All);
+    let dispatched_db = find("shop.order_dispatched", "database");
+    assert!(!dispatched_db.enabled);
+    assert_eq!(dispatched_db.origin, Origin::Name);
+    let payment = find("billing.payment_failed", "mail");
+    assert!(payment.enabled && payment.locked);
+
+    // The switch the API wrote is the one the send reads.
+    notify
+        .set_preference(db, user, "shop.order_shipped", "database", false)
+        .await
+        .unwrap();
+    let sent = notify
+        .send(Recipient::user(user), shipped("20"))
+        .await
+        .unwrap();
+    assert_eq!((sent.stored, sent.queued), (0, 1));
+
+    // Cleared, the switch goes back to `*` or the default.
+    notify
+        .clear_preference(db, user, "shop.order_shipped", "mail")
+        .await
+        .unwrap();
+    let preferences = notify.preferences(db, user).await.unwrap();
+    let mail = preferences
+        .iter()
+        .find(|p| p.notification == "shop.order_shipped" && p.channel == "mail")
+        .unwrap();
+    assert_eq!((mail.enabled, mail.origin), (false, Origin::All));
+}
+
+// --- the list and the marks ---------------------------------------------------------------
+
+/// `count` rows for `user`, one second apart, the newest last.
+async fn rows_for(app: &TestApp, user: Uuid, count: usize) {
+    let notify = app.notifications().handle().clone();
+    for n in 0..count {
+        notify
+            .send(Recipient::user(user), shipped(&format!("{n}")))
+            .await
+            .unwrap();
+        app.travel(chrono::TimeDelta::seconds(1));
+    }
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn the_list_pages_by_key(app: TestApp) {
+    let user = Uuid::new_v4();
+    rows_for(&app, user, 3).await;
+    // Two more in the same instant: the id orders them.
+    let notify = app.notifications().handle().clone();
+    notify
+        .send(Recipient::user(user), shipped("3"))
+        .await
+        .unwrap();
+    notify
+        .send(Recipient::user(user), shipped("4"))
+        .await
+        .unwrap();
+    let all = app.notifications().stored(user).await;
+    assert_eq!(all.len(), 5);
+
+    let db = app.db();
+    let first = notify.list(db, user, Feed::first(2)).await.unwrap();
+    let second = notify
+        .list(db, user, Feed::first(2).after(first.next.unwrap()))
+        .await
+        .unwrap();
+    let third = notify
+        .list(db, user, Feed::first(2).after(second.next.unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(third.next, None);
+    let titles = |page: &rwfw_core::notifications::FeedPage| {
+        page.items
+            .iter()
+            .map(|n| n.title.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles(&first), ["Order 4 shipped", "Order 3 shipped"]);
+    assert_eq!(titles(&second), ["Order 2 shipped", "Order 1 shipped"]);
+    assert_eq!(titles(&third), ["Order 0 shipped"]);
+    let paged: Vec<Uuid> = [first, second, third]
+        .iter()
+        .flat_map(|page| page.items.iter().map(|n| n.id))
+        .collect();
+    assert_eq!(paged, all.iter().map(|n| n.id).collect::<Vec<_>>());
+
+    // Another user's rows are not in it.
+    rows_for(&app, Uuid::new_v4(), 1).await;
+    let page = notify.list(db, user, Feed::first(100)).await.unwrap();
+    assert_eq!(page.items.len(), 5);
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn the_list_filters_by_tenant(app: TestApp) {
+    let user = Uuid::new_v4();
+    let notify = app.notifications().handle().clone();
+    for tenant in ["acme", "globex", "acme"] {
+        notify
+            .send(
+                Recipient::user(user),
+                Notify::new(shipped(tenant)).scope(Scope::new().tenant(tenant)),
+            )
+            .await
+            .unwrap();
+    }
+    notify
+        .send(Recipient::user(user), shipped("none"))
+        .await
+        .unwrap();
+    let db = app.db();
+    let acme = notify
+        .list(db, user, Feed::first(10).tenant("acme"))
+        .await
+        .unwrap();
+    assert_eq!(acme.items.len(), 2);
+    assert!(acme.items.iter().all(|n| n.tenant == "acme"));
+    let none = notify
+        .list(db, user, Feed::first(10).tenant(""))
+        .await
+        .unwrap();
+    assert_eq!(none.items.len(), 1);
+    assert_eq!(
+        notify
+            .list(db, user, Feed::first(10))
+            .await
+            .unwrap()
+            .items
+            .len(),
+        4
+    );
+}
+
+#[rwfw_macros::test]
+async fn a_mark_is_text_and_back() {
+    let mark: Mark = "2026-12-22T10:00:00.123456789Z_0193f1a2-0000-7000-8000-000000000001"
+        .parse()
+        .unwrap();
+    assert_eq!(
+        mark.to_string(),
+        "2026-12-22T10:00:00.123456789Z_0193f1a2-0000-7000-8000-000000000001"
+    );
+    assert_eq!(
+        serde_json::to_value(mark).unwrap(),
+        serde_json::json!(mark.to_string())
+    );
+    for bad in [
+        "",
+        "x",
+        "2026-12-22T10:00:00Z",
+        "2026-12-22T10:00:00Z_nope",
+        "_0193f1a2",
+    ] {
+        assert!(bad.parse::<Mark>().is_err(), "{bad}");
+    }
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn seen_goes_up_to_what_the_bell_showed(app: TestApp) {
+    let user = Uuid::new_v4();
+    let notify = app.notifications().handle().clone();
+    let db = app.db();
+    rows_for(&app, user, 3).await;
+    assert_eq!(notify.unseen(db, user).await.unwrap(), 3);
+    let shown = notify.list(db, user, Feed::first(10)).await.unwrap();
+    assert!(shown.items.iter().all(|n| !n.seen && !n.read));
+    // One arrives after the bell was rendered.
+    rows_for(&app, user, 1).await;
+    notify
+        .mark_seen(db, user, Some(shown.items[0].mark()))
+        .await
+        .unwrap();
+    assert_eq!(notify.unseen(db, user).await.unwrap(), 1);
+    let page = notify.list(db, user, Feed::first(10)).await.unwrap();
+    let seen: Vec<bool> = page.items.iter().map(|n| n.seen).collect();
+    assert_eq!(seen, [false, true, true, true]);
+    assert!(page.items.iter().all(|n| !n.read));
+
+    // A mark never moves back.
+    notify
+        .mark_seen(db, user, Some(shown.items[2].mark()))
+        .await
+        .unwrap();
+    assert_eq!(notify.unseen(db, user).await.unwrap(), 1);
+    // A mark from the future goes only up to the newest row.
+    let future: Mark = format!("2030-01-01T00:00:00Z_{}", Uuid::max())
+        .parse()
+        .unwrap();
+    notify.mark_seen(db, user, Some(future)).await.unwrap();
+    assert_eq!(notify.unseen(db, user).await.unwrap(), 0);
+    rows_for(&app, user, 1).await;
+    assert_eq!(notify.unseen(db, user).await.unwrap(), 1);
+    // Without rows, nothing to mark.
+    notify.mark_seen(db, Uuid::new_v4(), None).await.unwrap();
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn the_badge_counts_up_to_100(app: TestApp) {
+    let user = Uuid::new_v4();
+    let notify = app.notifications().handle().clone();
+    for n in 0..102 {
+        notify
+            .send(Recipient::user(user), shipped(&format!("{n}")))
+            .await
+            .unwrap();
+    }
+    assert_eq!(notify.unseen(app.db(), user).await.unwrap(), 100);
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn reading_one_row(app: TestApp) {
+    let (ana, bia) = (Uuid::new_v4(), Uuid::new_v4());
+    let notify = app.notifications().handle().clone();
+    let db = app.db();
+    rows_for(&app, ana, 2).await;
+    let rows = app.notifications().stored(ana).await;
+    let (newest, older) = (rows[0].id, rows[1].id);
+
+    assert_eq!(notify.mark_read(db, bia, newest).await.unwrap(), None);
+    assert_eq!(
+        notify.mark_read(db, ana, Uuid::new_v4()).await.unwrap(),
+        None
+    );
+    let read = notify.mark_read(db, ana, newest).await.unwrap().unwrap();
+    assert_eq!(read.url.as_deref(), Some("/shop/orders/7"));
+    // Read already: the url again.
+    let again = notify.mark_read(db, ana, newest).await.unwrap().unwrap();
+    assert_eq!(again.url.as_deref(), Some("/shop/orders/7"));
+    let rows = app.notifications().stored(ana).await;
+    assert!(rows[0].read && rows[0].seen && rows[0].read_at.is_some());
+    assert!(!rows[1].read);
+    assert_eq!(notify.unseen(db, ana).await.unwrap(), 1);
+
+    // A url changed by hand goes back where the click came from.
+    let (id, bad) = (older.to_string(), "//evil.example.com/x");
+    let cast = match db.get_database_backend() {
+        DatabaseBackend::Sqlite => sql!("{id}"),
+        _ => sql!("{id}::uuid"),
+    };
+    sql!("UPDATE rwfw_notifications SET url = {bad} WHERE id = {cast}")
+        .execute(db)
+        .await
+        .unwrap();
+    let read = notify.mark_read(db, ana, older).await.unwrap().unwrap();
+    assert_eq!(read.url, None);
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn mark_all_read_moves_a_mark_and_no_row(app: TestApp) {
+    let user = Uuid::new_v4();
+    let notify = app.notifications().handle().clone();
+    let db = app.db();
+    rows_for(&app, user, 3).await;
+    let bus = app.bus().await;
+    notify.mark_all_read(db, user, None).await.unwrap();
+    let channel = format!("rwfw.notifications.{user}");
+    bus.wait_for(&channel).await;
+
+    let rows = app.notifications().stored(user).await;
+    assert!(rows.iter().all(|n| n.read && n.seen && n.read_at.is_none()));
+    assert_eq!(notify.unseen(db, user).await.unwrap(), 0);
+    let marks = sql!("SELECT COUNT(*) AS n FROM rwfw_notification_marks")
+        .one(db)
+        .await
+        .unwrap();
+    assert_eq!(marks.try_get::<i64>("", "n").unwrap(), 1);
+
+    // One that comes after is neither read nor seen.
+    rows_for(&app, user, 1).await;
+    let rows = app.notifications().stored(user).await;
+    assert!(!rows[0].read && !rows[0].seen);
+    assert_eq!(notify.unseen(db, user).await.unwrap(), 1);
+    // An older mark does not move it back.
+    notify
+        .mark_all_read(db, user, Some(rows[3].mark()))
+        .await
+        .unwrap();
+    let again = app.notifications().stored(user).await;
+    assert!(again[1..].iter().all(|n| n.read));
+    assert!(!again[0].read);
+}
+
+// --- forgetting ---------------------------------------------------------------------------
+
+/// The rows of a table for `user`.
+async fn count(app: &TestApp, table: &'static str, user: Uuid) -> i64 {
+    let db = app.db();
+    let user = user.to_string();
+    let user = match db.get_database_backend() {
+        DatabaseBackend::Sqlite => sql!("{user}"),
+        _ => sql!("{user}::uuid"),
+    };
+    sql!("SELECT COUNT(*) AS n FROM {table:raw} WHERE user_id = {user}")
+        .one(db)
+        .await
+        .unwrap()
+        .try_get("", "n")
+        .unwrap()
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn forget_user_takes_rows_marks_and_preferences(app: TestApp) {
+    let (ana, bia) = (Uuid::new_v4(), Uuid::new_v4());
+    let notify = app.notifications().handle().clone();
+    let db = app.db();
+    rows_for(&app, ana, 2).await;
+    rows_for(&app, bia, 1).await;
+    notify.mark_all_read(db, ana, None).await.unwrap();
+    notify
+        .set_preference(db, ana, "*", "mail", false)
+        .await
+        .unwrap();
+    assert_eq!(notify.forget_user(db, ana).await.unwrap(), 2);
+    for table in [
+        "rwfw_notifications",
+        "rwfw_notification_marks",
+        "rwfw_notification_prefs",
+    ] {
+        assert_eq!(count(&app, table, ana).await, 0, "{table}");
+    }
+    assert_eq!(count(&app, "rwfw_notifications", bia).await, 1);
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn forget_member_takes_the_rows_of_one_tenant(app: TestApp) {
+    let (ana, bia) = (Uuid::new_v4(), Uuid::new_v4());
+    let notify = app.notifications().handle().clone();
+    for tenant in ["acme", "globex"] {
+        notify
+            .send(
+                [Recipient::user(ana), Recipient::user(bia)],
+                Notify::new(shipped(tenant)).scope(Scope::new().tenant(tenant)),
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        notify.forget_member(app.db(), ana, "acme").await.unwrap(),
+        1
+    );
+    let left = app.notifications().stored(ana).await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].tenant, "globex");
+    assert_eq!(app.notifications().stored(bia).await.len(), 2);
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn forget_about_takes_the_rows_that_speak_of_someone(app: TestApp) {
+    let (ana, bia, caio) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let notify = app.notifications().handle().clone();
+    let about = format!("auth.user:{caio}");
+    notify
+        .send(
+            [Recipient::user(ana), Recipient::user(bia)],
+            Linked {
+                title: "Caio commented".into(),
+                url: "/x".into(),
+                about: Some(about.clone()),
+            },
+        )
+        .await
+        .unwrap();
+    rows_for(&app, ana, 1).await;
+    assert_eq!(notify.forget_about(app.db(), &about).await.unwrap(), 2);
+    assert_eq!(app.notifications().stored(ana).await.len(), 1);
+    assert!(app.notifications().stored(bia).await.is_empty());
 }
