@@ -152,6 +152,11 @@ Avisos enviados:
 | 20/12/2026 | alpha.25 | `brunosps-neodrive` | alpha.25 no ar; `server/` na alpha.7, passos do meio antes; o aviso de índice ao desktop pelo `streams::Data` com o `x-device-token` (`sync.users.{user}`, `.key("device:<id>")`), `recheck_key` ao apagar o device; o desktop guarda o `id` como `since` e espera um instante aleatório antes de puxar |
 | 20/12/2026 | alpha.25 | `brunosps-coffrebox` | alpha.25 no ar; app na alpha.7, passos do meio antes; o polling com ETag dos SDKs vira `streams::Data` atrás do Bearer (`vault.{vault_id}`, `users.{user_id}`), `recheck_key` na revogação; sem Turbo, página ao vivo é `EventSource` próprio; o livereload novo fecha na aba oculta |
 | 20/12/2026 | alpha.25 | `brunosps-clia-wks` | alpha.25 pela main (path dep); o portal compila sem erro nem aviso do rwfw; nada a adotar (presença e bidirecional ficam para o R25); os pré-requisitos da alpha.23 seguem |
+| 20/12/2026 | alpha.26 | `brunosps-lettrebox` | alpha.26 no ar; app na alpha.3, passos do meio antes; eventos com `broadcast` nos canais da alpha.25 para a caixa saindo de `provisioning`, o domínio, a cobrança e a NFS-e, com auditoria na transação e e-mail em fila; a lista de caixas como bloco |
+| 20/12/2026 | alpha.26 | `brunosps-vizzita` | alpha.26 no ar; api-broker no rev alpha.5, passos do meio antes; evento de pagamento com `broadcast` em `broker.saldo`; o aviso ao worker-cloud como listener em fila; conferir o `process::run` antes do primeiro listener em fila; o edge-agent não é afetado |
+| 20/12/2026 | alpha.26 | `brunosps-neodrive` | alpha.26 no ar; `server/` na alpha.7, passos do meio antes; o "índice mudou" como evento com `broadcast` em `sync.users.{user}`; o que vem depois do push como listener |
+| 20/12/2026 | alpha.26 | `brunosps-coffrebox` | alpha.26 no ar; app na alpha.7, passos do meio antes; sem Turbo, bloco não serve; a revisão do cofre como evento em `vault.{vault_id}` com `id = revision`; o `Vary` novo não toca o Inertia |
+| 20/12/2026 | alpha.26 | `brunosps-clia-wks` | alpha.26 pela main (path dep); o portal compila (só o aviso do `proc-macro-error2`); listener em fila pede o `process::run`, que segue pendente desde a alpha.23 |
 
 ## Ordem
 
