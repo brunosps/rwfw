@@ -405,7 +405,7 @@ ganhou um device de mentira. O guia é `rwfw docs sockets`.
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R26 | Notificações: e-mail e banco (sininho ao vivo), opt-out e canal do app | R22, R24 | 🟨 | [r26-notificacoes](specs/r26-notificacoes.md) |
+| R26 | Notificações: e-mail e banco (sininho ao vivo), opt-out e canal do app | R19, R22, R23, R24 | 🟨 | [r26-notificacoes](specs/r26-notificacoes.md) |
 | R27 | Storage local/S3 com URLs assinadas e upload multipart | — | ⬜ | — |
 | R28 | Chains e batches de jobs | R19 | ⬜ | — |
 | R29 | Workflows duráveis (`#[workflow]`, `run.step`, `run.sleep`) | R19, R20 | ⬜ | — |
