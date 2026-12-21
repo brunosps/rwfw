@@ -296,8 +296,11 @@ pub(crate) async fn tables_exist(db: &impl ConnectionTrait) -> bool {
         "rwfw_notification_marks",
         "rwfw_notification_prefs",
     ] {
-        let statement = format!("SELECT 1 FROM {schema}{table} WHERE 1 = 0");
-        if db.execute_unprepared(&statement).await.is_err() {
+        if sql!("SELECT 1 FROM {schema:raw}{table:raw} WHERE 1 = 0")
+            .execute(db)
+            .await
+            .is_err()
+        {
             return false;
         }
     }

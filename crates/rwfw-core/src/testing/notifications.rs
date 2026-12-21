@@ -11,7 +11,9 @@ use uuid::Uuid;
 use super::TestApp;
 use crate::app::AppState;
 use crate::notifications::recorder::Sending;
-use crate::notifications::{Notification, Notifications, Recipient, StoredNotification};
+use crate::notifications::{
+    Notification, Notifications, Outcome, Recipient, Skip, StoredNotification,
+};
 use crate::sql;
 use crate::sql::Sql;
 
@@ -34,6 +36,17 @@ impl TestApp {
         };
         TestNotifications { state }
     }
+}
+
+/// One run of a job of a notification: [`TestNotifications::outcomes`].
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct NotificationRun {
+    pub notification: &'static str,
+    pub delivery: Uuid,
+    pub recipient: Recipient,
+    pub channel: String,
+    pub outcome: Outcome,
 }
 
 /// A send, with what of it is still in the database.
@@ -219,6 +232,48 @@ impl TestNotifications {
         if let Some(description) = description {
             panic!("expected no notification; {description}");
         }
+    }
+
+    /// What each run of a job `notification:<name>` did, in order: `Queued` with the mail's id,
+    /// `Sent`, `Skipped` with the reason, or `Failed`.
+    pub fn outcomes(&self) -> Vec<NotificationRun> {
+        self.state
+            .notify
+            .inner
+            .recorder
+            .with_runs(|runs| {
+                runs.iter()
+                    .map(|run| NotificationRun {
+                        notification: run.name,
+                        delivery: run.delivery,
+                        recipient: run.recipient.clone(),
+                        channel: run.channel.clone(),
+                        outcome: run.outcome.clone(),
+                    })
+                    .collect()
+            })
+            .expect("rwfw: the harness builds the app with the notifications' recorder on")
+    }
+
+    /// A job of `N` for `to` on `channel` was skipped for `reason`. Panics otherwise, with the
+    /// outcomes.
+    #[track_caller]
+    pub fn assert_skipped<N: Notification>(&self, to: Recipient, channel: &str, reason: Skip) {
+        let identity = to.identity();
+        let outcomes = self.outcomes();
+        let found = outcomes.iter().any(|run| {
+            run.notification == N::NAME
+                && run.channel == channel
+                && run.recipient.identity() == identity
+                && run.outcome == Outcome::Skipped(reason)
+        });
+        assert!(
+            found,
+            "{}: expected {} to {to:?} on {channel} skipped ({}); outcomes: {outcomes:?}",
+            Location::caller(),
+            N::NAME,
+            reason.as_str()
+        );
     }
 
     /// The bell's rows of `user`, the newest first.

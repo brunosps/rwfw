@@ -23,6 +23,14 @@ const TEMPLATES: &[(&str, &str)] = &[
         "rwfw/mail/layout.txt.j2",
         include_str!("../../templates/rwfw/mail/layout.txt.j2"),
     ),
+    (
+        "rwfw/mail/notification.html.j2",
+        include_str!("../../templates/rwfw/mail/notification.html.j2"),
+    ),
+    (
+        "rwfw/mail/notification.txt.j2",
+        include_str!("../../templates/rwfw/mail/notification.txt.j2"),
+    ),
 ];
 
 /// The source of the framework's template `name`.

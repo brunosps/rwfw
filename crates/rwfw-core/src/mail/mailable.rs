@@ -69,6 +69,13 @@ pub trait Mailable: Serialize + DeserializeOwned + Send + Sync + 'static {
     /// A value to show the mail with: `/__rwfw/mail` and the tests.
     fn preview() -> Self;
 
+    /// The name the ledger keeps: the Mailable's. The framework's notification mail keeps the
+    /// notification's.
+    #[doc(hidden)]
+    fn __ledger_name(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(Self::NAME)
+    }
+
     /// The language of the templates (`pt-BR` finds `receipt.pt-BR.html.j2`, then
     /// `receipt.pt.html.j2`, then `receipt.html.j2`).
     fn locale(&self) -> Option<String> {

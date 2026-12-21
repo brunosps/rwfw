@@ -56,7 +56,7 @@ pub use events::TestEvents;
 pub use factory::{Factory, FactoryBuilder, Row, TEST_SEED};
 pub use jobs::{Perform, Performed, Queued, Ran, TestJobs, WorkerGuard};
 pub use mail::{TestMail, TestTransport};
-pub use notifications::TestNotifications;
+pub use notifications::{NotificationRun, TestNotifications};
 pub use presence::TestStreams;
 pub use request::TestRequest;
 pub use response::{Node, TestResponse};

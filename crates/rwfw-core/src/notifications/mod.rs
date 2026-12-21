@@ -4,7 +4,7 @@
 //! channels in the sender's transaction, and tells the user's open tabs at the commit. The
 //! guide is `docs/NOTIFICATIONS.md` (`rwfw docs notifications`).
 
-mod channel;
+pub(crate) mod channel;
 mod config;
 pub(crate) mod database;
 mod job;
@@ -24,7 +24,7 @@ pub use channel::{Channel, NotifyContext, NotifyFailure, To};
 pub use config::NotificationsConfig;
 pub use database::{DatabaseMessage, StoredNotification};
 pub use job::NotificationJob;
-pub use mail::{MailMessage, MailOut, MailTo};
+pub use mail::{MailMessage, MailOut, MailTo, NotificationMail};
 pub use send::{Notifications, OptedOut, Sent};
 
 /// `#[notification(name = "module.notification", ..)]` on an `impl Notification for T` block.
@@ -93,6 +93,50 @@ pub trait Notification: Serialize + DeserializeOwned + Send + Sync + 'static {
             Ok(true)
         }
     }
+}
+
+/// Why a job of a notification sent nothing: it ends without an error, logged at `info`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Skip {
+    /// The recipient turned the channel off after the send.
+    OptedOut,
+    /// `should_send` said no.
+    ShouldSend,
+    /// The user is not in `auth_users`, or the app has no such table.
+    NoUser,
+    /// `auth.email_confirmation: required`, and the user's address is not confirmed.
+    Unconfirmed,
+    /// A deploy took the channel out of `via`.
+    ViaChanged,
+    /// `To<C>::to` gave nothing for this recipient.
+    NoMessage,
+}
+
+impl Skip {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Skip::OptedOut => "opted_out",
+            Skip::ShouldSend => "should_send",
+            Skip::NoUser => "no_user",
+            Skip::Unconfirmed => "unconfirmed",
+            Skip::ViaChanged => "via_changed",
+            Skip::NoMessage => "no_message",
+        }
+    }
+}
+
+/// What one run of a job of a notification did: `app.notifications().outcomes()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Outcome {
+    /// The mail went to the queue of the mail (R22), with its id in the ledger.
+    Queued(crate::mail::MailId),
+    /// A channel of the app sent it.
+    Sent,
+    Skipped(Skip),
+    /// The run failed with this error: another attempt follows, or the job died.
+    Failed(String),
 }
 
 /// The marker `#[notification]` writes when the `impl` has `to_database`.

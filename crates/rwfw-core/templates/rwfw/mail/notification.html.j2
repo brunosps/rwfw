@@ -1,0 +1,14 @@
+{#- The plain mail of a notification (MailOut::message). An app replaces it with its own
+    rwfw/mail/notification.html.j2. #}
+{% extends "rwfw/mail/layout.html.j2" %}
+{% block preheader %}{{ lines[0] if lines else subject }}{% endblock %}
+{% block content %}
+{% if greeting %}<p>{{ greeting }}</p>
+{% endif %}
+{% for line in lines %}<p>{{ line }}</p>
+{% endfor %}
+{% if action %}<p><a class="button" href="{{ absolute_url(action.path) }}">{{ action.label }}</a></p>
+{% endif %}
+{% if closing %}<p>{{ closing }}</p>
+{% endif %}
+{% endblock %}

@@ -55,7 +55,6 @@ pub(crate) type SendFn<N> = for<'a> fn(
 /// A channel of the app in a `Via`: its name and how to send to it.
 pub(crate) struct Route<N: ?Sized> {
     pub(crate) name: &'static str,
-    #[allow(dead_code)]
     pub(crate) send: SendFn<N>,
 }
 
@@ -106,13 +105,91 @@ pub(crate) struct ChannelEntry {
     pub(crate) channel: Arc<dyn Any + Send + Sync>,
 }
 
+/// A channel as `RwfwApp::notification_channel` keeps it, before the boot checks it.
+pub(crate) struct Registered {
+    pub(crate) name: &'static str,
+    pub(crate) type_name: &'static str,
+    pub(crate) channel: Arc<dyn Any + Send + Sync>,
+}
+
+impl Registered {
+    pub(crate) fn of<C: Channel>(channel: C) -> Self {
+        Self {
+            name: C::NAME,
+            type_name: std::any::type_name::<C>(),
+            channel: Arc::new(channel),
+        }
+    }
+}
+
 impl Channels {
-    pub(crate) fn has(&self, name: &str) -> bool {
-        self.0.contains_key(name)
+    /// The channels the app registered, checked: the name, the repeats, and outside production
+    /// and the tests, `notifications.deliver`.
+    pub(crate) fn build(
+        registered: Vec<Registered>,
+        app: &crate::config::AppConfig,
+        config: &super::NotificationsConfig,
+    ) -> anyhow::Result<Self> {
+        let tests = app.is_test_harness() || app.is_test();
+        Self::build_with(registered, &app.env(), tests, config.deliver)
     }
 
-    pub(crate) fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.0.keys().copied()
+    fn build_with(
+        registered: Vec<Registered>,
+        env: &str,
+        tests: bool,
+        deliver: bool,
+    ) -> anyhow::Result<Self> {
+        let mut map = std::collections::HashMap::new();
+        for entry in registered {
+            let name = entry.name;
+            let valid = !name.is_empty()
+                && name.len() <= 64
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+            if !valid {
+                anyhow::bail!(
+                    "notification channel `{name}` ({}): a channel's name is lower-case letters, \
+                     digits and `_`, 1 to 64 bytes",
+                    entry.type_name
+                );
+            }
+            if name == super::DATABASE || name == super::MAIL {
+                anyhow::bail!(
+                    "notification channel `{name}` ({}): `database` and `mail` are the \
+                     framework's channels",
+                    entry.type_name
+                );
+            }
+            if let Some(other) = map.get(name).map(|other: &ChannelEntry| other.type_name) {
+                anyhow::bail!(
+                    "notification channel `{name}` is registered twice ({other}, {})",
+                    entry.type_name
+                );
+            }
+            map.insert(
+                name,
+                ChannelEntry {
+                    type_name: entry.type_name,
+                    channel: entry.channel,
+                },
+            );
+        }
+        if !map.is_empty() && env != "production" && !tests && !deliver {
+            let mut names: Vec<&str> = map.keys().copied().collect();
+            names.sort();
+            anyhow::bail!(
+                "notifications: the environment {env} sends through the channel {}; set \
+                 notifications.deliver: true to mean it",
+                names.join(", ")
+            );
+        }
+        Ok(Self(Arc::new(map)))
+    }
+
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.0.contains_key(name)
     }
 }
 
@@ -214,6 +291,18 @@ impl NotifyFailure {
     }
 }
 
+impl NotifyFailure {
+    pub(crate) fn into_job_error(self) -> crate::jobs::JobError {
+        use crate::jobs::JobError;
+        match self.kind {
+            // `from` keeps the chain: a budget refused is a wait, not an attempt.
+            FailureKind::Retry => JobError::from(self.error),
+            FailureKind::RetryIn(delay) => JobError::retry_in(delay, self.error),
+            FailureKind::Fatal => JobError::fatal(self.error),
+        }
+    }
+}
+
 impl<E: Into<anyhow::Error>> From<E> for NotifyFailure {
     fn from(error: E) -> Self {
         Self {
@@ -232,5 +321,85 @@ impl fmt::Debug for NotifyFailure {
 impl fmt::Display for NotifyFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:#}", self.error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Push;
+
+    impl Channel for Push {
+        const NAME: &'static str = "push";
+        type Message = String;
+
+        async fn send(
+            &self,
+            _ctx: &NotifyContext<'_>,
+            _to: &Recipient,
+            _message: String,
+        ) -> Result<(), NotifyFailure> {
+            Ok(())
+        }
+    }
+
+    /// A channel by its name alone: the boot checks the name before it calls anything.
+    fn named(name: &'static str) -> Registered {
+        Registered {
+            name,
+            type_name: "tests::Named",
+            channel: Arc::new(()),
+        }
+    }
+
+    fn refusal(registered: Vec<Registered>, env: &str, tests: bool, deliver: bool) -> String {
+        match Channels::build_with(registered, env, tests, deliver) {
+            Ok(_) => panic!("the boot took the channels"),
+            Err(error) => error.to_string(),
+        }
+    }
+
+    #[test]
+    fn outside_production_and_the_tests_a_channel_needs_deliver() {
+        let error = refusal(vec![Registered::of(Push)], "staging", false, false);
+        assert_eq!(
+            error,
+            "notifications: the environment staging sends through the channel push; set \
+             notifications.deliver: true to mean it"
+        );
+        for (env, tests, deliver) in [
+            ("production", false, false),
+            ("development", true, false),
+            ("staging", false, true),
+        ] {
+            let channels = Channels::build_with(vec![Registered::of(Push)], env, tests, deliver)
+                .unwrap_or_else(|error| panic!("{env}: {error}"));
+            assert!(channels.has("push"));
+        }
+        // Without a channel of the app, nothing to mean.
+        assert!(Channels::build_with(Vec::new(), "staging", false, false).is_ok());
+    }
+
+    #[test]
+    fn the_names_of_the_channels_are_checked() {
+        for name in ["database", "mail"] {
+            let error = refusal(vec![named(name)], "production", false, false);
+            assert!(error.contains("the framework's channels"), "{error}");
+        }
+        for name in ["", "Push", "push-mobile", "push.mobile"] {
+            let error = refusal(vec![named(name)], "production", false, false);
+            assert!(error.contains("lower-case letters"), "{name}: {error}");
+        }
+        let long: &'static str = Box::leak("p".repeat(65).into_boxed_str());
+        let error = refusal(vec![named(long)], "production", false, false);
+        assert!(error.contains("1 to 64 bytes"), "{error}");
+        let error = refusal(
+            vec![Registered::of(Push), named("push")],
+            "production",
+            false,
+            false,
+        );
+        assert!(error.contains("registered twice"), "{error}");
     }
 }

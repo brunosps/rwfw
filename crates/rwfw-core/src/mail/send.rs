@@ -182,6 +182,7 @@ impl Mail {
         let message_id = render::message_id(id, &from);
         let recipients = envelope.recipients_json();
         let subject = super::run::ledger_subject(&options, envelope.subject_line());
+        let ledger_name = delivery.mail.__ledger_name().into_owned();
         let job = MailJob {
             id,
             message_id: message_id.clone(),
@@ -213,7 +214,7 @@ impl Mail {
             conn.__connection(),
             &NewRecord {
                 id,
-                mailable: M::NAME,
+                mailable: &ledger_name,
                 tenant: prepared.tenant(),
                 job_id: enqueued.id().map(|job| job.0),
                 message_id: &message_id,

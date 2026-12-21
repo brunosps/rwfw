@@ -22,9 +22,25 @@ pub(crate) struct Sending {
     pub(crate) queued: Vec<(i64, usize, &'static str)>,
 }
 
+/// What one run of a job `notification:<name>` did.
+#[cfg_attr(not(feature = "testing"), allow(dead_code))]
+pub(crate) struct Ran {
+    pub(crate) name: &'static str,
+    pub(crate) delivery: Uuid,
+    pub(crate) recipient: Recipient,
+    pub(crate) channel: String,
+    pub(crate) outcome: super::Outcome,
+}
+
+#[derive(Default)]
+pub(crate) struct Records {
+    pub(crate) sendings: Vec<Sending>,
+    pub(crate) runs: Vec<Ran>,
+}
+
 /// The sends of an app built by the test harness; nothing otherwise.
 #[derive(Clone, Default)]
-pub(crate) struct Recorder(Option<Arc<Mutex<Vec<Sending>>>>);
+pub(crate) struct Recorder(Option<Arc<Mutex<Records>>>);
 
 impl Recorder {
     pub(crate) fn new(on: bool) -> Self {
@@ -40,15 +56,34 @@ impl Recorder {
             records
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
+                .sendings
                 .push(sending);
         }
     }
 
-    /// Read the records; `None` when not recording.
+    pub(crate) fn ran(&self, ran: Ran) {
+        if let Some(records) = &self.0 {
+            records
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .runs
+                .push(ran);
+        }
+    }
+
+    /// Read the sends; `None` when not recording.
     #[cfg(feature = "testing")]
     pub(crate) fn with<R>(&self, read: impl FnOnce(&[Sending]) -> R) -> Option<R> {
         let records = self.0.as_ref()?;
         let records = records.lock().unwrap_or_else(PoisonError::into_inner);
-        Some(read(&records))
+        Some(read(&records.sendings))
+    }
+
+    /// Read the runs of the jobs; `None` when not recording.
+    #[cfg(feature = "testing")]
+    pub(crate) fn with_runs<R>(&self, read: impl FnOnce(&[Ran]) -> R) -> Option<R> {
+        let records = self.0.as_ref()?;
+        let records = records.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(read(&records.runs))
     }
 }

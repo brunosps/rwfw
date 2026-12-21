@@ -141,6 +141,7 @@ pub struct RwfwApp {
     limits: Vec<LimitsHook>,
     channels: Vec<ChannelsHook>,
     mail_transports: std::collections::HashMap<String, Arc<dyn crate::mail::Transport>>,
+    notification_channels: Vec<crate::notifications::channel::Registered>,
 }
 
 type ScheduleHook = Box<dyn FnOnce(&mut crate::schedule::Schedule) + Send>;
@@ -164,7 +165,17 @@ impl RwfwApp {
             limits: Vec::new(),
             channels: Vec::new(),
             mail_transports: std::collections::HashMap::new(),
+            notification_channels: Vec::new(),
         }
+    }
+
+    /// A channel of the app for its notifications (`docs/NOTIFICATIONS.md`): push, the team's
+    /// Slack. A notification goes to it with `Via::to::<C>()` and `impl To<C>`. Outside
+    /// production and the tests, the boot asks for `notifications.deliver: true`.
+    pub fn notification_channel<C: crate::notifications::Channel>(mut self, channel: C) -> Self {
+        self.notification_channels
+            .push(crate::notifications::channel::Registered::of(channel));
+        self
     }
 
     /// Declare channels that belong to no module, or depend on the config (docs/STREAMS.md).
@@ -535,10 +546,16 @@ impl RwfwApp {
         // `.presence` answers 500 while the table is missing.
         streams.presence().probe(&db).await;
         // The notifications: `send_in` refuses while their tables are missing.
-        let notify = crate::notifications::Notifications::new(
-            self.config.notifications()?,
+        let notifications_config = self.config.notifications()?;
+        let notification_channels = crate::notifications::channel::Channels::build(
+            std::mem::take(&mut self.notification_channels),
             &self.config,
-            Default::default(),
+            &notifications_config,
+        )?;
+        let notify = crate::notifications::Notifications::new(
+            notifications_config,
+            &self.config,
+            notification_channels,
             jobs.clone(),
             bus.clone(),
             db.clone(),

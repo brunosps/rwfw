@@ -689,6 +689,51 @@ pub async fn find_user_by_id(
     current_user(db, row).await
 }
 
+/// What a notification's mail needs of a user: the address and whether it is confirmed.
+#[derive(Debug, Clone)]
+pub(crate) struct UserAddress {
+    pub(crate) name: Option<String>,
+    pub(crate) email: String,
+    pub(crate) verified: bool,
+}
+
+/// The address of `user_id` in `auth_users`: `None` without the table (an app without mod-auth)
+/// or without the user. The id is bound as mod-auth writes it.
+pub(crate) async fn user_address(
+    db: &impl ConnectionTrait,
+    user_id: uuid::Uuid,
+) -> anyhow::Result<Option<UserAddress>> {
+    let physical = "auth_users";
+    let table = match db.get_database_backend() {
+        sea_orm::DatabaseBackend::Sqlite => {
+            sql!("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = {physical} LIMIT 1")
+        }
+        _ => sql!(
+            "SELECT 1 FROM information_schema.tables \
+              WHERE table_name = {physical} AND table_schema = ANY (current_schemas(false)) \
+              LIMIT 1"
+        ),
+    };
+    if table.optional(db).await?.is_none() {
+        return Ok(None);
+    }
+    let row = sql!(
+        "SELECT u.name, u.email, u.email_verified_at IS NOT NULL AS email_verified \
+           FROM auth_users u WHERE u.id = {user_id} LIMIT 1"
+    )
+    .optional(db)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let name: Option<String> = row.try_get("", "name")?;
+    Ok(Some(UserAddress {
+        name: name.filter(|name| !name.trim().is_empty()),
+        email: row.try_get("", "email")?,
+        verified: crate::sql::get_bool(&row, "email_verified")?,
+    }))
+}
+
 /// The `CurrentUser` of a row with `id`, `name`, `email` and `email_verified`, with roles and
 /// permissions.
 async fn current_user(

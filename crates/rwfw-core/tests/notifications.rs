@@ -1,21 +1,27 @@
 //! R26: notifications on the test's database. SQLite by default; Postgres with
 //! `RWFW_TEST_DATABASE_URL`. The app's clock is frozen at 2026-12-22T10:00:00Z.
 
+use std::path::PathBuf;
+use std::sync::Mutex;
+
 use axum::Router;
 use chrono::{DateTime, Utc};
-use rwfw_core::app::RwfwApp;
+use rwfw_core::app::{AppState, RwfwApp};
 use rwfw_core::config::AppConfig;
+use rwfw_core::error::AppError;
 use rwfw_core::jobs::QueueError;
-use rwfw_core::mail::Address;
-use rwfw_core::migration::{MigrationReport, run_pending_migrations};
+use rwfw_core::mail::{
+    Address, Envelope, MailContext, MailError, Mailable, Value, context, mailable,
+};
+use rwfw_core::migration::{Migration, MigrationReport, run_pending_migrations};
 use rwfw_core::module::Module;
 use rwfw_core::notifications::{
     Channel, DatabaseMessage, MailMessage, MailOut, MailTo, Notification, NotifyContext,
-    NotifyError, NotifyFailure, Recipient, To, Via, notification,
+    NotifyError, NotifyFailure, Outcome, Recipient, Skip, To, Via, notification,
 };
 use rwfw_core::scope::Scope;
 use rwfw_core::sql::sql;
-use rwfw_core::testing::{TestApp, TestAppBuilder};
+use rwfw_core::testing::{TestApp, TestAppBuilder, UserFactory};
 use sea_orm::{ConnectionTrait, DatabaseBackend, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -45,8 +51,13 @@ impl Notification for OrderShipped {
             .data(serde_json::json!({ "order": self.order }))
     }
 
-    fn to_mail(&self, _to: &MailTo) -> MailOut {
-        MailOut::message(MailMessage::new(format!("Order {} shipped", self.number)))
+    fn to_mail(&self, to: &MailTo) -> MailOut {
+        MailOut::message(
+            MailMessage::new(format!("Order {} shipped", self.number))
+                .greeting(format!("Hello {},", to.name().unwrap_or("there")))
+                .line("It arrives in 5 days.")
+                .action("See the order", format!("/shop/orders/{}", self.order)),
+        )
     }
 }
 
@@ -117,11 +128,15 @@ struct OrderDispatched {
 #[notification(name = "shop.order_dispatched", renamed_from = "shop.order_sent")]
 impl Notification for OrderDispatched {
     fn via(&self, _to: &Recipient) -> Via<Self> {
-        Via::new().database()
+        Via::new().database().mail()
     }
 
     fn to_database(&self, _to: &Recipient) -> DatabaseMessage {
         DatabaseMessage::new(format!("Order {} dispatched", self.order))
+    }
+
+    fn to_mail(&self, _to: &MailTo) -> MailOut {
+        MailOut::message(MailMessage::new(format!("Order {} dispatched", self.order)))
     }
 }
 
@@ -201,15 +216,293 @@ impl Notification for Bulky {
     }
 }
 
+/// The orders `should_send` finds cancelled.
+static CANCELLED: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+
+/// Sent with the mail, unless its order was cancelled before the worker ran.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Cancellable {
+    order: i64,
+}
+
+#[notification(name = "shop.cancellable")]
+impl Notification for Cancellable {
+    fn via(&self, _to: &Recipient) -> Via<Self> {
+        Via::new().mail()
+    }
+
+    fn to_mail(&self, _to: &MailTo) -> MailOut {
+        MailOut::message(MailMessage::new(format!("Order {}", self.order)))
+    }
+
+    async fn should_send(
+        &self,
+        _to: &Recipient,
+        _ctx: &NotifyContext<'_>,
+    ) -> Result<bool, AppError> {
+        Ok(!CANCELLED.lock().unwrap().contains(&self.order))
+    }
+}
+
+/// A mail whose button leaves the app.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BadAction;
+
+#[notification(name = "shop.bad_action")]
+impl Notification for BadAction {
+    fn via(&self, _to: &Recipient) -> Via<Self> {
+        Via::new().mail()
+    }
+
+    fn to_mail(&self, _to: &MailTo) -> MailOut {
+        MailOut::message(MailMessage::new("Click").action("Go", "https://evil.example.com/"))
+    }
+}
+
+/// A Mailable of the app.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Receipt {
+    to: Address,
+    number: String,
+}
+
+#[mailable(name = "shop.receipt")]
+impl Mailable for Receipt {
+    fn envelope(&self) -> Envelope {
+        Envelope::to(self.to.clone()).subject(format!("Receipt {}", self.number))
+    }
+
+    async fn context(&self, _ctx: &mut MailContext) -> Result<Value, MailError> {
+        Ok(context! { number => self.number })
+    }
+
+    fn preview() -> Self {
+        Self {
+            to: Address::new("ana@example.com").unwrap(),
+            number: "1".into(),
+        }
+    }
+}
+
+/// A Mailable that is not sensitive.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct LooseReceipt {
+    to: Address,
+    number: String,
+}
+
+#[mailable(
+    name = "shop.loose_receipt",
+    template = "shop/mail/receipt",
+    sensitive = false
+)]
+impl Mailable for LooseReceipt {
+    fn envelope(&self) -> Envelope {
+        Envelope::to(self.to.clone()).subject(format!("Receipt {}", self.number))
+    }
+
+    async fn context(&self, _ctx: &mut MailContext) -> Result<Value, MailError> {
+        Ok(context! { number => self.number })
+    }
+
+    fn preview() -> Self {
+        Self {
+            to: Address::new("ana@example.com").unwrap(),
+            number: "1".into(),
+        }
+    }
+}
+
+/// Its mail is a Mailable of the app: to the recipient, to someone else, or not sensitive.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Receipted {
+    number: String,
+    how: String,
+}
+
+#[notification(name = "shop.receipted")]
+impl Notification for Receipted {
+    fn via(&self, _to: &Recipient) -> Via<Self> {
+        Via::new().mail()
+    }
+
+    fn to_mail(&self, to: &MailTo) -> MailOut {
+        let number = self.number.clone();
+        match self.how.as_str() {
+            "elsewhere" => MailOut::mailable(Receipt {
+                to: Address::new("someone@example.com").unwrap(),
+                number,
+            }),
+            "loose" => MailOut::mailable(LooseReceipt {
+                to: to.address().clone(),
+                number,
+            }),
+            _ => MailOut::mailable(Receipt {
+                to: to.address().clone(),
+                number,
+            }),
+        }
+    }
+}
+
+/// What the channel `pager` got: the message, the idempotency key, the attempt, and whether
+/// the row `should_send` wrote through the job's connection was visible from the pool.
+static PAGED: Mutex<Vec<(String, String, u32, bool)>> = Mutex::new(Vec::new());
+/// The markers whose `via` no longer has the pager: a deploy took it out.
+static UNPAGED: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+
+/// A channel of the app.
+struct Pager;
+
+impl Channel for Pager {
+    const NAME: &'static str = "pager";
+    type Message = String;
+
+    async fn send(
+        &self,
+        ctx: &NotifyContext<'_>,
+        _to: &Recipient,
+        message: String,
+    ) -> Result<(), NotifyFailure> {
+        let pool = &ctx.state().db;
+        let marker = message.len() as i64;
+        let visible = sql!("SELECT 1 AS one FROM paged_marks WHERE marker = {marker}")
+            .optional(pool)
+            .await?
+            .is_some();
+        PAGED.lock().unwrap().push((
+            message.clone(),
+            ctx.idempotency_key(),
+            ctx.attempt(),
+            visible,
+        ));
+        match message.as_str() {
+            "fail-once" if ctx.attempt() == 1 => Err(anyhow::anyhow!("the pager is down").into()),
+            "refused" => Err(NotifyFailure::fatal(anyhow::anyhow!(
+                "the pager refused it"
+            ))),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn paged(text: &str) -> Vec<(String, String, u32, bool)> {
+    PAGED
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(message, ..)| message == text)
+        .cloned()
+        .collect()
+}
+
+/// To the pager, with `text` (`none` sends nothing). `should_send` writes a mark through the
+/// job's connection, which the pager looks for from the pool.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Paged {
+    text: String,
+}
+
+#[notification(name = "shop.paged", attempts = 3)]
+impl Notification for Paged {
+    fn via(&self, _to: &Recipient) -> Via<Self> {
+        if UNPAGED.lock().unwrap().contains(&(self.text.len() as i64)) {
+            Via::new()
+        } else {
+            Via::new().to::<Pager>()
+        }
+    }
+
+    async fn should_send(
+        &self,
+        _to: &Recipient,
+        ctx: &NotifyContext<'_>,
+    ) -> Result<bool, AppError> {
+        let marker = self.text.len() as i64;
+        sql!("INSERT INTO paged_marks (marker) VALUES ({marker})")
+            .execute(ctx.db())
+            .await?;
+        Ok(true)
+    }
+}
+
+impl To<Pager> for Paged {
+    fn to(&self, _to: &Recipient) -> Option<String> {
+        (self.text != "none").then(|| self.text.clone())
+    }
+}
+
 // --- the app ------------------------------------------------------------------------------
 
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+/// mod-auth's table of users, as the core reads it, and the pager's marks.
+struct Accounts;
+
+#[async_trait::async_trait]
+impl Module for Accounts {
+    fn name(&self) -> &str {
+        "auth"
+    }
+
+    fn routes(&self) -> Router<AppState> {
+        Router::new()
+    }
+
+    fn migrations(&self) -> Vec<Migration> {
+        vec![
+            Migration::with_sqlite(
+                "202612220101",
+                "create_auth_users",
+                "CREATE TABLE auth_users (id UUID PRIMARY KEY, name VARCHAR(255) NOT NULL,
+                     email VARCHAR(255) NOT NULL UNIQUE, password_hash VARCHAR(255),
+                     created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL,
+                     email_verified_at TIMESTAMPTZ)",
+                "CREATE TABLE auth_users (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
+                     email TEXT NOT NULL UNIQUE, password_hash TEXT, created_at TEXT NOT NULL,
+                     updated_at TEXT NOT NULL, email_verified_at TEXT)",
+            ),
+            Migration::new(
+                "202612220102",
+                "create_paged_marks",
+                "CREATE TABLE paged_marks (marker BIGINT NOT NULL)",
+            ),
+        ]
+    }
+}
+
+/// The Mailables of the shop.
+struct Shop;
+
+#[async_trait::async_trait]
+impl Module for Shop {
+    fn name(&self) -> &str {
+        "shop"
+    }
+
+    fn routes(&self) -> Router<AppState> {
+        Router::new()
+    }
+
+    fn web_root(&self) -> Option<PathBuf> {
+        Some(fixtures().join("notifications"))
+    }
+}
+
 async fn build(config: AppConfig) -> anyhow::Result<Router> {
-    RwfwApp::new(config).build().await
+    RwfwApp::new(config)
+        .module(Box::new(Accounts))
+        .module(Box::new(Shop))
+        .notification_channel(Pager)
+        .build()
+        .await
 }
 
 async fn run_migrations(config: &AppConfig) -> anyhow::Result<MigrationReport> {
     let db = rwfw_core::db::connect(config).await?;
-    let modules: Vec<Box<dyn Module>> = Vec::new();
+    let modules: Vec<Box<dyn Module>> = vec![Box::new(Accounts), Box::new(Shop)];
     let report = run_pending_migrations(&db, &modules).await;
     let _ = db.close().await;
     report
@@ -807,4 +1100,352 @@ async fn each_user_with_a_row_hears_once(app: TestApp) {
             .all(|message| !message.channel().contains("guest")),
         "{delivered:?}"
     );
+}
+
+// --- the job: the mail --------------------------------------------------------------------
+
+#[rwfw_macros::test(app = boot)]
+async fn the_mail_goes_through_the_mail_of_r22(app: TestApp) {
+    let user = UserFactory::new().name("Ana").create(&app).await;
+    let notify = app.notifications().handle().clone();
+    notify
+        .send(Recipient::user(user.id), shipped("1042"))
+        .await
+        .unwrap();
+    app.jobs().drain().await.assert_all_completed();
+
+    let sent = app.mail().last_to(&user.email);
+    assert_eq!(sent.mailable(), "rwfw.notification");
+    assert_eq!(sent.subject(), "Order 1042 shipped");
+    assert_eq!(sent.to()[0].name(), Some("Ana"));
+    let text = sent.text();
+    assert!(text.contains("Hello Ana,"), "{text}");
+    assert!(text.contains("It arrives in 5 days."), "{text}");
+    assert_eq!(
+        sent.link_containing("/shop/orders/7").as_deref(),
+        Some("https://shop.example.com/shop/orders/7")
+    );
+    let outcomes = app.notifications().outcomes();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].channel, "mail");
+    let Outcome::Queued(id) = outcomes[0].outcome else {
+        panic!("{outcomes:?}");
+    };
+    assert_eq!(id, sent.mail_id());
+    // The ledger keeps the notification's name.
+    assert_eq!(app.mail().ledger(id).await.mailable, "shop.order_shipped");
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn an_address_without_an_account_gets_the_mail(app: TestApp) {
+    let notify = app.notifications().handle().clone();
+    notify
+        .send(Recipient::email(address("guest@example.com")), shipped("1"))
+        .await
+        .unwrap();
+    app.jobs().drain().await.assert_all_completed();
+    let sent = app.mail().last_to("guest@example.com");
+    assert!(sent.text().contains("Hello there,"), "{}", sent.text());
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn the_address_fixed_at_the_send_stays(app: TestApp) {
+    let user = UserFactory::new().create(&app).await;
+    let old = address(&user.email);
+    let notify = app.notifications().handle().clone();
+    notify
+        .send(Recipient::user(user.id).mail_to(old), shipped("2"))
+        .await
+        .unwrap();
+    // The account's address changes before the worker runs.
+    let (id, new) = (user.id, "taken@example.com");
+    sql!("UPDATE auth_users SET email = {new} WHERE id = {id}")
+        .execute(app.db())
+        .await
+        .unwrap();
+    app.jobs().drain().await.assert_all_completed();
+    app.mail().last_to(&user.email);
+    assert!(app.mail().sent().iter().all(|mail| !mail.is_to(new)));
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn a_mail_turned_off_after_the_send_is_skipped(app: TestApp) {
+    let user = UserFactory::new().create(&app).await;
+    let notify = app.notifications().handle().clone();
+    notify
+        .send(Recipient::user(user.id), shipped("3"))
+        .await
+        .unwrap();
+    notify
+        .send(Recipient::user(user.id), PaymentFailed { invoice: 3 })
+        .await
+        .unwrap();
+    prefer(&app, user.id, "*", "mail", false).await;
+    app.jobs().drain().await.assert_all_completed();
+    app.notifications().assert_skipped::<OrderShipped>(
+        Recipient::user(user.id),
+        "mail",
+        Skip::OptedOut,
+    );
+    // The mandatory one goes anyway.
+    let sent = app.mail().sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].subject(), "Your payment failed");
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn a_user_that_is_gone_is_skipped(app: TestApp) {
+    let gone = Uuid::new_v4();
+    let notify = app.notifications().handle().clone();
+    notify
+        .send(Recipient::user(gone), shipped("4"))
+        .await
+        .unwrap();
+    app.jobs().drain().await.assert_all_completed();
+    app.notifications()
+        .assert_skipped::<OrderShipped>(Recipient::user(gone), "mail", Skip::NoUser);
+    app.mail().assert_nothing_sent();
+}
+
+#[rwfw_macros::test]
+async fn an_unconfirmed_address_is_skipped_when_confirmation_is_required() {
+    let app = boot_with(configured().config("auth.email_confirmation", "required")).await;
+    let pending = UserFactory::new().unverified().create(&app).await;
+    let confirmed = UserFactory::new().create(&app).await;
+    let notify = app.notifications().handle().clone();
+    notify
+        .send(
+            [Recipient::user(pending.id), Recipient::user(confirmed.id)],
+            shipped("5"),
+        )
+        .await
+        .unwrap();
+    app.jobs().drain().await.assert_all_completed();
+    app.notifications().assert_skipped::<OrderShipped>(
+        Recipient::user(pending.id),
+        "mail",
+        Skip::Unconfirmed,
+    );
+    app.mail().last_to(&confirmed.email);
+    assert_eq!(app.mail().sent().len(), 1);
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn should_send_has_the_last_word(app: TestApp) {
+    let notify = app.notifications().handle().clone();
+    let to = Recipient::email(address("buyer@example.com"));
+    notify
+        .send(to.clone(), Cancellable { order: 7001 })
+        .await
+        .unwrap();
+    notify
+        .send(to.clone(), Cancellable { order: 7002 })
+        .await
+        .unwrap();
+    CANCELLED.lock().unwrap().push(7001);
+    app.jobs().drain().await.assert_all_completed();
+    app.notifications()
+        .assert_skipped::<Cancellable>(to, "mail", Skip::ShouldSend);
+    let sent = app.mail().sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].subject(), "Order 7002");
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn a_button_outside_the_app_kills_the_job(app: TestApp) {
+    let notify = app.notifications().handle().clone();
+    notify
+        .send(Recipient::email(address("buyer@example.com")), BadAction)
+        .await
+        .unwrap();
+    let ran = app.jobs().drain().await;
+    assert_eq!(ran.dead(), 1);
+    app.mail().assert_nothing_sent();
+    let outcomes = app.notifications().outcomes();
+    assert!(
+        matches!(&outcomes[0].outcome, Outcome::Failed(error) if error.contains("invalid_url")),
+        "{outcomes:?}"
+    );
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn a_mailable_of_the_app_goes_to_the_recipient_alone(app: TestApp) {
+    let notify = app.notifications().handle().clone();
+    let to = Recipient::email(address("buyer@example.com"));
+    for how in ["own", "elsewhere", "loose"] {
+        notify
+            .send(
+                to.clone(),
+                Receipted {
+                    number: how.into(),
+                    how: how.into(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let ran = app.jobs().drain().await;
+    assert_eq!(ran.dead(), 2);
+    let sent = app.mail().sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].mailable(), "shop.receipt");
+    assert_eq!(sent[0].subject(), "Receipt own");
+    assert!(sent[0].text().contains("Receipt own"));
+    let failed: Vec<String> = app
+        .notifications()
+        .outcomes()
+        .into_iter()
+        .filter_map(|run| match run.outcome {
+            Outcome::Failed(error) => Some(error),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        failed
+            .iter()
+            .any(|error| error.contains("recipient_mismatch")),
+        "{failed:?}"
+    );
+    assert!(
+        failed.iter().any(|error| error.contains("not_sensitive")),
+        "{failed:?}"
+    );
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn the_job_of_a_renamed_notification_runs_under_its_old_name(app: TestApp) {
+    let notify = app.notifications().handle().clone();
+    notify
+        .send(
+            Recipient::email(address("buyer@example.com")),
+            OrderDispatched { order: 8 },
+        )
+        .await
+        .unwrap();
+    // A job enqueued by the binary before the rename.
+    let (old, new) = (
+        "notification:shop.order_sent",
+        "notification:shop.order_dispatched",
+    );
+    sql!("UPDATE rwfw_jobs SET name = {old} WHERE name = {new}")
+        .execute(app.db())
+        .await
+        .unwrap();
+    let ran = app.jobs().drain().await;
+    ran.assert_all_completed();
+    assert!(ran.names().contains(&old), "{:?}", ran.names());
+    assert_eq!(
+        app.mail().last_to("buyer@example.com").subject(),
+        "Order 8 dispatched"
+    );
+}
+
+// --- the job: a channel of the app --------------------------------------------------------
+
+#[rwfw_macros::test(app = boot)]
+async fn a_channel_of_the_app_gets_its_message_with_the_transaction_closed(app: TestApp) {
+    let user = Uuid::new_v4();
+    let notify = app.notifications().handle().clone();
+    notify
+        .send(
+            Recipient::user(user),
+            Paged {
+                text: "hello".into(),
+            },
+        )
+        .await
+        .unwrap();
+    if app.db().get_database_backend() == DatabaseBackend::Postgres {
+        // The worker of a server: on Postgres the job runs in a transaction, which the harness's
+        // passes do not open.
+        let jobs = app.jobs();
+        let _worker = jobs.start_worker().await;
+        jobs.wait_idle().await;
+    } else {
+        app.jobs().drain().await.assert_all_completed();
+    }
+    let got = paged("hello");
+    assert_eq!(got.len(), 1);
+    let (_, key, attempt, visible) = &got[0];
+    assert_eq!(*attempt, 1);
+    // What should_send wrote through the job's connection was committed before the send.
+    assert!(visible);
+    assert!(key.ends_with(&format!(":{user}:pager")), "{key}");
+    assert_eq!(app.notifications().outcomes()[0].outcome, Outcome::Sent);
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn nothing_for_the_channel_skips(app: TestApp) {
+    let to = Recipient::email(address("pager@example.com"));
+    let notify = app.notifications().handle().clone();
+    notify
+        .send(
+            to.clone(),
+            Paged {
+                text: "none".into(),
+            },
+        )
+        .await
+        .unwrap();
+    app.jobs().drain().await.assert_all_completed();
+    app.notifications()
+        .assert_skipped::<Paged>(to, "pager", Skip::NoMessage);
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn the_idempotency_key_is_the_same_in_every_attempt(app: TestApp) {
+    let to = Recipient::email(address("Pager@Example.com"));
+    let notify = app.notifications().handle().clone();
+    notify
+        .send(
+            to,
+            Paged {
+                text: "fail-once".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let ran = app.jobs().drain().await;
+    assert_eq!(ran.retrying(), 1);
+    app.travel(chrono::TimeDelta::hours(1));
+    app.jobs().drain().await.assert_all_completed();
+    let got = paged("fail-once");
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].1, got[1].1);
+    assert_eq!((got[0].2, got[1].2), (1, 2));
+    // An address is not in the key: its hash is.
+    assert!(!got[0].1.contains("example.com"), "{}", got[0].1);
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn a_fatal_failure_does_not_retry(app: TestApp) {
+    let notify = app.notifications().handle().clone();
+    notify
+        .send(
+            Recipient::email(address("pager@example.com")),
+            Paged {
+                text: "refused".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let ran = app.jobs().drain().await;
+    assert_eq!(ran.dead(), 1);
+    assert_eq!(paged("refused").len(), 1);
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn a_channel_a_deploy_took_out_of_via_is_skipped(app: TestApp) {
+    let to = Recipient::email(address("pager@example.com"));
+    let text = "x-moved-elsewhere";
+    let notify = app.notifications().handle().clone();
+    notify
+        .send(to.clone(), Paged { text: text.into() })
+        .await
+        .unwrap();
+    UNPAGED.lock().unwrap().push(text.len() as i64);
+    app.jobs().drain().await.assert_all_completed();
+    app.notifications()
+        .assert_skipped::<Paged>(to, "pager", Skip::ViaChanged);
+    assert!(paged(text).is_empty());
 }

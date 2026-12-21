@@ -160,24 +160,18 @@ impl PgDriver {
         conn: &C,
         messages: &[Message],
     ) -> Result<(), BusError> {
-        let mut values: Vec<sea_orm::Value> = vec![self.shared.pg_channel.clone().into()];
         let mut rows = Vec::with_capacity(messages.len());
         for message in messages {
-            values.push(wire::encode(message)?.into());
-            rows.push(format!("(${})", values.len()));
+            let payload = wire::encode(message)?;
+            rows.push(crate::sql::sql!("({payload})"));
         }
-        let sql = format!(
-            "SELECT pg_notify($1, v.p) FROM (VALUES {}) AS v (p)",
-            rows.join(", ")
-        );
-        conn.execute(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            sql,
-            values,
-        ))
-        .await
-        .map(drop)
-        .map_err(|error| self.shared.error(error))
+        let rows = crate::sql::Sql::join(rows, ", ");
+        let channel = &self.shared.pg_channel;
+        crate::sql::sql!("SELECT pg_notify({channel}, v.p) FROM (VALUES {rows}) AS v (p)")
+            .execute(conn)
+            .await
+            .map(drop)
+            .map_err(|error| self.shared.error(error))
     }
 
     /// Open the listener and its tasks, the first time.
