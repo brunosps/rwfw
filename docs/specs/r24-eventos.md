@@ -1,7 +1,8 @@
 # R24 — Eventos: `#[derive(Event)]`, listeners na transação e em fila, e o pedaço por aba
 
-Status: rascunho revisto em 20/12/2026, depois da revisão adversarial, para aprovação. Depende do R04 (morph), do
-R19 (jobs) e do R23 (canais), prontos na 0.1.0-alpha.25.
+Status: pronta em 20/12/2026, para a 0.1.0-alpha.26; o que a implementação mudou está em "O que a implementação
+mudou", antes das alternativas descartadas. Aprovada em 20/12/2026. Depende do R04 (morph), do R19 (jobs) e do R23
+(canais), prontos na 0.1.0-alpha.25.
 
 Levantamentos em `~/trabalho/rwfw/r24/`: `pesquisa-codigo.md`, `levantamento-apps.md` e `pesquisa-referencias.md`.
 Revisões em `revisao-fatos.md`, `revisao-codigo.md` e `revisao-falhas.md`, e como cada achado foi resolvido em
@@ -601,6 +602,35 @@ Não há config nova.
 | marca dos registros na volta da requisição | `crates/rwfw-core/src/scope/request.rs` |
 | testes | `crates/rwfw-core/src/testing/events.rs` (novo), `testing/stream.rs`, `testing/request.rs`, `testing/response.rs`, `testing/jobs.rs` |
 | módulo novo | `crates/rwfw-cli/src/commands/new_module.rs` |
+
+## O que a implementação mudou
+
+- **O `Vary`** sai em dois cabeçalhos, `Vary: Turbo-Frame` e `Vary: X-Rwfw-Block`, e não num só com vírgula. Um
+  `headers.get("vary")` continua vendo `Turbo-Frame`, e o `frames.rs` do dogfood não mudou.
+- **O `EventError`** ganhou `Database`, para o savepoint ou a transação dos listeners que não abre ou não fecha.
+  Ele chega ao `AppError` pelo `From` do `DbErr`. A tabela da spec não o tinha.
+- **O `#[event(..)]`** aceita os `broadcast` repetidos num atributo só ou em vários; o blog usa dois atributos no
+  `PostUpdated`.
+- **O `TestJobs` ganhou `assert_enqueued_named(nome)`.** É a variante por nome que o `assert_listener_queued`
+  usa, e serve para qualquer job cujo tipo o teste não alcança.
+- **Os textos de log e de aviso** ficaram diferentes da tabela "Mensagens":
+  - o log do bloco recusado é `a live page's block answers with the whole page (docs/STREAMS.md, "Blocks")`, no
+    alvo `rwfw::streams`, com `template`, `block` e `reason` como campos;
+  - o aviso do `stream.js` não nomeia o bloco: `the blocks of a refresh are not one element each with the block's
+    name as id; the page refreshes whole`.
+- **O aviso do disjuntor não cita o evento.** O `stream.js` não sabe qual evento publicou; o `EVENTS.md` repete a
+  regra do GET.
+- **A conferência do bloco** exige um elemento só na raiz, com a tag de fim explícita (`single_root`), e não só o
+  primeiro elemento com o `id`. Um `<div id="a"/>` e dois irmãos na raiz voltam com a página inteira.
+- **O `fresh` só se nota com dois blocos seguidos.** No primeiro bloco, a conferência do cache roda durante o morph,
+  antes de a marca d'água subir. O e2e do `fresh` aplica dois blocos depois de a página passar da folga de 2 s, e
+  falha sem o `fresh`.
+- **O blog:** a nota de lista vazia entrou no bloco `posts`, para o bloco ter raiz única com e sem posts.
+- **O demo:** o listener em fila `demo.export_ready_mail` é `sensitive`, porque o evento leva o endereço.
+- **O `rwfw new module`** monta o `listeners.rs` com `replace`, e não com `format!`: o exemplo tem SQL, e o
+  `sql_guard` recusa um `format!` com SQL que interpola.
+- **O gate:** o `check-sqlite-only` continua vermelho em `tests/sql.rs:241` e `tests/schedule.rs:1413`, que o R24 não
+  tocou; o mesmo do R23.
 
 ## Alternativas descartadas
 
