@@ -368,7 +368,7 @@ refresh e cai no login. Fora do navegador, o `streams::Data` serve o mesmo proto
 autenticação própria. Com ele vieram o `channel!`, a seção `streams:`, os ajudantes `app.stream(..)` dos testes, o
 blog e o demo ao vivo e o livereload com geração. O guia é `rwfw docs streams`.
 
-O R24 ficou pronto para a 0.1.0-alpha.26. Um evento é uma struct com `#[derive(Event)]` no `events.rs` do módulo,
+O R24 ficou pronto e saiu na 0.1.0-alpha.26 em 20/12/2026. Um evento é uma struct com `#[derive(Event)]` no `events.rs` do módulo,
 com os canais das páginas que o mostram (`broadcast`), e o handler o dispara uma vez com `state.dispatch(&db, ..)`.
 Os listeners do `listeners.rs` rodam na transação do `dispatch`, num savepoint, ou viram um job `listener:<nome>`
 que o worker roda depois do commit. O `broadcast` sai depois deles. No Postgres, com o `ScopedDb` da requisição,

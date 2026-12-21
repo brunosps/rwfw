@@ -1,6 +1,6 @@
 # R24 — Eventos: `#[derive(Event)]`, listeners na transação e em fila, e o pedaço por aba
 
-Status: pronta em 20/12/2026, para a 0.1.0-alpha.26; o que a implementação mudou está em "O que a implementação
+Status: pronta em 20/12/2026, saiu na 0.1.0-alpha.26; o que a implementação mudou está em "O que a implementação
 mudou", antes das alternativas descartadas. Aprovada em 20/12/2026. Depende do R04 (morph), do R19 (jobs) e do R23
 (canais), prontos na 0.1.0-alpha.25.
 
