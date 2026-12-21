@@ -973,6 +973,10 @@ build previews do not run JavaScript: they read the HTML the server renders, whi
 `m`, and `duration_ms(min="1s")` also refuses a shorter duration; anything else is a template error that
 shows the expected format. `<x-poll>` uses it for `every`.
 
+`local_path` is rwfw's own too: `{{ link | local_path }}` is the text when it is a path of the app
+(`/shop/orders/7`: visible ASCII, no `//`, no `/\`, no scheme) and `#` otherwise. A link built from data the
+template does not trust (a notification's `data`, a user's input) goes through it.
+
 **Names inside the layout.** The layout builds `page_title`, `description`, `image` and the rest inside a
 `{% with %}`, so a prop with one of those names still reaches the page's blocks.
 

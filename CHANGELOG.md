@@ -4,6 +4,81 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.28 (unreleased)
+
+### Added
+
+- Notifications ([docs/NOTIFICATIONS.md](docs/NOTIFICATIONS.md), `rwfw docs notifications`). A notification is
+  a type with `#[notification(name = "shop.order_shipped")]` on its `impl Notification`: `via` picks the
+  channels from the value and the recipient, `to_database` gives the bell's row, `to_mail` the mail, and
+  `should_send` checks again in the worker. `state.notify.send_in(&db, to, n)` checks everything before any SQL,
+  then, in one block on the sender's connection, reads the users' switches, writes the bell's rows and enqueues
+  a job `notification:<name>` per recipient and channel outside the database; a notice on
+  `rwfw.notifications.{user}` leaves with the commit. It returns `Sent { id, off, stored, queued, opted_out }`.
+  Options: `mandatory`, `queue` (`notifications`), `attempts` (5), `backoff`, `timeout`, `sensitive` (on),
+  `unscoped`, `when` and `renamed_from`. `Via::database()` and `Via::mail()` only compile for a type with the
+  method. (R26)
+- `Recipient::user(id)`, with `.locale(..)` and `.mail_to(address)`, and `Recipient::email(address)` for someone
+  without an account; up to `notifications.max_recipients` per send, each once. `Notify::new(n).scope(..)`.
+  (R26)
+- `DatabaseMessage` (title, body, a `url` that is a path of the app, `data`, `about`) and three core tables, from
+  the migration `202612220001_create_rwfw_notifications`: `rwfw_notifications`, `rwfw_notification_marks` and
+  `rwfw_notification_prefs`. (R26)
+- The mail of a notification: `MailOut::message(MailMessage::new(..).greeting(..).line(..).action(label, path)
+  .closing(..))`, through the framework's Mailable `rwfw.notification` (templates
+  `rwfw/mail/notification.{html,txt}.j2`, on only when a notification has `to_mail`), or `MailOut::mailable(m)`
+  with a Mailable of the app. The job checks the switches again, finds the address in `auth_users` (or the one
+  `mail_to` fixed) and hands the mail to `state.mail.send_in`; the ledger keeps the notification's name.
+  Skips: `opted_out`, `should_send`, `no_user`, `unconfirmed`, `via_changed`, `no_message`; fatal:
+  `invalid_url`, `recipient_mismatch`, `not_sensitive`. (R26)
+- Channels of the app: `impl Channel` (`NAME`, `Message`, `send`) registered with
+  `RwfwApp::notification_channel(..)`, and `impl To<C>` on a notification, sent with `Via::to::<C>()`. The job
+  commits before `send`; `NotifyContext` gives `db`, `state`, `get`, `delivery`, `channel`, `attempt`,
+  `is_last_attempt` and `idempotency_key`; `NotifyFailure::fatal` and `retry_in`. Outside production and the
+  tests a channel needs `notifications.deliver: true`, or the boot stops. (R26)
+- The bell, `<x-bell />`: a permanent `turbo-frame` from `GET /__rwfw/notifications/bell` (template
+  `rwfw/notifications/bell.html.j2`), with the badge of the unseen ("99+"), the newest `notifications.bell_items`
+  and "Mark all as read", reloaded alone by the user's channel. `POST /__rwfw/notifications/seen`, `/read` and
+  `/{id}/read`; always `Cache-Control: private, no-store`; an empty frame without a session or for a pending
+  user. `bell.js` marks seen on opening, holds the reload while open, and reloads a bell older than 60 s on a
+  visit and when the tab comes back; `bell.css` with `rwfw-bell-up` and `rwfw-bell-start`. The template
+  function `rwfw_bell()` and the filter `local_path`. (R26)
+- The framework's channel `rwfw.notifications.{user}`, declared only when a notification has `to_database`;
+  the admitted user of the session is the parameter's. (R26)
+- Preferences: `state.notify.catalog()`, `preferences(..)` (with `Origin` and `locked`), `set_preference(..)`
+  (also `*`, every notification of a channel) and `clear_preference(..)`. A `mandatory` notification ignores
+  them. (R26)
+- The read API: `unseen`, `list` with `Feed::first(n).after(mark).tenant(..)` (`FeedPage`, `Mark`),
+  `mark_seen`, `mark_read` (`Read { url }`) and `mark_all_read`; forgetting: `forget_user`, `forget_member` and
+  `forget_about`. (R26)
+- `notifications.*` config: `keep_days` (90), `bell_items` (10), `max_recipients` (1000) and `deliver`. The
+  worker's maintenance deletes the rows past `keep_days`; `/health` shows `notifications: { table, waiting,
+  oldest_secs }`; the boot warns about the switches of names no notification has. (R26)
+- `<x-stream frame="id">`: a message on the channel reloads that `turbo-frame[src]` alone, never the page,
+  spread over up to 2 s, held during a visit and at most once per 2 s; the event `rwfw:before-frame-reload`
+  can cancel it; the frame's token does not age the page. Documented in STREAMS.md, "Frames". (R26)
+- `From<NotifyError> for AppError`: a refused preference is a 400. `rwfw_core::notification`, the macro.
+  (R26)
+- Tests: `app.notifications()` (`TestNotifications`) with `assert_notified`, `assert_notified_where`,
+  `assert_not_notified`, `assert_nothing_notified`, `stored`, `assert_stored`, `outcomes` (`NotificationRun`),
+  `assert_skipped`, `render` (`RenderedNotification`, `RenderedRow`) and `handle`. A send counts while a row or
+  a job of it exists. A `Recipient::user` without a row in `auth_users` fails the test. (R26)
+- A new agent skill, `rwfw-notifications`; `rwfw-events` points to it. `rwfw new module` writes
+  `src/notifications.rs`. (R26)
+- The dogfood: the export of mod-demo ends with the notification `demo.export_ready` to the user who asked,
+  in the bell and by mail; the page `/demo/notifications` turns its switches; the layout has `<x-bell />`.
+  (R26)
+
+### Changed
+
+- The layout of `rwfw new app` has `<x-bell />` by the user's name: it renders nothing in an app without a
+  notification in the bell. (R26)
+- The job prefix `notification:` belongs to the framework: a `#[job(name = "notification:..")]` does not
+  compile. (R26)
+- mod-demo: `ExportDemo` and `ExportFinished` gain `user: Option<Uuid>`; the queued listener
+  `demo.export_ready_mail` is gone (its jobs still in a queue end as unknown); the Mailable
+  `demo.export_ready` is `sensitive`. (R26)
+
 ## 0.1.0-alpha.27 (2026-12-21)
 
 ### Added

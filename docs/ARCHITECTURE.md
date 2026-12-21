@@ -87,6 +87,11 @@ For `0.1.0-alpha.3`, RWFW should be treated as a local-framework alpha:
   pages (the framework's `rwfw/mail/layout` in an embedded layer under the app's and the modules'
   templates) and sends it through the transports of `mail.transports` (`smtp`, `ses`, `log`, or one the
   app gives), each with an outbound budget `rwfw.mail.<name>` ([MAIL.md](MAIL.md)).
+- A notification is a type with `#[notification]`: `state.notify.send_in` writes the bell's rows in
+  `rwfw_notifications` and enqueues a job `notification:<name>` per recipient and channel outside the
+  database, in the sender's transaction, and tells the user's open tabs on the framework's channel
+  `rwfw.notifications.{user}`. The mail goes through the Mailables; the switches live in
+  `rwfw_notification_prefs` ([NOTIFICATIONS.md](NOTIFICATIONS.md)).
 - Auth identities remain local. OIDC providers link to local `auth.users` through provider+subject identity records and RWFW still issues its own session cookie. The database keeps only the SHA-256 of that cookie ([AUTH.md](AUTH.md)).
 
 ## Rendering / View Layer

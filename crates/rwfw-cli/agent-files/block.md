@@ -39,6 +39,8 @@ Rules:
   `state.budgets` (`rwfw docs cache`, `rwfw docs limits`), never a static `HashMap`.
 - Mail goes through a Mailable and `state.mail.send_in(&db, ..)` (`rwfw docs mail`), never lettre or
   an e-mail provider's SDK of the app's own.
+- A notice to a user (in the app and by mail) is a notification and `state.notify.send_in(&db, ..)`
+  (`rwfw docs notifications`), never a notifications table or a bell of the app's own.
 - A page that shows what others or a job change is `<x-stream>` with a channel declared in the module's
   `channels.rs` (`rwfw docs streams`), never a hand-written SSE route.
 - What other code does after a write is a listener of an event (`rwfw docs events`), not a call copied

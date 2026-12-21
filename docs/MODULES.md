@@ -23,6 +23,7 @@ crates/modules/blog/
 │   ├── events.rs               # what happens in the module: its events (EVENTS.md)
 │   ├── listeners.rs            # what reacts to them, in the transaction or queued (EVENTS.md)
 │   ├── mail.rs                 # the module's Mailables (MAIL.md)
+│   ├── notifications.rs        # what it tells its users, in the bell and by mail (NOTIFICATIONS.md)
 │   ├── migrations/
 │   │   ├── mod.rs              # the ordered list of migrations
 │   │   ├── 20260101000000_create_posts_table.sql
@@ -452,6 +453,16 @@ off, the app has neither the mail nor its job: it boots without a transport, `ap
 the desktop shell (`rwfw_tauri`) starts. mod-auth puts each of its mails behind a feature of its `auth:`
 section, all off by default.
 
+## Notifications
+
+A module tells its users that something happened with the notifications in `src/notifications.rs`, each
+with `#[notification(name = "<module>.<notification>")]` on its `impl Notification` (`rwfw docs
+notifications`), sent with `state.notify.send_in(&db, to, n)` in the transaction of the fact. Like the
+Mailables they are registered by `inventory`; each is a job `notification:<name>` for its mail and the app's
+channels. A notification with `to_database` turns on the bell (`<x-bell />` in the layout) and the framework's
+channel `rwfw.notifications.{user}`; one with `to_mail` turns on the framework's Mailable
+`rwfw.notification`. `when = crate::config::feature_on` turns a notification off with its feature.
+
 ## The module's config, services and start
 
 A module with a section of its own in the config (`billing:`) reads it with three hooks. They run in every
@@ -681,6 +692,7 @@ It creates `crates/modules/billing/` with:
 - `src/channels.rs` with an empty `declare`, called by `Module::channels`, and an example in a comment;
 - `src/events.rs` and `src/listeners.rs`, each with an example in a comment, declared in `lib.rs`;
 - `src/mail.rs` with a Mailable in a comment, and `web/templates/mail/` (with a `.gitkeep`);
+- `src/notifications.rs` with a notification in a comment, declared in `lib.rs`;
 - `src/routes/index.rs` and `web/templates/index.html.j2`, the page at `/billing`;
 - `fn templates()` with `embed_templates!("web/templates")`, and the `build.rs` that rebuilds the crate when
   a template is added ("Templates").

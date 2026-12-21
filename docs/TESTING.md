@@ -1050,6 +1050,31 @@ async fn a_reset_from_the_mail_to_the_new_password(app: TestApp) {
 - `app.travel(..)` past the link's life tests its expiry; `.from_ip(..)` and `app.limits()` test the limits on
   the requests ("The cache, rate limits and budgets").
 
+## Notifications
+
+`app.notifications()` reads what the app sent (`rwfw docs notifications`, "Tests"):
+
+```rust
+let ana = UserFactory::new().create(&app).await;
+app.sign_in(ana.id).await;
+app.post("/shop/orders/7/ship").send().await.assert_redirect("/shop/orders/7");
+app.notifications().assert_notified::<OrderShipped>(Recipient::user(ana.id)).await;
+app.notifications().assert_stored(ana.id, |row| row.title == "Order 1042 shipped").await;
+app.jobs().drain().await.assert_all_completed();
+assert_eq!(app.mail().last_to(&ana.email).subject(), "Your order 1042 has shipped");
+```
+
+- A send counts while one of its rows or jobs is in the database: a send in a transaction that rolled back
+  does not count.
+- A `Recipient::user` without a row in `auth_users` fails the test at `send_in`: create the user with
+  `UserFactory`.
+- `outcomes()` and `assert_skipped::<N>(to, "mail", Skip::OptedOut)` tell what each job did;
+  `render(value, to).await` builds the row and renders the mail without sending.
+- The bell is `app.get("/__rwfw/notifications/bell")`; its channel,
+  `app.channel_token("rwfw.notifications.{user}", &[("user", &id)], Some(user))`. A binary whose
+  notification has `to_database` puts the bell in every signed-in page: a test that reads a page's
+  `<rwfw-stream>` skips the one with `frame="rwfw-bell-.."`.
+
 ## Commands
 
 A command of `rwfw` that runs inside the app's binary (`__rwfw <command>`), a module's own included
