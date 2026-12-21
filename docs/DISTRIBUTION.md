@@ -20,7 +20,7 @@ framework crate carries the same version, and the crates pin each other exactly 
 Cargo skips pre-releases unless you name one:
 
 ```bash
-cargo install rwfw-cli --version 0.1.0-alpha.25
+cargo install rwfw-cli --version 0.1.0-alpha.26
 rwfw new app demo --example blog
 ```
 
@@ -28,23 +28,23 @@ Outside a RWFW checkout, `rwfw new app` depends on the crates.io release of the 
 exactly, because alphas break each other:
 
 ```toml
-rwfw-core = { version = "=0.1.0-alpha.25", default-features = false, features = ["postgres"] }
-rwfw-shared = "=0.1.0-alpha.25"
-rwfw-macros = "=0.1.0-alpha.25"
-mod-auth = { version = "=0.1.0-alpha.25", default-features = false, features = ["postgres", "oidc"] }
+rwfw-core = { version = "=0.1.0-alpha.26", default-features = false, features = ["postgres"] }
+rwfw-shared = "=0.1.0-alpha.26"
+rwfw-macros = "=0.1.0-alpha.26"
+mod-auth = { version = "=0.1.0-alpha.26", default-features = false, features = ["postgres", "oidc"] }
 ```
 
 ### Git tag
 
 ```bash
-cargo install --git https://github.com/brunosps/rwfw --tag v0.1.0-alpha.25 rwfw-cli
+cargo install --git https://github.com/brunosps/rwfw --tag v0.1.0-alpha.26 rwfw-cli
 rwfw new app demo --example blog \
   --rwfw-git https://github.com/brunosps/rwfw \
-  --rwfw-tag v0.1.0-alpha.25
+  --rwfw-tag v0.1.0-alpha.26
 ```
 
 Release scripts can set `RWFW_FRAMEWORK_GIT` and `RWFW_FRAMEWORK_TAG` instead of the flags. The generated
-dependencies then read `{ git = "https://github.com/brunosps/rwfw", tag = "v0.1.0-alpha.25", ... }`.
+dependencies then read `{ git = "https://github.com/brunosps/rwfw", tag = "v0.1.0-alpha.26", ... }`.
 
 ### Local checkout
 
@@ -89,7 +89,7 @@ fails at connect with a message naming the missing feature.
 
 A module reads its templates from its crate's folder (`web_root()`), by the path where the crate was built.
 For a crate from crates.io or git that path is in Cargo's cache on the build machine, and the generated
-`Dockerfile.prod` copies only the app's own `crates/`. Since 0.1.0-alpha.25, mod-auth also compiles its pages
+`Dockerfile.prod` copies only the app's own `crates/`. Since 0.1.0-alpha.26, mod-auth also compiles its pages
 and mails into its crate (`Module::templates`, [MODULES.md](MODULES.md), "Templates"), so the image serves
 them without a copy in the app:
 
@@ -169,7 +169,7 @@ mail:
 
 **mod-auth's mail.** `auth.password_reset`, `auth.invites`, `auth.email_confirmation` (`optional` or
 `required`) and `auth.email_change` send mail, and each turns its Mailables on (`when`, [MAIL.md](MAIL.md)).
-Since 0.1.0-alpha.25 `rwfw new app` turns the four on in `config/development.yaml` and
+Since 0.1.0-alpha.26 `rwfw new app` turns the four on in `config/development.yaml` and
 `config/production.yaml`, so a new app's production boot needs:
 
 - `mail.transports`, or it stops with `mail has no transport: .. send mail; set mail.transports or turn them
@@ -381,7 +381,7 @@ through symlinks, and `cargo package` stores the file each link points at:
   has in `Cargo.lock`. A new guide meant for apps gets a link there (`ln -sr docs/NEW.md
   crates/rwfw-core/docs/NEW.md`). The roadmap, the specs and `FRONTEND_NPM_FREE.md` stay out.
 - `crates/rwfw-cli/template-assets/` links to the dogfood layouts, components and vendored JS that
-  `rwfw new app` embeds, and holds the icon of the `--tauri` shell. mod-auth's templates are no longer among them (0.1.0-alpha.25): mod-auth carries its
+  `rwfw new app` embeds, and holds the icon of the `--tauri` shell. mod-auth's templates are no longer among them (0.1.0-alpha.26): mod-auth carries its
   own `web/templates/`, which `cargo package` includes as files of the crate.
 
 Tests check that every link resolves to a non-empty file. On Windows, a Git clone without
