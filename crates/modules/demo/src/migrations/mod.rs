@@ -18,5 +18,13 @@ pub fn migrations() -> Vec<Migration> {
             include_str!("202612200002_add_finished_at.sqlite.sql"),
         )
         .down(include_str!("202612200002_add_finished_at.down.sql")),
+        // The fake device of R25's dogfood and its jobs (`src/devices.rs`).
+        Migration::with_sqlite(
+            "202612210001",
+            "create_demo_devices",
+            include_str!("202612210001_create_demo_devices.sql"),
+            include_str!("202612210001_create_demo_devices.sqlite.sql"),
+        )
+        .down(include_str!("202612210001_create_demo_devices.down.sql")),
     ]
 }

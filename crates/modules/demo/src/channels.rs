@@ -6,4 +6,10 @@ pub fn declare(c: &mut Channels) {
     // The progress of an export. Its page is public in the demo, and so is its channel; in an
     // app the rule checks that the export is the user's.
     c.channel("demo.exports.{id}", rules::anyone);
+    // What goes to one device (docs/SOCKETS.md): only its socket subscribes, from the server
+    // (`.channels` of the route), so no client may ask for it.
+    c.channel("demo.devices.{id}", rules::nobody);
+    // The devices page refreshes on it when a device comes, goes or changes. Public in the demo,
+    // as the export's: the page is, and the message carries nothing but a hint to read again.
+    c.channel("demo.devices", rules::anyone);
 }
