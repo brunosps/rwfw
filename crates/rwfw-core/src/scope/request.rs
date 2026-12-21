@@ -221,6 +221,24 @@ impl ScopedDb {
         }
     }
 
+    /// A socket call's database (`call.db()`): as a request's, on the requests' pool with
+    /// `scope`, which the call's supervisor ends with [`finish`](Self::finish).
+    pub(crate) fn for_call(scope: Scope, state: &AppState) -> Self {
+        let conn = match &state.scoping().pool {
+            Some(pool) => Conn::Pool(pool.clone()),
+            None => Conn::Direct(state.db.clone()),
+        };
+        Self {
+            shared: Arc::new(Shared::new(scope, conn)),
+        }
+    }
+
+    /// End it as the scope layer ends a request's: commit, or roll back with `rollback`, what
+    /// is open, and refuse anything after.
+    pub(crate) async fn finish(&self, rollback: bool) -> Result<(), DbErr> {
+        self.shared.finish(rollback).await
+    }
+
     /// A database inside `tx`, which the caller ends with
     /// [`take_transaction`](Self::take_transaction): a mail's preview, on both databases. A
     /// commit or a rollback inside ends it, and the statements after fail.

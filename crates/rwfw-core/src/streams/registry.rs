@@ -170,11 +170,20 @@ struct Aggregate {
 pub(crate) struct Ceilings {
     pub(crate) per_user: usize,
     pub(crate) per_ip: usize,
-    pub(crate) total: usize,
+    pub(crate) total: Total,
+}
+
+/// The instance's ceiling: a number, or `auto` read at the first slot.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Total {
+    Fixed(usize),
+    Auto,
 }
 
 pub(crate) struct Registry {
     ceilings: Ceilings,
+    /// `Total::Auto`, once read.
+    auto_total: OnceLock<usize>,
     conns: Mutex<Conns>,
     opens: Window,
     refreshes: Window,
@@ -195,6 +204,7 @@ impl Registry {
     pub(crate) fn new(ceilings: Ceilings, recheck: Duration) -> Arc<Self> {
         Arc::new(Self {
             ceilings,
+            auto_total: OnceLock::new(),
             conns: Mutex::default(),
             opens: Window::new(),
             refreshes: Window::new(),
@@ -236,6 +246,7 @@ impl Registry {
             }
         }
         .max(1);
+        let total = self.total();
         let mut conns = lock(&self.conns);
         let Conns {
             next_id,
@@ -251,7 +262,7 @@ impl Registry {
                 conn.signal.evict();
             }
         }
-        if by_id.len() >= self.ceilings.total {
+        if by_id.len() >= total {
             if ids.is_empty() {
                 buckets.remove(&bucket);
             }
@@ -276,6 +287,14 @@ impl Registry {
             registry: self.clone(),
             signal,
         })
+    }
+
+    /// The instance's ceiling.
+    fn total(&self) -> usize {
+        match self.ceilings.total {
+            Total::Fixed(total) => total.max(1),
+            Total::Auto => *self.auto_total.get_or_init(super::auto_total),
+        }
     }
 
     fn remove(&self, id: u64) {
@@ -493,7 +512,7 @@ mod tests {
             Ceilings {
                 per_user,
                 per_ip: 2,
-                total,
+                total: Total::Fixed(total),
             },
             Duration::from_secs(300),
         )

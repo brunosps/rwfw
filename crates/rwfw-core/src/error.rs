@@ -171,31 +171,43 @@ fn quoted_table(message: &str) -> Option<&str> {
     Some(&rest[..end]).filter(|table| !table.is_empty())
 }
 
-impl IntoResponse for AppError {
-    fn into_response(self) -> Response {
-        let (status, body) = match &self {
-            AppError::NotFound(msg) => (StatusCode::NOT_FOUND, serde_json::json!({ "error": msg })),
+impl AppError {
+    /// The answer of the error: its status, its JSON body and how long to wait before trying
+    /// again (the `Retry-After` of a 429 or a 503). A route's response and a socket call's error
+    /// reply both come from here. An internal error's body says only `Internal server error`;
+    /// the error itself goes to the log, which this does not write.
+    pub fn parts(&self) -> (StatusCode, serde_json::Value, Option<Duration>) {
+        match self {
+            AppError::NotFound(msg) => (
+                StatusCode::NOT_FOUND,
+                serde_json::json!({ "error": msg }),
+                None,
+            ),
             AppError::Unauthorized(msg) => (
                 StatusCode::UNAUTHORIZED,
                 serde_json::json!({ "error": msg }),
+                None,
             ),
-            AppError::Forbidden(msg) => {
-                (StatusCode::FORBIDDEN, serde_json::json!({ "error": msg }))
-            }
+            AppError::Forbidden(msg) => (
+                StatusCode::FORBIDDEN,
+                serde_json::json!({ "error": msg }),
+                None,
+            ),
             AppError::Validation(errors) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 serde_json::json!({ "errors": errors }),
+                None,
             ),
-            AppError::BadRequest(msg) => {
-                (StatusCode::BAD_REQUEST, serde_json::json!({ "error": msg }))
-            }
-            AppError::Internal(err) => {
-                tracing::error!(error = %err, "Internal server error");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    serde_json::json!({ "error": "Internal server error" }),
-                )
-            }
+            AppError::BadRequest(msg) => (
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "error": msg }),
+                None,
+            ),
+            AppError::Internal(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({ "error": "Internal server error" }),
+                None,
+            ),
             AppError::TooManyRequests {
                 retry_after,
                 errors,
@@ -211,7 +223,7 @@ impl IntoResponse for AppError {
                 if !errors.is_empty() {
                     body["errors"] = serde_json::json!(errors);
                 }
-                (StatusCode::TOO_MANY_REQUESTS, body)
+                (StatusCode::TOO_MANY_REQUESTS, body, *retry_after)
             }
             AppError::Unavailable { retry_after } => {
                 let message = match retry_after {
@@ -224,20 +236,22 @@ impl IntoResponse for AppError {
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
                     serde_json::json!({ "error": message }),
+                    *retry_after,
                 )
             }
-        };
-
-        let mut response = (status, axum::Json(body)).into_response();
-        if let AppError::TooManyRequests {
-            retry_after: Some(wait),
-            ..
         }
-        | AppError::Unavailable {
-            retry_after: Some(wait),
-        } = &self
-        {
-            let secs = crate::limits::ceil_secs(*wait).max(1);
+    }
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        if let AppError::Internal(err) = &self {
+            tracing::error!(error = %err, "Internal server error");
+        }
+        let (status, body, retry_after) = self.parts();
+        let mut response = (status, axum::Json(body)).into_response();
+        if let Some(wait) = retry_after {
+            let secs = crate::limits::ceil_secs(wait).max(1);
             response.headers_mut().insert(
                 header::RETRY_AFTER,
                 HeaderValue::from_str(&secs.to_string()).expect("digits"),
@@ -304,6 +318,46 @@ mod tests {
     fn other_database_errors_stay_internal() {
         let error = AppError::from(db_error("duplicate key value violates unique constraint"));
         assert!(matches!(error, AppError::Internal(_)));
+    }
+
+    #[tokio::test]
+    async fn the_parts_are_the_response() {
+        let errors: [fn() -> AppError; 8] = [
+            || AppError::NotFound("gone".into()),
+            || AppError::Unauthorized("who".into()),
+            || AppError::Forbidden("no".into()),
+            || AppError::BadRequest("bad".into()),
+            || AppError::Internal(anyhow::anyhow!("secret detail")),
+            || {
+                AppError::Validation(HashMap::from([(
+                    "name".to_string(),
+                    vec!["required".to_string()],
+                )]))
+            },
+            || AppError::too_many_requests(Some(Duration::from_millis(1500))),
+            || AppError::Unavailable { retry_after: None },
+        ];
+        for error in errors {
+            let (status, body, retry) = error().parts();
+            let response = error().into_response();
+            assert_eq!(response.status(), status);
+            let retry_header = response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .map(|value| value.to_str().unwrap().to_string());
+            assert_eq!(
+                retry_header,
+                retry.map(|wait| crate::limits::ceil_secs(wait).max(1).to_string())
+            );
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let read: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(read, body);
+            assert!(!body.to_string().contains("secret detail"));
+        }
+        let (_, _, retry) = AppError::too_many_requests(Some(Duration::from_millis(1500))).parts();
+        assert_eq!(retry, Some(Duration::from_millis(1500)));
     }
 
     #[test]

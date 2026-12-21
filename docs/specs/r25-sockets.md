@@ -1,6 +1,6 @@
 # R25 — O hub de devices: `streams::Socket`, chamadas do cliente e presença
 
-Status: revista depois da revisão adversarial (20/12/2026), aguardando a aprovação do Bruno. Depende do R18
+Status: aprovada pelo Bruno em 21/12/2026, depois da revisão adversarial (20/12/2026). Depende do R18
 (barramento), do R19 (jobs, o `ScopedDb` dos jobs) e do R23 (canais e `streams::Data`), prontos na 0.1.0-alpha.25.
 
 Os levantamentos estão em `~/trabalho/rwfw/r25/`: `pesquisa-codigo.md`, `levantamento-apps.md` e

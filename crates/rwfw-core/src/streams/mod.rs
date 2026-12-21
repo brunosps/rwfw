@@ -115,16 +115,19 @@ struct Inner {
 
 impl Streams {
     pub(crate) fn new(table: ChannelTable, key: Option<[u8; 32]>, config: StreamsConfig) -> Self {
+        // `auto` reads the open files at boot when the app declares a channel, any rule, and
+        // else at the first slot (a socket with calls only), so a process that opens no stream
+        // keeps its limit.
         let total = match config.max_total {
-            MaxTotal::Fixed(total) => total as usize,
-            MaxTotal::Auto if table.has_listenable() => open_files() / 10 * 8,
-            MaxTotal::Auto => 1,
+            MaxTotal::Fixed(total) => registry::Total::Fixed(total as usize),
+            MaxTotal::Auto if !table.is_empty() => registry::Total::Fixed(auto_total()),
+            MaxTotal::Auto => registry::Total::Auto,
         };
         let registry = registry::Registry::new(
             registry::Ceilings {
                 per_user: config.max_per_user as usize,
                 per_ip: config.max_per_ip as usize,
-                total: total.max(1),
+                total,
             },
             Duration::from_secs(config.recheck_secs),
         );
@@ -169,6 +172,11 @@ impl Streams {
     pub fn serves_pages(&self) -> bool {
         self.inner.table.has_listenable()
     }
+}
+
+/// `streams.max_total: auto`: 80% of the open files.
+pub(crate) fn auto_total() -> usize {
+    (open_files() / 10 * 8).max(1)
 }
 
 /// The open files this process may have: the soft limit, raised to the hard one first (Unix),
@@ -277,6 +285,42 @@ mod tests {
             config = config.with_override(key, *value).unwrap();
         }
         config
+    }
+
+    #[test]
+    fn an_app_of_nobody_channels_holds_more_than_one_stream() {
+        // `auto` was 1 when no page could listen: the second data stream got `full`.
+        let streams = Streams::new(table(rules::nobody), None, StreamsConfig::default());
+        let registry = streams.registry();
+        let first = registry.reserve(
+            registry::Bucket::Ip("1.1.1.1".into()),
+            None,
+            None,
+            Some("device:1".into()),
+        );
+        let second = registry.reserve(
+            registry::Bucket::Ip("2.2.2.2".into()),
+            None,
+            None,
+            Some("device:2".into()),
+        );
+        assert!(first.is_some() && second.is_some());
+        assert_eq!(registry.open(), 2);
+        // No channel at all: `auto` is read at the first slot.
+        let empty = ChannelTable::build(Channels::new()).unwrap();
+        let streams = Streams::new(empty, None, StreamsConfig::default());
+        let registry = streams.registry();
+        let slots: Vec<_> = (0..3)
+            .map(|n| {
+                registry.reserve(
+                    registry::Bucket::Ip(format!("10.0.0.{n}")),
+                    None,
+                    None,
+                    None,
+                )
+            })
+            .collect();
+        assert!(slots.iter().all(Option::is_some));
     }
 
     #[test]
