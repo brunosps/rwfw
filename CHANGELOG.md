@@ -4,6 +4,65 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.27 (2026-12-21)
+
+### Added
+
+- Sockets for devices ([docs/SOCKETS.md](docs/SOCKETS.md), `rwfw docs sockets`). `streams::Socket`, an
+  extractor, opens a WebSocket on a route of the app, behind the route's own authentication:
+  `socket.channels(..).key("device:7").user(..).scope(..).presence(..).with(identity).on("name", handler)
+  .recheck(..)` (or `.no_recheck()`) `.response()`. The key is required: it holds the slots (2 per key by
+  default, the newest wins within the key), the rate of opens, `recheck_key`, the presence and the log. A
+  socket of calls only needs no channel. Before the upgrade: 403 for a foreign origin and for a `Cookie` with
+  neither `Origin` nor `Sec-Fetch-Site`; 500 for a mistake of the route (no key, a call name used twice or
+  starting with `rwfw.`, a channel no pattern matches). (R25)
+- The socket's protocol, JSON text frames: `open`, `message`, `resync`, `tick`, `reply` and `stop` from the
+  server; `ping` and `{"call", "ref", "data"}` from the client. Close codes 4000 `invalid`, 4001
+  `signed_out`, 4003 `denied`, 4008 `slow`, 4012 `renew`, 4029 `full`, and 1009 and 1007; the server waits 2 s
+  for the client's Close. The client's text is its sign of life (35 s by default); the server's Ping runs on a
+  timer of its own and its Pong does not count. (R25)
+- Calls: `.on("wired.pending", handler)` with `async fn(Call<I>, T) -> Result<O, AppError>`. Each runs as a
+  request: `call.db()` is a `ScopedDb` with the socket's scope, committed on `Ok` and rolled back on an error,
+  a panic or a reply over `streams.socket_max_reply_bytes`; one at a time per connection, in order; a queue of
+  `socket_queue` calls and 128 KiB, a rate per key, a limit of calls in flight on the instance; the route's
+  check again before a call when the last one is older than `socket_call_recheck_secs`; 504 past
+  `socket_call_secs` while the handler runs on; at a stop the call in flight answers before the `stop` and the
+  queued ones get 503 `closing`. The errors are replies: 404 `unknown call`, 422 `invalid data` with `field`
+  and `kind`, 503 `busy` / `closing` / `recheck failed`, 429 with `retry`, 403 `revoked`. (R25)
+- Presence: `.presence(channels)` on the socket and on `streams::Data` keeps the key online in the new table
+  `rwfw_presence` (core migration `202612210001_create_rwfw_presence`), written by one actor per instance in
+  rounds: the entries and the sweep tell the channels, a departure keeps the row `streams.presence_grace_secs`
+  more, a row another instance swept comes back, and the "now" is the database's. Reads:
+  `state.streams.online(&db, key)`, `connected` and `online_keys`; `call.presence().channels(..)` changes the
+  channels a key tells. Every web instance sweeps at boot. (R25)
+- `streams.*` keys `socket_max_message_bytes`, `socket_max_reply_bytes`, `socket_queue`,
+  `socket_calls_per_minute`, `socket_calls_in_flight`, `socket_call_secs`, `socket_call_recheck_secs`,
+  `socket_drain_secs`, `socket_write_secs`, `socket_max_per_key`, `presence_ttl_secs` and
+  `presence_grace_secs`, each with its range. `/health` shows `streams.sockets` and `streams.presence`. (R25)
+- `AppError::parts()`: the status, the JSON body and the wait of an error's answer, which a socket's reply
+  uses. (R25)
+- Tests: `app.socket(path)` (`SocketRequest`, `TestSocket`, `CallError`, `Closed`, `Refused`) opens a real
+  WebSocket on the served app; `app.streams()` (`TestStreams`) runs the presence's rounds, with
+  `assert_online`, `assert_connected` and `assert_offline`. (R25)
+- A new agent skill, `rwfw-sockets`; `rwfw-streams` points to it. DISTRIBUTION.md: sockets behind a proxy.
+  (R25)
+- The dogfood: mod-demo has a fake device, with its Bearer token, a socket with `demo.hello`, `demo.pending`
+  and `demo.done`, its presence on the page `/demo/devices`, a job sent to it and its revocation. (R25)
+
+### Changed
+
+- On SIGTERM, `process::serve` waits for the sockets after it closes the bus (each gets `stop` `renew` and
+  4012), up to `streams.socket_drain_secs` + 2 s, then leaves the instance's presence rows `closing` for the
+  grace. (R25)
+- `rwfw-core` turns on axum's `ws` feature and depends on `tungstenite` and `futures-util`; the `testing`
+  feature adds `tokio-tungstenite`. (R25)
+
+### Fixed
+
+- `streams.max_total: auto` gave a ceiling of one stream to an app whose channels were all `rules::nobody`
+  (the ones `streams::Data` serves): it reads the open files when the app declares any channel, and at the
+  first stream when it declares none. (R25)
+
 ## 0.1.0-alpha.26 (2026-12-20)
 
 ### Added

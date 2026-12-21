@@ -474,6 +474,7 @@ mod tests {
                 "modules",
                 "reactive",
                 "schedule",
+                "sockets",
                 "sql",
                 "sso",
                 "streams",

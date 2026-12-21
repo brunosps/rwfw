@@ -307,9 +307,9 @@ server {
 
 **Traefik and Cloudflare** pass the stream with the tick: nothing to set.
 
-**Open files.** Each open stream is a socket. When the app declares a channel, rwfw raises the soft
-open-files limit (`RLIMIT_NOFILE`) to the hard one at boot (Unix), and `streams.max_total: auto` is 80% of
-the result. Under systemd the hard limit is the unit's:
+**Open files.** Each open stream is a socket, and so is each device's WebSocket. rwfw raises the soft
+open-files limit (`RLIMIT_NOFILE`) to the hard one (Unix), at boot when the app declares a channel and else
+at the first stream, and `streams.max_total: auto` is 80% of the result. Under systemd the hard limit is the unit's:
 
 ```ini
 [Service]
@@ -323,6 +323,43 @@ the compose file). When the ceiling is full, a new stream gets `full` and the pa
 `RWFW_SECRET_KEY`. In production the boot stops without it, naming the module that declares the channel.
 Every instance of the app needs the same secret, or a page rendered by one is refused by another
 ([STREAMS.md](STREAMS.md), "The key").
+
+## Sockets behind a proxy
+
+A device's socket ([SOCKETS.md](SOCKETS.md)) is an HTTP/1.1 upgrade on a route of the app, such as
+`/api/wired/socket`. The proxy must pass the upgrade and keep a quiet connection open past the tick: the
+server sends a WebSocket Ping and, by default, a `tick` frame every 15 s (`streams.tick_secs`), and the
+client sends `{"t":"ping"}`.
+
+**nginx**:
+
+```nginx
+location /api/wired/socket {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 75s;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+- `proxy_http_version 1.1` with `Upgrade` and `Connection`: nginx does not pass the upgrade
+  without them, and the client gets a plain answer (400 or 426 from the app).
+- `proxy_read_timeout` above the tick, as for the live pages.
+- `proxy_set_header Host $host`: a browser's socket is checked by its `Origin` against the `Host`.
+- Keep the `Authorization` header and any token in the query out of the access log.
+- There is no WebSocket over HTTP/2 (RFC 8441): the `http2 on` of the pages does not change the
+  socket's location, which nginx serves over HTTP/1.1.
+
+**Traefik and Cloudflare** pass WebSockets with nothing to set; the tick and the client's `ping` keep the
+connection from going idle. Check your plan's idle timeout in their documentation if you raise
+`streams.tick_secs`.
+
+**A deploy.** On SIGTERM each socket gets `stop` `renew` with a 1 to 10 s `retry`, and its presence
+stays in its grace (`streams.presence_grace_secs`, 15 s): the devices reconnect to another instance
+without showing offline.
 
 ## Logical replication and CDC
 

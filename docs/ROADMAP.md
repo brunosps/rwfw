@@ -359,7 +359,7 @@ navegador por um cookie. Vieram com ele o `when` nos Mailables e nos jobs, os ga
 |---|---|---|---|---|
 | R23 | Canais: `<x-stream>` assinado, `channels.rs` por módulo, endpoint SSE único | R18 | ✅ | [r23-canais](specs/r23-canais.md) |
 | R24 | Eventos: `#[derive(Event)]`, listeners na transação e em fila, refresh por morph ou pedaço por aba | R04, R23 | ✅ | [r24-eventos](specs/r24-eventos.md) |
-| R25 | Hub de devices: `streams::Socket` com chamadas do cliente e presença (WebSocket opcional) | R18, R23 | 🟨 | [r25-sockets](specs/r25-sockets.md) |
+| R25 | Hub de devices: `streams::Socket` com chamadas do cliente e presença (WebSocket opcional) | R18, R23 | ✅ | [r25-sockets](specs/r25-sockets.md) |
 
 O R23 ficou pronto e saiu na 0.1.0-alpha.25 em 20/12/2026. Cada módulo declara no `channels.rs` os seus canais e quem ouve cada um
 (`anyone`, `authenticated`, `can`, `nobody` ou uma função), e a página ouve com
@@ -384,6 +384,17 @@ formulário em envio e descarta a resposta de antes de uma visita. Nos testes, `
 `dispatch` e o desfecho. O blog dispara `PostCreated`, `PostUpdated` e `PostDeleted` e atualiza só a lista; a
 exportação do demo termina com `ExportFinished`, um listener na transação e outro em fila. O guia é
 `rwfw docs events`.
+
+O R25 ficou pronto e sai na 0.1.0-alpha.27. Uma rota do app abre um WebSocket com `streams::Socket`, atrás da
+autenticação dela, para um cliente fora do navegador, como o desktop do clia. Pela conexão passam três coisas: o
+aviso de cada mensagem dos canais, como no `streams::Data`; as chamadas do cliente, registradas com `.on(nome,
+handler)`, que rodam como uma requisição (com escopo, transação comitada no `Ok`, reconferência da credencial,
+taxa por chave e prazo sem cancelar) e respondem pelo `ref`; e a presença. Com `.presence(canais)`, a chave fica
+viva na tabela `rwfw_presence`, mantida por um ator por instância em rodadas, com a hora do banco e uma carência
+que segura a reconexão sem piscar. A página ouve o canal e lê `online`, e quem manda uma tarefa grava a linha,
+publica e pergunta `connected`. A chave tem vaga e taxa próprias, a mais nova vence. No desligamento, os sockets
+recebem `renew` e a presença fica na carência. Nos testes, `app.socket(..)` e `app.streams().sweep()`. O demo
+ganhou um device de mentira. O guia é `rwfw docs sockets`.
 
 ### Onda 5 — serviços e recursos avançados
 
@@ -455,6 +466,10 @@ exportação do demo termina com `ExportFinished`, um listener na transação e 
 
 - **Transporte (R23, R25):** SSE é o padrão, numa conexão por aba que o `stream.js` do framework abre e
   reconecta; WebSocket entra como opcional para quem precisar de bidirecional.
+- **Sockets (R25):** o `streams::Socket` é para devices fora do navegador, numa rota do app com a autenticação
+  dela; as páginas continuam no SSE. As chamadas do cliente rodam como requisições, a entrega é a linha do banco
+  (a mensagem é dica, e o device pede o pendente ao abrir), e a presença é de chaves (`device:7`), mantida por um
+  ator por instância, não de pessoas nas páginas.
 - **Canais (R23):** `<x-stream :channel="channel('orders.{id}', id=order.id)" />` gera nome assinado (HMAC);
   `channels.rs` por módulo declara quem ouve (authenticated, permissão RBAC, fn). A regra roda ao conectar e de
   novo enquanto o stream vive: a cada `streams.recheck_secs`, no aviso do logout ou do `recheck_user` e no fim da
@@ -552,7 +567,7 @@ studio só começa com o roadmap inteiro pronto, então a onda 6 vem no fim sem 
 ## Fora desta leva
 
 - Redis como driver de fila, cache ou barramento.
-- Canais de presença.
+- Presença de pessoas nas páginas (quem está vendo este documento). A presença do R25 é de devices.
 - Adaptador pg-boss para a fila.
 - Streaming de partes adiadas na mesma resposta.
 - Qualquer caminho React, Inertia, Vite ou Echo.
@@ -573,6 +588,16 @@ studio só começa com o roadmap inteiro pronto, então a onda 6 vem no fim sem 
   navegador, não o servidor. Com `v.blocks()` o handler pularia as queries que o bloco não usa, como o
   `turbo_frame_request?` do Rails. Volta quando um canal movimentado pesar no servidor ou quando a medição do R32
   mostrar o custo.
+- **O timer de leitura do cabeçalho no `axum::serve`** (R25). O servidor HTTP do rwfw não tem prazo para o cliente
+  mandar o cabeçalho (o `header_read_timeout` do hyper), e uma conexão que abre e não fala fica até o proxy a
+  cortar. Atrás de nginx não pesa; volta quando um app servir direto na internet.
+- **O canal quente que adia os timers do stream** (R25). A máquina do stream usa `select!` com `biased`: um canal
+  que publica sem parar adia o `tick`, a reconferência e o fim de vida do SSE (o Ping do socket tem timer próprio).
+  Volta quando um app tiver um canal com mensagens contínuas.
+- **O aviso perdido logo depois do primeiro stream da instância** (R25). A tarefa que ouve os avisos
+  (`recheck_key`, `recheck_user`, o logout) se inscreve no barramento um instante depois do primeiro stream abrir;
+  um aviso publicado nesse intervalo só chega na reconferência periódica. Volta se um app precisar revogar no
+  primeiro segundo de uma instância.
 
 - **i18n.** O Coffrebox tem um módulo i18n próprio que injeta locale nas props compartilhadas; é candidato a
   subir para o rwfw.
