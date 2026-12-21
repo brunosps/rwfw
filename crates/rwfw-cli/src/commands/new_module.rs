@@ -348,41 +348,42 @@ fn events_rs(module: &str) -> String {
     )
 }
 
+/// `listeners.rs`, with the module's name in its example. A `replace`, not `format!`: the example
+/// has SQL, which `sql_guard` refuses in a `format!` that interpolates.
 fn listeners_rs(module: &str) -> String {
     let name = module.replace('-', "_");
-    format!(
-        r#"//! What reacts to events, this module's or another's (`rwfw docs events`). A listener of the
+    r#"//! What reacts to events, this module's or another's (`rwfw docs events`). A listener of the
 //! transaction runs inside the dispatch and commits with the write; a queued one is a job that
 //! runs in the worker after the commit, with retries (a mail, a call to another system):
 //!
 //! ```ignore
 //! use rwfw_core::error::AppError;
 //! use rwfw_core::events::EventContext;
-//! use rwfw_core::jobs::{{JobContext, JobError}};
+//! use rwfw_core::jobs::{JobContext, JobError};
 //! use rwfw_core::listener;
 //! use rwfw_core::sql::sql;
 //!
 //! use crate::events::OrderShipped;
 //!
-//! #[listener(name = "{name}.record_shipment")]
-//! async fn record_shipment(event: &OrderShipped, ctx: &EventContext<'_>) -> Result<(), AppError> {{
+//! #[listener(name = "MODULE.record_shipment")]
+//! async fn record_shipment(event: &OrderShipped, ctx: &EventContext<'_>) -> Result<(), AppError> {
 //!     let order_id = event.order_id;
-//!     sql!("INSERT INTO {name}_audit (order_id, action) VALUES ({{order_id}}, 'shipped')")
+//!     sql!("INSERT INTO MODULE_audit (order_id, action) VALUES ({order_id}, 'shipped')")
 //!         .execute(ctx.db())
 //!         .await?;
 //!     Ok(())
-//! }}
+//! }
 //!
-//! #[listener(queued, name = "{name}.email_customer", queue = "mail")]
-//! async fn email_customer(event: OrderShipped, ctx: JobContext) -> Result<(), JobError> {{
+//! #[listener(queued, name = "MODULE.email_customer", queue = "mail")]
+//! async fn email_customer(event: OrderShipped, ctx: JobContext) -> Result<(), JobError> {
 //!     // ctx.state().mail.send_in(ctx.db(), ..).await?;
 //!     Ok(())
-//! }}
+//! }
 //! ```
 //!
 //! The first queued listener of the app needs a worker (`rwfw docs jobs`).
 "#
-    )
+    .replace("MODULE", &name)
 }
 
 fn mail_rs(module: &str) -> String {
