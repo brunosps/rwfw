@@ -162,6 +162,11 @@ Avisos enviados:
 | 21/12/2026 | alpha.27 | `brunosps-coffrebox` | alpha.27 no ar; app na alpha.7, passos do meio antes; `migrate`; nada pede socket |
 | 21/12/2026 | alpha.27 | `brunosps-lettrebox` | alpha.27 no ar; app na alpha.3, passos do meio antes; `migrate`; nada pede socket nem presença |
 | 21/12/2026 | alpha.27 | `brunosps-vizzita` | alpha.27 no ar; api-broker no rev alpha.5, passos do meio antes; `migrate`; o Connect fica no NestJS; o edge-agent não é afetado |
+| 21/12/2026 | alpha.28 | `brunosps-clia-wks` | alpha.28 pela main (path dep); o portal compila (só o aviso do `proc-macro-error2`, depois de a9cc637); `migrate` para as três tabelas; o WIRED que terminou ou falhou vira notificação para quem pediu, na transação do fim; o convite de time pela fila; o e-mail e o `keep_days` pedem o `process::run`, pendente desde a alpha.23 |
+| 21/12/2026 | alpha.28 | `brunosps-lettrebox` | alpha.28 no ar; app na alpha.3, passos do meio antes; `migrate`; "pagamento falhou" como notificação `mandatory` na transação do webhook, para todos os owners e admins; NFS-e para `Recipient::email` do tomador |
+| 21/12/2026 | alpha.28 | `brunosps-coffrebox` | alpha.28 no ar; app na alpha.7, passos do meio antes; `migrate`; os seis avisos de segurança saem do `tokio::spawn` como `mandatory` com `.mail_to`, pelo Mailable de texto puro (`sensitive`); os mesmos no sininho; o convite de cofre no sininho |
+| 21/12/2026 | alpha.28 | `brunosps-neodrive` | alpha.28 no ar; `server/` na alpha.7, passos do meio antes; `migrate`; o servidor não pede notificação |
+| 21/12/2026 | alpha.28 | `brunosps-vizzita` | alpha.28 no ar; api-broker numa rev, passos do meio antes; `migrate`; o alerta de saldo pode avisar o plantão por e-mail ou canal do app; o push do NestJS fica |
 
 ## Ordem
 
