@@ -62,6 +62,10 @@ pub struct AppState {
     /// The app's notifications: `state.notify.send_in(&db, to, notification)` (see
     /// [`crate::notifications`] and `docs/NOTIFICATIONS.md`).
     pub notify: crate::notifications::Notifications,
+    /// The app's files: `state.storage.put(Put::new("exports", bytes))` (see
+    /// [`crate::storage`] and `docs/STORAGE.md`). Without the `storage:` section every call is
+    /// `StorageError::NotConfigured`.
+    pub storage: crate::storage::Storage,
     /// Each dispatch, for `app.events()`: on only when the test harness builds the app.
     pub(crate) events: crate::events::Recorder,
 }
@@ -538,6 +542,10 @@ impl RwfwApp {
         );
         let budgets =
             crate::budget::Budgets::new(budgets, &service_db, crate::clock::Clock::current());
+        // The disks of `storage:`, with the checks of the local folders and their identity.
+        let storage =
+            crate::storage::boot::setup(&self.config, &service_db, crate::clock::Clock::current())
+                .await?;
 
         // A binary served before its `migrate` says so, with what is missing; the tables of each
         // feature then answer as their guides say (the flash is lost, a form's errors answer
@@ -767,6 +775,7 @@ impl RwfwApp {
             mail,
             streams,
             notify,
+            storage,
             events: crate::events::Recorder::new(under_test()),
         };
 
@@ -896,8 +905,20 @@ impl App {
 /// Jobs are registered, the role runs them, and the state is about to go: refuse.
 pub(crate) fn refuse_without_worker(state: &AppState) -> anyhow::Result<()> {
     let registry = state.jobs.registry();
-    if registry.is_empty() || !state.role().runs_jobs() || state.config.is_test_harness() {
+    let storage = state.storage.is_configured();
+    if (registry.is_empty() && !storage)
+        || !state.role().runs_jobs()
+        || state.config.is_test_harness()
+    {
         return Ok(());
+    }
+    if registry.is_empty() {
+        anyhow::bail!(
+            "the config has a storage: section, whose maintenance runs in the worker, but \
+             nothing in this process starts it: main.rs starts the app without \
+             rwfw_core::process::run (UPGRADING, 0.1.0-alpha.20). Set `role: web` if another \
+             process runs the worker"
+        );
     }
     anyhow::bail!(
         "jobs are registered ({}), but nothing in this process can run them: main.rs starts the \
@@ -1023,7 +1044,12 @@ async fn health_handler(
     axum::extract::State(state): axum::extract::State<AppState>,
 ) -> axum::Json<serde_json::Value> {
     let health = state.jobs.health();
-    let notifications = crate::notifications::maintain::health(&state).await;
+    // Each count has its own deadline of 2 s; together they take the longest one.
+    let (notifications, mail, storage) = tokio::join!(
+        crate::notifications::maintain::health(&state),
+        crate::mail::maintain::health(&state),
+        crate::storage::maintain::health(&state.storage),
+    );
     let mut body = serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
@@ -1037,12 +1063,16 @@ async fn health_handler(
         "cache": state.cache.health(),
         "limits": state.limits.health(),
         "budgets": state.budgets.health(),
-        "mail": crate::mail::maintain::health(&state).await,
+        "mail": mail,
         "streams": state.streams.health(&state.bus),
     });
     // Without a notification, no key.
     if let (Some(notifications), Some(body)) = (notifications, body.as_object_mut()) {
         body.insert("notifications".to_string(), notifications);
+    }
+    // Without the storage: section, no key.
+    if let (Some(storage), Some(body)) = (storage, body.as_object_mut()) {
+        body.insert("storage".to_string(), storage);
     }
     axum::Json(body)
 }

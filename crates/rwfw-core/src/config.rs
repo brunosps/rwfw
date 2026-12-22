@@ -1054,6 +1054,17 @@ impl AppConfig {
         }
     }
 
+    /// The `storage:` section (`docs/specs/r27-storage.md`): `None` when it is absent or null,
+    /// an error naming the key when it does not read.
+    pub fn storage(&self) -> anyhow::Result<Option<crate::storage::StorageConfig>> {
+        match self.inner.get::<config::Value>("storage") {
+            Ok(value) if matches!(value.kind, config::ValueKind::Nil) => Ok(None),
+            Ok(value) => crate::storage::config::read(value).map(Some),
+            Err(config::ConfigError::NotFound(_)) => Ok(None),
+            Err(error) => anyhow::bail!("config `storage` is invalid: {error}"),
+        }
+    }
+
     /// `auth.email_confirmation`: `off` (the default), `optional` or `required`. Another value
     /// stops the boot. The core reads it because the mode changes the `CurrentUser`.
     pub fn email_confirmation(&self) -> anyhow::Result<crate::auth::EmailConfirmation> {
@@ -1579,6 +1590,23 @@ mod tests {
             test_harness: false,
             streams_key: None,
         }
+    }
+
+    #[test]
+    fn the_storage_section_is_optional() {
+        for yaml in ["server:\n  port: 1\n", "storage:\n", "storage: ~\n"] {
+            assert!(from_yaml(yaml).storage().unwrap().is_none(), "{yaml}");
+        }
+        let config = from_yaml("storage:\n  disks:\n    a: { driver: memory }\n")
+            .storage()
+            .unwrap()
+            .unwrap();
+        assert_eq!(config.default, "a");
+        let error = from_yaml("storage:\n  disks: {}\n")
+            .storage()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("at least one disk"), "{error}");
     }
 
     #[test]

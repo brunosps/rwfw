@@ -1,0 +1,822 @@
+//! R27: the storage on the test's database, stage 1 (`put`, `claim_in`, `delete_in`, the
+//! maintenance and `/health`). SQLite by default; Postgres with `RWFW_TEST_DATABASE_URL`. Under
+//! the harness every disk is `memory`. The app's clock is frozen at 2026-12-22T10:00:00Z.
+
+use std::time::Duration;
+
+use axum::Router;
+use chrono::{DateTime, TimeDelta, Utc};
+use rwfw_core::app::RwfwApp;
+use rwfw_core::config::AppConfig;
+use rwfw_core::migration::{MigrationReport, run_pending_migrations};
+use rwfw_core::module::Module;
+use rwfw_core::scope::Scope;
+use rwfw_core::sql::{Sql, sql};
+use rwfw_core::storage::{Pending, Put, StorageError};
+use rwfw_core::testing::{StorageOp, Swept, TestApp, TestAppBuilder};
+use sea_orm::{ConnectionTrait, DatabaseBackend, TransactionTrait};
+
+async fn build(config: AppConfig) -> anyhow::Result<Router> {
+    RwfwApp::new(config).build().await
+}
+
+async fn run_migrations(config: &AppConfig) -> anyhow::Result<MigrationReport> {
+    let db = rwfw_core::db::connect(config).await?;
+    let modules: Vec<Box<dyn Module>> = Vec::new();
+    let report = run_pending_migrations(&db, &modules).await;
+    let _ = db.close().await;
+    report
+}
+
+fn start() -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339("2026-12-22T10:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
+/// A `local` disk (a `memory` one under the harness) and a `memory` one.
+fn configured() -> TestAppBuilder {
+    TestApp::builder()
+        .config("app.url", "https://shop.example.com/")
+        .config("storage.default", "files")
+        .config("storage.disks.files.driver", "local")
+        .config("storage.disks.files.root", "storage/files")
+        .config("storage.disks.media.driver", "memory")
+}
+
+async fn boot() -> TestApp {
+    boot_with(configured()).await
+}
+
+async fn boot_with(builder: TestAppBuilder) -> TestApp {
+    let app = builder.boot(build, run_migrations).await;
+    app.freeze();
+    app.travel_to(start());
+    app
+}
+
+fn is_sqlite(app: &TestApp) -> bool {
+    app.db().get_database_backend() == DatabaseBackend::Sqlite
+}
+
+async fn csv(app: &TestApp, body: &'static [u8]) -> Pending {
+    app.state()
+        .storage
+        .put(Put::new("exports", body).content_type("text/csv"))
+        .await
+        .unwrap()
+}
+
+/// What a dropped `Pending` deletes in the background.
+async fn eventually_missing(app: &TestApp, key: &str) {
+    for _ in 0..200 {
+        if app.storage().bytes(key).is_none() && app.storage().pending().await.is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("`{key}` is still there");
+}
+
+// --- off ---------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn without_the_section_the_storage_is_off() {
+    let app = boot_with(TestApp::builder()).await;
+    let storage = &app.state().storage;
+    assert!(!storage.is_configured());
+    let error = storage
+        .put(Put::new("exports", b"x".as_slice()))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StorageError::NotConfigured), "{error}");
+    let health = app.get("/health").send().await.json_value();
+    assert!(health.get("storage").is_none(), "{health}");
+}
+
+// --- put and claim -----------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_put_claimed_in_a_transaction_is_the_apps() {
+    let app = boot().await;
+    let pending = csv(&app, b"a,b\n1,2\n").await;
+    let key = pending.key().to_string();
+    assert!(key.starts_with("exports/"), "{key}");
+    assert!(key.ends_with(".csv"), "{key}");
+    assert_eq!(key.len(), "exports/".len() + 32 + ".csv".len(), "{key}");
+    assert_eq!(pending.disk(), "files");
+    assert_eq!(pending.locator(), format!("files:{key}"));
+    assert_eq!(pending.size(), 8);
+    assert_eq!(pending.content_type(), "text/csv");
+    assert_eq!(pending.sha256().map(str::len), Some(64));
+    let rows = app.storage().pending().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].kind, rows[0].key.as_str()), ("put", key.as_str()));
+
+    let tx = app.db().begin().await.unwrap();
+    let file = pending.claim_in(&tx).await.unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(file.key(), key);
+    assert_eq!(file.size(), 8);
+    app.storage().assert_no_pending().await;
+    app.storage().assert_stored(&file.locator());
+    assert_eq!(
+        app.storage().bytes(&key).unwrap().as_ref(),
+        b"a,b\n1,2\n".as_slice()
+    );
+    // Long after, the maintenance leaves it alone.
+    app.travel(TimeDelta::days(30));
+    assert_eq!(app.storage().sweep().await.deleted, 0);
+    app.storage().assert_stored(&key);
+}
+
+#[tokio::test]
+async fn a_claim_rolled_back_leaves_the_object_to_the_maintenance() {
+    let app = boot().await;
+    let pending = csv(&app, b"x").await;
+    let key = pending.key().to_string();
+    let tx = app.db().begin().await.unwrap();
+    pending.claim_in(&tx).await.unwrap();
+    tx.rollback().await.unwrap();
+
+    assert_eq!(app.storage().pending().await.len(), 1);
+    // Before `pending_hours`, nothing goes.
+    app.travel(TimeDelta::hours(23));
+    assert_eq!(app.storage().sweep().await.deleted, 0);
+    app.storage().assert_stored(&key);
+    app.travel(TimeDelta::hours(2));
+    let swept = app.storage().sweep().await;
+    assert_eq!((swept.deleted, swept.failed), (1, 0));
+    app.storage().assert_missing(&key);
+    app.storage().assert_no_pending().await;
+}
+
+#[tokio::test]
+async fn a_pending_dropped_without_a_claim_is_deleted() {
+    let app = boot().await;
+    let key = csv(&app, b"x").await.key().to_string();
+    eventually_missing(&app, &key).await;
+}
+
+#[tokio::test]
+async fn discard_deletes_the_object_and_its_row_now() {
+    let app = boot().await;
+    let pending = csv(&app, b"x").await;
+    let key = pending.key().to_string();
+    pending.discard().await.unwrap();
+    app.storage().assert_missing(&key);
+    app.storage().assert_no_pending().await;
+}
+
+#[tokio::test]
+async fn an_expired_pending_is_not_claimed() {
+    let app = boot().await;
+    let pending = csv(&app, b"x").await;
+    app.travel(TimeDelta::hours(25));
+    let error = pending.claim_in(app.db()).await.unwrap_err();
+    assert!(matches!(error, StorageError::NotPending), "{error}");
+}
+
+#[tokio::test]
+async fn a_row_being_swept_is_not_claimed() {
+    let app = boot().await;
+    let pending = csv(&app, b"x").await;
+    let db = app.db();
+    let table = match db.get_database_backend() {
+        DatabaseBackend::Sqlite => sql!("rwfw_storage_pending"),
+        _ => sql!("public.rwfw_storage_pending"),
+    };
+    let now = Sql::time(app.now());
+    sql!("UPDATE {table} SET sweeping_at = {now}")
+        .execute(db)
+        .await
+        .unwrap();
+    let error = pending.claim_in(db).await.unwrap_err();
+    assert!(matches!(error, StorageError::NotPending), "{error}");
+}
+
+#[tokio::test]
+async fn a_claim_is_done_once() {
+    let app = boot().await;
+    let pending = csv(&app, b"x").await;
+    let key = pending.key().to_string();
+    let file = pending.claim_in(app.db()).await.unwrap();
+    assert_eq!(file.key(), key);
+    // Through the pool the claim commits at once.
+    app.storage().assert_no_pending().await;
+}
+
+#[tokio::test]
+async fn the_stored_file_keeps_the_type_the_name_and_the_hash() {
+    let app = boot().await;
+    let pending = app
+        .state()
+        .storage
+        .put(
+            Put::new("docs", b"%PDF-1.7".as_slice())
+                .content_type("Application/PDF; charset=binary")
+                .filename("../../relatório\u{202E}fdp.exe.pdf"),
+        )
+        .await
+        .unwrap();
+    assert!(pending.key().ends_with(".pdf"), "{}", pending.key());
+    assert_eq!(pending.content_type(), "application/pdf");
+    assert_eq!(pending.filename(), Some("relatóriofdp.exe.pdf"));
+    // The SHA-256 of `%PDF-1.7`.
+    use sha2::Digest;
+    let expected: String = sha2::Sha256::digest(b"%PDF-1.7")
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(pending.sha256(), Some(expected.as_str()));
+    pending.discard().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_type_without_an_extension_gives_a_key_without_one() {
+    let app = boot().await;
+    let pending = app
+        .state()
+        .storage
+        .put(Put::new("blobs", b"x".as_slice()))
+        .await
+        .unwrap();
+    assert_eq!(
+        pending.key().len(),
+        "blobs/".len() + 32,
+        "{}",
+        pending.key()
+    );
+    assert_eq!(pending.content_type(), "application/octet-stream");
+    pending.discard().await.unwrap();
+}
+
+#[tokio::test]
+async fn put_on_another_disk_and_by_locator() {
+    let app = boot().await;
+    let media = app.state().storage.disk("media").unwrap();
+    let pending = media
+        .put(Put::new("covers", b"png".as_slice()).content_type("image/png"))
+        .await
+        .unwrap();
+    assert_eq!(pending.disk(), "media");
+    let file = pending.claim_in(app.db()).await.unwrap();
+    assert!(app.state().storage.exists(&file.locator()).await.unwrap());
+    assert!(!app.state().storage.exists(file.key()).await.unwrap());
+    let object = app.state().storage.get(&file.locator()).await.unwrap();
+    assert_eq!(object.bytes(100).await.unwrap().as_ref(), b"png");
+    assert_eq!(app.storage().files("media").len(), 1);
+    assert!(app.storage().files("files").is_empty());
+    let error = app.state().storage.disk("nope").unwrap_err();
+    assert!(matches!(error, StorageError::UnknownDisk(_)), "{error}");
+}
+
+// --- Put::at -----------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_key_is_written_once() {
+    let app = boot().await;
+    let storage = &app.state().storage;
+    let first = storage
+        .put(Put::at("reports/2026.csv", b"one".as_slice()))
+        .await
+        .unwrap();
+    assert_eq!(first.content_type(), "text/csv");
+    // While the first is pending, its row holds the key.
+    let error = storage
+        .put(Put::at("reports/2026.csv", b"two".as_slice()))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StorageError::Exists(_)), "{error}");
+    first.claim_in(app.db()).await.unwrap();
+    // Claimed, the object holds it.
+    let error = storage
+        .put(Put::at("reports/2026.csv", b"two".as_slice()))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StorageError::Exists(_)), "{error}");
+    assert_eq!(
+        app.storage().bytes("reports/2026.csv").unwrap().as_ref(),
+        b"one"
+    );
+    app.storage().assert_no_pending().await;
+}
+
+#[tokio::test]
+async fn put_at_checks_the_type_against_the_extension() {
+    let app = boot().await;
+    let error = app
+        .state()
+        .storage
+        .put(Put::at("a/b.png", b"x".as_slice()).content_type("text/plain"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StorageError::TypeMismatch(_)), "{error}");
+    let error = app
+        .state()
+        .storage
+        .put(Put::at("a/../b.png", b"x".as_slice()))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StorageError::InvalidKey { .. }), "{error}");
+    app.storage().assert_no_pending().await;
+}
+
+#[tokio::test]
+async fn a_key_inside_another_conflicts_and_leaves_no_row() {
+    let app = boot().await;
+    let storage = &app.state().storage;
+    storage
+        .put(Put::at("a/b", b"x".as_slice()))
+        .await
+        .unwrap()
+        .claim_in(app.db())
+        .await
+        .unwrap();
+    let error = storage
+        .put(Put::at("a/b/c.txt", b"y".as_slice()))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StorageError::KeyConflict(_)), "{error}");
+    app.storage().assert_no_pending().await;
+    app.storage().assert_stored("a/b");
+}
+
+// --- limits ------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_body_past_the_limit_writes_nothing() {
+    let app = boot().await;
+    let storage = &app.state().storage;
+    let error = storage
+        .put(Put::new("x", b"0123456789".as_slice()).max_bytes(3))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, StorageError::TooLarge { max: 3 }),
+        "{error}"
+    );
+    // A stream is counted as it goes.
+    let chunks = futures_util::stream::iter(vec![
+        Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"01")),
+        Ok(axum::body::Bytes::from_static(b"23")),
+    ]);
+    let error = storage
+        .put(Put::new("x", rwfw_core::storage::Body::stream(chunks)).max_bytes(3))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, StorageError::TooLarge { max: 3 }),
+        "{error}"
+    );
+    assert!(app.storage().files("files").is_empty());
+    app.storage().assert_no_pending().await;
+}
+
+#[tokio::test]
+async fn the_default_limit_is_max_file_mb() {
+    let app = boot_with(configured().config("storage.max_file_mb", 1)).await;
+    let big = vec![7u8; 1024 * 1024 + 1];
+    let error = app
+        .state()
+        .storage
+        .put(Put::new("x", big))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, StorageError::TooLarge { max: 1_048_576 }),
+        "{error}"
+    );
+}
+
+// --- delete ------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn delete_in_needs_a_transaction() {
+    let app = boot().await;
+    let file = csv(&app, b"x").await.claim_in(app.db()).await.unwrap();
+    let error = app
+        .state()
+        .storage
+        .delete_in(app.db(), file.key())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StorageError::NeedsTransaction), "{error}");
+    app.storage().assert_stored(file.key());
+}
+
+#[tokio::test]
+async fn delete_in_deletes_after_the_commit() {
+    let app = boot().await;
+    let file = csv(&app, b"x").await.claim_in(app.db()).await.unwrap();
+
+    // Rolled back: nothing goes.
+    let tx = app.db().begin().await.unwrap();
+    app.state()
+        .storage
+        .delete_in(&tx, &file.locator())
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    app.storage().assert_no_pending().await;
+    assert_eq!(app.storage().sweep().await.deleted, 0);
+    app.storage().assert_stored(file.key());
+
+    // Committed: the next round deletes it, with no wait.
+    let tx = app.db().begin().await.unwrap();
+    app.state()
+        .storage
+        .delete_in(&tx, file.key())
+        .await
+        .unwrap();
+    // Twice in the same transaction is once.
+    app.state()
+        .storage
+        .delete_in(&tx, file.key())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let rows = app.storage().pending().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, "delete");
+    let swept = app.storage().sweep().await;
+    assert_eq!((swept.deleted, swept.missing, swept.failed), (1, 0, 0));
+    app.storage().assert_missing(file.key());
+    app.storage().assert_no_pending().await;
+}
+
+#[tokio::test]
+async fn a_delete_of_what_is_not_there_counts_as_done() {
+    let app = boot().await;
+    let tx = app.db().begin().await.unwrap();
+    app.state()
+        .storage
+        .delete_in(&tx, "gone/a.txt")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let swept = app.storage().sweep().await;
+    assert_eq!((swept.deleted, swept.missing, swept.failed), (0, 1, 0));
+    app.storage().assert_no_pending().await;
+}
+
+#[tokio::test]
+async fn delete_prefix_in_deletes_everything_under_it() {
+    let app = boot().await;
+    let storage = &app.state().storage;
+    for key in [
+        "users/7/a.txt",
+        "users/7/b/c.txt",
+        "users/70/d.txt",
+        "users/8/e.txt",
+    ] {
+        storage
+            .put(Put::at(key, b"x".as_slice()))
+            .await
+            .unwrap()
+            .claim_in(app.db())
+            .await
+            .unwrap();
+    }
+    let tx = app.db().begin().await.unwrap();
+    let error = storage.delete_prefix_in(&tx, "users/7").await.unwrap_err();
+    assert!(matches!(error, StorageError::InvalidKey { .. }), "{error}");
+    storage.delete_prefix_in(&tx, "users/7/").await.unwrap();
+    tx.commit().await.unwrap();
+    let swept = app.storage().sweep().await;
+    assert_eq!(swept.deleted, 2);
+    let keys: Vec<String> = app
+        .storage()
+        .files("files")
+        .into_iter()
+        .map(|file| file.key)
+        .collect();
+    assert_eq!(keys, ["users/70/d.txt", "users/8/e.txt"]);
+    app.storage().assert_no_pending().await;
+}
+
+#[tokio::test]
+async fn delete_now_is_for_tools() {
+    let app = boot().await;
+    let file = csv(&app, b"x").await.claim_in(app.db()).await.unwrap();
+    app.state().storage.delete(file.key()).await.unwrap();
+    app.state().storage.delete(file.key()).await.unwrap();
+    app.storage().assert_missing(file.key());
+}
+
+#[tokio::test]
+async fn a_failure_keeps_the_row_and_comes_back_in_10_minutes() {
+    let app = boot().await;
+    let file = csv(&app, b"x").await.claim_in(app.db()).await.unwrap();
+    let tx = app.db().begin().await.unwrap();
+    app.state()
+        .storage
+        .delete_in(&tx, file.key())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    app.storage().fail_next(StorageOp::Delete);
+    let swept = app.storage().sweep().await;
+    assert_eq!((swept.deleted, swept.failed), (0, 1));
+    let rows = app.storage().pending().await;
+    assert_eq!(rows[0].attempts, 1);
+    let error = rows[0].last_error.clone().unwrap();
+    assert!(error.contains("503"), "{error}");
+    let health = app.get("/health").send().await.json_value();
+    assert_eq!(health["storage"]["failing"], 1, "{health}");
+    let last = health["storage"]["last_errors"]["files"]["error"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(last.contains("503"), "{health}");
+
+    // The mark holds the row for 10 minutes.
+    app.travel(TimeDelta::minutes(9));
+    assert_eq!(app.storage().sweep().await, Swept::default());
+    app.storage().assert_stored(file.key());
+    app.travel(TimeDelta::minutes(2));
+    let swept = app.storage().sweep().await;
+    assert_eq!((swept.deleted, swept.failed), (1, 0));
+    app.storage().assert_missing(file.key());
+    app.storage().assert_no_pending().await;
+}
+
+#[tokio::test]
+async fn a_key_with_a_delete_waiting_is_taken() {
+    let app = boot().await;
+    let tx = app.db().begin().await.unwrap();
+    app.state()
+        .storage
+        .delete_in(&tx, "reports/a.csv")
+        .await
+        .unwrap();
+    if !is_sqlite(&app) {
+        // Not committed: the put waits for the row's lock 2 s at most.
+        let started = std::time::Instant::now();
+        let error = app
+            .state()
+            .storage
+            .put(Put::at("reports/a.csv", b"x".as_slice()))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, StorageError::Exists(_)), "{error}");
+        let waited = started.elapsed();
+        assert!(waited < Duration::from_secs(4), "{waited:?}");
+    }
+    tx.commit().await.unwrap();
+    let error = app
+        .state()
+        .storage
+        .put(Put::at("reports/a.csv", b"x".as_slice()))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StorageError::Exists(_)), "{error}");
+    app.storage().sweep().await;
+    app.state()
+        .storage
+        .put(Put::at("reports/a.csv", b"x".as_slice()))
+        .await
+        .unwrap()
+        .claim_in(app.db())
+        .await
+        .unwrap();
+    app.storage().assert_stored("reports/a.csv");
+}
+
+#[tokio::test]
+async fn a_key_of_512_bytes_goes_all_the_way() {
+    let app = boot().await;
+    let key = format!("x/{}/{}", "a".repeat(254), "b".repeat(255));
+    assert_eq!(key.len(), 512);
+    let storage = &app.state().storage;
+    storage
+        .put(Put::at(&key, b"x".as_slice()))
+        .await
+        .unwrap()
+        .claim_in(app.db())
+        .await
+        .unwrap();
+    let tx = app.db().begin().await.unwrap();
+    storage.delete_in(&tx, &key).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(app.storage().sweep().await.deleted, 1);
+    app.storage().assert_missing(&key);
+    let error = storage
+        .put(Put::at(&format!("{key}c"), b"x".as_slice()))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StorageError::InvalidKey { .. }), "{error}");
+}
+
+#[tokio::test]
+async fn delete_prefix_in_goes_in_batches() {
+    let app = boot().await;
+    let storage = &app.state().storage;
+    for n in 0..1001 {
+        storage
+            .put(Put::at(&format!("many/{n:04}.txt"), b"x".as_slice()))
+            .await
+            .unwrap()
+            .claim_in(app.db())
+            .await
+            .unwrap();
+    }
+    let tx = app.db().begin().await.unwrap();
+    storage.delete_prefix_in(&tx, "many/").await.unwrap();
+    tx.commit().await.unwrap();
+    // A batch of 1000, the cursor, then the last one, in the same round.
+    let swept = app.storage().sweep().await;
+    assert_eq!((swept.deleted, swept.failed), (1001, 0));
+    assert!(app.storage().files("files").is_empty());
+    app.storage().assert_no_pending().await;
+}
+
+#[tokio::test]
+async fn a_row_of_a_disk_gone_from_the_config_waits_for_it() {
+    let app = boot().await;
+    let db = app.db();
+    let text = uuid::Uuid::now_v7().to_string();
+    let (table, id) = match db.get_database_backend() {
+        DatabaseBackend::Sqlite => (sql!("rwfw_storage_pending"), sql!("{text}")),
+        _ => (sql!("public.rwfw_storage_pending"), sql!("{text}::uuid")),
+    };
+    let now = Sql::time(app.now());
+    sql!(
+        "INSERT INTO {table} (id, disk, key, kind, tenant_id, created_at, expires_at)
+         VALUES ({id}, 'old', 'a.txt', 'delete', '', {now}, {now})"
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    let swept = app.storage().sweep().await;
+    assert_eq!((swept.deleted, swept.failed), (0, 1));
+    let rows = app.storage().pending().await;
+    assert_eq!(
+        rows[0].last_error.as_deref(),
+        Some("the disk is not in the config")
+    );
+    let health = app.get("/health").send().await.json_value();
+    assert_eq!(health["storage"]["gone_disks"][0], "old", "{health}");
+}
+
+// --- tenants -----------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_tenant_writes_under_its_prefix_and_reads_nothing_else() {
+    let app = boot().await;
+    let acme = app.state().storage.for_tenant(&Scope::new().tenant("acme"));
+    let other = app
+        .state()
+        .storage
+        .for_tenant(&Scope::new().tenant("Other Co"));
+    let mine = acme
+        .put(Put::new("docs", b"a".as_slice()).content_type("text/plain"))
+        .await
+        .unwrap()
+        .claim_in(app.db())
+        .await
+        .unwrap();
+    assert!(
+        mine.key().starts_with("tenants/acme/docs/"),
+        "{}",
+        mine.key()
+    );
+    let theirs = other
+        .put(Put::at("docs/x.txt", b"b".as_slice()))
+        .await
+        .unwrap()
+        .claim_in(app.db())
+        .await
+        .unwrap();
+    assert!(theirs.key().starts_with("tenants/h."), "{}", theirs.key());
+    assert!(theirs.key().ends_with("/docs/x.txt"), "{}", theirs.key());
+
+    assert!(acme.exists(mine.key()).await.unwrap());
+    let error = acme.get(theirs.key()).await.unwrap_err();
+    assert!(matches!(error, StorageError::OtherTenant(_)), "{error}");
+    assert_eq!(error.status(), axum::http::StatusCode::NOT_FOUND);
+    let listing = acme.list("docs/", None).await.unwrap();
+    assert_eq!(listing.entries.len(), 1);
+    assert_eq!(listing.entries[0].key, mine.key());
+
+    // A prefix of the tenant is under its own.
+    let tx = app.db().begin().await.unwrap();
+    other.delete_prefix_in(&tx, "docs/").await.unwrap();
+    tx.commit().await.unwrap();
+    let rows = app.storage().pending().await;
+    assert!(rows[0].key.starts_with("tenants/h."), "{rows:?}");
+    assert!(rows[0].key.ends_with("/docs/"), "{rows:?}");
+    app.storage().sweep().await;
+    app.storage().assert_missing(theirs.key());
+    app.storage().assert_stored(mine.key());
+
+    // A tenant's data goes whole.
+    let tx = app.db().begin().await.unwrap();
+    acme.delete_all_in(&tx).await.unwrap();
+    tx.commit().await.unwrap();
+    let rows = app.storage().pending().await;
+    assert_eq!(rows[0].kind, "delete_prefix");
+    assert_eq!(rows[0].key, "tenants/acme/");
+    assert_eq!(rows[0].tenant, "acme");
+    app.storage().sweep().await;
+    app.storage().assert_missing(mine.key());
+    app.storage().assert_no_pending().await;
+}
+
+// --- the database ------------------------------------------------------------------------
+
+#[tokio::test]
+async fn on_sqlite_a_put_inside_a_transaction_is_busy() {
+    let app = boot().await;
+    if !is_sqlite(&app) {
+        return;
+    }
+    // The app's own pool, of one connection: a handler's `db.begin()`.
+    let tx = app.state().db.begin().await.unwrap();
+    let started = std::time::Instant::now();
+    let error = app
+        .state()
+        .storage
+        .put(Put::new("x", b"x".as_slice()))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StorageError::Busy), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(3));
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn on_postgres_a_claim_not_committed_is_skipped_by_the_maintenance() {
+    let app = boot().await;
+    if is_sqlite(&app) {
+        return;
+    }
+    let pending = csv(&app, b"x").await;
+    let key = pending.key().to_string();
+    let tx = app.db().begin().await.unwrap();
+    let file = pending.claim_in(&tx).await.unwrap();
+    // The row is past its time, but locked by the claim.
+    app.travel(TimeDelta::hours(25));
+    assert_eq!(app.storage().sweep().await.deleted, 0);
+    tx.commit().await.unwrap();
+    app.storage().assert_stored(file.key());
+    assert_eq!(app.storage().sweep().await.deleted, 0);
+    app.storage().assert_stored(&key);
+}
+
+#[tokio::test]
+async fn on_postgres_put_does_not_take_a_connection_of_the_app() {
+    let app = boot().await;
+    if is_sqlite(&app) {
+        return;
+    }
+    // A handler's transaction is open; the put goes through the services' pool.
+    let tx = app.db().begin().await.unwrap();
+    let pending = csv(&app, b"x").await;
+    pending.claim_in(&tx).await.unwrap();
+    tx.commit().await.unwrap();
+    app.storage().assert_no_pending().await;
+}
+
+// --- health ------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn health_shows_the_disks_and_the_rows_that_wait() {
+    let app = boot().await;
+    let pending = csv(&app, b"x").await;
+    let key = pending.key().to_string();
+    std::mem::forget(pending);
+    app.travel(TimeDelta::hours(25));
+    let health = app.get("/health").send().await.json_value();
+    let storage = &health["storage"];
+    assert_eq!(storage["table"], true, "{health}");
+    assert_eq!(storage["disks"]["files"]["driver"], "memory");
+    assert_eq!(storage["disks"]["media"]["driver"], "memory");
+    assert_eq!(storage["expired"], 1, "{health}");
+    assert_eq!(storage["oldest_secs"], 3600, "{health}");
+    assert_eq!(storage["failing"], 0);
+    app.storage().sweep().await;
+    app.storage().assert_missing(&key);
+    let health = app.get("/health").send().await.json_value();
+    assert_eq!(health["storage"]["expired"], 0, "{health}");
+}
+
+// --- the worker --------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_worker_starts_for_the_storage_with_no_job() {
+    let app = boot().await;
+    let handle = rwfw_core::jobs::Worker::start(app.state().clone())
+        .await
+        .unwrap();
+    assert!(!handle.is_off());
+    handle.shutdown(Duration::from_secs(1)).await;
+
+    let off = boot_with(TestApp::builder()).await;
+    let handle = rwfw_core::jobs::Worker::start(off.state().clone())
+        .await
+        .unwrap();
+    assert!(handle.is_off());
+}

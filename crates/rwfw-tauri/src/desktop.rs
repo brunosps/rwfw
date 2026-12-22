@@ -56,8 +56,8 @@ where
 /// Boot `router_factory` in-process on a loopback port, open a webview window
 /// pointed at it, and cancel the server when that window closes. Call from a
 /// Tauri `setup` hook. Migrations are the caller's responsibility (run them
-/// before building the window). It runs no job: with jobs on in `config` it refuses, and the app
-/// calls [`attach_app`].
+/// before building the window). It runs no job: with jobs on in `config`, or a `storage:`
+/// section, it refuses, and the app calls [`attach_app`].
 pub fn attach<F, Fut>(app: &tauri::App, config: AppConfig, router_factory: F) -> anyhow::Result<()>
 where
     F: FnOnce(AppConfig) -> Fut + Send + 'static,
@@ -67,6 +67,12 @@ where
         anyhow::bail!(
             "jobs are registered, but rwfw_tauri::desktop::attach cannot run them: call \
              attach_app(app, config, build_app)"
+        );
+    }
+    if matches!(config.storage(), Ok(Some(_))) && !config.is_test_harness() {
+        anyhow::bail!(
+            "the config has a storage: section, whose maintenance runs in the worker, but \
+             rwfw_tauri::desktop::attach runs none: call attach_app(app, config, build_app)"
         );
     }
     // Tauri's async runtime is Tokio; block the setup hook on async boot.

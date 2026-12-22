@@ -119,6 +119,8 @@ rwfw-macros = { path = "../rwfw-macros", version = "=0.1.0-alpha.28" }
 # (already in the tree through tokio).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# The storage: the local disk's reads as a stream.
+tokio-util = { version = "0.7", features = ["io"] }
 
 [[test]]
 name = "testing"

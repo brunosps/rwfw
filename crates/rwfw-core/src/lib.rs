@@ -39,6 +39,7 @@ pub mod scope;
 pub mod security;
 pub(crate) mod services;
 pub mod sql;
+pub mod storage;
 pub mod streams;
 #[cfg(feature = "testing")]
 pub mod testing;
