@@ -487,6 +487,8 @@ pub(crate) struct Row {
     pub attempts: i32,
     pub last_error: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
+    /// The multipart upload of an S3 put, noted after its `Create`.
+    pub upload_id: Option<String>,
 }
 
 impl Table {
@@ -494,8 +496,8 @@ impl Table {
     pub(crate) async fn all(&self) -> Result<Vec<Row>, DbErr> {
         let t = table(self.backend());
         sql!(
-            "SELECT disk, key, kind, tenant_id, attempts, last_error, expires_at FROM {t}
-             ORDER BY disk, key"
+            "SELECT disk, key, kind, tenant_id, attempts, last_error, expires_at, upload_id
+             FROM {t} ORDER BY disk, key"
         )
         .all(&self.db)
         .await?
@@ -509,6 +511,7 @@ impl Table {
                 attempts: row.try_get("", "attempts")?,
                 last_error: row.try_get("", "last_error")?,
                 expires_at: crate::sql::get_time(row, "expires_at")?,
+                upload_id: row.try_get("", "upload_id")?,
             })
         })
         .collect()

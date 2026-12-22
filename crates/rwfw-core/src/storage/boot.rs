@@ -54,6 +54,11 @@ pub(crate) async fn setup(
     let mut disks: BTreeMap<String, Arc<dyn Driver>> = BTreeMap::new();
     let mut memories = BTreeMap::new();
     let mut locals = Vec::new();
+    // The memory of the S3 parts in flight, in MiB, shared by every S3 disk of the process.
+    #[cfg(feature = "s3")]
+    let upload_memory = Arc::new(tokio::sync::Semaphore::new(
+        usize::try_from(config.upload_memory_mb).unwrap_or(usize::MAX),
+    ));
     for (name, disk) in &config.disks {
         let driver: Arc<dyn Driver> = match disk {
             DiskConfig::Memory => {
@@ -76,8 +81,30 @@ pub(crate) async fn setup(
                 locals.push((name.clone(), root.clone()));
                 Arc::new(Local::new(root))
             }
+            #[cfg(feature = "s3")]
+            DiskConfig::S3(s3) => {
+                // Read once, here; `check_environment` already said they exist.
+                let read = |variable: &str| {
+                    std::env::var(variable).with_context(|| {
+                        format!("storage: the disk `{name}` needs {variable} in the environment")
+                    })
+                };
+                let key_id = read(&s3.access_key_id_env)?;
+                let secret = read(&s3.secret_access_key_env)?;
+                let driver = super::s3::S3::new(
+                    s3,
+                    &key_id,
+                    &secret,
+                    upload_memory.clone(),
+                    config.upload_memory_mb,
+                )
+                .with_context(|| format!("storage: the disk `{name}`"))?;
+                Arc::new(driver)
+            }
+            // `config::read` refuses an s3 disk without the feature.
+            #[cfg(not(feature = "s3"))]
             DiskConfig::S3(_) => anyhow::bail!(
-                "storage: the disk `{name}` uses the driver s3, which this build does not have yet"
+                "storage.disks.{name} uses driver s3, which needs the `s3` feature of rwfw-core"
             ),
         };
         disks.insert(name.clone(), driver);

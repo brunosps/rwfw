@@ -163,6 +163,23 @@ impl Storage {
         let resolved = self.resolve(key)?;
         let minutes = serve.minutes.unwrap_or(shared.config.url_minutes);
         let expires = expiry(shared.table.clock().now().timestamp(), minutes);
+        #[cfg(feature = "s3")]
+        if let Some(s3) = resolved.driver.as_s3() {
+            // The provider's presigned GET: signed at the start of the half window, as the
+            // local URL, so it is the same URL through it.
+            let window = i64::from(minutes.clamp(1, MAX_MINUTES)) * 60;
+            let start = u64::try_from(expires - window).unwrap_or(0);
+            let mime = types::type_of_key(&resolved.key);
+            let disposition = disposition(&serve.mode, &mime)
+                .and_then(|value| value.to_str().ok().map(str::to_string));
+            return s3.presigned_get(
+                &resolved.key,
+                types::served_type(&mime),
+                disposition.as_deref(),
+                std::time::UNIX_EPOCH + Duration::from_secs(start),
+                Duration::from_secs(window.unsigned_abs()),
+            );
+        }
         let (mode, name) = serve.mode.letter_and_name();
         let signature = URL_SAFE_NO_PAD.encode(
             mac(
@@ -231,25 +248,29 @@ impl Storage {
     }
 }
 
-/// The headers of section 8 for `key` served as `mode`: the type, the disposition, `nosniff`
-/// and a sandbox.
-fn file_headers(headers: &mut HeaderMap, key: &str, mode: &Mode) {
-    let mime = types::type_of_key(key);
-    let binary = types::is_binary(&mime);
-    let served = types::served_type(&mime);
-    if let Ok(value) = HeaderValue::from_str(served) {
-        headers.insert(header::CONTENT_TYPE, value);
-    }
-    let disposition = match mode {
-        _ if binary => Some(http::content_disposition(false, None)),
+/// The `Content-Disposition` of a file of type `mime` served as `mode` (section 8): the binary
+/// types are always `attachment`; `None` for a trusted file out of the inline types.
+fn disposition(mode: &Mode, mime: &str) -> Option<HeaderValue> {
+    match mode {
+        _ if types::is_binary(mime) => Some(http::content_disposition(false, None)),
         Mode::Attachment(name) => Some(http::content_disposition(false, name.as_deref())),
-        Mode::Inline | Mode::Trusted if types::is_inline(&mime) => {
+        Mode::Inline | Mode::Trusted if types::is_inline(mime) => {
             Some(http::content_disposition(true, None))
         }
         Mode::Inline => Some(http::content_disposition(false, None)),
         Mode::Trusted => None,
-    };
-    if let Some(disposition) = disposition {
+    }
+}
+
+/// The headers of section 8 for `key` served as `mode`: the type, the disposition, `nosniff`
+/// and a sandbox.
+fn file_headers(headers: &mut HeaderMap, key: &str, mode: &Mode) {
+    let mime = types::type_of_key(key);
+    let served = types::served_type(&mime);
+    if let Ok(value) = HeaderValue::from_str(served) {
+        headers.insert(header::CONTENT_TYPE, value);
+    }
+    if let Some(disposition) = disposition(mode, &mime) {
         headers.insert(header::CONTENT_DISPOSITION, disposition);
     }
     headers.insert(

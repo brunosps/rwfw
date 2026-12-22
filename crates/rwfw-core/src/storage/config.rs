@@ -74,8 +74,8 @@ pub struct S3Config {
     pub part_mb: u64,
 }
 
-// The s3 feature arrives in stage 3.
-const S3_ENABLED: bool = false;
+/// Whether this build has the S3 driver.
+const S3_ENABLED: bool = cfg!(feature = "s3");
 
 /// The keys of `storage:` but `disks`.
 #[derive(Deserialize)]
@@ -950,6 +950,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "s3"))]
     #[test]
     fn an_s3_disk_needs_the_feature() {
         let message = error(&s3(""));

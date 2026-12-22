@@ -25,6 +25,8 @@
 //!   (`docs/LIMITS.md`). They read the tables, not the declarations.
 //! - `mail:list`, `mail:show` and `mail:retry` look at the mail ledger and send a mail again;
 //!   `mail:send-test` sends a fixed message straight through a transport (`docs/MAIL.md`).
+//! - `storage:check [<disk>]` writes, reads and deletes a probe on each disk, and checks the
+//!   bucket and its CORS on S3 (`docs/STORAGE.md`).
 //! - `<module>:<command>` runs a command a module declares in `Module::commands`, after every
 //!   module's `check` (`docs/MODULES.md`).
 //!
@@ -117,6 +119,9 @@ where
         }
         command if crate::mail::admin::COMMANDS.contains(&command) => {
             crate::mail::admin::run(command, rest, config, out).await
+        }
+        command if crate::storage::admin::COMMANDS.contains(&command) => {
+            crate::storage::admin::run(command, rest, config, out).await
         }
         other => match other.split_once(':') {
             Some((module, name)) => {

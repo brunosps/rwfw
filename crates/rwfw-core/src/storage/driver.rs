@@ -18,6 +18,19 @@ pub(crate) struct Write {
     /// Whether the object is stored with `Content-Disposition: attachment` (the S3 driver writes
     /// the header; the others serve by the type at read time).
     pub attachment: bool,
+    /// `Put::at`: on S3, `If-None-Match: *`, so a key taken meanwhile is a 412. The local and
+    /// memory disks never overwrite anyway.
+    pub exclusive: bool,
+    /// Where the S3 driver notes the `UploadId` of a multipart upload.
+    pub note: Option<UploadNote>,
+}
+
+/// The pending row of a put, which gets the `UploadId` right after the `Create`: the
+/// maintenance aborts the upload of a process that died.
+#[derive(Clone, Debug)]
+pub(crate) struct UploadNote {
+    pub table: super::pending::Table,
+    pub id: uuid::Uuid,
 }
 
 #[async_trait::async_trait]
@@ -61,5 +74,16 @@ pub(crate) trait Driver: Send + Sync + std::fmt::Debug {
     /// than `older_than`. Nothing elsewhere.
     async fn sweep_temporary(&self, _older_than: Duration) -> Result<(), StorageError> {
         Ok(())
+    }
+
+    /// The largest object the driver can write, when it has a limit (S3: 10 000 parts).
+    fn max_object(&self) -> Option<u64> {
+        None
+    }
+
+    /// The S3 driver, for what only it does: the presigned URLs and `storage:check`.
+    #[cfg(feature = "s3")]
+    fn as_s3(&self) -> Option<&super::s3::S3> {
+        None
     }
 }

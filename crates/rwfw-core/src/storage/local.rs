@@ -627,6 +627,8 @@ mod tests {
         Write {
             content_type: "application/octet-stream".to_string(),
             attachment: false,
+            exclusive: false,
+            note: None,
         }
     }
 

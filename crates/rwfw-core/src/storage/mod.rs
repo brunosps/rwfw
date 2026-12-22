@@ -13,6 +13,7 @@
 // The stage 1 skeleton: the parts land one by one.
 #![allow(dead_code)]
 
+pub(crate) mod admin;
 mod body;
 pub(crate) mod boot;
 pub(crate) mod config;
@@ -28,6 +29,8 @@ pub(crate) mod memory;
 pub(crate) mod pending;
 mod put;
 mod read;
+#[cfg(feature = "s3")]
+mod s3;
 pub(crate) mod serve;
 mod sniff;
 mod types;
@@ -266,9 +269,16 @@ impl Storage {
         let max = put
             .max_bytes
             .unwrap_or(shared.config.max_file_mb.saturating_mul(MIB));
+        // On S3, a limit above 10 000 parts could not be kept: refused before anything starts.
+        if let Some(most) = driver.max_object()
+            && max > most
+        {
+            return Err(StorageError::TooLarge { max: most });
+        }
         if put.body.known_size().is_some_and(|size| size > max) {
             return Err(StorageError::TooLarge { max });
         }
+        let exclusive = matches!(put.target, Target::At(_));
         let filename = put.filename.as_deref().and_then(filename::clean);
         let lives = chrono::TimeDelta::hours(i64::from(shared.config.pending_hours));
         let row = NewRow {
@@ -290,6 +300,11 @@ impl Storage {
         let write = Write {
             content_type: types::served_type(&stored).to_string(),
             attachment: !types::is_inline(&stored),
+            exclusive,
+            note: Some(driver::UploadNote {
+                table: shared.table.clone(),
+                id,
+            }),
         };
         let written = async {
             let stream = put.body.into_stream().await?;

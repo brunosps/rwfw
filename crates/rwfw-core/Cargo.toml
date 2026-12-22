@@ -23,6 +23,8 @@ testing = ["dep:scraper", "dep:fake", "dep:tokio-tungstenite"]
 # The `ses` mail driver (R22): SigV4 signing without the AWS SDK. Off by default, so an app that
 # does not send through SES does not build the signer.
 ses = ["dep:aws-sigv4", "dep:aws-credential-types", "dep:aws-smithy-runtime-api"]
+# The `s3` storage driver (R27): the same signer, and the XML of the S3 answers. Off by default.
+s3 = ["dep:aws-sigv4", "dep:aws-credential-types", "dep:aws-smithy-runtime-api", "dep:quick-xml", "reqwest/stream"]
 
 [dependencies]
 # The checksum of a migration: SipHash-1-3 with zero keys, which is what `DefaultHasher` gives
@@ -93,6 +95,8 @@ idna = "1"
 aws-sigv4 = { version = "1.7", optional = true }
 aws-credential-types = { version = "1", optional = true }
 aws-smithy-runtime-api = { version = "1", features = ["client"], optional = true }
+# The XML of the S3 answers (feature `s3`).
+quick-xml = { version = "0.42", features = ["serialize"], optional = true }
 # The client of `TestApp::socket` (feature `testing`).
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"], optional = true }
 # The CSS selectors of the test asserts (feature `testing`).
