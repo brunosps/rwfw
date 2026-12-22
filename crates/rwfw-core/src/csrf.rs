@@ -6,18 +6,24 @@
 //! value back as the `X-CSRF-Token` header on form submissions; the middleware
 //! verifies that header against the cookie for mutating, form-encoded requests.
 //! A form posted without Turbo (`data-turbo="false"`, or before Turbo loads)
-//! has no header: then the `_csrf` field of a form-encoded body is checked.
+//! has no header: then the `_csrf` field of a form-encoded body is checked, or,
+//! in a `multipart/form-data` body, the `_csrf` field that has to come first.
 //!
 //! JSON bodies, `/api/*`, and SSO callbacks are exempt (they rely on
 //! SameSite cookies, not a double-submit token); browser-driven form posts are
 //! always verified.
 
-use axum::body::Body;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::Request;
 use axum::http::header::{CONTENT_TYPE, COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use hyper::body::{Frame, SizeHint};
 
 pub const CSRF_COOKIE: &str = "rwfw_csrf";
 pub const CSRF_HEADER: &str = "x-csrf-token";
@@ -27,6 +33,17 @@ pub const CSRF_FIELD: &str = "_csrf";
 /// Largest form body read for its `_csrf` field, the same as axum's default
 /// body limit. A bigger form posted without the header is refused.
 pub(crate) const FORM_FIELD_LIMIT: usize = 2 * 1024 * 1024;
+
+/// A `multipart/form-data` body posted without the header: its first part, the
+/// `_csrf` field, has to end within this many bytes of the body. The limit is on
+/// the position and not on what was read, since one frame can hold far more.
+pub(crate) const MULTIPART_FIELD_LIMIT: usize = 16 * 1024;
+
+/// How long the multipart reader waits for the next piece of the body.
+const READ_IDLE: Duration = Duration::from_secs(30);
+
+const INVALID: &str = "CSRF token missing or invalid";
+const MULTIPART_REFUSED: &str = "CSRF token missing: put the _csrf field first in a multipart form";
 
 /// The current request's CSRF token, inserted into request extensions by
 /// [`csrf_middleware`] and read by the shared-props middleware.
@@ -78,12 +95,15 @@ pub async fn csrf_middleware(mut request: Request, next: Next) -> Response {
     if mutating && requires_csrf(&path, request.headers()) {
         let (submitted, checked) = submitted_token(request).await;
         request = checked;
-        let valid = matches!(
-            (cookie_token.as_deref(), submitted.as_deref()),
-            (Some(cookie), Some(sent)) if verify_token(sent, cookie)
-        );
-        if !valid {
-            return (StatusCode::FORBIDDEN, "CSRF token missing or invalid").into_response();
+        let refusal = match (cookie_token.as_deref(), submitted) {
+            (Some(cookie), Ok(sent)) if verify_token(&sent, cookie) => None,
+            (_, Err(message)) => Some(message),
+            _ => Some(INVALID),
+        };
+        if let Some(message) = refusal {
+            // The rest of a multipart body is not read: no time spent on a
+            // request without the token.
+            return (StatusCode::FORBIDDEN, message).into_response();
         }
     }
 
@@ -102,22 +122,37 @@ pub async fn csrf_middleware(mut request: Request, next: Next) -> Response {
 }
 
 /// The token the request carries: the `X-CSRF-Token` header, or else the
-/// `_csrf` field of a form-encoded body. Reading the field buffers the body;
-/// the returned request carries the same bytes on to the handler.
-async fn submitted_token(request: Request) -> (Option<String>, Request) {
+/// `_csrf` field of a form-encoded body, or the first part of a multipart one.
+/// Reading the field buffers the body (all of a form-encoded one, the start of a
+/// multipart one); the returned request carries the same bytes on to the handler.
+/// The error is the message of the 403.
+async fn submitted_token(request: Request) -> (Result<String, &'static str>, Request) {
     if let Some(sent) = request
         .headers()
         .get(CSRF_HEADER)
         .and_then(|value| value.to_str().ok())
     {
-        return (Some(sent.to_string()), request);
+        return (Ok(sent.to_string()), request);
+    }
+    if let Some(boundary) = multipart_boundary(request.headers()) {
+        let Some(boundary) = boundary else {
+            return (Err(MULTIPART_REFUSED), request);
+        };
+        let (parts, body) = request.into_parts();
+        return match first_part_token(body, &boundary, READ_IDLE).await {
+            Some((token, body)) => (Ok(token), Request::from_parts(parts, body)),
+            None => (
+                Err(MULTIPART_REFUSED),
+                Request::from_parts(parts, Body::empty()),
+            ),
+        };
     }
     if !is_form_urlencoded(request.headers()) {
-        return (None, request);
+        return (Err(INVALID), request);
     }
     let (parts, body) = request.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, FORM_FIELD_LIMIT).await else {
-        return (None, Request::from_parts(parts, Body::empty()));
+        return (Err(INVALID), Request::from_parts(parts, Body::empty()));
     };
     let field = serde_urlencoded::from_bytes::<Vec<(String, String)>>(&bytes)
         .ok()
@@ -126,7 +161,278 @@ async fn submitted_token(request: Request) -> (Option<String>, Request) {
                 .into_iter()
                 .find_map(|(key, value)| (key == CSRF_FIELD).then_some(value))
         });
-    (field, Request::from_parts(parts, Body::from(bytes)))
+    (
+        field.ok_or(INVALID),
+        Request::from_parts(parts, Body::from(bytes)),
+    )
+}
+
+/// `None` when the body is not `multipart/form-data`; `Some(None)` when it is,
+/// without exactly one valid `boundary` parameter.
+fn multipart_boundary(headers: &HeaderMap) -> Option<Option<String>> {
+    let value = headers.get(CONTENT_TYPE)?.to_str().ok()?;
+    let mut params = value.split(';');
+    let mime = params.next()?.trim();
+    if !mime.eq_ignore_ascii_case("multipart/form-data") {
+        return None;
+    }
+    let mut boundary = None;
+    for param in params {
+        let Some((key, value)) = param.trim().split_once('=') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case("boundary") {
+            continue;
+        }
+        if boundary.is_some() {
+            return Some(None);
+        }
+        let value = value.trim();
+        let value = match value.strip_prefix('"') {
+            Some(quoted) => match quoted.strip_suffix('"') {
+                Some(inner) => inner,
+                None => return Some(None),
+            },
+            None => value,
+        };
+        boundary = Some(value.to_string());
+    }
+    Some(boundary.filter(|boundary| valid_boundary(boundary)))
+}
+
+/// RFC 2046: 1 to 70 of `bchars`, not ending with a space.
+fn valid_boundary(boundary: &str) -> bool {
+    (1..=70).contains(&boundary.len())
+        && !boundary.ends_with(' ')
+        && boundary
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"'()+_,-./:=? ".contains(&b))
+}
+
+/// Read a multipart body until its first part ends, and return the `_csrf`
+/// value with a body that hands the handler the bytes already read and then
+/// the rest. `None` refuses: the part is not `_csrf`, it ends past
+/// [`MULTIPART_FIELD_LIMIT`], the body has a preamble, ends early, fails, or
+/// stops for `idle`.
+async fn first_part_token(
+    mut body: Body,
+    boundary: &str,
+    idle: Duration,
+) -> Option<(String, Body)> {
+    let mut read = Vec::new();
+    loop {
+        match scan_first_part(&read, boundary, MULTIPART_FIELD_LIMIT) {
+            Scan::Token(token) => {
+                let prefix = Bytes::from(read);
+                return Some((
+                    token,
+                    Body::new(Prefixed {
+                        prefix: Some(prefix),
+                        inner: body,
+                    }),
+                ));
+            }
+            Scan::Refuse => return None,
+            Scan::NeedMore => {}
+        }
+        let next = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx));
+        let frame = tokio::time::timeout(idle, next).await.ok()??.ok()?;
+        // Trailers before the first part ended: the body is over.
+        read.extend_from_slice(&frame.into_data().ok()?);
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Scan {
+    NeedMore,
+    Token(String),
+    Refuse,
+}
+
+/// Look for the end of the first part in the bytes read so far. The part has
+/// to end, with the `\r\n` or `--` after its closing delimiter, within `limit`
+/// bytes of the body.
+fn scan_first_part(read: &[u8], boundary: &str, limit: usize) -> Scan {
+    let window = &read[..read.len().min(limit)];
+    let more = || {
+        if read.len() >= limit {
+            Scan::Refuse
+        } else {
+            Scan::NeedMore
+        }
+    };
+
+    let opening = format!("--{boundary}\r\n");
+    if window.len() < opening.len() {
+        return if opening.as_bytes().starts_with(window) {
+            more()
+        } else {
+            Scan::Refuse
+        };
+    }
+    if !window.starts_with(opening.as_bytes()) {
+        return Scan::Refuse;
+    }
+    let after_opening = opening.len();
+    let Some(blank) = find(&window[after_opening..], b"\r\n\r\n") else {
+        return more();
+    };
+    let headers = &window[after_opening..after_opening + blank];
+    if !is_csrf_disposition(headers) {
+        return Scan::Refuse;
+    }
+    let value_start = after_opening + blank + 4;
+    let delimiter = format!("\r\n--{boundary}");
+    let Some(end) = find(&window[value_start..], delimiter.as_bytes()) else {
+        return more();
+    };
+    let after = value_start + end + delimiter.len();
+    match window.get(after..after + 2) {
+        Some(b"\r\n") | Some(b"--") => {}
+        Some(_) => return Scan::Refuse,
+        None => return more(),
+    }
+    match std::str::from_utf8(&window[value_start..value_start + end]) {
+        Ok(token) => Scan::Token(token.to_string()),
+        Err(_) => Scan::Refuse,
+    }
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// The part headers carry exactly one `Content-Disposition`, and it is
+/// `form-data; name="_csrf"` (quoted or not) without `filename` or `filename*`.
+/// Header names in any case; lines end with `\r\n`; anything else refuses.
+fn is_csrf_disposition(headers: &[u8]) -> bool {
+    let Ok(headers) = std::str::from_utf8(headers) else {
+        return false;
+    };
+    let mut disposition = None;
+    for line in headers.split("\r\n") {
+        let Some((name, value)) = line.split_once(':') else {
+            return false;
+        };
+        if name.is_empty() || !name.bytes().all(is_token_byte) || value.contains(['\r', '\n']) {
+            return false;
+        }
+        if name.eq_ignore_ascii_case("content-disposition") {
+            if disposition.is_some() {
+                return false;
+            }
+            disposition = Some(value.trim());
+        }
+    }
+    disposition
+        .and_then(parse_disposition)
+        .is_some_and(|params| {
+            !params
+                .iter()
+                .any(|(key, _)| key == "filename" || key == "filename*")
+                && params.iter().filter(|(key, _)| key == "name").count() == 1
+                && params
+                    .iter()
+                    .any(|(key, value)| key == "name" && value == CSRF_FIELD)
+        })
+}
+
+/// `form-data` and its parameters, keys in lower case. A quoted value ends at
+/// the next `"` and takes no backslash escapes (browsers percent-encode). A
+/// repeated key, or anything that does not parse, is `None`.
+fn parse_disposition(value: &str) -> Option<Vec<(String, String)>> {
+    let (kind, mut rest) = match value.split_once(';') {
+        Some((kind, rest)) => (kind, rest),
+        None => (value, ""),
+    };
+    if !kind.trim().eq_ignore_ascii_case("form-data") {
+        return None;
+    }
+    let mut params: Vec<(String, String)> = Vec::new();
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            return Some(params);
+        }
+        let (key, after_key) = rest.split_once('=')?;
+        let key = key.trim().to_ascii_lowercase();
+        if key.is_empty() || !key.bytes().all(is_token_byte) {
+            return None;
+        }
+        let after_key = after_key.trim_start();
+        let (value, after_value) = match after_key.strip_prefix('"') {
+            Some(quoted) => {
+                let end = quoted.find('"')?;
+                let value = &quoted[..end];
+                if value.contains('\\') {
+                    return None;
+                }
+                (value.to_string(), &quoted[end + 1..])
+            }
+            None => {
+                let end = after_key.find(';').unwrap_or(after_key.len());
+                let value = after_key[..end].trim();
+                if value.is_empty() || !value.bytes().all(is_token_byte) {
+                    return None;
+                }
+                (value.to_string(), &after_key[end..])
+            }
+        };
+        if params.iter().any(|(seen, _)| *seen == key) {
+            return None;
+        }
+        params.push((key, value));
+        let after_value = after_value.trim_start();
+        rest = match after_value.strip_prefix(';') {
+            Some(next) => next,
+            None if after_value.is_empty() => after_value,
+            None => return None,
+        };
+    }
+}
+
+/// RFC 9110 `tchar`.
+fn is_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
+/// The body the handler gets after the multipart reader: the bytes it read,
+/// then the rest of the request body, with the size hint and trailers intact.
+struct Prefixed {
+    prefix: Option<Bytes>,
+    inner: Body,
+}
+
+impl HttpBody for Prefixed {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        if let Some(prefix) = self.prefix.take() {
+            return Poll::Ready(Some(Ok(Frame::data(prefix))));
+        }
+        Pin::new(&mut self.inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.prefix.is_none() && self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        let extra = self.prefix.as_ref().map_or(0, |prefix| prefix.len() as u64);
+        let inner = self.inner.size_hint();
+        let mut hint = SizeHint::new();
+        hint.set_lower(inner.lower() + extra);
+        if let Some(upper) = inner.upper() {
+            hint.set_upper(upper + extra);
+        }
+        hint
+    }
 }
 
 pub(crate) fn is_form_urlencoded(headers: &HeaderMap) -> bool {
@@ -210,6 +516,14 @@ mod tests {
 
     /// A form post through the middleware; the handler echoes the body it got.
     async fn post(content_type: &str, header: Option<&str>, body: &str) -> (StatusCode, String) {
+        post_body(content_type, header, Body::from(body.to_string())).await
+    }
+
+    async fn post_body(
+        content_type: &str,
+        header: Option<&str>,
+        body: Body,
+    ) -> (StatusCode, String) {
         use tower::ServiceExt;
         let router = axum::Router::new()
             .route(
@@ -223,10 +537,7 @@ mod tests {
         if let Some(header) = header {
             request = request.header(CSRF_HEADER, header);
         }
-        let response = router
-            .oneshot(request.body(Body::from(body.to_string())).unwrap())
-            .await
-            .unwrap();
+        let response = router.oneshot(request.body(body).unwrap()).await.unwrap();
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
@@ -272,5 +583,314 @@ mod tests {
             post("text/plain", None, &body).await.0,
             StatusCode::FORBIDDEN
         );
+    }
+    const BOUNDARY: &str = "----rwfwBoundary7MA4YWxk";
+    const MULTIPART: &str = "multipart/form-data; boundary=----rwfwBoundary7MA4YWxk";
+
+    /// A part: the `Content-Disposition` parameters, extra header lines, the value.
+    fn part(disposition: &str, extra: &str, value: &str) -> String {
+        format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; {disposition}\r\n{extra}\r\n{value}\r\n"
+        )
+    }
+
+    fn body_of(parts: &[String]) -> String {
+        format!("{}--{BOUNDARY}--\r\n", parts.concat())
+    }
+
+    fn csrf_part(token: &str) -> String {
+        part(r#"name="_csrf""#, "", token)
+    }
+
+    fn file_part(size: usize) -> String {
+        let bytes: String = (0..size).map(|i| (b'a' + (i % 26) as u8) as char).collect();
+        part(
+            r#"name="file"; filename="a.bin""#,
+            "Content-Type: application/octet-stream\r\n",
+            &bytes,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_multipart_form_without_turbo_passes_with_the_csrf_field_first() {
+        // A file bigger than the 16 KiB of the first part reaches the handler whole.
+        let body = body_of(&[
+            csrf_part(TOKEN),
+            part(r#"name="title""#, "", "Oi"),
+            file_part(40_000),
+        ]);
+        assert_eq!(
+            post(MULTIPART, None, &body).await,
+            (StatusCode::OK, body.clone())
+        );
+
+        // In frames of every size, so the delimiters fall across them.
+        for size in [1, 7, 64, 1000, 16 * 1024 + 3] {
+            let chunks: Vec<Result<Bytes, std::io::Error>> = body
+                .as_bytes()
+                .chunks(size)
+                .map(|chunk| Ok(Bytes::copy_from_slice(chunk)))
+                .collect();
+            let streamed = Body::from_stream(futures_util::stream::iter(chunks));
+            assert_eq!(
+                post_body(MULTIPART, None, streamed).await,
+                (StatusCode::OK, body.clone()),
+                "frames of {size} bytes"
+            );
+        }
+
+        // The forms of the field and of the boundary that browsers and clients send.
+        let unquoted = body_of(&[part("name=_csrf", "", TOKEN), file_part(10)]);
+        assert_eq!(post(MULTIPART, None, &unquoted).await.0, StatusCode::OK);
+        let cased = body_of(&[
+            format!(
+                "--{BOUNDARY}\r\ncontent-DISPOSITION: Form-Data; NAME=\"_csrf\"\r\n\r\n{TOKEN}\r\n"
+            ),
+            file_part(10),
+        ]);
+        assert_eq!(post(MULTIPART, None, &cased).await.0, StatusCode::OK);
+        let quoted = format!("Multipart/Form-Data; charset=utf-8; boundary=\"{BOUNDARY}\"");
+        assert_eq!(post(&quoted, None, &body).await.0, StatusCode::OK);
+        let typed = body_of(&[part(
+            r#"name="_csrf""#,
+            "Content-Type: text/plain\r\n",
+            TOKEN,
+        )]);
+        assert_eq!(post(MULTIPART, None, &typed).await.0, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_multipart_form_without_the_csrf_field_first_is_refused() {
+        let refused = (StatusCode::FORBIDDEN, MULTIPART_REFUSED.to_string());
+        let cases = [
+            (
+                "second",
+                body_of(&[part(r#"name="title""#, "", "Oi"), csrf_part(TOKEN)]),
+            ),
+            ("missing", body_of(&[file_part(10)])),
+            (
+                "with filename",
+                body_of(&[part(r#"name="_csrf"; filename="t""#, "", TOKEN)]),
+            ),
+            (
+                "with filename*",
+                body_of(&[part(r#"name="_csrf"; filename*=UTF-8''t"#, "", TOKEN)]),
+            ),
+            (
+                "two names",
+                body_of(&[part(r#"name="x"; name="_csrf""#, "", TOKEN)]),
+            ),
+            (
+                "other name",
+                body_of(&[part(r#"name="_csrf2""#, "", TOKEN)]),
+            ),
+            (
+                "preamble",
+                format!("hello\r\n{}", body_of(&[csrf_part(TOKEN)])),
+            ),
+            (
+                "bare LF",
+                format!(
+                    "--{BOUNDARY}\nContent-Disposition: form-data; name=\"_csrf\"\n\n{TOKEN}\n--{BOUNDARY}--\n"
+                ),
+            ),
+            (
+                "folded header",
+                body_of(&[part(r#"name="_csrf""#, " folded\r\n", TOKEN)]),
+            ),
+            (
+                "escaped quote",
+                body_of(&[part(r#"name="_cs\"rf""#, "", TOKEN)]),
+            ),
+            (
+                "not form-data",
+                body_of(&[format!(
+                    "--{BOUNDARY}\r\nContent-Disposition: attachment; name=\"_csrf\"\r\n\r\n{TOKEN}\r\n"
+                )]),
+            ),
+            (
+                "two dispositions",
+                body_of(&[part(
+                    r#"name="_csrf""#,
+                    "Content-Disposition: form-data; name=\"x\"\r\n",
+                    TOKEN,
+                )]),
+            ),
+            (
+                "ends early",
+                format!(
+                    "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n{TOKEN}"
+                ),
+            ),
+            ("empty", String::new()),
+        ];
+        for (case, body) in cases {
+            assert_eq!(post(MULTIPART, None, &body).await, refused, "{case}");
+        }
+
+        // A wrong token in the right place is the plain refusal.
+        let wrong = body_of(&[csrf_part(&format!("ffff{}", &TOKEN[4..])), file_part(10)]);
+        assert_eq!(
+            post(MULTIPART, None, &wrong).await,
+            (StatusCode::FORBIDDEN, INVALID.to_string())
+        );
+
+        // The boundary: missing, repeated, or not one RFC 2046 allows.
+        let body = body_of(&[csrf_part(TOKEN)]);
+        for content_type in [
+            "multipart/form-data".to_string(),
+            format!("{MULTIPART}; boundary={BOUNDARY}"),
+            "multipart/form-data; boundary=a;b".to_string(),
+            format!("multipart/form-data; boundary=\"{BOUNDARY}"),
+            format!("multipart/form-data; boundary={}", "x".repeat(71)),
+        ] {
+            assert_eq!(
+                post(&content_type, None, &body).await,
+                refused,
+                "{content_type}"
+            );
+        }
+
+        // The header, when present, is what counts.
+        assert_eq!(
+            post(MULTIPART, Some(TOKEN), &body_of(&[file_part(10)]))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            post(MULTIPART, Some("bad"), &body).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn the_csrf_part_has_to_end_within_the_first_16_kib() {
+        // A padding header that puts the end of the part (the delimiter and the
+        // `\r\n` after it) exactly at the limit, and then one byte past it.
+        let bare = part(r#"name="_csrf""#, "X-Pad: \r\n", TOKEN);
+        let ends_at = bare.len() + BOUNDARY.len() + 4;
+        let fits = MULTIPART_FIELD_LIMIT - ends_at;
+        let padded = |pad: usize| {
+            body_of(&[
+                part(
+                    r#"name="_csrf""#,
+                    &format!("X-Pad: {}\r\n", "p".repeat(pad)),
+                    TOKEN,
+                ),
+                file_part(20_000),
+            ])
+        };
+        let at_limit = padded(fits);
+        assert_eq!(
+            post(MULTIPART, None, &at_limit).await,
+            (StatusCode::OK, at_limit.clone())
+        );
+        assert_eq!(
+            post(MULTIPART, None, &padded(fits + 1)).await,
+            (StatusCode::FORBIDDEN, MULTIPART_REFUSED.to_string())
+        );
+    }
+
+    #[test]
+    fn the_scan_finds_the_end_of_the_first_part() {
+        let body = body_of(&[csrf_part(TOKEN), file_part(10)]);
+        let bytes = body.as_bytes();
+        let end = csrf_part(TOKEN).len() + BOUNDARY.len() + 4;
+        for cut in 0..end {
+            assert_eq!(
+                scan_first_part(&bytes[..cut], BOUNDARY, MULTIPART_FIELD_LIMIT),
+                Scan::NeedMore,
+                "cut at {cut}"
+            );
+        }
+        assert_eq!(
+            scan_first_part(&bytes[..end], BOUNDARY, MULTIPART_FIELD_LIMIT),
+            Scan::Token(TOKEN.to_string())
+        );
+        // The last part of the body: the delimiter is followed by `--`.
+        let only = body_of(&[csrf_part(TOKEN)]);
+        assert_eq!(
+            scan_first_part(only.as_bytes(), BOUNDARY, MULTIPART_FIELD_LIMIT),
+            Scan::Token(TOKEN.to_string())
+        );
+        // A delimiter followed by anything else is not one.
+        let glued = format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n{TOKEN}\r\n--{BOUNDARY}x\r\n"
+        );
+        assert_eq!(
+            scan_first_part(glued.as_bytes(), BOUNDARY, MULTIPART_FIELD_LIMIT),
+            Scan::Refuse
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stalled_multipart_body_is_refused_after_the_idle_wait() {
+        use futures_util::StreamExt;
+        let opening = Bytes::from(format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n"
+        ));
+        let stream = futures_util::stream::iter([Ok::<_, std::io::Error>(opening)])
+            .chain(futures_util::stream::pending());
+        let started = std::time::Instant::now();
+        let read = first_part_token(
+            Body::from_stream(stream),
+            BOUNDARY,
+            Duration::from_millis(50),
+        )
+        .await;
+        assert!(read.is_none());
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// A body with data and then trailers, to see the trailers pass `Prefixed`.
+    struct WithTrailers(Vec<Frame<Bytes>>);
+
+    impl HttpBody for WithTrailers {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+            Poll::Ready((!self.0.is_empty()).then(|| Ok(self.0.remove(0))))
+        }
+    }
+
+    #[tokio::test]
+    async fn the_handler_gets_the_size_hint_and_the_trailers() {
+        let prefixed = Prefixed {
+            prefix: Some(Bytes::from_static(b"abc")),
+            inner: Body::from("defg"),
+        };
+        assert_eq!(prefixed.size_hint().exact(), Some(7));
+        let bytes = axum::body::to_bytes(Body::new(prefixed), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&bytes[..], b"abcdefg");
+
+        let mut trailers = HeaderMap::new();
+        trailers.insert("x-sum", "1".parse().unwrap());
+        let inner = Body::new(WithTrailers(vec![
+            Frame::data(Bytes::from_static(b"de")),
+            Frame::trailers(trailers.clone()),
+        ]));
+        let mut prefixed = Body::new(Prefixed {
+            prefix: Some(Bytes::from_static(b"abc")),
+            inner,
+        });
+        let mut data = Vec::new();
+        let mut seen = None;
+        while let Some(frame) =
+            std::future::poll_fn(|cx| Pin::new(&mut prefixed).poll_frame(cx)).await
+        {
+            match frame.unwrap().into_data() {
+                Ok(chunk) => data.extend_from_slice(&chunk),
+                Err(frame) => seen = frame.into_trailers().ok(),
+            }
+        }
+        assert_eq!(data, b"abcde");
+        assert_eq!(seen, Some(trailers));
     }
 }

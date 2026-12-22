@@ -1247,12 +1247,17 @@ mod method_override_tests {
             "things"
         }
         fn routes(&self) -> Router<AppState> {
-            Router::new().route(
-                "/{id}",
-                get(|| async { "show" })
-                    .put(|| async { "updated" })
-                    .delete(|| async { "deleted" }),
-            )
+            Router::new()
+                .route(
+                    "/{id}",
+                    get(|| async { "show" })
+                        .put(|| async { "updated" })
+                        .delete(|| async { "deleted" }),
+                )
+                .route(
+                    "/{id}/files",
+                    axum::routing::post(|body: String| async move { body }),
+                )
         }
     }
 
@@ -1300,6 +1305,49 @@ mod method_override_tests {
         // No `_method`: the route has no POST handler.
         let (status, _) = send(&router, form("_csrf=tok", true)).await;
         assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    fn multipart(path: &str, fields: &[(&str, &str)]) -> (Request<Body>, String) {
+        let mut body = String::new();
+        for (name, value) in fields {
+            body.push_str(&format!(
+                "--b0undary\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            ));
+        }
+        body.push_str("--b0undary--\r\n");
+        let request = Request::post(path)
+            .header(
+                header::CONTENT_TYPE,
+                "multipart/form-data; boundary=b0undary",
+            )
+            .header(header::COOKIE, "rwfw_csrf=tok")
+            .body(Body::from(body.clone()))
+            .unwrap();
+        (request, body)
+    }
+
+    #[tokio::test]
+    async fn a_multipart_form_without_turbo_reaches_the_handler_through_the_app() {
+        let router = app(false).await;
+        let file = "x".repeat(40_000);
+        let (request, body) = multipart("/things/1/files", &[("_csrf", "tok"), ("file", &file)]);
+        assert_eq!(send(&router, request).await, (StatusCode::OK, body));
+
+        let (request, _) = multipart("/things/1/files", &[("file", &file), ("_csrf", "tok")]);
+        assert_eq!(
+            send(&router, request).await,
+            (
+                StatusCode::FORBIDDEN,
+                "CSRF token missing: put the _csrf field first in a multipart form".to_string()
+            )
+        );
+
+        // `_method` is read only from a form-encoded body: a multipart form stays a POST.
+        let (request, _) = multipart("/things/1", &[("_csrf", "tok"), ("_method", "put")]);
+        assert_eq!(
+            send(&router, request).await.0,
+            StatusCode::METHOD_NOT_ALLOWED
+        );
     }
 
     #[tokio::test]
