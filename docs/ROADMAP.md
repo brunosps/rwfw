@@ -411,7 +411,7 @@ ganhou um device de mentira. O guia é `rwfw docs sockets`.
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
 | R26 | Notificações: e-mail e banco (sininho ao vivo), opt-out e canal do app | R19, R22, R23, R24 | ✅ | [r26-notificacoes](specs/r26-notificacoes.md) |
-| R27 | Storage local/S3 com URLs assinadas e upload multipart | — | ⬜ | — |
+| R27 | Storage local/S3 com URLs assinadas e upload multipart | — | 🟨 | [r27-storage](specs/r27-storage.md) |
 | R28 | Chains e batches de jobs | R19 | ⬜ | — |
 | R29 | Workflows duráveis (`#[workflow]`, `run.step`, `run.sleep`) | R19, R20 | ⬜ | — |
 | R30 | Painel de filas em `/admin/queues` | R19, R28, R29 | ⬜ | — |
@@ -534,7 +534,13 @@ exportação do demo avisa quem pediu, e `/demo/notifications` tem os interrupto
 - **Cache e rate limit (R21, pronto):** API única de cache com driver memória e Postgres (tabela LOGGED com
   prazo; a UNLOGGED zerava no failover e não ia para a réplica). Limites de taxa e orçamentos de saída no
   Postgres, entre instâncias.
-- **Storage (R27):** local e S3-compatível (AWS, MinIO, R2), URLs assinadas, upload multipart.
+- **Storage (R27):** discos `local` e `s3` (AWS, R2 e compatíveis), com cliente próprio sobre o `aws-sigv4` do SES.
+  Cada objeto novo nasce pendente numa tabela do framework e é reclamado na transação que guarda a chave; o não
+  reclamado é apagado pela manutenção, e apagar vai por job na transação. URLs assinadas nos dois discos, arquivo
+  servido como `attachment` por padrão. O upload chega pelo formulário multipart do servidor, em stream (o
+  multipart do S3 por baixo), ou direto do navegador com um `PUT` assinado e o `<x-upload>`; o CSRF passa a ler o
+  `_csrf` da primeira parte do multipart. Partes assinadas para o navegador ficaram para depois (escolhas de
+  22/12/2026).
 - **Notificações (R26):** uma struct entrega por e-mail e banco (sininho ao vivo via SSE), e o app escreve os
   seus canais (push, Slack do time). A linha do banco é gravada na transação de quem notifica; os canais que
   falam com fora vão pela fila, enfileirados na mesma transação (escolha 4 da spec, que mudou o "sempre pela
