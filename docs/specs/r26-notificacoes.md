@@ -1,7 +1,8 @@
 # R26 — Notificações: e-mail e sininho ao vivo, com opt-out
 
-Status: aprovada em 21/12/2026 (reescrita depois da revisão adversarial), para a 0.1.0-alpha.28. Depende do R19 (fila), do
-R22 (e-mail), do R23 (canais) e do R24 (eventos), prontos na 0.1.0-alpha.27.
+Status: pronta em 21/12/2026, saiu na 0.1.0-alpha.28; o que a implementação mudou está em "O que a implementação
+mudou", antes das alternativas descartadas. Aprovada em 21/12/2026 (reescrita depois da revisão adversarial). Depende
+do R19 (fila), do R22 (e-mail), do R23 (canais) e do R24 (eventos), prontos na 0.1.0-alpha.27.
 
 Os levantamentos, as revisões e as resoluções estão em `~/trabalho/rwfw/r26/`: `pesquisa-codigo.md`,
 `levantamento-apps.md`, `pesquisa-referencias.md`, `revisao-{fatos,codigo,falhas}.md` e `resolucoes.md`. As escolhas
@@ -774,6 +775,38 @@ O sininho se testa com `app.get("/__rwfw/notifications/bell")`. O canal se testa
   - `crates/rwfw-core/src/jobs/registry.rs`: o prefixo `notification:` e o `renamed_from`;
   - `crates/rwfw-core/src/view/`: o filtro `local_path` e a função `rwfw_bell`.
 - `crates/rwfw-core/src/testing/notifications.rs`.
+
+## O que a implementação mudou
+
+- **Os asserts do harness são `async`**, porque consultam o banco: um envio conta enquanto uma linha ou um job dele
+  está lá, e o rollback o tira.
+- **Os ids são UUIDv7 com um `ContextV7` global**, para a ordem do sininho valer com o relógio congelado dos testes.
+- **A API mora em `notifications/api.rs`.** As marcas (`mark_seen`, `mark_read`, `mark_all_read`) avisam as abas pela
+  API, e não só pelas rotas, para que um app sem `<x-bell>` também recarregue as abas.
+- **O `drain()` do harness roda o job sem transação**, também no Postgres. O teste do `commit()` antes do canal do app
+  usa `start_worker()` no Postgres, e a mutação sem o `commit()` falha nele.
+- **O e2e do sininho é um binário à parte** (`tests/e2e_bell.rs`). A notificação dele liga o sininho em toda página
+  logada e mudaria as contagens de streams do `e2e.rs`. Pelo mesmo motivo, o helper do `blog.rs` pula o stream do
+  sininho. A sobrescrita do template no teste vem do `web_root` do app, porque o template de um módulo ganha o
+  prefixo do módulo.
+- **O aviso de preferências órfãs** saiu na etapa 5, junto da sonda das tabelas, como função pura com teste.
+- **A checagem do nome repetido** já estava no registro de jobs desde a etapa 1, por isso `type_name` e
+  `module_path` saíram do registro da notificação.
+- **Os testes do core criam o usuário** (`someone`), porque um `Recipient::user` sem linha em `auth_users` passou a
+  falhar o teste. "A user that is gone" cria o usuário e o apaga antes do worker.
+- **O dogfood:** o Mailable `demo.export_ready` passou a `sensitive`, porque a notificação é sensível por padrão e o
+  e-mail vai ao endereço de uma pessoa. O listener em fila `demo.export_ready_mail` deu lugar a um da transação.
+  Entraram `From<NotifyError> for AppError`, em que uma preferência recusada vira 400, e `rwfw_core::notification`.
+- **O UPGRADING** cobre também a seção `notifications` da config e a conexão SSE por aba logada, da seção
+  "Release".
+- **O que ficava aberto:** o e2e da etapa 4 confere que o `<details>` fica aberto durante a recarga (a mutação sem
+  a trava foi pega) e que o 303 do "marcar todas" recarrega o frame. O texto das mensagens é o dos templates do
+  framework.
+- **Achado:** `frame="x-{{ v }}"` num componente não interpola; o atributo dinâmico é `:frame`.
+- **O gate:** o `check-sqlite-only` continua vermelho em `tests/schedule.rs:1413`, que o R26 não tocou. No Postgres
+  falharam uma vez, com a máquina em carga, o `notices_in_a_burst_make_one_check` (R23, já registrado no R25) e o
+  `a_round_a_few_seconds_late_logs_at_debug`. O `Logs::capture` desse teste usa `set_default`, que é por thread, e a
+  captura veio vazia. Os dois binários passaram em três rodadas seguidas.
 
 ## Alternativas descartadas
 
