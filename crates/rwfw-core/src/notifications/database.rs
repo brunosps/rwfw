@@ -468,7 +468,8 @@ pub(crate) fn stored(
     })
 }
 
-/// Every row of `user`, the newest first.
+/// Every row of `user`, the newest first: for `app.notifications().stored(..)`.
+#[cfg(feature = "testing")]
 pub(crate) async fn all_of(
     db: &impl ConnectionTrait,
     user: Uuid,
