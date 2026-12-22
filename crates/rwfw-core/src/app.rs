@@ -667,6 +667,15 @@ impl RwfwApp {
             routes.insert(path).map_err(anyhow::Error::msg)?;
         }
         router = router.merge(framework_routes);
+        // The route of the local disks, only with the `storage:` section.
+        if storage.is_configured() {
+            let (storage_routes, storage_paths) =
+                crate::routes::collect(crate::storage::serve::routes);
+            for path in &storage_paths {
+                routes.insert(path).map_err(anyhow::Error::msg)?;
+            }
+            router = router.merge(storage_routes);
+        }
 
         for path in &self.declared_routes {
             routes

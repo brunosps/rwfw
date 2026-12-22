@@ -12,7 +12,7 @@ use rwfw_core::migration::{MigrationReport, run_pending_migrations};
 use rwfw_core::module::Module;
 use rwfw_core::scope::Scope;
 use rwfw_core::sql::{Sql, sql};
-use rwfw_core::storage::{Pending, Put, StorageError};
+use rwfw_core::storage::{Pending, Put, Serve, StorageError};
 use rwfw_core::testing::{StorageOp, Swept, TestApp, TestAppBuilder};
 use sea_orm::{ConnectionTrait, DatabaseBackend, TransactionTrait};
 
@@ -257,7 +257,7 @@ async fn put_on_another_disk_and_by_locator() {
     let app = boot().await;
     let media = app.state().storage.disk("media").unwrap();
     let pending = media
-        .put(Put::new("covers", b"png".as_slice()).content_type("image/png"))
+        .put(Put::new("covers", PNG).content_type("image/png"))
         .await
         .unwrap();
     assert_eq!(pending.disk(), "media");
@@ -265,7 +265,7 @@ async fn put_on_another_disk_and_by_locator() {
     assert!(app.state().storage.exists(&file.locator()).await.unwrap());
     assert!(!app.state().storage.exists(file.key()).await.unwrap());
     let object = app.state().storage.get(&file.locator()).await.unwrap();
-    assert_eq!(object.bytes(100).await.unwrap().as_ref(), b"png");
+    assert_eq!(object.bytes(100).await.unwrap().as_ref(), PNG);
     assert_eq!(app.storage().files("media").len(), 1);
     assert!(app.storage().files("files").is_empty());
     let error = app.state().storage.disk("nope").unwrap_err();
@@ -819,4 +819,323 @@ async fn the_worker_starts_for_the_storage_with_no_job() {
         .await
         .unwrap();
     assert!(handle.is_off());
+}
+
+// --- serving -----------------------------------------------------------------------------
+
+/// The start of a PNG, and a few bytes.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDRpixels";
+
+async fn stored(app: &TestApp, key: &str, body: &'static [u8]) -> String {
+    app.state()
+        .storage
+        .put(Put::at(key, body))
+        .await
+        .unwrap()
+        .claim_in(app.db())
+        .await
+        .unwrap()
+        .locator()
+}
+
+#[tokio::test]
+async fn a_local_url_serves_the_file_with_its_headers() {
+    let app = boot().await;
+    let png = stored(&app, "img/a.png", PNG).await;
+    let url = app.state().storage.url(&png, Serve::inline()).unwrap();
+    assert!(
+        url.starts_with("/__rwfw/storage/files/img/a.png?x="),
+        "{url}"
+    );
+    assert!(url.contains("&d=i&s="), "{url}");
+    let response = app.get(&url).send().await;
+    assert_eq!(response.status(), 200, "{}", response.text());
+    assert_eq!(response.bytes().as_ref(), PNG);
+    assert_eq!(response.header("content-type"), Some("image/png"));
+    assert_eq!(response.header("content-disposition"), Some("inline"));
+    assert_eq!(response.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(
+        response.header("content-security-policy"),
+        Some("default-src 'none'; sandbox")
+    );
+    assert_eq!(
+        response.header("cache-control"),
+        Some("private, max-age=3600")
+    );
+    assert_eq!(response.header("accept-ranges"), Some("bytes"));
+    assert_eq!(
+        response.header("content-length"),
+        Some(PNG.len().to_string().as_str())
+    );
+    assert!(
+        response
+            .header("etag")
+            .is_some_and(|etag| etag.starts_with('"'))
+    );
+    assert!(response.header("last-modified").is_some());
+    assert!(response.headers().get("set-cookie").is_none());
+}
+
+#[tokio::test]
+async fn the_url_is_the_same_for_half_its_time_and_then_expires() {
+    let app = boot().await;
+    let png = stored(&app, "img/a.png", PNG).await;
+    let storage = &app.state().storage;
+    let first = storage.url(&png, Serve::inline()).unwrap();
+    app.travel(TimeDelta::minutes(29));
+    assert_eq!(storage.url(&png, Serve::inline()).unwrap(), first);
+    app.travel(TimeDelta::minutes(1));
+    let second = storage.url(&png, Serve::inline()).unwrap();
+    assert_ne!(second, first);
+    // The first is good until its hour.
+    let response = app.get(&first).send().await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.header("cache-control"),
+        Some("private, max-age=1800")
+    );
+    app.travel(TimeDelta::minutes(30));
+    let response = app.get(&first).send().await;
+    assert_eq!(response.status(), 410);
+    assert_eq!(response.text(), "the link expired; reload the page");
+    assert_eq!(app.get(&second).send().await.status(), 200);
+    // `.minutes(W)` in place of `url_minutes`.
+    let short = storage.url(&png, Serve::inline().minutes(10)).unwrap();
+    app.travel(TimeDelta::minutes(10));
+    assert_eq!(app.get(&short).send().await.status(), 410);
+}
+
+#[tokio::test]
+async fn a_tampered_url_is_not_found() {
+    let app = boot().await;
+    let png = stored(&app, "img/a.png", PNG).await;
+    stored(&app, "img/b.png", PNG).await;
+    let url = app.state().storage.url(&png, Serve::default()).unwrap();
+    assert_eq!(app.get(&url).send().await.status(), 200);
+    let tampered = [
+        url.replace("img/a.png", "img/b.png"),
+        url.replace("&d=a", "&d=i"),
+        url.replace("/files/", "/media/"),
+        format!("{url}A"),
+        url.split("&s=").next().unwrap().to_string(),
+        url.replace("?x=", "?x=9"),
+        format!("{url}&n=x.png"),
+    ];
+    for url in tampered {
+        assert_eq!(app.get(&url).send().await.status(), 404, "{url}");
+    }
+    assert_eq!(
+        app.get("/__rwfw/storage/files/img/a.png")
+            .send()
+            .await
+            .status(),
+        404
+    );
+}
+
+#[tokio::test]
+async fn head_range_and_not_modified() {
+    let app = boot().await;
+    let csv_key = stored(&app, "data/a.csv", b"0123456789").await;
+    let url = app.state().storage.url(&csv_key, Serve::default()).unwrap();
+
+    let head = app.request(axum::http::Method::HEAD, &url).send().await;
+    assert_eq!(head.status(), 200);
+    assert_eq!(head.header("content-length"), Some("10"));
+    assert!(head.bytes().is_empty());
+
+    let part = app.get(&url).header("range", "bytes=2-5").send().await;
+    assert_eq!(part.status(), 206);
+    assert_eq!(part.header("content-range"), Some("bytes 2-5/10"));
+    assert_eq!(part.header("content-length"), Some("4"));
+    assert_eq!(part.bytes().as_ref(), b"2345");
+    let tail = app.get(&url).header("range", "bytes=-3").send().await;
+    assert_eq!(
+        (tail.status().as_u16(), tail.bytes().as_ref()),
+        (206, b"789".as_slice())
+    );
+    let from = app.get(&url).header("range", "bytes=7-").send().await;
+    assert_eq!(from.bytes().as_ref(), b"789");
+    // Several ranges, or an If-Range, get the whole.
+    let several = app.get(&url).header("range", "bytes=0-1,4-5").send().await;
+    assert_eq!(
+        (several.status().as_u16(), several.bytes().len()),
+        (200, 10)
+    );
+    let if_range = app
+        .get(&url)
+        .header("range", "bytes=0-1")
+        .header("if-range", "\"x\"")
+        .send()
+        .await;
+    assert_eq!(if_range.status(), 200);
+
+    let etag = part.header("etag").unwrap().to_string();
+    let cached = app.get(&url).header("if-none-match", &etag).send().await;
+    assert_eq!(cached.status(), 304);
+    assert!(cached.bytes().is_empty());
+    let other = app
+        .get(&url)
+        .header("if-none-match", "\"other\"")
+        .send()
+        .await;
+    assert_eq!(other.status(), 200);
+}
+
+#[tokio::test]
+async fn the_headers_follow_the_type() {
+    let app = boot().await;
+    let storage = &app.state().storage;
+    let svg = stored(&app, "x/a.svg", b"<svg onload=alert(1)/>").await;
+    let html = stored(&app, "x/a.html", b"<script>alert(1)</script>").await;
+    let csv_key = stored(&app, "x/a.csv", b"a,b").await;
+    let xpi = stored(&app, "x/a.xpi", b"PK").await;
+    let pdf = stored(&app, "x/a.pdf", b"%PDF-1.7").await;
+
+    // The binary types are downloads, whatever the Serve.
+    for key in [&svg, &html] {
+        for serve in [Serve::inline(), Serve::trusted(), Serve::default()] {
+            let url = storage.url(key, serve).unwrap();
+            let response = app.get(&url).send().await;
+            assert_eq!(
+                response.header("content-type"),
+                Some("application/octet-stream"),
+                "{key}"
+            );
+            assert_eq!(response.header("content-disposition"), Some("attachment"));
+        }
+    }
+    // The rest is a download with its type, unless trusted.
+    let response = app
+        .get(&storage.url(&csv_key, Serve::inline()).unwrap())
+        .send()
+        .await;
+    assert_eq!(response.header("content-type"), Some("text/csv"));
+    assert_eq!(response.header("content-disposition"), Some("attachment"));
+    let response = app
+        .get(&storage.url(&xpi, Serve::trusted()).unwrap())
+        .send()
+        .await;
+    assert_eq!(
+        response.header("content-type"),
+        Some("application/x-xpinstall")
+    );
+    assert_eq!(response.header("content-disposition"), None);
+    let response = app
+        .get(&storage.url(&pdf, Serve::trusted()).unwrap())
+        .send()
+        .await;
+    assert_eq!(response.header("content-disposition"), Some("inline"));
+    // A name with an accent, quotes and a direction mark.
+    let url = storage
+        .url(&pdf, Serve::attachment("relatório \"final\"\u{202E}.pdf"))
+        .unwrap();
+    assert!(url.contains("&n=relat%C3%B3rio%20final.pdf&"), "{url}");
+    let response = app.get(&url).send().await;
+    assert_eq!(
+        response.header("content-disposition"),
+        Some(
+            "attachment; filename=\"relat_rio final.pdf\"; filename*=UTF-8''relat%C3%B3rio%20final.pdf"
+        )
+    );
+}
+
+#[tokio::test]
+async fn respond_serves_through_the_app() {
+    let app = boot().await;
+    let csv_key = stored(&app, "data/a.csv", b"0123456789").await;
+    let storage = &app.state().storage;
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("range", "bytes=0-2".parse().unwrap());
+    let response = storage
+        .respond(&csv_key, Serve::default(), &headers)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 206);
+    assert_eq!(response.headers()["cache-control"], "private, no-cache");
+    let body = axum::body::to_bytes(response.into_body(), 100)
+        .await
+        .unwrap();
+    assert_eq!(body.as_ref(), b"012");
+    let response = storage
+        .respond(
+            &csv_key,
+            Serve::default().cache_public(Duration::from_secs(300)),
+            &axum::http::HeaderMap::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["cache-control"], "public, max-age=300");
+    let error = storage
+        .respond(
+            "data/nope.csv",
+            Serve::default(),
+            &axum::http::HeaderMap::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StorageError::NotFound(_)), "{error}");
+}
+
+#[tokio::test]
+async fn absolute_public_and_tenant_urls() {
+    let app = boot().await;
+    let storage = &app.state().storage;
+    let csv_key = stored(&app, "data/a.csv", b"x").await;
+    let url = storage.url(&csv_key, Serve::default().absolute()).unwrap();
+    assert!(
+        url.starts_with("https://shop.example.com/__rwfw/storage/files/data/a.csv?"),
+        "{url}"
+    );
+    let error = storage.public_url(&csv_key).unwrap_err();
+    assert!(matches!(error, StorageError::NotPublic(_)), "{error}");
+    let acme = storage.for_tenant(&Scope::new().tenant("acme"));
+    let error = acme.url(&csv_key, Serve::default()).unwrap_err();
+    assert!(matches!(error, StorageError::OtherTenant(_)), "{error}");
+
+    let no_url = boot_with(TestApp::builder().config("storage.disks.files.driver", "memory")).await;
+    let key = stored(&no_url, "data/a.csv", b"x").await;
+    let error = no_url
+        .state()
+        .storage
+        .url(&key, Serve::default().absolute())
+        .unwrap_err();
+    assert!(matches!(error, StorageError::NoAppUrl), "{error}");
+}
+
+#[tokio::test]
+async fn without_the_section_there_is_no_route() {
+    let app = boot_with(TestApp::builder()).await;
+    let response = app
+        .get("/__rwfw/storage/files/a.png?x=1&d=a&s=x")
+        .send()
+        .await;
+    assert_eq!(response.status(), 404);
+}
+
+#[tokio::test]
+async fn the_bytes_of_an_inline_type_are_checked() {
+    let app = boot().await;
+    let storage = &app.state().storage;
+    let error = storage
+        .put(Put::new("img", b"<html><script>".as_slice()).content_type("image/png"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StorageError::TypeMismatch(_)), "{error}");
+    let error = storage
+        .put(Put::at("img/b.png", b"".as_slice()))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StorageError::Empty), "{error}");
+    assert!(app.storage().files("files").is_empty());
+    app.storage().assert_no_pending().await;
+    // Another type goes as it came.
+    storage
+        .put(Put::at("x/a.csv", b"".as_slice()))
+        .await
+        .unwrap()
+        .discard()
+        .await
+        .unwrap();
 }

@@ -41,6 +41,9 @@ pub enum StorageError {
     /// The object does not exist.
     #[error("storage object `{0}` not found")]
     NotFound(String),
+    /// `Serve::absolute()` without `app.url` in the config.
+    #[error("storage: Serve::absolute() needs app.url in the config")]
+    NoAppUrl,
     /// `public_url` on a disk without `public_url` in its config.
     #[error("storage disk `{0}` has no public_url")]
     NotPublic(String),

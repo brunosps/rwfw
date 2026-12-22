@@ -458,6 +458,8 @@ fn is_secure_env() -> bool {
 fn is_static(path: &str) -> bool {
     path.starts_with("/assets/")
         || path.starts_with("/vendor/")
+        // The storage's files (`storage::serve`) and the `PUT` of a ticket, signed by the URL.
+        || path.starts_with("/__rwfw/storage/")
         || path == "/health"
         || path == "/favicon.ico"
 }

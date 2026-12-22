@@ -32,6 +32,15 @@ pub(crate) async fn setup(
     let Some(mut config) = app.storage()? else {
         return Ok(Storage::default());
     };
+    // Before the harness's swap: the tests see the URL the config gives.
+    let public_urls = config
+        .disks
+        .iter()
+        .filter_map(|(name, disk)| match disk {
+            DiskConfig::S3(s3) => s3.public_url.clone().map(|url| (name.clone(), url)),
+            _ => None,
+        })
+        .collect();
     // The checks that do not depend on the environment ran in `read`. Under the harness every
     // disk is a `memory` with its name: a CI without the credentials, or without the folder,
     // boots.
@@ -92,6 +101,8 @@ pub(crate) async fn setup(
         memories,
         table,
         key,
+        app_url: app.app_url(),
+        public_urls,
         table_seen: std::sync::atomic::AtomicBool::new(present),
         last_errors: std::sync::Mutex::default(),
     }))

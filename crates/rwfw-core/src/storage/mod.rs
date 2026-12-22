@@ -20,6 +20,7 @@ mod conn;
 mod driver;
 mod error;
 mod filename;
+mod http;
 mod key;
 mod local;
 pub(crate) mod maintain;
@@ -27,6 +28,8 @@ pub(crate) mod memory;
 pub(crate) mod pending;
 mod put;
 mod read;
+pub(crate) mod serve;
+mod sniff;
 mod types;
 
 use std::collections::BTreeMap;
@@ -39,6 +42,7 @@ pub use conn::StorageConnection;
 pub use error::StorageError;
 pub use put::{Pending, Put, StoredFile};
 pub use read::{ByteRange, ByteStream, Entry, Listing, Metadata, Object};
+pub use serve::Serve;
 
 use crate::scope::Scope;
 use driver::{Driver, Write};
@@ -74,6 +78,10 @@ pub(crate) struct Shared {
     pub(crate) table: Table,
     /// The key of the local URLs and of the tickets (`boot::resolve_key`).
     pub(crate) key: [u8; 32],
+    /// `app.url`, for `Serve::absolute()`.
+    pub(crate) app_url: Option<String>,
+    /// The `public_url` of each disk that has one, read before the harness's swap.
+    pub(crate) public_urls: BTreeMap<String, String>,
     /// Whether the boot, or a later round, saw the tables.
     pub(crate) table_seen: AtomicBool,
     /// The last error of each disk, for `/health`.
@@ -288,15 +296,25 @@ impl Storage {
             let (stream, meter) = put::metered(stream, max, None);
             driver.create(&key, stream, &write).await?;
             let meter = std::mem::take(&mut *meter.lock().unwrap_or_else(|e| e.into_inner()));
+            // A type that may be served inline holds what it says (section 13): the error path
+            // below deletes what was written.
+            if types::is_inline(&stored) {
+                if meter.size == 0 {
+                    return Err(StorageError::Empty);
+                }
+                if !sniff::bytes_match(&stored, &meter.head) {
+                    return Err(StorageError::TypeMismatch(stored.clone()));
+                }
+            }
             Ok::<_, StorageError>(meter)
         }
         .await;
         let meter = match written {
             Ok(meter) => meter,
             Err(error) => {
-                // A key taken (or a folder of another key) is someone else's: only our row goes. Anything else may
-                // have left bytes of ours (no other writer has the key while our row holds it);
-                // the row stays for the maintenance if its removal fails.
+                // A key taken (or a folder of another key) is someone else's: only our row goes.
+                // Anything else may have left bytes of ours (no other writer has the key while
+                // our row holds it); the row stays for the maintenance if its removal fails.
                 let error = match error {
                     StorageError::Exists(_) => StorageError::Exists(key.clone()),
                     StorageError::KeyConflict(_) => error,
