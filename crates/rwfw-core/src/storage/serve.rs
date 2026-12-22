@@ -340,8 +340,14 @@ pub(crate) async fn object_response(
 pub(crate) fn routes() -> Router<AppState> {
     Router::new().route(
         crate::routes::declare("/__rwfw/storage/{disk}/{*key}"),
-        axum::routing::get(route),
+        axum::routing::get(route).put(super::upload::route),
     )
+}
+
+/// `text` as a value of a URL's query: everything but letters, digits, `-`, `.` and `_`
+/// percent-encoded.
+pub(crate) fn query_value(text: &str) -> String {
+    utf8_percent_encode(text, QUERY_VALUE).to_string()
 }
 
 /// The query of a local URL.

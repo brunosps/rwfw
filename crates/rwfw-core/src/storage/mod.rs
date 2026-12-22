@@ -18,6 +18,8 @@ mod body;
 pub(crate) mod boot;
 pub(crate) mod config;
 mod conn;
+pub(crate) mod csp;
+mod direct;
 mod driver;
 mod error;
 mod filename;
@@ -34,14 +36,16 @@ mod s3;
 pub(crate) mod serve;
 mod sniff;
 mod types;
+mod upload;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 pub use body::Body;
 pub use config::{DiskConfig, LocalConfig, S3Config, StorageConfig};
 pub use conn::StorageConnection;
+pub use direct::{DirectUpload, TicketRequest, UploadTicket};
 pub use error::StorageError;
 pub use put::{Pending, Put, StoredFile};
 pub use read::{ByteRange, ByteStream, Entry, Listing, Metadata, Object};
@@ -85,6 +89,8 @@ pub(crate) struct Shared {
     pub(crate) app_url: Option<String>,
     /// The `public_url` of each disk that has one, read before the harness's swap.
     pub(crate) public_urls: BTreeMap<String, String>,
+    /// The S3 disks without `direct_upload: true`, read before the harness's swap.
+    pub(crate) no_direct_upload: BTreeSet<String>,
     /// Whether the boot, or a later round, saw the tables.
     pub(crate) table_seen: AtomicBool,
     /// The last error of each disk, for `/health`.

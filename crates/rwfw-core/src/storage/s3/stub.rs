@@ -223,6 +223,22 @@ fn etag(bytes: &[u8]) -> String {
     sha256_hex(bytes)[..32].to_string()
 }
 
+/// SigV4's signature of `canonical_request`: the string to sign, the key derived from `secret`
+/// along `scope` (`date/region/service/aws4_request`), and its HMAC, in hex.
+fn sigv4_signature(secret: &str, scope: &str, amz_date: &str, canonical_request: &str) -> String {
+    let to_sign = format!(
+        "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
+        sha256_hex(canonical_request.as_bytes())
+    );
+    let mut fields = scope.split('/');
+    let date = fields.next().unwrap_or_default();
+    let mut key = hmac(format!("AWS4{secret}").as_bytes(), date);
+    for field in fields {
+        key = hmac(&key, field);
+    }
+    hex(&hmac(&key, &to_sign))
+}
+
 fn hmac(key: &[u8], data: &str) -> Vec<u8> {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("a key");
     mac.update(data.as_bytes());
@@ -480,17 +496,7 @@ impl Shared {
     }
 
     fn signature(&self, scope: &str, amz_date: &str, canonical_request: &str) -> String {
-        let to_sign = format!(
-            "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
-            sha256_hex(canonical_request.as_bytes())
-        );
-        let mut fields = scope.split('/');
-        let date = fields.next().unwrap_or_default();
-        let mut key = hmac(format!("AWS4{}", self.secret).as_bytes(), date);
-        for field in fields {
-            key = hmac(&key, field);
-        }
-        hex(&hmac(&key, &to_sign))
+        sigv4_signature(&self.secret, scope, amz_date, canonical_request)
     }
 
     fn canonical_request(request: &Incoming, query: &str, signed: &str, body_hash: &str) -> String {
@@ -1074,6 +1080,180 @@ mod tests {
     use aws_sigv4::sign::v4;
 
     use super::*;
+
+    /// Cases of the AWS signing test suite (aws-c-auth, as `aws-sigv4` 1.7.1 ships it in
+    /// `aws-signing-test-suite/v4/`), copied from its files: the request's first line, the first
+    /// line of the presigned request, and the canonical request and signature of each mode. The
+    /// stub checks every signature the driver makes; this checks the stub against AWS.
+    struct SuiteCase {
+        name: &'static str,
+        request_line: &'static str,
+        query_request_line: &'static str,
+        header_canonical: &'static str,
+        header_signature: &'static str,
+        query_canonical: &'static str,
+        query_signature: &'static str,
+    }
+
+    const SUITE_SECRET: &str = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
+    const SUITE_SCOPE: &str = "20150830/us-east-1/service/aws4_request";
+    const SUITE_DATE: &str = "20150830T123600Z";
+
+    const SUITE: &[SuiteCase] = &[
+        SuiteCase {
+            name: r#"get-space-unnormalized"#,
+            request_line: r#"GET /example space/ HTTP/1.1"#,
+            query_request_line: r#"GET /example space/?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F20150830%2Fus-east-1%2Fservice%2Faws4_request&X-Amz-Date=20150830T123600Z&X-Amz-SignedHeaders=host&X-Amz-Expires=3600&X-Amz-Signature=7a1f416954786484c9824d93c1f26ef64acb9b1b6c9154d08c9f07d0e394abf6 HTTP/1.1"#,
+            header_canonical: r#"GET
+/example%20space/
+
+host:example.amazonaws.com
+x-amz-date:20150830T123600Z
+
+host;x-amz-date
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"#,
+            header_signature: r#"652487583200325589f1fba4c7e578f72c47cb61beeca81406b39ddec1366741"#,
+            query_canonical: r#"GET
+/example%20space/
+X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F20150830%2Fus-east-1%2Fservice%2Faws4_request&X-Amz-Date=20150830T123600Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host
+host:example.amazonaws.com
+
+host
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"#,
+            query_signature: r#"7a1f416954786484c9824d93c1f26ef64acb9b1b6c9154d08c9f07d0e394abf6"#,
+        },
+        SuiteCase {
+            name: r#"get-utf8"#,
+            request_line: r#"GET /ሴ HTTP/1.1"#,
+            query_request_line: r#"GET /ሴ?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F20150830%2Fus-east-1%2Fservice%2Faws4_request&X-Amz-Date=20150830T123600Z&X-Amz-SignedHeaders=host&X-Amz-Expires=3600&X-Amz-Signature=10eae3f14a260bd3911cc6d008d3c576d143b05b62f09782a7a4b37f52178e44 HTTP/1.1"#,
+            header_canonical: r#"GET
+/%E1%88%B4
+
+host:example.amazonaws.com
+x-amz-date:20150830T123600Z
+
+host;x-amz-date
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"#,
+            header_signature: r#"8318018e0b0f223aa2bbf98705b62bb787dc9c0e678f255a891fd03141be5d85"#,
+            query_canonical: r#"GET
+/%E1%88%B4
+X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F20150830%2Fus-east-1%2Fservice%2Faws4_request&X-Amz-Date=20150830T123600Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host
+host:example.amazonaws.com
+
+host
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"#,
+            query_signature: r#"10eae3f14a260bd3911cc6d008d3c576d143b05b62f09782a7a4b37f52178e44"#,
+        },
+        SuiteCase {
+            name: r#"get-vanilla-utf8-query"#,
+            request_line: r#"GET /?ሴ=bar HTTP/1.1"#,
+            query_request_line: r#"GET /?ሴ=bar&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F20150830%2Fus-east-1%2Fservice%2Faws4_request&X-Amz-Date=20150830T123600Z&X-Amz-SignedHeaders=host&X-Amz-Expires=3600&X-Amz-Signature=0bdd809b1519ac4f0c1dc3540e2cc46bd0c7f778eda408b2ebf3b913d21ff600 HTTP/1.1"#,
+            header_canonical: r#"GET
+/
+%E1%88%B4=bar
+host:example.amazonaws.com
+x-amz-date:20150830T123600Z
+
+host;x-amz-date
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"#,
+            header_signature: r#"2cdec8eed098649ff3a119c94853b13c643bcf08f8b0a1d91e12c9027818dd04"#,
+            query_canonical: r#"GET
+/
+%E1%88%B4=bar&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F20150830%2Fus-east-1%2Fservice%2Faws4_request&X-Amz-Date=20150830T123600Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host
+host:example.amazonaws.com
+
+host
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"#,
+            query_signature: r#"0bdd809b1519ac4f0c1dc3540e2cc46bd0c7f778eda408b2ebf3b913d21ff600"#,
+        },
+        SuiteCase {
+            name: r#"get-vanilla-query-order-encoded"#,
+            request_line: r#"GET /?Param-3=Value3&Param=Value2&%E1%88%B4=Value1 HTTP/1.1"#,
+            query_request_line: r#"GET /?Param-3=Value3&Param=Value2&%E1%88%B4=Value1&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F20150830%2Fus-east-1%2Fservice%2Faws4_request&X-Amz-Date=20150830T123600Z&X-Amz-SignedHeaders=host&X-Amz-Expires=3600&X-Amz-Signature=c5f1848ceec943ac2ca68ee720460c23aaae30a2300586597ada94c4a65e4787 HTTP/1.1"#,
+            header_canonical: r#"GET
+/
+%E1%88%B4=Value1&Param=Value2&Param-3=Value3
+host:example.amazonaws.com
+x-amz-date:20150830T123600Z
+
+host;x-amz-date
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"#,
+            header_signature: r#"371d3713e185cc334048618a97f809c9ffe339c62934c032af5a0e595648fcac"#,
+            query_canonical: r#"GET
+/
+%E1%88%B4=Value1&Param=Value2&Param-3=Value3&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F20150830%2Fus-east-1%2Fservice%2Faws4_request&X-Amz-Date=20150830T123600Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host
+host:example.amazonaws.com
+
+host
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"#,
+            query_signature: r#"c5f1848ceec943ac2ca68ee720460c23aaae30a2300586597ada94c4a65e4787"#,
+        },
+        SuiteCase {
+            name: r#"get-vanilla-query-unreserved"#,
+            request_line: r#"GET /?-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz=-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz HTTP/1.1"#,
+            query_request_line: r#"GET /?-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz=-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F20150830%2Fus-east-1%2Fservice%2Faws4_request&X-Amz-Date=20150830T123600Z&X-Amz-SignedHeaders=host&X-Amz-Expires=3600&X-Amz-Signature=8e76a88a7433637b12778d5592799b29ad21ecd6cf6325051c21d86f0acda2bf HTTP/1.1"#,
+            header_canonical: r#"GET
+/
+-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz=-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz
+host:example.amazonaws.com
+x-amz-date:20150830T123600Z
+
+host;x-amz-date
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"#,
+            header_signature: r#"9c3e54bfcdf0b19771a7f523ee5669cdf59bc7cc0884027167c21bb143a40197"#,
+            query_canonical: r#"GET
+/
+-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz=-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F20150830%2Fus-east-1%2Fservice%2Faws4_request&X-Amz-Date=20150830T123600Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host
+host:example.amazonaws.com
+
+host
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"#,
+            query_signature: r#"8e76a88a7433637b12778d5592799b29ad21ecd6cf6325051c21d86f0acda2bf"#,
+        },
+    ];
+
+    /// The raw query of an HTTP request line (`GET /path?query HTTP/1.1`).
+    fn query_of(line: &str) -> &str {
+        let target = line
+            .strip_prefix("GET ")
+            .and_then(|rest| rest.strip_suffix(" HTTP/1.1"))
+            .expect("a GET request line");
+        target.split_once('?').map_or("", |(_, query)| query)
+    }
+
+    #[test]
+    fn the_stubs_signing_matches_the_aws_suite() {
+        for case in SUITE {
+            let line =
+                |text: &str, n: usize| text.split('\n').nth(n).unwrap_or_default().to_string();
+            // The canonical query, of the plain request and of the presigned one.
+            assert_eq!(
+                Query::parse(query_of(case.request_line)).canonical(None),
+                line(case.header_canonical, 2),
+                "{}: header-mode query",
+                case.name
+            );
+            assert_eq!(
+                Query::parse(query_of(case.query_request_line)).canonical(Some("X-Amz-Signature")),
+                line(case.query_canonical, 2),
+                "{}: query-mode query",
+                case.name
+            );
+            // The key, the string to sign and the HMAC.
+            assert_eq!(
+                sigv4_signature(SUITE_SECRET, SUITE_SCOPE, SUITE_DATE, case.header_canonical),
+                case.header_signature,
+                "{}: header-mode signature",
+                case.name
+            );
+            assert_eq!(
+                sigv4_signature(SUITE_SECRET, SUITE_SCOPE, SUITE_DATE, case.query_canonical),
+                case.query_signature,
+                "{}: query-mode signature",
+                case.name
+            );
+        }
+    }
 
     const KEY_ID: &str = "AKIDEXAMPLE";
     const SECRET: &str = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";

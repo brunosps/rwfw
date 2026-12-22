@@ -2,6 +2,7 @@ pub mod channels;
 pub mod devices;
 pub mod events;
 pub mod export;
+pub mod files;
 pub mod mail;
 pub mod migrations;
 pub mod notifications;
@@ -96,6 +97,14 @@ impl Module for DemoModule {
                 declare("/notifications"),
                 axum::routing::get(preferences::show).post(preferences::set),
             )
+            .route(
+                declare("/files"),
+                axum::routing::get(files::show).post(files::save),
+            )
+            .route(
+                declare("/files/uploads"),
+                axum::routing::post(files::ticket),
+            )
             .merge(devices::page_routes())
     }
 
@@ -147,6 +156,11 @@ impl Module for DemoModule {
             NavItem {
                 label: "Notifications".to_string(),
                 href: route!("/demo/notifications"),
+                icon: None,
+            },
+            NavItem {
+                label: "Files".to_string(),
+                href: route!("/demo/files"),
                 icon: None,
             },
         ]

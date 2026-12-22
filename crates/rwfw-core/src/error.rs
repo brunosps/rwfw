@@ -21,6 +21,15 @@ pub enum AppError {
     #[error("Bad request: {0}")]
     BadRequest(String),
 
+    /// A 409: the resource is in another state (a storage key already written).
+    #[error("Conflict: {0}")]
+    Conflict(String),
+
+    /// A 502: a service the app depends on answered an error (the S3 provider). The body says
+    /// only `Bad gateway`; the error goes to the log.
+    #[error("Bad gateway: {0}")]
+    BadGateway(String),
+
     #[error("Internal error: {0}")]
     Internal(anyhow::Error),
 
@@ -221,6 +230,16 @@ impl AppError {
                 serde_json::json!({ "error": msg }),
                 None,
             ),
+            AppError::Conflict(msg) => (
+                StatusCode::CONFLICT,
+                serde_json::json!({ "error": msg }),
+                None,
+            ),
+            AppError::BadGateway(_) => (
+                StatusCode::BAD_GATEWAY,
+                serde_json::json!({ "error": "Bad gateway" }),
+                None,
+            ),
             AppError::Internal(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 serde_json::json!({ "error": "Internal server error" }),
@@ -263,8 +282,10 @@ impl AppError {
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        if let AppError::Internal(err) = &self {
-            tracing::error!(error = %err, "Internal server error");
+        match &self {
+            AppError::Internal(err) => tracing::error!(error = %err, "Internal server error"),
+            AppError::BadGateway(err) => tracing::error!(error = %err, "Bad gateway"),
+            _ => {}
         }
         let (status, body, retry_after) = self.parts();
         let mut response = (status, axum::Json(body)).into_response();

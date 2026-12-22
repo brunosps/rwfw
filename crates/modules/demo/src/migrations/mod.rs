@@ -26,5 +26,13 @@ pub fn migrations() -> Vec<Migration> {
             include_str!("202612210001_create_demo_devices.sqlite.sql"),
         )
         .down(include_str!("202612210001_create_demo_devices.down.sql")),
+        // The files of `/demo/files` (R27's dogfood, `src/files.rs`).
+        Migration::with_sqlite(
+            "202612220001",
+            "create_demo_files",
+            include_str!("202612220001_create_demo_files.sql"),
+            include_str!("202612220001_create_demo_files.sqlite.sql"),
+        )
+        .down(include_str!("202612220001_create_demo_files.down.sql")),
     ]
 }

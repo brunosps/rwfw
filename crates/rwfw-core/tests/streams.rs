@@ -899,6 +899,17 @@ async fn on_postgres_another_instance_publishes() {
 }
 
 #[rwfw_macros::test]
+async fn the_frameworks_upload_script_is_served_as_javascript() {
+    let app = TestApp::boot(build, run_migrations).await;
+    let script = app.get("/__rwfw/assets/upload.js").send().await.assert_ok();
+    assert_eq!(
+        script.header("content-type"),
+        Some("text/javascript; charset=utf-8")
+    );
+    assert!(script.text().contains("rwfw-upload"));
+}
+
+#[rwfw_macros::test]
 async fn x_stream_renders_the_element_and_the_frameworks_script() {
     let app = TestApp::boot(build, run_migrations).await;
     let page = app.get("/live/boards/7").send().await.assert_ok();

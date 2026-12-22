@@ -1,0 +1,41 @@
+{% extends "layouts/app.html.j2" %}
+
+{% block title %}Files{% endblock %}
+
+{% block content %}
+<section class="mx-auto flex max-w-xl flex-col gap-6 px-4 py-12">
+  <div>
+    <h1 class="text-2xl font-semibold text-slate-900">Files</h1>
+    <p class="mt-2 text-sm text-slate-600">
+      A direct upload (<code>&lt;x-upload&gt;</code>): the browser asks <code>/demo/files/uploads</code> for a
+      ticket, sends the file to the disk, and the form carries only the ticket's token. Up to 1 MiB each.
+    </p>
+  </div>
+
+  {% if not configured %}
+  <p id="files-off" class="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+    Storage is off: add a <code>storage:</code> section to the config to upload files.
+  </p>
+  {% else %}
+  <form method="post" action="{{ route('/demo/files') }}" class="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-4">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <x-upload name="file" :url="route('/demo/files/uploads')" />
+    {% if errors.file %}<p id="file-error" class="text-sm text-red-600">{{ errors.file }}</p>{% endif %}
+    <div>
+      <button type="submit" class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">Save</button>
+    </div>
+  </form>
+
+  <ul id="files" class="flex flex-col gap-2">
+    {% for file in files %}
+    <li class="flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white p-3 text-sm">
+      <a class="font-medium text-indigo-600 underline" href="{{ file.url }}">{{ file.filename }}</a>
+      <span class="text-xs text-slate-500">{{ file.size }} bytes</span>
+    </li>
+    {% else %}
+    <li class="text-sm text-slate-600">No files yet.</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endblock %}

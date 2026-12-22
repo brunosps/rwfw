@@ -41,6 +41,12 @@ pub(crate) async fn setup(
             _ => None,
         })
         .collect();
+    let no_direct_upload = config
+        .disks
+        .iter()
+        .filter(|(_, disk)| matches!(disk, DiskConfig::S3(s3) if !s3.direct_upload))
+        .map(|(name, _)| name.clone())
+        .collect();
     // The checks that do not depend on the environment ran in `read`. Under the harness every
     // disk is a `memory` with its name: a CI without the credentials, or without the folder,
     // boots.
@@ -130,6 +136,7 @@ pub(crate) async fn setup(
         key,
         app_url: app.app_url(),
         public_urls,
+        no_direct_upload,
         table_seen: std::sync::atomic::AtomicBool::new(present),
         last_errors: std::sync::Mutex::default(),
     }))

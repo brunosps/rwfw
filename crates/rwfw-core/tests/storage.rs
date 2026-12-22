@@ -12,7 +12,9 @@ use rwfw_core::migration::{MigrationReport, run_pending_migrations};
 use rwfw_core::module::Module;
 use rwfw_core::scope::Scope;
 use rwfw_core::sql::{Sql, sql};
-use rwfw_core::storage::{Pending, Put, Serve, StorageError};
+use rwfw_core::storage::{
+    DirectUpload, Pending, Put, Serve, StorageError, TicketRequest, UploadTicket,
+};
 use rwfw_core::testing::{StorageOp, Swept, TestApp, TestAppBuilder};
 use sea_orm::{ConnectionTrait, DatabaseBackend, TransactionTrait};
 
@@ -1138,4 +1140,361 @@ async fn the_bytes_of_an_inline_type_are_checked() {
         .discard()
         .await
         .unwrap();
+}
+
+// --- direct upload -----------------------------------------------------------------------
+
+fn png_request() -> TicketRequest {
+    TicketRequest {
+        filename: "capa.png".to_string(),
+        content_type: "image/png".to_string(),
+        byte_size: PNG.len() as u64,
+    }
+}
+
+async fn ticket(app: &TestApp, scope: &Scope, request: &TicketRequest) -> UploadTicket {
+    app.state()
+        .storage
+        .direct_upload(
+            scope,
+            DirectUpload::new("covers", request).content_types(["image/*", "text/csv"]),
+        )
+        .await
+        .unwrap()
+}
+
+/// The key a local ticket's URL writes.
+fn key_of(ticket: &UploadTicket) -> String {
+    let path = ticket.url.split('?').next().unwrap();
+    path.strip_prefix("/__rwfw/storage/files/")
+        .unwrap()
+        .to_string()
+}
+
+/// A `PUT` to a ticket's URL with `body`, its `Content-Length` and its `Content-Type`.
+async fn put_to(app: &TestApp, url: &str, body: &'static [u8], content_type: &str) -> u16 {
+    app.put(url)
+        .without_csrf()
+        .body(body, content_type)
+        .header("content-length", &body.len().to_string())
+        .send()
+        .await
+        .status()
+        .as_u16()
+}
+
+#[tokio::test]
+async fn a_ticket_sent_and_confirmed_is_the_apps() {
+    let app = boot().await;
+    let scope = Scope::new().user("7");
+    let ticket = ticket(&app, &scope, &png_request()).await;
+    assert_eq!(ticket.method, "PUT");
+    assert!(
+        ticket.url.starts_with("/__rwfw/storage/files/covers/"),
+        "{}",
+        ticket.url
+    );
+    assert_eq!(
+        ticket.headers,
+        std::collections::BTreeMap::from([("content-type".to_string(), "image/png".to_string())])
+    );
+    assert_eq!(ticket.expires_at, start() + TimeDelta::minutes(15));
+    let key = key_of(&ticket);
+    assert!(key.ends_with(".png"), "{key}");
+    let rows = app.storage().pending().await;
+    assert_eq!(
+        (rows[0].kind, rows[0].key.as_str()),
+        ("ticket", key.as_str())
+    );
+
+    app.storage().upload(&ticket, PNG).await;
+    assert_eq!(app.storage().bytes(&key).unwrap().as_ref(), PNG);
+    let storage = &app.state().storage;
+    let pending = storage.confirm(&scope, &ticket.token).await.unwrap();
+    assert_eq!(pending.key(), key);
+    assert_eq!(pending.size(), PNG.len() as u64);
+    assert_eq!(pending.content_type(), "image/png");
+    assert_eq!(pending.filename(), Some("capa.png"));
+    assert_eq!(pending.sha256(), None);
+    // Dropped without a claim (the form failed): the upload stays, for the form sent again.
+    drop(pending);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    app.storage().assert_stored(&key);
+    let pending = storage.confirm(&scope, &ticket.token).await.unwrap();
+    let tx = app.db().begin().await.unwrap();
+    let file = pending.claim_in(&tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(file.locator(), format!("files:{key}"));
+    app.storage().assert_no_pending().await;
+    // Claimed once; the URL writes nothing more.
+    assert!(matches!(
+        storage.confirm(&scope, &ticket.token).await,
+        Err(StorageError::NotPending)
+    ));
+    assert_eq!(put_to(&app, &ticket.url, PNG, "image/png").await, 410);
+}
+
+#[tokio::test]
+async fn a_ticket_is_checked_before_it_is_given() {
+    let app = boot_with(configured().config("storage.open_tickets_per_user", 2)).await;
+    let storage = &app.state().storage;
+    let scope = Scope::new().user("7");
+    let ask = |filename: &str, content_type: &str, size: u64| TicketRequest {
+        filename: filename.to_string(),
+        content_type: content_type.to_string(),
+        byte_size: size,
+    };
+    let upload = |request: &TicketRequest| {
+        DirectUpload::new("covers", request)
+            .max_bytes(100)
+            .content_types(["image/*", "text/csv"])
+    };
+    let refused = async |request: TicketRequest| {
+        storage
+            .direct_upload(&scope, upload(&request))
+            .await
+            .unwrap_err()
+    };
+    assert!(matches!(
+        refused(ask("a.png", "image/png", 0)).await,
+        StorageError::Empty
+    ));
+    assert!(matches!(
+        refused(ask("a.png", "image/png", 101)).await,
+        StorageError::TooLarge { max: 100 }
+    ));
+    assert!(matches!(
+        refused(ask("a.gif", "application/pdf", 10)).await,
+        StorageError::TypeNotAllowed(mime) if mime == "application/pdf"
+    ));
+    // `image/*` does not cover SVG.
+    assert!(matches!(
+        refused(ask("a.svg", "image/svg+xml", 10)).await,
+        StorageError::TypeNotAllowed(_)
+    ));
+    assert!(matches!(
+        storage
+            .direct_upload(
+                &scope,
+                DirectUpload::new("../x", &ask("a.png", "image/png", 10))
+            )
+            .await,
+        Err(StorageError::InvalidKey { .. })
+    ));
+    // No type from the browser: the one of the extension.
+    let csv = storage
+        .direct_upload(&scope, upload(&ask("dados.CSV", "", 10)))
+        .await
+        .unwrap();
+    assert_eq!(csv.headers["content-type"], "text/csv");
+    assert!(key_of(&csv).ends_with(".csv"));
+    // Two tickets open is the most for a user; another user, or none, still gets one.
+    storage
+        .direct_upload(&scope, upload(&ask("b.png", "image/png", 10)))
+        .await
+        .unwrap();
+    assert!(matches!(
+        refused(ask("c.png", "image/png", 10)).await,
+        StorageError::TooManyTickets
+    ));
+    storage
+        .direct_upload(
+            &Scope::new().user("8"),
+            upload(&ask("c.png", "image/png", 10)),
+        )
+        .await
+        .unwrap();
+    storage
+        .direct_upload(&Scope::new(), upload(&ask("c.png", "image/png", 10)))
+        .await
+        .unwrap();
+    // Expired rows do not count.
+    app.travel(TimeDelta::hours(25));
+    storage
+        .direct_upload(&scope, upload(&ask("d.png", "image/png", 10)))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_put_route_checks_the_url_the_headers_and_the_row() {
+    let app = boot().await;
+    let scope = Scope::new().user("7");
+    let ticket = ticket(&app, &scope, &png_request()).await;
+    let url = ticket.url.as_str();
+    // Another signature, or another size in the URL.
+    let forged = format!("{}A", url);
+    assert_eq!(put_to(&app, &forged, PNG, "image/png").await, 404);
+    let resized = url.replace(&format!("l={}", PNG.len()), "l=5");
+    assert_eq!(put_to(&app, &resized, &PNG[..5], "image/png").await, 404);
+    // The headers must be the ticket's.
+    let response = app
+        .put(url)
+        .without_csrf()
+        .body(PNG, "image/png")
+        .send()
+        .await;
+    assert_eq!(response.status(), 411);
+    assert_eq!(put_to(&app, url, PNG, "image/jpeg").await, 400);
+    assert_eq!(put_to(&app, url, &PNG[..5], "image/png").await, 400);
+    // A body shorter than its Content-Length writes nothing.
+    let response = app
+        .put(url)
+        .without_csrf()
+        .body(&PNG[..5], "image/png")
+        .header("content-length", &PNG.len().to_string())
+        .send()
+        .await;
+    assert_eq!(response.status(), 400);
+    assert_eq!(
+        response.json::<serde_json::Value>()["errors"]["file"][0],
+        "the file does not match its upload ticket"
+    );
+    assert!(app.storage().bytes(&key_of(&ticket)).is_none());
+    // Once.
+    assert_eq!(put_to(&app, url, PNG, "image/png").await, 201);
+    assert_eq!(put_to(&app, url, PNG, "image/png").await, 409);
+    // Past the URL's time.
+    let late = self::ticket(&app, &scope, &png_request()).await;
+    app.travel(TimeDelta::minutes(15));
+    assert_eq!(put_to(&app, &late.url, PNG, "image/png").await, 410);
+    // A row gone (discarded by the maintenance, or claimed) refuses a URL still good.
+    let gone = self::ticket(&app, &scope, &png_request()).await;
+    let backend = app.db().get_database_backend();
+    let table = if backend == DatabaseBackend::Sqlite {
+        "rwfw_storage_pending"
+    } else {
+        "public.rwfw_storage_pending"
+    };
+    let key = key_of(&gone);
+    app.db()
+        .execute_unprepared(&format!("DELETE FROM {table} WHERE key = '{key}'"))
+        .await
+        .unwrap();
+    assert_eq!(put_to(&app, &gone.url, PNG, "image/png").await, 410);
+}
+
+#[tokio::test]
+async fn confirm_checks_the_token_the_user_and_the_bytes() {
+    let app = boot().await;
+    let storage = &app.state().storage;
+    let scope = Scope::new().tenant("acme").user("7");
+    let ticket = ticket(&app, &scope, &png_request()).await;
+    let invalid =
+        |result: Result<Pending, StorageError>| matches!(result, Err(StorageError::InvalidTicket));
+    assert!(invalid(storage.confirm(&scope, "garbage").await));
+    let (id, _) = ticket.token.split_once('.').unwrap();
+    assert!(invalid(
+        storage.confirm(&scope, &format!("{id}.AAAA")).await
+    ));
+    // Not sent yet.
+    assert!(matches!(
+        storage.confirm(&scope, &ticket.token).await,
+        Err(StorageError::UploadMissing)
+    ));
+    // Another user, or another tenant, of the same token.
+    let other = Scope::new().tenant("acme").user("8");
+    assert!(invalid(storage.confirm(&other, &ticket.token).await));
+    let elsewhere = Scope::new().tenant("other").user("7");
+    assert!(invalid(storage.confirm(&elsewhere, &ticket.token).await));
+    // Bytes that are not a PNG: deleted, and the row stays for another try.
+    let fake: &'static [u8] = b"0123456789012345678901";
+    assert_eq!(fake.len(), PNG.len());
+    assert_eq!(put_to(&app, &ticket.url, fake, "image/png").await, 201);
+    assert!(matches!(
+        storage.confirm(&scope, &ticket.token).await,
+        Err(StorageError::TypeMismatch(_))
+    ));
+    let key = key_of(&ticket);
+    assert!(app.storage().bytes(&key).is_none());
+    app.storage().upload(&ticket, PNG).await;
+    let _kept = storage.confirm(&scope, &ticket.token).await.unwrap();
+    // Expired: the maintenance's.
+    app.travel(TimeDelta::hours(25));
+    assert!(matches!(
+        storage.confirm(&scope, &ticket.token).await,
+        Err(StorageError::NotPending)
+    ));
+    assert_eq!(app.storage().sweep().await.deleted, 1);
+    assert!(app.storage().bytes(&key).is_none());
+}
+
+#[tokio::test]
+async fn a_tenant_ticket_writes_under_its_prefix() {
+    let app = boot().await;
+    let scope = Scope::new().tenant("acme").user("7");
+    let acme = app.state().storage.for_tenant(&scope);
+    let ticket = acme
+        .direct_upload(&scope, DirectUpload::new("covers", &png_request()))
+        .await
+        .unwrap();
+    let key = key_of(&ticket);
+    assert!(key.starts_with("tenants/acme/covers/"), "{key}");
+    app.storage().upload(&ticket, PNG).await;
+    // Another tenant's storage does not confirm it, even with the right scope.
+    let other = app
+        .state()
+        .storage
+        .for_tenant(&Scope::new().tenant("other"));
+    assert!(matches!(
+        other.confirm(&scope, &ticket.token).await,
+        Err(StorageError::OtherTenant(_))
+    ));
+    assert_eq!(
+        acme.confirm(&scope, &ticket.token).await.unwrap().key(),
+        key
+    );
+}
+
+/// Under the harness the S3 disks are `memory`, but the CSP and the refusal follow the config.
+#[cfg(feature = "s3")]
+#[tokio::test]
+async fn an_s3_disk_with_direct_upload_joins_the_connect_src() {
+    let app = boot_with(
+        configured()
+            .config(
+                "security.content_security_policy",
+                "default-src 'self'; img-src 'self' data:",
+            )
+            .config("storage.disks.media.driver", "s3")
+            .config("storage.disks.media.bucket", "media")
+            .config("storage.disks.media.region", "us-east-1")
+            .config("storage.disks.media.direct_upload", true)
+            .config("storage.disks.archive.driver", "s3")
+            .config("storage.disks.archive.bucket", "archive")
+            .config("storage.disks.archive.region", "us-east-1"),
+    )
+    .await;
+    let response = app.get("/nowhere").send().await;
+    assert_eq!(
+        response.header("content-security-policy"),
+        Some(
+            "default-src 'self'; img-src 'self' data:; connect-src 'self' \
+             https://media.s3.us-east-1.amazonaws.com"
+        )
+    );
+    let scope = Scope::new().user("7");
+    let archive = app.state().storage.disk("archive").unwrap();
+    assert!(matches!(
+        archive
+            .direct_upload(&scope, DirectUpload::new("x", &png_request()))
+            .await,
+        Err(StorageError::DirectUploadOff(disk)) if disk == "archive"
+    ));
+    // The media disk takes the ticket, through the framework's route in the tests.
+    let media = app.state().storage.disk("media").unwrap();
+    let ticket = media
+        .direct_upload(&scope, DirectUpload::new("x", &png_request()))
+        .await
+        .unwrap();
+    assert!(
+        ticket.url.starts_with("/__rwfw/storage/media/x/"),
+        "{}",
+        ticket.url
+    );
+    app.storage().upload(&ticket, PNG).await;
+    assert_eq!(
+        media.confirm(&scope, &ticket.token).await.unwrap().size(),
+        PNG.len() as u64
+    );
 }

@@ -477,6 +477,87 @@ impl Table {
     }
 }
 
+/// A ticket's row, as `confirm` reads it.
+#[derive(Clone, Debug)]
+pub(crate) struct Ticket {
+    pub disk: String,
+    pub key: String,
+    pub tenant: String,
+    pub user: Option<String>,
+    pub byte_size: u64,
+    pub content_type: String,
+    pub filename: Option<String>,
+}
+
+impl Table {
+    /// The ticket row `id` while it lives: not claimed, not expired, not being swept.
+    pub(crate) async fn ticket(&self, id: Uuid) -> Result<Option<Ticket>, StorageError> {
+        let backend = self.backend();
+        let (t, id) = (table(backend), uuid_sql(backend, id));
+        let now = now_sql(&self.clock, backend);
+        let row = sql!(
+            "SELECT disk, key, tenant_id, user_id, byte_size, content_type, filename
+             FROM {t}
+             WHERE id = {id} AND kind = 'ticket' AND sweeping_at IS NULL AND expires_at > {now}"
+        )
+        .optional(&self.db)
+        .await
+        .map_err(database_error)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let read = || -> Result<Ticket, DbErr> {
+            let size: Option<i64> = row.try_get("", "byte_size")?;
+            let content_type: Option<String> = row.try_get("", "content_type")?;
+            Ok(Ticket {
+                disk: row.try_get("", "disk")?,
+                key: row.try_get("", "key")?,
+                tenant: row.try_get("", "tenant_id")?,
+                user: row.try_get("", "user_id")?,
+                byte_size: size.and_then(|size| u64::try_from(size).ok()).unwrap_or(0),
+                content_type: content_type
+                    .unwrap_or_else(|| super::types::OCTET_STREAM.to_string()),
+                filename: row.try_get("", "filename")?,
+            })
+        };
+        read().map(Some).map_err(database_error)
+    }
+
+    /// Whether `key` of `disk` has a live ticket row: the local `PUT` asks before writing and
+    /// again right before the file is published.
+    pub(crate) async fn live_ticket(&self, disk: &str, key: &str) -> Result<bool, StorageError> {
+        let backend = self.backend();
+        let t = table(backend);
+        let now = now_sql(&self.clock, backend);
+        let row = sql!(
+            "SELECT 1 AS live FROM {t}
+             WHERE disk = {disk} AND key = {key} AND kind = 'ticket' AND sweeping_at IS NULL
+               AND expires_at > {now}"
+        )
+        .optional(&self.db)
+        .await
+        .map_err(database_error)?;
+        Ok(row.is_some())
+    }
+
+    /// The live tickets of `user` in `tenant`.
+    pub(crate) async fn open_tickets(&self, tenant: &str, user: &str) -> Result<u64, StorageError> {
+        let backend = self.backend();
+        let t = table(backend);
+        let now = now_sql(&self.clock, backend);
+        let row = sql!(
+            "SELECT COUNT(*) AS n FROM {t}
+             WHERE kind = 'ticket' AND user_id = {user} AND tenant_id = {tenant}
+               AND sweeping_at IS NULL AND expires_at > {now}"
+        )
+        .one(&self.db)
+        .await
+        .map_err(database_error)?;
+        let count: i64 = row.try_get("", "n").map_err(database_error)?;
+        Ok(u64::try_from(count).unwrap_or(0))
+    }
+}
+
 /// A row as the tests see it.
 #[derive(Clone, Debug)]
 pub(crate) struct Row {

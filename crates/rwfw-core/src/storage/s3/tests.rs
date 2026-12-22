@@ -578,6 +578,7 @@ async fn storage(stub: &Stub, clock: Clock) -> (Storage, DatabaseConnection) {
         key: [7; 32],
         app_url: None,
         public_urls: BTreeMap::new(),
+        no_direct_upload: Default::default(),
         table_seen: AtomicBool::new(true),
         last_errors: Mutex::new(BTreeMap::new()),
     });
@@ -700,4 +701,136 @@ async fn storage_check_against_the_stub() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("app.url"), "{error}");
+}
+
+#[tokio::test]
+async fn a_ticket_on_s3_is_a_presigned_put_that_works_once() {
+    use crate::scope::Scope;
+    use crate::storage::{DirectUpload, TicketRequest};
+
+    let stub = Stub::start(BUCKET, KEY_ID, SECRET, REGION).await;
+    let (storage, db) = storage(&stub, Clock::default()).await;
+    let png: &'static [u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDRpixels";
+    let scope = Scope::new().user("7");
+    let request = TicketRequest {
+        filename: "capa.png".to_string(),
+        content_type: "image/png".to_string(),
+        byte_size: png.len() as u64,
+    };
+    let ticket = storage
+        .direct_upload(
+            &scope,
+            DirectUpload::new("covers", &request).content_types(["image/*"]),
+        )
+        .await
+        .unwrap();
+    assert!(ticket.url.contains("X-Amz-Signature="), "{}", ticket.url);
+    assert!(ticket.url.contains("/covers/"), "{}", ticket.url);
+    assert_eq!(ticket.method, "PUT");
+    assert_eq!(
+        ticket.headers,
+        BTreeMap::from([
+            ("content-type".to_string(), "image/png".to_string()),
+            ("if-none-match".to_string(), "*".to_string()),
+        ])
+    );
+    let http = reqwest::Client::new();
+    let send = |body: &'static [u8]| {
+        let mut request = http.put(&ticket.url).body(body);
+        for (name, value) in &ticket.headers {
+            request = request.header(name, value);
+        }
+        request.send()
+    };
+    // The size is signed: another one breaks the signature.
+    assert_eq!(send(&png[..5]).await.unwrap().status(), 403);
+    assert_eq!(send(png).await.unwrap().status(), 200);
+    // The same URL does not replace what was sent.
+    assert_eq!(send(png).await.unwrap().status(), 412);
+
+    let pending = storage.confirm(&scope, &ticket.token).await.unwrap();
+    assert_eq!(pending.size(), png.len() as u64);
+    assert_eq!(pending.content_type(), "image/png");
+    assert_eq!(pending.sha256(), None);
+    let file = pending.claim_in(&db).await.unwrap();
+    assert_eq!(stub.object(file.key()).unwrap().bytes.as_slice(), png);
+    assert!(
+        storage
+            .shared()
+            .unwrap()
+            .table
+            .all()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // A type served as a download is written with `attachment`.
+    let request = TicketRequest {
+        filename: "dados.csv".to_string(),
+        content_type: String::new(),
+        byte_size: 4,
+    };
+    let ticket = storage
+        .direct_upload(&scope, DirectUpload::new("data", &request))
+        .await
+        .unwrap();
+    assert_eq!(ticket.headers["content-type"], "text/csv");
+    assert_eq!(ticket.headers["content-disposition"], "attachment");
+    assert_eq!(send_with(&ticket, b"a,b\n").await, 200);
+    let pending = storage.confirm(&scope, &ticket.token).await.unwrap();
+    let object = stub.object(pending.key()).unwrap();
+    assert_eq!(object.content_disposition.as_deref(), Some("attachment"));
+}
+
+async fn send_with(ticket: &crate::storage::UploadTicket, body: &'static [u8]) -> u16 {
+    let mut request = reqwest::Client::new().put(&ticket.url).body(body);
+    for (name, value) in &ticket.headers {
+        request = request.header(name, value);
+    }
+    request.send().await.unwrap().status().as_u16()
+}
+
+#[tokio::test]
+async fn confirm_on_s3_checks_the_size_and_the_bytes() {
+    use crate::scope::Scope;
+    use crate::storage::{DirectUpload, TicketRequest};
+
+    let stub = Stub::start(BUCKET, KEY_ID, SECRET, REGION).await;
+    let (storage, _db) = storage(&stub, Clock::default()).await;
+    let scope = Scope::new().user("7");
+    let request = TicketRequest {
+        filename: "capa.png".to_string(),
+        content_type: "image/png".to_string(),
+        byte_size: 8,
+    };
+    let ticket = storage
+        .direct_upload(&scope, DirectUpload::new("covers", &request))
+        .await
+        .unwrap();
+    let key = ticket.url.split('?').next().unwrap();
+    let key = &key[key.find("/covers/").unwrap() + 1..];
+    // Nothing sent yet.
+    assert!(matches!(
+        storage.confirm(&scope, &ticket.token).await,
+        Err(StorageError::UploadMissing)
+    ));
+    // Bytes that are not a PNG: refused and deleted; the row stays for another try.
+    assert_eq!(send_with(&ticket, b"not png!").await, 200);
+    assert!(matches!(
+        storage.confirm(&scope, &ticket.token).await,
+        Err(StorageError::TypeMismatch(_))
+    ));
+    assert!(stub.object(key).is_none());
+    assert_eq!(
+        storage.shared().unwrap().table.all().await.unwrap().len(),
+        1
+    );
+    // Another size than the ticket's, written behind its back.
+    stub.seed(key, b"\x89PNG\r\n\x1a\n and more", "image/png");
+    assert!(matches!(
+        storage.confirm(&scope, &ticket.token).await,
+        Err(StorageError::UploadMismatch)
+    ));
+    assert!(stub.object(key).is_none());
 }

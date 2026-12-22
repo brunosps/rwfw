@@ -1,6 +1,10 @@
 //! The storage's errors (`docs/specs/r27-storage.md`, "Mensagens").
 
+use std::collections::HashMap;
+
 use axum::http::StatusCode;
+
+use crate::error::AppError;
 
 /// What a storage call can fail with. [`StorageError::status`] is the HTTP status the error
 /// answers with by default; `From<StorageError> for AppError` uses it.
@@ -71,6 +75,12 @@ pub enum StorageError {
     /// The uploaded object's size differs from the declared one.
     #[error("the uploaded file does not match what was declared")]
     UploadMismatch,
+    /// `direct_upload` on an S3 disk whose config does not have `direct_upload: true`.
+    #[error(
+        "storage disk `{0}` does not take direct uploads: set `direct_upload: true` on it and \
+         the bucket's CORS (rwfw docs storage)"
+    )]
+    DirectUploadOff(String),
     /// The user has too many tickets not confirmed yet.
     #[error("too many uploads waiting: finish or discard the ones in progress")]
     TooManyTickets,
@@ -116,6 +126,26 @@ impl StorageError {
         self.status() == StatusCode::UNPROCESSABLE_ENTITY
     }
 
+    /// The error as the form's field `name` shows it: a 422 kind is a validation error of the
+    /// field, too many tickets a 429 with the field's message, the rest as `From` makes it.
+    ///
+    /// ```ignore
+    /// let cover = state.storage.confirm(&scope, &form.cover).await.map_err(|e| e.field("cover"))?;
+    /// ```
+    pub fn field(self, name: &str) -> AppError {
+        let errors = || HashMap::from([(name.to_string(), vec![self.to_string()])]);
+        if self.is_field_error() {
+            return AppError::Validation(errors());
+        }
+        if matches!(self, StorageError::TooManyTickets) {
+            return AppError::TooManyRequests {
+                retry_after: None,
+                errors: errors(),
+            };
+        }
+        AppError::from(self)
+    }
+
     pub(crate) fn invalid_key(key: &str, reason: &'static str) -> Self {
         StorageError::InvalidKey {
             key: key.to_string(),
@@ -124,8 +154,84 @@ impl StorageError {
     }
 }
 
+/// The status of [`StorageError::status`]; the field errors on the field `file`, which the
+/// ticket's route answers and `<x-upload>` shows. [`StorageError::field`] names another field.
+impl From<StorageError> for AppError {
+    fn from(error: StorageError) -> Self {
+        match error.status() {
+            StatusCode::UNPROCESSABLE_ENTITY | StatusCode::TOO_MANY_REQUESTS => error.field("file"),
+            StatusCode::NOT_FOUND => AppError::NotFound(error.to_string()),
+            StatusCode::CONFLICT => AppError::Conflict(error.to_string()),
+            StatusCode::BAD_GATEWAY => AppError::BadGateway(error.to_string()),
+            _ => AppError::Internal(anyhow::Error::new(error)),
+        }
+    }
+}
+
 impl From<sea_orm::DbErr> for StorageError {
     fn from(error: sea_orm::DbErr) -> Self {
         StorageError::Database(error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_field_errors_go_on_the_field() {
+        let (status, body, _) = AppError::from(StorageError::TooLarge { max: 5 }).parts();
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            body,
+            serde_json::json!({ "errors": { "file": ["the file is larger than 5 bytes"] } })
+        );
+        let (status, body, _) = StorageError::NotPending.field("cover").parts();
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            body["errors"]["cover"][0],
+            "the upload is no longer pending: send it again"
+        );
+        let (status, body, _) = StorageError::TooManyTickets.field("cover").parts();
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(body["errors"]["cover"][0].is_string(), "{body}");
+    }
+
+    #[test]
+    fn the_rest_keeps_its_status() {
+        let status = |error: StorageError| AppError::from(error).parts().0;
+        assert_eq!(
+            status(StorageError::NotFound("a".into())),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            status(StorageError::OtherTenant("a".into())),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            status(StorageError::Exists("a".into())),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            status(StorageError::Busy),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            status(StorageError::DirectUploadOff("media".into())),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        let provider = StorageError::Provider {
+            status: 503,
+            code: "SlowDown".into(),
+            message: "secret detail".into(),
+        };
+        let (status, body, _) = AppError::from(provider).parts();
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(body, serde_json::json!({ "error": "Bad gateway" }));
+        // A field error stays one through `field`; another error ignores the name.
+        assert_eq!(
+            StorageError::Exists("a".into()).field("cover").parts().0,
+            StatusCode::CONFLICT
+        );
     }
 }

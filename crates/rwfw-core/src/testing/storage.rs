@@ -7,12 +7,13 @@ use axum::body::Bytes;
 
 use super::TestApp;
 use crate::app::AppState;
-use crate::storage::Storage;
+use crate::storage::{Storage, UploadTicket};
 
 /// The storage of a [`TestApp`]: `app.storage()`.
 #[derive(Clone)]
 pub struct TestStorage {
     state: AppState,
+    app: TestApp,
 }
 
 /// A file of a disk.
@@ -72,7 +73,10 @@ impl TestApp {
         if !state.storage.is_configured() {
             panic!("{caller}: the app has no storage: the config has no storage: section");
         }
-        TestStorage { state }
+        TestStorage {
+            state,
+            app: self.clone(),
+        }
     }
 }
 
@@ -163,6 +167,43 @@ impl TestStorage {
                     last_error: row.last_error,
                 })
                 .collect()
+        }
+    }
+
+    /// The browser's `PUT` of `bytes` to `ticket`, as `<x-upload>` sends it: through the
+    /// framework's route, with the ticket's headers, the `Content-Length` and no CSRF token.
+    /// Panics unless the route answers 201. A ticket of an S3 disk has no route here: under the
+    /// harness every disk is `memory`.
+    #[track_caller]
+    pub fn upload<'a>(
+        &'a self,
+        ticket: &'a UploadTicket,
+        bytes: impl Into<Bytes>,
+    ) -> impl Future<Output = ()> + 'a {
+        let caller = Location::caller();
+        let bytes = bytes.into();
+        async move {
+            let mut request = self.app.put(&ticket.url).without_csrf();
+            for (name, value) in &ticket.headers {
+                request = request.header(name, value);
+            }
+            let content_type = ticket
+                .headers
+                .get("content-type")
+                .map_or("application/octet-stream", String::as_str);
+            let length = bytes.len().to_string();
+            let response = request
+                .body(bytes, content_type)
+                .header("content-length", &length)
+                .send()
+                .await;
+            if response.status() != axum::http::StatusCode::CREATED {
+                panic!(
+                    "{caller}: the upload's PUT answered {}: {}",
+                    response.status(),
+                    String::from_utf8_lossy(response.bytes())
+                );
+            }
         }
     }
 

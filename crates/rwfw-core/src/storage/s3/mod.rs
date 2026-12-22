@@ -11,6 +11,7 @@ pub(crate) mod stub;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -21,7 +22,8 @@ use reqwest::{Method, Response, StatusCode};
 use tokio::sync::Semaphore;
 
 use self::client::{Body, Call, Client, Deadline, EMPTY_SHA256, error_from, error_of, read_body};
-use self::sign::{Address, Signer, query_value};
+pub(crate) use self::sign::Address;
+use self::sign::{Signer, query_value};
 use super::StorageError;
 use super::config::S3Config;
 use super::driver::{Driver, Write};
@@ -112,6 +114,29 @@ impl S3 {
         self.client
             .signer()
             .presign("GET", &url, &[], expires_in, at)
+    }
+
+    /// The presigned `PUT` of a ticket: `headers` (the ticket's, which the browser sends) and
+    /// the `content-length` are signed, so the browser sends that type, that size, and only
+    /// once (`if-none-match: *`).
+    pub(crate) fn presigned_put(
+        &self,
+        key: &str,
+        headers: &BTreeMap<String, String>,
+        size: u64,
+        at: SystemTime,
+        expires_in: Duration,
+    ) -> Result<String, StorageError> {
+        let url = self.public.object(key);
+        let length = size.to_string();
+        let mut signed: Vec<(&str, &str)> = headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        signed.push(("content-length", &length));
+        self.client
+            .signer()
+            .presign("PUT", &url, &signed, expires_in, at)
     }
 
     /// `HEAD` of the bucket, for `storage:check`.

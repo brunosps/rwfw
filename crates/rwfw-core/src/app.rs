@@ -586,7 +586,16 @@ impl RwfwApp {
                 crate::notifications::maintain::warn_orphans(&notify).await;
             }
         }
-        let security = self.config.security();
+        let mut security = self.config.security();
+        // The direct upload's buckets join the CSP's `connect-src`, read from the config the
+        // harness does not swap (`storage::csp`).
+        if let Some(csp) = &security.content_security_policy
+            && let Ok(Some(storage)) = self.config.storage()
+        {
+            let origins = crate::storage::csp::upload_origins(&storage);
+            security.content_security_policy =
+                Some(crate::storage::csp::with_connect_origins(csp, &origins));
+        }
         let reactive_secret_key = self
             .config
             .reactive_secret_key(crate::reactive::has_registered_components())?;
