@@ -1378,15 +1378,8 @@ async fn a_channel_of_the_app_gets_its_message_with_the_transaction_closed(app: 
         )
         .await
         .unwrap();
-    if app.db().get_database_backend() == DatabaseBackend::Postgres {
-        // The worker of a server: on Postgres the job runs in a transaction, which the harness's
-        // passes do not open.
-        let jobs = app.jobs();
-        let _worker = jobs.start_worker().await;
-        jobs.wait_idle().await;
-    } else {
-        app.jobs().drain().await.assert_all_completed();
-    }
+    // On Postgres the pass runs the job in its transaction, as the worker does.
+    app.jobs().drain().await.assert_all_completed();
     let got = paged("hello");
     assert_eq!(got.len(), 1);
     let (_, key, attempt, visible) = &got[0];

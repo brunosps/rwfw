@@ -57,7 +57,8 @@ description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, 
      `assert_listener_queued("<module>.<listener>").await`; the listeners run for real, the queued ones
      with `app.jobs().drain()` (`rwfw docs testing`, "Events");
    - a test of jobs takes `let jobs = app.jobs();` and runs them with `jobs.run_due()`, `jobs.drain()` or
-     `jobs.perform(job)`; never a worker of its own. A fake service goes in with
+     `jobs.perform(job)`, which on Postgres run each job in its transaction, as the worker does; never a
+     worker of its own. A fake service goes in with
      `TestApp::builder().provide(..)` (the `rwfw-jobs` skill);
    - a test of a schedule takes `let schedule = app.schedule();` after `app.freeze()`, then
      `schedule.run_due()` and `schedule.travel_to_next(name).await`; never a sleep (the `rwfw-schedule`

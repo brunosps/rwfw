@@ -863,6 +863,11 @@ async fn a_failing_receipt_retries_then_dies(app: TestApp) {
   before the boot, so `state.get::<T>()` in a handler and `ctx.get::<T>()` in a job get the fake.
   `another_instance` gets the same fakes. A fake of a type the app never provided fails the boot: provide
   the exact type the app gets, such as `Arc<dyn MailBackend>`.
+- **The transaction**, as in the worker. On Postgres each job runs in its transaction: what it writes
+  through `ctx.db()` commits with its completion and goes back when it fails, `ctx.db().commit()` ends it
+  early, and the scope's settings are in it (`rwfw.tenant_id`, `rwfw.user_id`, the role of an unscoped
+  job), which the app's row-level security policies read. On SQLite each command commits, in the worker as in
+  the test.
 - On Postgres a request that rolls back leaves no job. On SQLite the request's connection commits each
   command, and the job stays, as the data does.
 

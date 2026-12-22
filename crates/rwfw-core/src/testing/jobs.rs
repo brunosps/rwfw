@@ -46,10 +46,13 @@ impl TestApp {
         let Some(state) = self.inner.state.clone() else {
             panic!("{caller}: the app has no jobs: its router did not come from RwfwApp::build");
         };
+        // On Postgres each job runs in its transaction, as the worker's does on its own pool: its
+        // writes commit with its completion and go back when it fails, and the scope's settings
+        // are set in it. The requests' pool serves: the passes run one job at a time.
         let runner = Runner::new(
             state.clone(),
             state.db.clone(),
-            None,
+            state.scoping().pool().cloned(),
             crate::jobs::worker::worker_id(),
         );
         TestJobs {

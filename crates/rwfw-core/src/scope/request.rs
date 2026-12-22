@@ -54,6 +54,12 @@ impl Scoping {
     pub(crate) fn resolver_of(resolver: impl ScopeResolver) -> Arc<dyn ErasedResolver> {
         Arc::new(resolver)
     }
+
+    /// The pool of the requests' transactions: `None` on SQLite and in an app that serves no
+    /// request.
+    pub(crate) fn pool(&self) -> Option<&DatabaseConnection> {
+        self.pool.as_ref()
+    }
 }
 
 /// The resolved scope, kept in the request's extensions.

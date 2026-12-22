@@ -508,7 +508,8 @@ async fn paying_sends_the_receipt(app: TestApp) {
 ```
 
 `run_due()`, `drain()`, `perform(job).attempt(n)`, `maintain()`, `watch_once()`, `start_worker()` and
-`wait_idle()`, the asserts, and `TestApp::builder().provide(..)` for fakes: `docs/TESTING.md`. A type whose
+`wait_idle()`, the asserts, and `TestApp::builder().provide(..)` for fakes: `docs/TESTING.md`. On Postgres the
+passes run each job in its transaction, as the worker does. A type whose
 `when` is false in the test's config is refused with `QueueError::Off`: the test's factory turns its feature
 on with `TestApp::builder().config(..)`.
 

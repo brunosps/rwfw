@@ -4,6 +4,21 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.29 (unreleased)
+
+### Changed
+
+- On Postgres, `app.jobs()` runs each job in its transaction, as the worker does: `run_due()`, `drain()` and
+  `perform(..)`. What the job writes through `ctx.db()` commits with its completion and goes back when it fails,
+  `ctx.db().commit()` ends the transaction early, and the scope's settings are set in it. Until now the
+  passes ran each command on its own: a job that wrote and then failed left its writes in a test, the scope's
+  settings were not in the database, and `commit()` could not be tested. SQLite does not change.
+
+### Fixed
+
+- An app that uses `rwfw-core` by path and builds it without `testing` no longer gets a warning about the unused
+  `notifications::database::all_of`.
+
 ## 0.1.0-alpha.28 (2026-12-21)
 
 ### Added

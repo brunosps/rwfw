@@ -183,6 +183,34 @@ impl Job for WhoAmI {
     }
 }
 
+/// Writes its label, then fails for good.
+#[derive(Debug, Serialize, Deserialize)]
+struct Spill;
+
+#[job(name = "test.spill")]
+impl Job for Spill {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        log(&ctx, "spilled").await?;
+        Err(JobError::fatal(anyhow::anyhow!("after the write")))
+    }
+}
+
+/// Reads the tenant of its scope in the database, as a row-level security policy does.
+#[derive(Debug, Serialize, Deserialize)]
+struct TenantSetting;
+
+#[job(name = "test.tenant_setting")]
+impl Job for TenantSetting {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        let setting = rwfw_core::scope::TENANT_SETTING;
+        let row = sql!("SELECT current_setting({setting}, true) AS tenant")
+            .one(ctx.db())
+            .await?;
+        let tenant: Option<String> = row.try_get("", "tenant")?;
+        log(&ctx, &format!("tenant:{}", tenant.unwrap_or_default())).await
+    }
+}
+
 /// Uses a service the app provides.
 #[derive(Debug, Serialize, Deserialize)]
 struct Greet;
@@ -1122,6 +1150,41 @@ async fn an_unscoped_source_is_refused_and_an_unscoped_job_runs_without_a_scope(
 }
 
 // --- transactions -----------------------------------------------------------------------------
+
+/// The passes run a job as the worker does. On Postgres it runs in its transaction, so what a job
+/// that fails wrote goes back with it; on SQLite each command commits, in the worker as here.
+#[rwfw_macros::test(app = app)]
+async fn a_job_that_fails_takes_its_writes_back_on_postgres(app: TestApp) {
+    let jobs = app.jobs();
+    jobs.handle().enqueue(Spill).await.unwrap();
+    let ran = jobs.run_due().await;
+    assert_eq!(ran.dead(), 1, "{:?}", ran.names());
+    if app.db().get_database_backend() == sea_orm::DatabaseBackend::Postgres {
+        assert!(labels(&app).await.is_empty());
+    } else {
+        assert_eq!(labels(&app).await, ["spilled"]);
+    }
+}
+
+/// On Postgres the job's transaction carries the scope's settings, which row-level security
+/// reads. SQLite has no settings.
+#[rwfw_macros::test(app = app)]
+async fn a_job_has_its_tenant_in_the_database_on_postgres(app: TestApp) {
+    if app.db().get_database_backend() != sea_orm::DatabaseBackend::Postgres {
+        return;
+    }
+    let jobs = app.jobs();
+    let tx = Scope::new()
+        .tenant("acme")
+        .user("u1")
+        .begin(app.db())
+        .await
+        .unwrap();
+    jobs.handle().enqueue_in(&tx, TenantSetting).await.unwrap();
+    tx.commit().await.unwrap();
+    jobs.run_due().await.assert_all_completed();
+    assert_eq!(labels(&app).await, ["tenant:acme"]);
+}
 
 #[rwfw_macros::test(app = app)]
 async fn a_scope_transaction_carries_its_tenant_and_a_rollback_leaves_no_job(app: TestApp) {

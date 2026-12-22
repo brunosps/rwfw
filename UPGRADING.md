@@ -3,6 +3,14 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.28 → 0.1.0-alpha.29
+
+1. **Tests of jobs on Postgres.** `app.jobs().run_due()`, `drain()` and `perform(..)` now run each job in its
+   transaction, as the worker does (TESTING.md, "Jobs"). A test that read what a failed job wrote finds nothing
+   now, as in production: assert on the outcome (`retrying()`, `dead()`) instead. The scope's settings are in
+   the job's transaction, as in production, and the app's row-level security policies read them. A test that
+   started a worker with `start_worker()` only to get the transaction can use `drain()`. SQLite does not change.
+
 ## 0.1.0-alpha.27 → 0.1.0-alpha.28
 
 Notifications, in the bell and by mail ([docs/NOTIFICATIONS.md](docs/NOTIFICATIONS.md), `rwfw docs
