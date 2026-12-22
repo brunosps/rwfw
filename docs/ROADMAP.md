@@ -535,9 +535,10 @@ exportação do demo avisa quem pediu, e `/demo/notifications` tem os interrupto
   prazo; a UNLOGGED zerava no failover e não ia para a réplica). Limites de taxa e orçamentos de saída no
   Postgres, entre instâncias.
 - **Storage (R27):** discos `local` e `s3` (AWS, R2 e compatíveis), com cliente próprio sobre o `aws-sigv4` do SES.
-  Cada objeto novo nasce pendente numa tabela do framework e é reclamado na transação que guarda a chave; o não
-  reclamado é apagado pela manutenção, e apagar vai por job na transação. URLs assinadas nos dois discos, arquivo
-  servido como `attachment` por padrão. O upload chega pelo formulário multipart do servidor, em stream (o
+  Cada objeto novo nasce pendente numa tabela do framework e é reclamado na transação que guarda a referência; o
+  não reclamado é apagado pela manutenção, e apagar também é uma linha da tabela, gravada na transação e processada
+  pela manutenção. Uma chave nunca muda de conteúdo. Só liga com a seção `storage:`, e aí pede o worker. URLs
+  assinadas nos dois discos, arquivo servido como `attachment` por padrão. O upload chega pelo formulário multipart do servidor, em stream (o
   multipart do S3 por baixo), ou direto do navegador com um `PUT` assinado e o `<x-upload>`; o CSRF passa a ler o
   `_csrf` da primeira parte do multipart. Partes assinadas para o navegador ficaram para depois (escolhas de
   22/12/2026).
