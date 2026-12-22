@@ -25,7 +25,13 @@ anyway.
    struct literal adds `user: None`); the queued listener `demo.export_ready_mail` is gone, and its jobs still in a
    queue end as unknown names; the Mailable `demo.export_ready` is `sensitive`. The page `/demo/notifications` is
    new.
-6. **The agent skills**: `rwfw agents sync` writes the new `rwfw-notifications`.
+6. **The config section `notifications`** belongs to the core (`keep_days`, `bell_items`, `max_recipients` and
+   `deliver`, NOTIFICATIONS.md "Configuration"). A module named `notifications` that reads a section of that name
+   with `module_config` takes another name.
+7. **The connections**: once a notification has `to_database` and the layout has `<x-bell />`, every signed-in
+   tab opens an SSE connection, also on a page with no `<x-stream>`. It counts in `streams.max_per_user`, and the
+   proxy needs the SSE settings of `rwfw docs distribution`.
+8. **The agent skills**: `rwfw agents sync` writes the new `rwfw-notifications`.
 
 To move a notice the app sends by hand onto a notification (optional):
 
