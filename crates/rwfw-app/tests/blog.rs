@@ -162,10 +162,18 @@ async fn a_user_with_the_permission_creates_a_post(app: TestApp) {
 }
 
 /// The token of the list's `<x-stream>`.
+/// The token of the page's own `<x-stream>`: a signed-in page also has the bell's, on the
+/// user's channel, which reloads the bell's frame alone.
 fn list_token(page: &str) -> String {
     let marker = "<rwfw-stream channel=\"";
-    let start = page.find(marker).expect("the list has an <x-stream>") + marker.len();
-    page[start..start + page[start..].find('"').unwrap()].to_string()
+    page.match_indices(marker)
+        .map(|(at, _)| &page[at..at + page[at..].find('>').unwrap()])
+        .find(|element| !element.contains("frame=\"rwfw-bell-"))
+        .map(|element| {
+            let start = marker.len();
+            element[start..start + element[start..].find('"').unwrap()].to_string()
+        })
+        .expect("the page has an <x-stream>")
 }
 
 /// The list is a live page on `blog.posts`: anyone may listen, as anyone may read it. A new

@@ -59,6 +59,9 @@ pub struct AppState {
     pub(crate) client_ip: Arc<crate::client_ip::ClientIpSettings>,
     /// The live pages: the channels, their key and the `streams:` section (`docs/STREAMS.md`).
     pub streams: crate::streams::Streams,
+    /// The app's notifications: `state.notify.send_in(&db, to, notification)` (see
+    /// [`crate::notifications`] and `docs/NOTIFICATIONS.md`).
+    pub notify: crate::notifications::Notifications,
     /// Each dispatch, for `app.events()`: on only when the test harness builds the app.
     pub(crate) events: crate::events::Recorder,
 }
@@ -138,6 +141,7 @@ pub struct RwfwApp {
     limits: Vec<LimitsHook>,
     channels: Vec<ChannelsHook>,
     mail_transports: std::collections::HashMap<String, Arc<dyn crate::mail::Transport>>,
+    notification_channels: Vec<crate::notifications::channel::Registered>,
 }
 
 type ScheduleHook = Box<dyn FnOnce(&mut crate::schedule::Schedule) + Send>;
@@ -161,7 +165,17 @@ impl RwfwApp {
             limits: Vec::new(),
             channels: Vec::new(),
             mail_transports: std::collections::HashMap::new(),
+            notification_channels: Vec::new(),
         }
+    }
+
+    /// A channel of the app for its notifications (`docs/NOTIFICATIONS.md`): push, the team's
+    /// Slack. A notification goes to it with `Via::to::<C>()` and `impl To<C>`. Outside
+    /// production and the tests, the boot asks for `notifications.deliver: true`.
+    pub fn notification_channel<C: crate::notifications::Channel>(mut self, channel: C) -> Self {
+        self.notification_channels
+            .push(crate::notifications::channel::Registered::of(channel));
+        self
     }
 
     /// Declare channels that belong to no module, or depend on the config (docs/STREAMS.md).
@@ -462,6 +476,13 @@ impl RwfwApp {
         for declare in std::mem::take(&mut self.channels) {
             declare(&mut channels);
         }
+        // The bell's channel, only with a notification in the bell (docs/NOTIFICATIONS.md).
+        if crate::notifications::any_database(&self.config) {
+            channels.framework_channel(
+                crate::notifications::BELL_CHANNEL,
+                crate::notifications::bell::owner,
+            );
+        }
         let channel_table = crate::streams::channels::ChannelTable::build(channels)?;
         let streams_key = crate::streams::resolve_key(&self.config, &channel_table, role)?;
         if !channel_table.is_empty()
@@ -531,6 +552,32 @@ impl RwfwApp {
         }
         // `.presence` answers 500 while the table is missing.
         streams.presence().probe(&db).await;
+        // The notifications: `send_in` refuses while their tables are missing.
+        let notifications_config = self.config.notifications()?;
+        let notification_channels = crate::notifications::channel::Channels::build(
+            std::mem::take(&mut self.notification_channels),
+            &self.config,
+            &notifications_config,
+        )?;
+        let notify = crate::notifications::Notifications::new(
+            notifications_config,
+            &self.config,
+            notification_channels,
+            jobs.clone(),
+            bus.clone(),
+            db.clone(),
+            under_test(),
+        );
+        if notify.is_used() {
+            notify.probe().await;
+            if notify.is_missing() {
+                tracing::error!(
+                    "the rwfw_notifications table is missing: run the app's migrate command"
+                );
+            } else {
+                crate::notifications::maintain::warn_orphans(&notify).await;
+            }
+        }
         let security = self.config.security();
         let reactive_secret_key = self
             .config
@@ -719,6 +766,7 @@ impl RwfwApp {
             client_ip,
             mail,
             streams,
+            notify,
             events: crate::events::Recorder::new(under_test()),
         };
 
@@ -924,6 +972,7 @@ fn framework_routes() -> Router<AppState> {
         )
         .route(declare("/__rwfw/assets/{file}"), get(framework_asset))
         .merge(crate::mail::dev::routes())
+        .merge(crate::notifications::bell::routes())
         .route(
             declare("/__rwfw/reactive/actions"),
             post(crate::reactive::endpoint::actions),
@@ -974,7 +1023,8 @@ async fn health_handler(
     axum::extract::State(state): axum::extract::State<AppState>,
 ) -> axum::Json<serde_json::Value> {
     let health = state.jobs.health();
-    axum::Json(serde_json::json!({
+    let notifications = crate::notifications::maintain::health(&state).await;
+    let mut body = serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
         "role": state.role().as_str(),
@@ -989,7 +1039,12 @@ async fn health_handler(
         "budgets": state.budgets.health(),
         "mail": crate::mail::maintain::health(&state).await,
         "streams": state.streams.health(&state.bus),
-    }))
+    });
+    // Without a notification, no key.
+    if let (Some(notifications), Some(body)) = (notifications, body.as_object_mut()) {
+        body.insert("notifications".to_string(), notifications);
+    }
+    axum::Json(body)
 }
 
 /// Dev-only live-reload stream. Pushes `"css"` / `"reload"` tokens (produced by

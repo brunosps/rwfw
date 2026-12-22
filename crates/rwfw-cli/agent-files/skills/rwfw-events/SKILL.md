@@ -39,6 +39,9 @@ description: "React to something that happened in an RWFW app (an order shipped,
      job, and the rows already queued end as `unknown_kind`;
    - the event carries ids, not personal data: a queued listener's event stays in the jobs table
      (`sensitive` when it must carry an address);
+   - a notice to a user is a notification (the `rwfw-notifications` skill), sent with
+     `ctx.state().notify.send_in(ctx.db(), ..)` from a listener of the transaction; never a mail sent by
+     hand from a queued listener;
    - a GET never dispatches an event with `broadcast`: the page would refresh in a loop;
    - the first queued listener of an app needs a worker: a `main.rs` that does not start through
      `rwfw_core::process::run` refuses to start once a job is registered.

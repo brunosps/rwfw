@@ -70,7 +70,8 @@ pub struct View {
     import_map: Option<RequestImportMap>,
     /// When the request arrived and whose session it is, for `channel()`: `None` outside a
     /// request.
-    stream_page: Option<(u64, Option<uuid::Uuid>)>,
+    /// When the request arrived, the session's user (pending or not) and the admitted one.
+    stream_page: Option<(u64, Option<uuid::Uuid>, Option<uuid::Uuid>)>,
     pub url: String,
     pub is_turbo_stream: bool,
     pub headers: HeaderMap,
@@ -167,9 +168,9 @@ impl View {
     fn context(&self, props: Value) -> (minijinja::Value, Option<minijinja::Value>) {
         let ctx = minijinja::Value::from_serialize(self.merge(props));
         match self.stream_page {
-            Some((t, user)) => {
+            Some((t, user, admitted)) => {
                 let page = minijinja::Value::from_object(
-                    crate::streams::template::PageStream::new(t, user),
+                    crate::streams::template::PageStream::new(t, user, admitted),
                 );
                 let ctx = minijinja::context! {
                     __rwfw_stream => page.clone(),
@@ -319,7 +320,7 @@ fn signed_a_channel(page: &Option<minijinja::Value>) -> bool {
 /// `include` reaches the page as "could not render include", with the reason (an
 /// undefined filter, a `duration_ms` with no unit) only in its source chain, which
 /// MiniJinja's own display leaves out. `verbose` adds each error's template excerpt.
-fn describe_error(error: &minijinja::Error, verbose: bool) -> String {
+pub(crate) fn describe_error(error: &minijinja::Error, verbose: bool) -> String {
     let mut out = if verbose {
         format!("{error:#}")
     } else {
@@ -382,16 +383,16 @@ impl FromRequestParts<AppState> for View {
 
         // The session's user, pending or not, from the extensions shared props put: never the
         // `auth.user` of the props, which a pending user also fills.
-        let user = parts
+        let admitted = parts
             .extensions
             .get::<crate::auth::CurrentUser>()
-            .map(|user| user.id)
-            .or_else(|| {
-                parts
-                    .extensions
-                    .get::<crate::auth::PendingUser>()
-                    .map(|pending| pending.0.id)
-            });
+            .map(|user| user.id);
+        let user = admitted.or_else(|| {
+            parts
+                .extensions
+                .get::<crate::auth::PendingUser>()
+                .map(|pending| pending.0.id)
+        });
         let arrived = parts
             .extensions
             .get::<crate::streams::Arrival>()
@@ -407,7 +408,7 @@ impl FromRequestParts<AppState> for View {
             refresh,
             sensitive: parts.extensions.get::<Sensitive>().is_some(),
             import_map: parts.extensions.get::<RequestImportMap>().cloned(),
-            stream_page: Some((arrived, user)),
+            stream_page: Some((arrived, user, admitted)),
             url,
             is_turbo_stream,
             headers: parts.headers.clone(),

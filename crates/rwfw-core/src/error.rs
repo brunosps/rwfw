@@ -149,6 +149,24 @@ impl From<crate::jobs::QueueError> for AppError {
     }
 }
 
+/// A refused preference (an unknown name or channel, a `mandatory` notification) is a 400: the
+/// name and the channel come from the user's form. A database, bus or queue error goes the way
+/// of its own; the rest of the refusals of a send are a 500, with the message in the log.
+impl From<crate::notifications::NotifyError> for AppError {
+    fn from(error: crate::notifications::NotifyError) -> Self {
+        use crate::notifications::NotifyError;
+        match error {
+            NotifyError::Database(error) => error.into(),
+            NotifyError::Bus(error) => error.into(),
+            NotifyError::Queue(error) => error.into(),
+            error @ (NotifyError::Mandatory(_)
+            | NotifyError::UnknownNotification(_)
+            | NotifyError::UnknownPreferenceChannel(_)) => AppError::BadRequest(error.to_string()),
+            other => AppError::Internal(other.into()),
+        }
+    }
+}
+
 /// A service the app never provided is a 500, with the type in the log.
 impl From<crate::jobs::MissingService> for AppError {
     fn from(error: crate::jobs::MissingService) -> Self {

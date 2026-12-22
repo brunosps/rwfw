@@ -256,6 +256,45 @@ the page left alone.
 The frames of R03 (`Turbo-Frame`) are not used for this: the links inside a frame navigate inside
 it.
 
+## Frames
+
+A part of the page that loads from a route of its own, a `<turbo-frame src>`, can listen by itself:
+a message on its channel reloads the frame, and the page stays. This is how the notification bell
+works (docs/NOTIFICATIONS.md):
+
+```jinja
+<turbo-frame id="inbox-{{ user_id }}" src="{{ route('/inbox') }}" refresh="morph"
+             data-turbo-permanent></turbo-frame>
+<x-stream :channel="channel('app.inbox.{user}', user=user_id)" :frame="'inbox-' ~ user_id" />
+```
+
+The value of `frame` is an expression (`:frame`) whenever it has a variable: a plain
+`frame="inbox-{{ user_id }}"` reaches the element as written, braces and all.
+
+The script reloads the frame (`frame.reload()`) when every `<rwfw-stream>` of the channel on the
+page has a `frame`, and that `<turbo-frame src>` is on the page. Otherwise the page refreshes, as
+without `frame`, with a warning on `localhost` when the frame is missing.
+
+- **A batch with channels of both kinds** reloads the frames, and the page follows the other
+  channels: whole, or by blocks. With no other channel, the page is not asked for.
+- **A refresh of everything** (a gap, an opening, a token of another key) refreshes the page and
+  also reloads the permanent frames, which neither the morph nor a visit touch. A frame that is
+  not permanent comes back with the page.
+- **The reload waits a random 0 to 2 s**, so that one message to many people does not come back as
+  many GETs at the same instant. It comes at most once a frame every 2 s, and the messages
+  meanwhile join it. It stays out of the 5-in-10-s breaker of the page's refresh. During a visit
+  it waits for `turbo:load`.
+- **The page can hold it.** Before each reload the frame receives `rwfw:before-frame-reload`
+  (bubbles, cancellable). A cancelled reload is tried again a second later, until it goes. The bell
+  holds its reload while its menu is open, so that the list does not move under the pointer.
+- **`refresh="morph"`** keeps what is open inside the frame; without it the reload replaces the
+  frame's content.
+
+**Where the `<x-stream>` goes.** Put it next to the frame, rendered with the page. Inside a
+permanent frame it would keep the token of the frame's first load, older than the page. The script
+leaves the tokens of a channel that only reloads frames out of the age of the page, so such a token
+does not make the next visit reopen the stream from an old instant.
+
 ## Publishing: `channel!`
 
 Write, then publish. The message says "it changed"; the page reads the database again, so the

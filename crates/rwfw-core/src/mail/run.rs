@@ -115,7 +115,7 @@ pub(crate) async fn run<M: Mailable>(job: MailJob<M>, ctx: JobContext) -> Result
             &control,
             &NewRecord {
                 id,
-                mailable: M::NAME,
+                mailable: &job.data.__ledger_name(),
                 tenant: &tenant,
                 job_id: Some(ctx.id().0),
                 message_id: &job.message_id,

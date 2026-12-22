@@ -8,6 +8,7 @@ mod input;
 mod job;
 mod listener;
 mod mailable;
+mod notification;
 mod reactive;
 mod route;
 mod routes;
@@ -110,6 +111,19 @@ pub fn job(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn mailable(attr: TokenStream, item: TokenStream) -> TokenStream {
     mailable::mailable_impl(attr, item)
+}
+
+/// A notification: `#[notification(name = "shop.order_shipped")]` on an
+/// `impl Notification for T` block. It writes `NAME`, `JOB_NAME`, `MANDATORY`, `WHEN` and
+/// `options`, the markers that let `Via` ask for the channel methods the block has, and
+/// registers the type and its job `notification:<name>`. Keys: `name` (segments of `[a-z0-9_]`
+/// joined by `.`, up to 87 bytes), `mandatory`, `queue` (default `notifications`), `attempts`
+/// (5), `backoff`, `timeout`, `sensitive` (on by default), `unscoped = "reason"`,
+/// `when = path::to::fn` and `renamed_from = "old.name"`. The guide is
+/// `docs/NOTIFICATIONS.md` (`rwfw docs notifications`).
+#[proc_macro_attribute]
+pub fn notification(attr: TokenStream, item: TokenStream) -> TokenStream {
+    notification::notification_impl(attr, item)
 }
 
 /// Raw SQL whose captured variables go as bind parameters: `sql!("SELECT .. WHERE id = {id}")`.

@@ -1,5 +1,6 @@
-//! `demo.export_ready`, the example of `docs/MAIL.md`: the mail `demo.export` sends when it
-//! ends, with an absolute link back to the page of the export.
+//! `demo.export_ready`, the example of `docs/MAIL.md`: the mail of the notification of the same
+//! name (`src/notifications.rs`) when `demo.export` ends, with an absolute link back to the page of
+//! the export. `sensitive`, by default: it goes to a person's address.
 
 use rwfw_core::mail::{
     Address, Envelope, MailContext, MailError, Mailable, Value, context, mailable,
@@ -14,7 +15,7 @@ pub struct ExportReady {
     pub rows: u32,
 }
 
-#[mailable(name = "demo.export_ready", sensitive = false)]
+#[mailable(name = "demo.export_ready")]
 impl Mailable for ExportReady {
     fn envelope(&self) -> Envelope {
         Envelope::to(self.to.clone()).subject(format!("Export #{} is ready", self.export_id))

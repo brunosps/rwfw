@@ -145,6 +145,13 @@ fn expand(attr: proc_macro2::TokenStream, item: ItemImpl) -> syn::Result<proc_ma
              #[mailable(name = \"..\")], or name the job `<module>.<job>`",
         ));
     }
+    if name.value().starts_with("notification:") {
+        return Err(syn::Error::new(
+            name.span(),
+            "the `notification:` prefix belongs to the jobs of the notifications: declare one \
+             with #[notification(name = \"..\")], or name the job `<module>.<job>`",
+        ));
+    }
     if name.value().starts_with("listener:") {
         return Err(syn::Error::new(
             name.span(),

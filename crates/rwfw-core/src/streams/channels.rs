@@ -128,6 +128,12 @@ impl ChannelPattern {
     /// `shop.orders.{id}`. A literal segment is `[A-Za-z0-9_:-]`; a parameter takes the whole
     /// segment and its name is `[a-z_][a-z0-9_]*`, once.
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
+        Self::parse_as(text, false)
+    }
+
+    /// [`parse`](Self::parse), and with `framework` the prefix `rwfw.` is allowed: the core's
+    /// own channels, such as the bell's.
+    pub(crate) fn parse_as(text: &str, framework: bool) -> Result<Self, String> {
         if text.is_empty() {
             return Err("a pattern is not empty".to_string());
         }
@@ -170,8 +176,13 @@ impl ChannelPattern {
                 segments.push(Segment::Literal(part.to_string()));
             }
         }
-        if matches!(segments.first(), Some(Segment::Literal(first)) if first == "rwfw") {
-            return Err("the prefix rwfw. belongs to the framework".to_string());
+        let rwfw = matches!(segments.first(), Some(Segment::Literal(first)) if first == "rwfw");
+        if rwfw != framework {
+            return Err(if framework {
+                "a channel of the framework starts with rwfw.".to_string()
+            } else {
+                "the prefix rwfw. belongs to the framework".to_string()
+            });
         }
         Ok(Self {
             text: text.to_string(),
@@ -466,6 +477,8 @@ pub(crate) struct Declared {
     pub(crate) pattern: String,
     pub(crate) module: String,
     pub(crate) rule: Rule,
+    /// A channel of the core: the only ones that may start with `rwfw.`.
+    pub(crate) framework: bool,
 }
 
 impl Channels {
@@ -482,8 +495,19 @@ impl Channels {
             pattern: pattern.to_string(),
             module: self.module.clone(),
             rule: rule.into_rule(),
+            framework: false,
         });
         self
+    }
+
+    /// A channel of the core, with the prefix `rwfw.`.
+    pub(crate) fn framework_channel(&mut self, pattern: &str, rule: impl IntoRule) {
+        self.entries.push(Declared {
+            pattern: pattern.to_string(),
+            module: "rwfw".to_string(),
+            rule: rule.into_rule(),
+            framework: true,
+        });
     }
 }
 
@@ -507,7 +531,7 @@ impl ChannelTable {
         let mut entries: Vec<Entry> = Vec::new();
         for declared in channels.entries {
             let module = &declared.module;
-            let pattern = match ChannelPattern::parse(&declared.pattern) {
+            let pattern = match ChannelPattern::parse_as(&declared.pattern, declared.framework) {
                 Ok(pattern) => pattern,
                 Err(problem) => {
                     problems.push(format!(
@@ -669,6 +693,22 @@ mod tests {
             assert!(error.contains(problem), "{bad}: {error}");
         }
         assert!(ChannelPattern::parse("rwfwx.y").is_ok());
+    }
+
+    #[test]
+    fn only_the_framework_has_the_prefix_rwfw() {
+        let bell = ChannelPattern::parse_as("rwfw.notifications.{user}", true).unwrap();
+        assert_eq!(bell.params().collect::<Vec<_>>(), ["user"]);
+        let error = ChannelPattern::parse_as("shop.x", true).unwrap_err();
+        assert!(error.contains("starts with rwfw."), "{error}");
+        let mut channels = Channels::new();
+        channels.framework_channel("rwfw.notifications.{user}", rules::anyone);
+        channels.channel("rwfw.notifications.{user}", rules::anyone);
+        let error = ChannelTable::build(channels).err().unwrap().to_string();
+        assert!(
+            error.contains("the prefix rwfw. belongs to the framework"),
+            "{error}"
+        );
     }
 
     #[test]

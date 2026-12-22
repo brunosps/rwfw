@@ -472,6 +472,7 @@ mod tests {
                 "limits",
                 "mail",
                 "modules",
+                "notifications",
                 "reactive",
                 "schedule",
                 "sockets",

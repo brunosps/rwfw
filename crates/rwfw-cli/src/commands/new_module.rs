@@ -39,6 +39,10 @@ pub async fn run(name: &str) -> anyhow::Result<()> {
     fs::write(module_dir.join("src/listeners.rs"), listeners_rs(&module))?;
     fs::write(module_dir.join("src/limits.rs"), limits_rs(&module))?;
     fs::write(module_dir.join("src/mail.rs"), mail_rs(&module))?;
+    fs::write(
+        module_dir.join("src/notifications.rs"),
+        notifications_rs(&module),
+    )?;
     fs::write(module_dir.join("web/templates/mail/.gitkeep"), "")?;
     fs::write(module_dir.join("build.rs"), build_rs())?;
     fs::write(
@@ -186,6 +190,7 @@ pub mod limits;
 pub mod listeners;
 pub mod mail;
 pub mod migrations;
+pub mod notifications;
 pub mod schedule;
 
 use axum::Router;
@@ -431,6 +436,52 @@ fn mail_rs(module: &str) -> String {
 //! `state.mail.send_in(&db, Welcome {{ .. }}).await?`.
 "#
     )
+}
+
+/// `notifications.rs`, with the module's name in its example. A `replace`, not `format!`: the
+/// example has braces.
+fn notifications_rs(module: &str) -> String {
+    let name = module.replace('-', "_");
+    r#"//! What this module tells its users (`rwfw docs notifications`): in the bell, `<x-bell />` in the
+//! layout, and by mail. A notification is the data of one notice; `via` picks its channels:
+//!
+//! ```ignore
+//! use rwfw_core::notification;
+//! use rwfw_core::notifications::{
+//!     DatabaseMessage, MailMessage, MailOut, MailTo, Notification, Recipient, Via,
+//! };
+//! use rwfw_macros::route;
+//! use serde::{Deserialize, Serialize};
+//!
+//! #[derive(Serialize, Deserialize)]
+//! pub struct OrderShipped {
+//!     pub order_id: i64,
+//! }
+//!
+//! #[notification(name = "MODULE.order_shipped")]
+//! impl Notification for OrderShipped {
+//!     fn via(&self, _to: &Recipient) -> Via<Self> {
+//!         Via::new().database().mail()
+//!     }
+//!
+//!     fn to_database(&self, _to: &Recipient) -> DatabaseMessage {
+//!         DatabaseMessage::new(format!("Order {} shipped", self.order_id))
+//!             .url(route!("/MODULE/orders/{id}", id = self.order_id))
+//!     }
+//!
+//!     fn to_mail(&self, _to: &MailTo) -> MailOut {
+//!         MailOut::message(
+//!             MailMessage::new(format!("Your order {} has shipped", self.order_id))
+//!                 .action("See the order", route!("/MODULE/orders/{id}", id = self.order_id)),
+//!         )
+//!     }
+//! }
+//! ```
+//!
+//! A handler tells the user in its own transaction, so a rollback takes the notice too:
+//! `state.notify.send_in(&db, Recipient::user(user.id), OrderShipped { order_id }).await?`.
+"#
+    .replace("MODULE", &name)
 }
 
 fn limits_rs(module: &str) -> String {

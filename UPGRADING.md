@@ -3,6 +3,50 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.27 → 0.1.0-alpha.28
+
+Notifications, in the bell and by mail ([docs/NOTIFICATIONS.md](docs/NOTIFICATIONS.md), `rwfw docs
+notifications`). An app without a notification keeps working as it was; the changes below reach some apps
+anyway.
+
+1. **Run `migrate`.** The core migration `202612220001_create_rwfw_notifications` creates
+   `rwfw_notifications`, `rwfw_notification_marks` and `rwfw_notification_prefs`. Until it runs, an app with a
+   notification logs an `error` at the boot and `send_in` refuses with `NotifyError::NotMigrated`; an app
+   without one depends on nothing there.
+2. **The bell in the layout** (optional): put `<x-bell />` by the user's name in `layouts/app.html.j2`, as
+   `rwfw new app` now does (`<x-bell class="rwfw-bell-up rwfw-bell-start" />` at the bottom of a sidebar). It
+   renders nothing until a notification has `to_database`. An app that already has a component `bell` keeps its
+   own: rename it to use the framework's.
+3. **A job named `notification:..`** no longer compiles: the prefix belongs to the notifications' jobs. Rename
+   it once the queue has run the jobs of the old name.
+4. **`<x-stream frame="..">`** now reloads that `turbo-frame` alone instead of the page (STREAMS.md, "Frames").
+   An `<x-stream>` that passed an attribute `frame` for another reason drops it.
+5. **mod-demo**, for an app that registers it: `ExportDemo` and `ExportFinished` gain `user: Option<Uuid>` (a
+   struct literal adds `user: None`); the queued listener `demo.export_ready_mail` is gone, and its jobs still in a
+   queue end as unknown names; the Mailable `demo.export_ready` is `sensitive`. The page `/demo/notifications` is
+   new.
+6. **The config section `notifications`** belongs to the core (`keep_days`, `bell_items`, `max_recipients` and
+   `deliver`, NOTIFICATIONS.md "Configuration"). A module named `notifications` that reads a section of that name
+   with `module_config` takes another name.
+7. **The connections**: once a notification has `to_database` and the layout has `<x-bell />`, every signed-in
+   tab opens an SSE connection, also on a page with no `<x-stream>`. It counts in `streams.max_per_user`, and the
+   proxy needs the SSE settings of `rwfw docs distribution`.
+8. **The agent skills**: `rwfw agents sync` writes the new `rwfw-notifications`.
+
+To move a notice the app sends by hand onto a notification (optional):
+
+1. **The type**, in the module's `src/notifications.rs`, with the data the old code had (ids, the number):
+   `#[notification(name = "billing.payment_failed", mandatory)]` for what the user must get, plus `via`,
+   `to_database` for the bell and `to_mail` for the mail. A Mailable the app already has stays: `to_mail` returns
+   `MailOut::mailable(Receipt { to: to.address().clone(), .. })`, and the Mailable is `sensitive` when the
+   notification is.
+2. **The recipients**: `Recipient::user(user.id)` for an account, `Recipient::email(address)` for someone
+   without one (a fiscal contact, an invited e-mail), and `.mail_to(address)` for a notice about the account
+   itself (password or e-mail changed), so it goes to the address of the moment.
+3. **The send** replaces the `state.mail.send_in(..)` next to the fact: `state.notify.send_in(&db, to, n)`, in
+   the same transaction. Sending to every admin of an account is one call with their recipients.
+4. **The tests**: `app.notifications().assert_notified::<N>(to).await`, and the user created with `UserFactory`.
+
 ## 0.1.0-alpha.26 → 0.1.0-alpha.27
 
 Sockets for devices and their presence ([docs/SOCKETS.md](docs/SOCKETS.md), `rwfw docs sockets`). An app that

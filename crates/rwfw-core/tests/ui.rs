@@ -1,7 +1,8 @@
 //! What `#[input]` refuses to compile, and the rules and checks it takes; what
 //! `#[rwfw_macros::test]` refuses; what `#[derive(Factory)]` refuses; what `sql!` refuses; a
 //! tenant from the path or a header without its check; what `#[job]` refuses; what
-//! `#[mailable]` refuses; what `#[derive(Event)]` and `#[listener]` refuse.
+//! `#[mailable]` refuses; what `#[notification]` refuses; what `#[derive(Event)]` and
+//! `#[listener]` refuse.
 
 #[test]
 fn input_needs_a_rule_it_knows() {
@@ -56,6 +57,12 @@ fn a_job_declaration_is_checked_when_it_compiles() {
 fn a_mailable_declaration_is_checked_when_it_compiles() {
     let cases = trybuild::TestCases::new();
     cases.compile_fail("tests/ui/bad_mailable.rs");
+}
+
+#[test]
+fn a_notification_declaration_is_checked_when_it_compiles() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/ui/bad_notification.rs");
 }
 
 #[test]

@@ -27,6 +27,7 @@ pub mod mail;
 pub mod method_override;
 pub mod migration;
 pub mod module;
+pub mod notifications;
 pub mod pagination;
 pub mod precognition;
 pub mod process;
@@ -59,6 +60,10 @@ pub use rwfw_macros::channel;
 /// `async fn(event: &OrderShipped, ctx: &EventContext<'_>)`, run by `state.dispatch(..)`; the
 /// guide is `docs/EVENTS.md`.
 pub use rwfw_macros::listener;
+
+/// A notification: `#[notification(name = "shop.order_shipped")]` on its `impl Notification`, sent
+/// with `state.notify.send_in(..)`; the guide is `docs/NOTIFICATIONS.md`.
+pub use rwfw_macros::notification;
 
 /// Not public API: what the `rwfw-macros` expansions name.
 #[doc(hidden)]

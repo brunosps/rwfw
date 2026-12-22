@@ -405,13 +405,25 @@ ganhou um device de mentira. O guia é `rwfw docs sockets`.
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R26 | Notificações: e-mail e banco (sininho ao vivo), opt-out e canal do app | R19, R22, R23, R24 | 🟨 | [r26-notificacoes](specs/r26-notificacoes.md) |
+| R26 | Notificações: e-mail e banco (sininho ao vivo), opt-out e canal do app | R19, R22, R23, R24 | ✅ | [r26-notificacoes](specs/r26-notificacoes.md) |
 | R27 | Storage local/S3 com URLs assinadas e upload multipart | — | ⬜ | — |
 | R28 | Chains e batches de jobs | R19 | ⬜ | — |
 | R29 | Workflows duráveis (`#[workflow]`, `run.step`, `run.sleep`) | R19, R20 | ⬜ | — |
 | R30 | Painel de filas em `/admin/queues` | R19, R28, R29 | ⬜ | — |
 | R31 | Feature flags no Postgres | R21 | ⬜ | — |
 | R32 | OpenTelemetry (requests, queries, jobs), com a contagem de queries por requisição nos testes e em dev | R19 | ⬜ | — |
+
+O R26 ficou pronto e saiu na 0.1.0-alpha.28 em 21/12/2026. Uma notificação é uma struct com `#[notification]` no
+`notifications.rs` do módulo, que diz por quais canais sai (`via`): o banco, que é o sininho, o e-mail e os canais do
+app. O handler a manda com `state.notify.send_in(&db, destinatários, n)` na transação do fato. A linha do sininho e um
+job `notification:<nome>` por destinatário e canal de fora entram ali, e as abas abertas do usuário recarregam o
+sininho pelo canal do framework `rwfw.notifications.{user}`. O destinatário é um usuário, um e-mail avulso ou um
+usuário com o endereço do momento (`mail_to`). O e-mail sai pelos Mailables do R22, o do framework ou um do app. A
+notificação obrigatória ignora o opt-out, e as outras têm interruptor por tipo e canal. O `<x-bell />` no layout
+mostra a contagem, a lista e o "lida". O `<x-stream frame>` passou a recarregar só o seu `turbo-frame`. Há esquecimento
+por usuário, membro e assunto, limpeza por `keep_days` e a fila no `/health`. Nos testes, `app.notifications()`. A
+exportação do demo avisa quem pediu, e `/demo/notifications` tem os interruptores. O guia é
+`rwfw docs notifications`.
 
 ### Onda 6 — identidade e acesso
 

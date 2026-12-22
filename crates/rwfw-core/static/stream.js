@@ -3,6 +3,8 @@
 // the page again and apply it with Turbo's morph, keeping the field in focus and what the person
 // typed. A refresh names the channels that changed (`{"c":[..]}`), or is of everything (`1`);
 // when every channel that changed has a `block` here, only those blocks come and are morphed.
+// A channel whose every <rwfw-stream> has a `frame` reloads that <turbo-frame src> instead, and
+// the page stays (docs/STREAMS.md, "Frames").
 // Protocol 1. It uses window.Turbo and never imports it, so an app without Turbo Drive keeps it
 // off.
 
@@ -27,6 +29,12 @@ const BLOCK_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // A block's morph that never ends (another listener cancelled it, its target went) stops
 // protecting the fields after this.
 const APPLY_MS = 5000;
+// A frame's reload waits a random part of this, so that one message to many people does not
+// come back as many GETs at once, and comes at most once a frame in `FRAME_EVERY_MS`.
+const FRAME_SPREAD_MS = 2000;
+const FRAME_EVERY_MS = 2000;
+// A frame the page holds (`rwfw:before-frame-reload` cancelled) is tried again after this.
+const FRAME_HELD_MS = 1000;
 const STORE = "rwfw-stream:";
 
 const LOCAL = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
@@ -112,6 +120,9 @@ class Manager {
     this.refreshTimer = null;
     this.refreshes = [];
     this.pausedUntil = 0;
+    // Each frame's reload, by its id: `{ timer, last }`; and the ones a visit put off.
+    this.frames = new Map();
+    this.owedFrames = new Set();
     this.warned = new Set();
     this.listen();
   }
@@ -130,6 +141,9 @@ class Manager {
       this.submitting.clear();
       this.schedule();
       if (this.refreshOwed) this.refresh();
+      const frames = Array.from(this.owedFrames);
+      this.owedFrames.clear();
+      for (const id of frames) this.scheduleFrame(id);
     });
     // A refresh does not land on a form the person is sending: it waits for the answer.
     document.addEventListener("turbo:submit-start", (event) => {
@@ -247,7 +261,7 @@ class Manager {
     const names = tokens.map((token) => token.name).join(" ");
     const texts = tokens.map((token) => token.token).join(" ");
     const tags = tokens.map((token) => token.u).join(" ");
-    const oldest = Math.min(...tokens.map((token) => token.t));
+    const oldest = this.oldestOf(tokens);
     const navigated = this.navigated;
     const restoring = this.restoring;
     this.navigated = false;
@@ -281,6 +295,110 @@ class Manager {
       return;
     }
     if (live.live) this.mark(true);
+  }
+
+  // What the page's tokens say it knows. A token of a channel that only reloads frames may live
+  // in a frame older than the page (a permanent one): it counts only when there is no other.
+  oldestOf(tokens) {
+    const page = tokens.filter((token) => !this.frameOnly(token.name));
+    if (page.length) return Math.min(...page.map((token) => token.t));
+    return Math.max(Math.min(...tokens.map((token) => token.t)), this.watermark);
+  }
+
+  // Whether every <rwfw-stream> of a channel has a `frame`.
+  frameOnly(name) {
+    let found = false;
+    for (const element of this.elements) {
+      const parsed = parseToken(element.getAttribute("channel") || "");
+      if (!parsed || parsed.name !== name) continue;
+      if (!element.getAttribute("frame")) return false;
+      found = true;
+    }
+    return found;
+  }
+
+  // The frames a channel reloads: every <rwfw-stream> of it has a `frame` whose
+  // <turbo-frame src> is on the page. Otherwise null: the page refreshes.
+  framesFor(name) {
+    const ids = new Set();
+    for (const element of this.elements) {
+      const parsed = parseToken(element.getAttribute("channel") || "");
+      if (!parsed || parsed.name !== name) continue;
+      const id = element.getAttribute("frame");
+      if (!id) return null;
+      if (!this.reloadable(document.getElementById(id))) {
+        if (LOCAL) this.warnOnce("frame:" + id, `<rwfw-stream frame="${id}"> has no <turbo-frame id="${id}" src> on the page: the page refreshes instead`);
+        return null;
+      }
+      ids.add(id);
+    }
+    return ids.size ? Array.from(ids) : null;
+  }
+
+  reloadable(frame) {
+    return !!frame && frame.localName === "turbo-frame" && frame.hasAttribute("src");
+  }
+
+  // Reload the frames of a batch, and give back what is left for the page, or null. A refresh
+  // of everything is the page's, and also reloads the permanent frames, which neither the morph
+  // nor the visit touch.
+  reloadFrames(batch) {
+    if (batch.all) {
+      const ids = new Set();
+      for (const element of this.elements) {
+        const id = element.getAttribute("frame");
+        if (id) ids.add(id);
+      }
+      for (const id of ids) {
+        const frame = document.getElementById(id);
+        if (this.reloadable(frame) && frame.closest("[data-turbo-permanent]")) this.scheduleFrame(id);
+      }
+      return batch;
+    }
+    const rest = [];
+    for (const name of batch.channels) {
+      const ids = this.framesFor(name);
+      if (ids) for (const id of ids) this.scheduleFrame(id);
+      else rest.push(name);
+    }
+    return rest.length ? { all: false, channels: rest } : null;
+  }
+
+  // A frame's reload after a random part of `FRAME_SPREAD_MS`, at most one a frame in
+  // `FRAME_EVERY_MS`; the messages meanwhile join it.
+  scheduleFrame(id) {
+    let entry = this.frames.get(id);
+    if (!entry) {
+      entry = { timer: 0, last: 0 };
+      this.frames.set(id, entry);
+    }
+    if (entry.timer) return;
+    const wait = Math.max(Math.random() * FRAME_SPREAD_MS, entry.last + FRAME_EVERY_MS - Date.now());
+    entry.timer = setTimeout(() => {
+      entry.timer = 0;
+      this.reloadFrame(id, entry);
+    }, wait);
+  }
+
+  reloadFrame(id, entry) {
+    // A visit in course: after it, on the page it brings.
+    if (this.visiting) {
+      this.owedFrames.add(id);
+      return;
+    }
+    const frame = document.getElementById(id);
+    if (!this.reloadable(frame)) return;
+    // The page may hold it (a menu open over it): it tries again in a moment.
+    const go = frame.dispatchEvent(new CustomEvent("rwfw:before-frame-reload", { bubbles: true, cancelable: true }));
+    if (!go) {
+      entry.timer = setTimeout(() => {
+        entry.timer = 0;
+        this.reloadFrame(id, entry);
+      }, FRAME_HELD_MS);
+      return;
+    }
+    entry.last = Date.now();
+    Promise.resolve(frame.reload()).catch((error) => log("a frame's reload failed:", id, error));
   }
 
   // Open the same channels again: `back` (the tab came back) or `retry`.
@@ -385,16 +503,20 @@ class Manager {
 
   refreshEvent(connection, event) {
     if (!this.known(connection)) return;
+    const page = this.reloadFrames(this.batchOf(event.data));
+    if (!page) {
+      // Only frames: their reloads are on their way, and the page knows the rest.
+      this.adopt(event.lastEventId);
+      return;
+    }
     const at = Number(event.lastEventId);
     if (Number.isFinite(at)) this.owed = Math.max(this.owed, at);
-    this.owe(event.data);
-    this.refreshOwed = true;
+    this.oweAgain(page);
     this.refresh();
   }
 
-  // Add a refresh's channels to the one owed. `1`, and any data this script does not read, is
-  // everything.
-  owe(data) {
+  // A refresh's channels. `1`, and any data this script does not read, is everything.
+  batchOf(data) {
     let channels = null;
     try {
       const parsed = JSON.parse(data);
@@ -404,8 +526,8 @@ class Manager {
     } catch {
       // Not JSON: everything.
     }
-    if (!channels || !channels.length) this.owedAll = true;
-    else for (const name of channels) this.owedChannels.add(name);
+    if (!channels || !channels.length) return { all: true, channels: [] };
+    return { all: false, channels };
   }
 
   // The owed refresh's batch, taken: a refresh owed with no channel is of everything.
@@ -416,7 +538,7 @@ class Manager {
     return batch;
   }
 
-  // A batch that did not apply is owed again.
+  // Add a batch to the refresh owed; one that did not apply is owed again.
   oweAgain(batch) {
     this.refreshOwed = true;
     if (batch.all) this.owedAll = true;
@@ -568,6 +690,7 @@ class Manager {
     } catch {
       // Storage refused: reload anyway.
     }
+    this.reloadFrames({ all: true, channels: [] });
     this.refreshOwed = true;
     this.refresh();
   }

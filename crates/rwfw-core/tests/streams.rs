@@ -1112,3 +1112,28 @@ async fn the_livereload_says_its_generation_first() {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
 }
+
+#[rwfw_macros::test]
+async fn without_a_notification_in_the_bell_there_is_no_bell() {
+    let app = TestApp::boot(build, run_migrations).await;
+    // The channel is not declared: the app serves no live page for a bell it does not have.
+    let declared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        app.channel_token("rwfw.notifications.{user}", &[("user", "x")], None)
+    }));
+    assert!(declared.is_err());
+    // The route answers an empty frame, private.
+    let response = app
+        .get("/__rwfw/notifications/bell")
+        .turbo_frame("rwfw-bell-abc")
+        .send()
+        .await
+        .assert_ok()
+        .assert_header("cache-control", "private, no-store");
+    assert_eq!(
+        response.text(),
+        "<turbo-frame id=\"rwfw-bell-abc\"></turbo-frame>"
+    );
+    // Nor a key in `/health`.
+    let health = app.get("/health").send().await.json_value();
+    assert!(health.get("notifications").is_none(), "{health}");
+}

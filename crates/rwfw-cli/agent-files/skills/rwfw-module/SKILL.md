@@ -51,6 +51,8 @@ description: "Create or change an RWFW module: its routes (src/routes), migratio
      another) is a listener in `src/listeners.rs`, both declared in `lib.rs` and made by
      `rwfw new module`. A handler dispatches once with `state.dispatch(&db, ..)`; a follow-up is never a
      call copied into each handler that writes: use the `rwfw-events` skill;
+   - what the module tells its users (in the bell and by mail) is a notification in
+     `src/notifications.rs`, made by `rwfw new module`: use the `rwfw-notifications` skill;
    - a rate limit or an outbound budget is declared in the module's `src/limits.rs`, which
      `Module::limits` calls, named `<module>.<what>` (`rwfw docs modules`, "Rate limits and budgets"):
      use the `rwfw-limits` skill. A value kept for a while goes in `state.cache`: use the `rwfw-cache`

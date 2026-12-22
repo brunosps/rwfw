@@ -3,14 +3,16 @@
 //! goes to `GET /demo/exports/{id}`, a live page: each step writes its percent and then publishes
 //! on `demo.exports.{id}`, and the page refreshes: a hint, not a fact. The end is a fact, the event
 //! `ExportFinished` (`src/events.rs`, docs/EVENTS.md), dispatched in the job's transaction: it marks
-//! the export finished, sends `demo.export_ready` (docs/MAIL.md) with `notify`, and refreshes the
-//! page.
+//! the export finished, sends the notification `demo.export_ready` (docs/NOTIFICATIONS.md) to the
+//! user who asked and to `notify`, and refreshes the page.
 
 use std::time::Duration;
 
+use axum::Extension;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use rwfw_core::app::AppState;
+use rwfw_core::auth::CurrentUser;
 use rwfw_core::bus::Message;
 use rwfw_core::error::AppError;
 use rwfw_core::jobs::{Job, JobContext, JobError, JobId, JobState, job};
@@ -20,6 +22,7 @@ use rwfw_core::sql::{Sql, sql};
 use rwfw_core::view::View;
 use rwfw_macros::route;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::events::ExportFinished;
 
@@ -27,7 +30,10 @@ use crate::events::ExportFinished;
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ExportDemo {
     pub rows: u32,
-    /// Who gets `demo.export_ready` at the end.
+    /// The user who asked: `demo.export_ready` in the bell and by mail, at the end.
+    #[serde(default)]
+    pub user: Option<Uuid>,
+    /// An address without an account: `demo.export_ready` by mail alone.
     #[serde(default)]
     pub notify: Option<Address>,
 }
@@ -63,6 +69,7 @@ impl Job for ExportDemo {
         let finished = ExportFinished {
             id,
             rows: self.rows,
+            user: self.user,
             notify: self.notify,
         };
         ctx.state().dispatch(ctx.db(), finished).await?;
@@ -71,10 +78,18 @@ impl Job for ExportDemo {
 }
 
 /// `POST /demo/export`: enqueue an export and write its row, both in the request's transaction,
-/// and go to its page.
-pub async fn start(State(state): State<AppState>, db: ScopedDb) -> Result<Redirect, AppError> {
+/// and go to its page. The user of the session, if any, is told at the end.
+pub async fn start(
+    State(state): State<AppState>,
+    db: ScopedDb,
+    user: Option<Extension<CurrentUser>>,
+) -> Result<Redirect, AppError> {
     let rows: u32 = 100;
-    let export = ExportDemo { rows, notify: None };
+    let export = ExportDemo {
+        rows,
+        user: user.map(|Extension(user)| user.id),
+        notify: None,
+    };
     let enqueued = state.jobs.enqueue_in(&db, export).await?;
     let id = enqueued
         .id()

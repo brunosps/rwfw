@@ -314,5 +314,6 @@ async fn shipping_records_and_mails(app: TestApp) {
   `src/events.rs`. The list is the block `posts`; a post's page listens to
   `blog.posts.{post_id}`.
 - **The demo** (`crates/modules/demo`): `demo.export` ends with `ExportFinished` in the job's
-  transaction. `demo.mark_finished` writes `finished_at` in it, and the queued
-  `demo.export_ready_mail` sends the mail.
+  transaction. `demo.mark_finished` writes `finished_at` in it, and `demo.export_ready` sends the
+  notification of the same name to the user who asked, in the same transaction
+  (NOTIFICATIONS.md): a notice to a user is a notification, not a mail sent from a queued listener.

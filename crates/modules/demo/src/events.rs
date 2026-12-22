@@ -1,16 +1,17 @@
 //! The demo's events (docs/EVENTS.md). `demo.export` ends with [`ExportFinished`], dispatched in
-//! the job's transaction: a listener of the transaction marks the export finished, a queued one
-//! sends the mail, and the export's page refreshes.
+//! the job's transaction: its listeners, in that transaction, mark the export finished and send
+//! the notification `demo.export_ready` (docs/NOTIFICATIONS.md), and the export's page refreshes.
 
 use rwfw_core::error::AppError;
 use rwfw_core::events::{Event, EventContext};
-use rwfw_core::jobs::{JobContext, JobError};
 use rwfw_core::listener;
 use rwfw_core::mail::Address;
+use rwfw_core::notifications::Recipient;
 use rwfw_core::sql::{Sql, sql};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
-use crate::mail::ExportReady;
+use crate::notifications::ExportReadyNotice;
 
 /// The export `id` of `rows` rows is built. It is the args of its queued listener's job, so it
 /// only gains fields, each with `#[serde(default)]`.
@@ -19,7 +20,10 @@ use crate::mail::ExportReady;
 pub struct ExportFinished {
     pub id: i64,
     pub rows: u32,
-    /// Who gets `demo.export_ready`.
+    /// The user who asked for it: `demo.export_ready` in the bell and by mail.
+    #[serde(default)]
+    pub user: Option<Uuid>,
+    /// An address without an account: `demo.export_ready` by mail alone.
     #[serde(default)]
     pub notify: Option<Address>,
 }
@@ -35,19 +39,21 @@ async fn mark_finished(event: &ExportFinished, ctx: &EventContext<'_>) -> Result
     Ok(())
 }
 
-/// After the commit, in the worker: the mail, enqueued in this job's transaction, so on Postgres
-/// a retry does not enqueue it twice. `sensitive`: the address leaves the job's row once it is
-/// done.
-#[listener(queued, name = "demo.export_ready_mail", sensitive)]
-async fn export_ready_mail(event: ExportFinished, ctx: JobContext) -> Result<(), JobError> {
-    let Some(to) = event.notify else {
-        return Ok(());
-    };
-    let ready = ExportReady {
-        to,
+/// In the job's transaction too: the bell's row and the mail's job go with the export, or not at
+/// all, so on Postgres a retry does not send it twice.
+#[listener(name = "demo.export_ready")]
+async fn export_ready(event: &ExportFinished, ctx: &EventContext<'_>) -> Result<(), AppError> {
+    let mut to = Vec::new();
+    if let Some(user) = event.user {
+        to.push(Recipient::user(user));
+    }
+    if let Some(address) = &event.notify {
+        to.push(Recipient::email(address.clone()));
+    }
+    let ready = ExportReadyNotice {
         export_id: event.id,
         rows: event.rows,
     };
-    ctx.state().mail.send_in(ctx.db(), ready).await?;
+    ctx.state().notify.send_in(ctx.db(), to, ready).await?;
     Ok(())
 }

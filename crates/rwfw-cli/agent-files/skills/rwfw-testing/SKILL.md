@@ -34,6 +34,9 @@ description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, 
      `#[rwfw_macros::test(app = path::to::factory)]`; never `std::env::set_var`;
    - an app on Postgres tests on Postgres: `config/test.yaml` names the server, and the test user needs
      `CREATEDB`. Each test gets a clone of a migrated template, dropped at the end;
+   - a test of a notification creates the user with `UserFactory` (a `Recipient::user` without a row
+     in `auth_users` fails the test), then `app.notifications().assert_notified::<N>(to).await`,
+     `assert_stored(..)` and, after `app.jobs().drain()`, `app.mail().last_to(..)`;
    - a test of what the app publishes takes `let bus = app.bus().await;` before the request, then
      `bus.wait_for("orders.42").await`, and `bus.settle().await` before `bus.assert_not_delivered(..)`.
      Assert on channels, never on how many messages arrived. `bus.gap().await` tests what a subscriber

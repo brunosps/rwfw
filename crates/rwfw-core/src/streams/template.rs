@@ -23,17 +23,23 @@ pub(crate) struct PageStream {
     pub(crate) t: u64,
     /// The session's user, pending or not.
     pub(crate) user: Option<uuid::Uuid>,
+    /// The session's user when admitted: the bell's.
+    pub(crate) admitted: Option<uuid::Uuid>,
     used: AtomicBool,
+    /// `rwfw_bell()` answered once: a second `<x-bell>` of the page gets nothing.
+    bell: AtomicBool,
 }
 
 impl Object for PageStream {}
 
 impl PageStream {
-    pub(crate) fn new(t: u64, user: Option<uuid::Uuid>) -> Self {
+    pub(crate) fn new(t: u64, user: Option<uuid::Uuid>, admitted: Option<uuid::Uuid>) -> Self {
         Self {
             t,
             user,
+            admitted,
             used: AtomicBool::new(false),
+            bell: AtomicBool::new(false),
         }
     }
 
@@ -172,6 +178,52 @@ pub(crate) fn channel_function(
         Ok(Value::from_safe_string(super::token::sign(
             key, page.t, &u, &name,
         )))
+    }
+}
+
+/// `rwfw_bell()`: the id of the bell's frame and the token of the user's channel, for the
+/// component `<x-bell>`; none without a notification in the bell, without an admitted user, and
+/// in a second `<x-bell>` of the page.
+pub(crate) fn bell_function(
+    cell: StreamsCell,
+) -> impl Fn(&State) -> Result<Value, Error> + Send + Sync + 'static {
+    move |state: &State| {
+        let Some(streams) = cell.read().unwrap_or_else(|e| e.into_inner()).clone() else {
+            return Ok(Value::from(()));
+        };
+        if streams
+            .table()
+            .get(crate::notifications::BELL_CHANNEL)
+            .is_none()
+        {
+            return Ok(Value::from(()));
+        }
+        let Some(page) = state
+            .lookup(PAGE)
+            .and_then(|value| value.downcast_object::<PageStream>())
+        else {
+            return Ok(Value::from(()));
+        };
+        let Some(user) = page.admitted else {
+            return Ok(Value::from(()));
+        };
+        if page.bell.swap(true, Ordering::Relaxed) {
+            return Ok(Value::from(()));
+        }
+        let key = streams.key().ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidOperation,
+                "rwfw_bell(): this process has no key for the streams",
+            )
+        })?;
+        let u = super::token::user_tag(key, page.user);
+        page.used.store(true, Ordering::Relaxed);
+        let channel = crate::notifications::user_channel(user);
+        let token = super::token::sign(key, page.t, &u, &channel);
+        Ok(minijinja::context! {
+            frame => crate::notifications::bell::frame_id(key, user),
+            channel => Value::from_safe_string(token),
+        })
     }
 }
 

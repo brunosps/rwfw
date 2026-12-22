@@ -2160,6 +2160,9 @@ impl rwfw_core::module::Module for LivePages {
             .route(declare("/private/{key}"), get(live_private))
             .route(declare("/blocks/{key}"), get(live_blocks))
             .route(declare("/bad-blocks/{key}"), get(live_bad_blocks))
+            .route(declare("/framed/{key}"), get(live_framed))
+            .route(declare("/framed/{key}/second"), get(live_framed_second))
+            .route(declare("/side/{key}"), get(live_side))
     }
 
     fn templates(&self) -> &'static [(&'static str, &'static str)] {
@@ -2204,6 +2207,20 @@ impl rwfw_core::module::Module for LivePages {
 {% endblock %}"#,
             ),
             (
+                "framed.html.j2",
+                r#"{% extends "layouts/app.html.j2" %}{% block content %}
+<p id="stamp">{{ renders }}</p>
+<turbo-frame id="side-{{ key }}" src="{{ route('/live/side/{key}', key=key) }}{% if inside %}?inside=1{% endif %}" target="_top" refresh="morph" data-turbo-permanent></turbo-frame>
+{% if not inside %}<x-stream :channel="channel('live.side.{key}', key=key)" :frame="'side-' ~ key" />{% endif %}
+{% if second %}<x-stream :channel="channel('live.second.{key}', key=key)" />{% else %}<x-stream :channel="channel('live.page.{key}', key=key)" />{% endif %}
+<a id="to-second" href="{{ route('/live/framed/{key}/second', key=key) }}{% if inside %}?inside=1{% endif %}">Second</a>
+{% endblock %}"#,
+            ),
+            (
+                "side.html.j2",
+                r#"<turbo-frame id="side-{{ key }}"><span id="side-count">{{ gets }}</span>{% if inside %}<x-stream :channel="channel('live.side.{key}', key=key)" :frame="'side-' ~ key" />{% endif %}</turbo-frame>"#,
+            ),
+            (
                 "private.html.j2",
                 r#"{% extends "layouts/app.html.j2" %}{% block content %}
 <p id="private">private {{ state }}</p>
@@ -2223,6 +2240,9 @@ impl rwfw_core::module::Module for LivePages {
         c.channel("live.tally.{key}", rules::anyone);
         c.channel("live.whole.{key}", rules::anyone);
         c.channel("live.bad.{key}", rules::anyone);
+        c.channel("live.side.{key}", rules::anyone);
+        c.channel("live.page.{key}", rules::anyone);
+        c.channel("live.second.{key}", rules::anyone);
     }
 }
 
@@ -2352,6 +2372,103 @@ async fn live_bad_blocks(
     v.render(
         "live/bad_blocks",
         serde_json::json!({ "key": key, "state": page.state, "renders": page.renders }),
+    )
+}
+
+/// What the pages with a frame have been asked, by the key of their test.
+#[derive(Clone, Default)]
+struct FramePage {
+    /// The GETs of the first page, and those of a refresh (`X-Rwfw-Refresh`).
+    renders: u64,
+    refreshes: u64,
+    /// The same of the second page, which has the same frame and another channel.
+    second_renders: u64,
+    second_refreshes: u64,
+    /// The GETs of the frame: what `#side-count` shows.
+    side_gets: u64,
+}
+
+static FRAME_PAGES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, FramePage>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn set_frames(key: &str, change: impl FnOnce(&mut FramePage)) -> FramePage {
+    let mut pages = FRAME_PAGES.lock().unwrap();
+    let page = pages.entry(key.to_string()).or_default();
+    change(page);
+    page.clone()
+}
+
+fn frames_of(key: &str) -> FramePage {
+    set_frames(key, |_| {})
+}
+
+/// `?inside=1`: the frame's <x-stream> is in the frame's answer, not in the page.
+#[derive(serde::Deserialize)]
+struct Inside {
+    inside: Option<u8>,
+}
+
+/// A page with a permanent frame that reloads by its channel, and a channel of its own.
+async fn live_framed(
+    v: rwfw_core::view::View,
+    axum::extract::Path(key): axum::extract::Path<String>,
+    axum::extract::Query(inside): axum::extract::Query<Inside>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    let refresh = headers.contains_key("x-rwfw-refresh");
+    let page = set_frames(&key, |found| {
+        found.renders += 1;
+        if refresh {
+            found.refreshes += 1;
+        }
+    });
+    v.render(
+        "live/framed",
+        serde_json::json!({
+            "key": key,
+            "renders": page.renders,
+            "inside": inside.inside.is_some(),
+            "second": false,
+        }),
+    )
+}
+
+/// The same frame on another page, with another channel.
+async fn live_framed_second(
+    v: rwfw_core::view::View,
+    axum::extract::Path(key): axum::extract::Path<String>,
+    axum::extract::Query(inside): axum::extract::Query<Inside>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    let refresh = headers.contains_key("x-rwfw-refresh");
+    let page = set_frames(&key, |found| {
+        found.second_renders += 1;
+        if refresh {
+            found.second_refreshes += 1;
+        }
+    });
+    v.render(
+        "live/framed",
+        serde_json::json!({
+            "key": key,
+            "renders": page.second_renders,
+            "inside": inside.inside.is_some(),
+            "second": true,
+        }),
+    )
+}
+
+/// The frame's answer: how many times it was asked.
+async fn live_side(
+    v: rwfw_core::view::View,
+    axum::extract::Path(key): axum::extract::Path<String>,
+    axum::extract::Query(inside): axum::extract::Query<Inside>,
+) -> axum::response::Response {
+    let page = set_frames(&key, |found| found.side_gets += 1);
+    v.render(
+        "live/side",
+        serde_json::json!({ "key": key, "gets": page.side_gets, "inside": inside.inside.is_some() }),
     )
 }
 
@@ -3406,4 +3523,201 @@ async fn a_post_created_in_one_tab_shows_in_the_list_of_the_other() {
     let _ = browser_b.close().await;
     task_a.abort();
     task_b.abort();
+}
+
+/// Open a page with a frame and wait for the frame's first answer.
+async fn open_framed(page: &chromiumoxide::Page, base: &str, path: &str) {
+    open_live(page, base, path).await;
+    wait_for_text(page, "#side-count", "1").await;
+    page.evaluate("window.__mark = 'same document';")
+        .await
+        .expect("mark the document");
+}
+
+#[rwfw_macros::test]
+async fn a_message_for_a_frame_reloads_the_frame_and_not_the_page() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_framed(&page, &base, "/live/framed/only").await;
+
+    publish(&app, "live.side.only", 1).await;
+    wait_for_text(&page, "#side-count", "2").await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let found = frames_of("only");
+    assert_eq!(
+        (found.renders, found.refreshes),
+        (1, 0),
+        "the page was not asked again"
+    );
+    assert_eq!(found.side_gets, 2);
+    assert_eq!(eval(&page, "window.__mark").await, "same document");
+    assert_eq!(eval(&page, "window.__opened.length").await, 1);
+    assert_eq!(eval(&page, "window.__errors").await, serde_json::json!([]));
+    assert_eq!(eval(&page, "window.__warns").await, serde_json::json!([]));
+    assert_eq!(
+        eval(&page, "window.__violations").await,
+        serde_json::json!([])
+    );
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn a_frame_and_the_page_together_reload_both() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_framed(&page, &base, "/live/framed/mixed").await;
+
+    publish(&app, "live.side.mixed", 1).await;
+    publish(&app, "live.page.mixed", 1).await;
+    wait_for_text(&page, "#stamp", "2").await;
+    wait_for_text(&page, "#side-count", "2").await;
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    let found = frames_of("mixed");
+    assert_eq!((found.renders, found.refreshes), (2, 1));
+    // The page's refresh leaves the permanent frame alone: one reload, by its channel.
+    assert_eq!(found.side_gets, 2);
+    assert_eq!(eval(&page, "window.__mark").await, "same document");
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn a_refresh_of_everything_also_reloads_the_permanent_frame() {
+    e2e_only!();
+    let (_app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_framed(&page, &base, "/live/framed/all").await;
+
+    // What the server sends after a gap: `1`, everything.
+    page.evaluate(
+        "const m = window.__rwfwStreams;
+         m.refreshEvent(m.current, new MessageEvent('rwfw-refresh', { data: '1', lastEventId: '' }));",
+    )
+    .await
+    .expect("a refresh of everything");
+    wait_for_text(&page, "#stamp", "2").await;
+    wait_for_text(&page, "#side-count", "2").await;
+    let found = frames_of("all");
+    assert_eq!((found.renders, found.refreshes, found.side_gets), (2, 1, 2));
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn the_token_of_a_permanent_frame_does_not_age_the_next_page() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    // The frame's <x-stream> is inside the frame: its token is as old as the frame.
+    open_framed(&page, &base, "/live/framed/aged?inside=1").await;
+
+    // The second page's channel changes after the frame's token and before the second page is
+    // rendered, past the 2 s of slack on each side.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    publish(&app, "live.second.aged", 1).await;
+    tokio::time::sleep(Duration::from_millis(3_000)).await;
+    click(&page, "#to-second").await;
+    wait_until(&page, "location.pathname.endsWith('/second')").await;
+    wait_until(&page, "!!document.querySelector('rwfw-stream[connected]')").await;
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+
+    // The frame came along without a reload, and the second page was not refreshed: the
+    // stream opened with the second page's age, not the frame's.
+    let found = frames_of("aged");
+    assert_eq!(
+        found.side_gets, 1,
+        "the permanent frame was not asked again"
+    );
+    assert_eq!(
+        (found.second_renders, found.second_refreshes),
+        (1, 0),
+        "the visit refreshed the page: {:?}",
+        eval(&page, "window.__opened").await
+    );
+    assert_eq!(eval(&page, "window.__mark").await, "same document");
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn a_held_frame_reloads_once_the_page_lets_it() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_framed(&page, &base, "/live/framed/held").await;
+    page.evaluate(
+        "window.__hold = true;
+         document.addEventListener('rwfw:before-frame-reload', (event) => {
+           if (window.__hold) event.preventDefault();
+         });",
+    )
+    .await
+    .expect("hold the frame");
+
+    publish(&app, "live.side.held", 1).await;
+    tokio::time::sleep(Duration::from_millis(3_500)).await;
+    assert_eq!(
+        text_of(&page, "#side-count").await,
+        "1",
+        "held, the frame waits"
+    );
+    page.evaluate("window.__hold = false;")
+        .await
+        .expect("let it go");
+    wait_for_text(&page, "#side-count", "2").await;
+    assert_eq!(frames_of("held").refreshes, 0);
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn a_burst_for_a_frame_reloads_it_once_or_twice() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_framed(&page, &base, "/live/framed/burst").await;
+
+    for id in 1..=6 {
+        publish(&app, "live.side.burst", id).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    wait_for_text(&page, "#side-count", "2").await;
+    tokio::time::sleep(Duration::from_millis(4_500)).await;
+    let found = frames_of("burst");
+    // One reload, and at most one more for the messages after it, 2 s later.
+    assert!(
+        (2..=3).contains(&found.side_gets),
+        "{} GETs of the frame",
+        found.side_gets
+    );
+    assert_eq!((found.renders, found.refreshes), (1, 0));
+
+    let _ = browser.close().await;
+    handler_task.abort();
 }

@@ -931,6 +931,35 @@ impl AppConfig {
         Ok(streams)
     }
 
+    /// The `notifications:` section: the defaults when it is absent or null, an error naming
+    /// the key when it does not read, and the checks of
+    /// [`NotificationsConfig`](crate::notifications::NotificationsConfig).
+    pub fn notifications(&self) -> anyhow::Result<crate::notifications::NotificationsConfig> {
+        use crate::notifications::NotificationsConfig;
+        let value = match self.inner.get::<config::Value>("notifications") {
+            Ok(value) if matches!(value.kind, config::ValueKind::Nil) => {
+                return Ok(NotificationsConfig::default());
+            }
+            Ok(value) => value,
+            Err(config::ConfigError::NotFound(_)) => return Ok(NotificationsConfig::default()),
+            Err(error) => anyhow::bail!("config `notifications` is invalid: {error}"),
+        };
+        let notifications: NotificationsConfig =
+            serde_path_to_error::deserialize(value).map_err(|error| {
+                let path = error.path().to_string();
+                if path == "." {
+                    anyhow::anyhow!("config `notifications` is invalid: {}", error.inner())
+                } else {
+                    anyhow::anyhow!(
+                        "config `notifications` is invalid: `{path}`: {}",
+                        error.inner()
+                    )
+                }
+            })?;
+        notifications.check()?;
+        Ok(notifications)
+    }
+
     /// The `jobs:` section: the defaults when it is absent or null, an error naming the key
     /// when it does not read, and the checks of [`JobsConfig`].
     pub fn jobs(&self) -> anyhow::Result<JobsConfig> {

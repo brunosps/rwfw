@@ -44,14 +44,16 @@ pub fn assert_tenant_tables_protected<'a>(
 }
 
 /// The framework's tables with a `tenant_id` that hold every tenant's rows on purpose: the job
-/// queue's, the cache's, which keeps the tenant in its key, and the mail ledger, which the worker
-/// reads across tenants as it reads the queue.
-const QUEUE_TABLES: [&str; 5] = [
+/// queue's, the cache's, which keeps the tenant in its key, the mail ledger, which the worker
+/// reads across tenants as it reads the queue, and the rows of the notification bell, which a
+/// sender writes for other users and every read filters by user.
+const QUEUE_TABLES: [&str; 6] = [
     "rwfw_jobs",
     "rwfw_job_throttles",
     "rwfw_job_queues",
     "rwfw_cache",
     "rwfw_mails",
+    "rwfw_notifications",
 ];
 
 async fn findings(
