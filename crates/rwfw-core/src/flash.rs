@@ -3,8 +3,11 @@
 //!
 //! The data lives in the `rwfw_flash` table, which the framework's own migration creates. The
 //! `rwfw_flash` cookie carries only a random token, and the table keeps the token's SHA-256, as
-//! `auth_sessions` does. The next page reads its row once and deletes it; a Turbo prefetch does
-//! not. A visitor who has not signed in gets one too, so the login and sign-up forms keep what
+//! `auth_sessions` does. The next page reads its row once; a Turbo prefetch does not. A page that
+//! shows a row does not delete it: it binds the row to the render (a random key
+//! the page's `<rwfw-stream>` carries) and to the session for [`SHOWN_TTL_SECONDS`], so the
+//! stream's refresh shows the same flash again. The next `store` deletes the rows past their time.
+//! A visitor who has not signed in gets one too, so the login and sign-up forms keep what
 //! was typed.
 //!
 //! The shared-props layer ([`crate::view::shared`]) does the work: it stores what a response
@@ -31,6 +34,8 @@ pub const FLASH_TABLE: &str = "rwfw_flash";
 pub const BACK_FIELD: &str = "_back";
 /// How long a row waits for the next page, in seconds.
 pub const FLASH_TTL_SECONDS: i64 = 300;
+/// How long a row a page showed stays for that page's refreshes, in seconds.
+pub const SHOWN_TTL_SECONDS: i64 = 120;
 /// Most bytes of `old` input kept for one form; the longest values go first.
 pub const OLD_INPUT_LIMIT: usize = 64 * 1024;
 
@@ -84,14 +89,96 @@ pub async fn take(db: &DatabaseConnection, token: &str) -> anyhow::Result<Option
 }
 
 /// The row of `token` without deleting it: what a test checks after a redirect. `None` when
-/// there is none, or it is past its time.
+/// there is none, or it is past its time. A row a page already showed is not "left for the next
+/// page", so it does not count.
 #[cfg(feature = "testing")]
 pub(crate) async fn peek(db: &DatabaseConnection, token: &str) -> anyhow::Result<Option<Carried>> {
     let id = crate::auth::session_token_hash(token);
-    let row = sql!("SELECT data, expires_at FROM {FLASH_TABLE:raw} WHERE id = {id}")
-        .optional(db)
-        .await?;
+    let row =
+        sql!("SELECT data, expires_at FROM {FLASH_TABLE:raw} WHERE id = {id} AND shown_at IS NULL")
+            .optional(db)
+            .await?;
     read(row)
+}
+
+/// A row no page has shown yet, read and left in place (R37): the page marks it with
+/// [`mark_shown`] once the response is a 2xx.
+pub(crate) struct Fresh {
+    /// The row's id: the hash of the cookie's token.
+    pub id: String,
+    pub carried: Carried,
+}
+
+/// The row of `token` that no page has shown, in its time. Nothing is changed.
+pub(crate) async fn read_fresh(
+    db: &DatabaseConnection,
+    token: &str,
+) -> anyhow::Result<Option<Fresh>> {
+    let id = crate::auth::session_token_hash(token);
+    let now = crate::sql::now_iso();
+    let row = sql!(
+        "SELECT data, expires_at FROM {FLASH_TABLE:raw} \
+         WHERE id = {id} AND shown_at IS NULL AND expires_at > {now}"
+    )
+    .optional(db)
+    .await?;
+    Ok(read(row)?.map(|carried| Fresh { id, carried }))
+}
+
+/// The row a page showed, found by the key its `<rwfw-stream>` carries, for the same session
+/// and in its time. Nothing is changed.
+pub(crate) async fn read_shown(
+    db: &DatabaseConnection,
+    key: &str,
+    session: &str,
+) -> anyhow::Result<Option<Carried>> {
+    let shown_key = crate::auth::session_token_hash(key);
+    let now = crate::sql::now_iso();
+    let row = sql!(
+        "SELECT data, expires_at FROM {FLASH_TABLE:raw} \
+         WHERE shown_key = {shown_key} AND shown_session = {session} AND expires_at > {now}"
+    )
+    .optional(db)
+    .await?;
+    read(row)
+}
+
+/// Bind the row `id` to the render that showed it: `key` (hashed here) and `session`, for
+/// [`SHOWN_TTL_SECONDS`]. Only a row nobody marked yet changes, so two pages never share one.
+pub(crate) async fn mark_shown(
+    db: &DatabaseConnection,
+    id: &str,
+    key: &str,
+    session: &str,
+) -> anyhow::Result<()> {
+    let shown_key = crate::auth::session_token_hash(key);
+    let now = crate::sql::now_iso();
+    let expires_at = crate::sql::now_plus_seconds_iso(SHOWN_TTL_SECONDS);
+    sql!(
+        "UPDATE {FLASH_TABLE:raw} SET shown_key = {shown_key}, shown_session = {session}, \
+         shown_at = {now}, expires_at = {expires_at} WHERE id = {id} AND shown_at IS NULL"
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// A fresh key for one render of a page with a flash: 32 random bytes, base64url.
+pub(crate) fn new_key() -> String {
+    use base64::Engine as _;
+    let mut bytes = [0u8; 32];
+    bytes[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    bytes[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// What binds a shown row to a browser: the hash of the `rwfw_session` cookie, or an empty
+/// text without one. Signing in or out changes it.
+pub(crate) fn session_of(headers: &HeaderMap) -> String {
+    crate::auth::extract_session_token(headers)
+        .filter(|token| !token.is_empty())
+        .map(|token| crate::auth::session_token_hash(&token))
+        .unwrap_or_default()
 }
 
 /// The data of a row still in its time.
@@ -126,10 +213,21 @@ pub(crate) fn expired_cookie() -> String {
     format!("{FLASH_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax; HttpOnly")
 }
 
-/// The refresh of a live page (`stream.js`): a GET of the page that leaves the flash alone, since
-/// the flash may be the answer to a form sent from another tab.
+/// The refresh of a live page (`stream.js`): a GET of the page that never takes the flash from
+/// the cookie, since the flash may be the answer to a form sent from another tab. With the key
+/// of the render in `X-Rwfw-Flash`, it shows again what that page showed.
 pub(crate) fn is_stream_refresh(headers: &HeaderMap) -> bool {
     headers.contains_key("x-rwfw-refresh")
+}
+
+/// The key the refresh sends in `X-Rwfw-Flash`: what the page's `<rwfw-stream flash="…">` carries.
+pub(crate) fn refresh_key(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-rwfw-flash")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|key| !key.is_empty() && key.len() <= 128)
+        .map(str::to_string)
 }
 
 /// A Turbo prefetch (or a browser's) leaves the row for the page itself.
@@ -517,6 +615,33 @@ mod tests {
         assert_eq!(carried.old["body"], "draft");
         assert!(take(&db, &token).await.unwrap().is_none());
         assert!(take(&db, "not-a-token").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_shown_row_is_found_by_its_key_and_session_only() {
+        let db = sqlite().await;
+        let token = store(&db, &sample()).await.unwrap();
+        let fresh = read_fresh(&db, &token).await.unwrap().unwrap();
+        assert_eq!(fresh.carried.old["body"], "draft");
+        // Reading changes nothing.
+        assert!(read_fresh(&db, &token).await.unwrap().is_some());
+        assert!(read_shown(&db, "k", "s").await.unwrap().is_none());
+
+        let key = new_key();
+        assert_eq!(key.len(), 43);
+        assert_ne!(key, new_key());
+        mark_shown(&db, &fresh.id, &key, "s").await.unwrap();
+        // Shown: not fresh any more, not `peek`ed, found by the key of its session.
+        assert!(read_fresh(&db, &token).await.unwrap().is_none());
+        #[cfg(feature = "testing")]
+        assert!(peek(&db, &token).await.unwrap().is_none());
+        assert!(read_shown(&db, &key, "s").await.unwrap().is_some());
+        assert!(read_shown(&db, &key, "other").await.unwrap().is_none());
+        assert!(read_shown(&db, "other", "s").await.unwrap().is_none());
+        // A second mark finds nothing to change: the first render keeps the row.
+        mark_shown(&db, &fresh.id, "second", "s").await.unwrap();
+        assert!(read_shown(&db, "second", "s").await.unwrap().is_none());
+        assert!(read_shown(&db, &key, "s").await.unwrap().is_some());
     }
 
     #[tokio::test]

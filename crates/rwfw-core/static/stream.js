@@ -806,6 +806,9 @@ class Manager {
     try {
       const headers = { Accept: "text/html, application/xhtml+xml", "X-Rwfw-Refresh": "1" };
       if (blocks) headers["X-Rwfw-Block"] = blocks.join(" ");
+      // The key of the flash this page showed: the server shows it again (docs/STREAMS.md).
+      const flash = document.querySelector("rwfw-stream[flash]")?.getAttribute("flash");
+      if (flash) headers["X-Rwfw-Flash"] = flash;
       const response = await fetch(location.href, { headers, credentials: "same-origin" });
       if (response.status >= 500) throw new Error(`HTTP ${response.status}`);
       const html = await response.text();

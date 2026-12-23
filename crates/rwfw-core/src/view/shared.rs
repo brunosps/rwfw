@@ -123,28 +123,59 @@ pub async fn shared_props_middleware(
         }
     }
 
-    // A prefetch, or live validation, leaves the row for the page itself. Live validation also
-    // leaves nothing for the next page: its answer is for the form's script
-    // (`crate::precognition`). The refresh of a live page leaves it too: it may be the answer to
-    // a form sent from another tab.
+    // A prefetch, or live validation, reads nothing, and live validation also leaves nothing for
+    // the next page: its answer is for the form's script (`crate::precognition`). The refresh of
+    // a live page never takes the row of the cookie either, since it may be the answer to a form
+    // sent from another tab; with the key of the render it shows again what that page showed
+    // (R37). Any other page reads the row nobody showed yet, and marks it only once its response
+    // is a 2xx, so a redirect on the way (a login guard) does not use it up.
     let precognitive = crate::precognition::is_precognitive(request.headers());
-    let flash_token = cookie_value(request.headers(), FLASH_COOKIE)
-        .filter(|token| !token.is_empty())
-        .map(str::to_string)
-        .filter(|_| {
-            !flash::is_prefetch(request.headers())
-                && !flash::is_stream_refresh(request.headers())
-                && !precognitive
-        });
-    let carried = match &flash_token {
-        Some(token) => match flash::take(&state.db, token).await {
-            Ok(carried) => carried.unwrap_or_default(),
-            Err(error) => {
-                tracing::warn!(error = %error, "Failed to read the flash left by the previous request");
-                Carried::default()
+    let quiet = flash::is_prefetch(request.headers()) || precognitive;
+    let session = flash::session_of(request.headers());
+    let mut reading = Reading::None;
+    if !quiet && flash::is_stream_refresh(request.headers()) {
+        if let Some(key) = flash::refresh_key(request.headers()) {
+            match flash::read_shown(&state.db, &key, &session).await {
+                Ok(Some(carried)) => reading = Reading::Shown { key, carried },
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(error = %error, "Failed to read the flash a page showed");
+                }
             }
-        },
-        None => Carried::default(),
+        }
+    } else if !quiet
+        && let Some(token) = cookie_value(request.headers(), FLASH_COOKIE).filter(|t| !t.is_empty())
+    {
+        reading = match flash::read_fresh(&state.db, token).await {
+            Ok(Some(fresh)) => Reading::Fresh {
+                id: fresh.id,
+                key: flash::new_key(),
+                carried: fresh.carried,
+            },
+            Ok(None) => Reading::Spent,
+            Err(error) => {
+                // An older schema without the `shown_*` columns: the read of before.
+                tracing::warn!(
+                    error = %error,
+                    "Failed to read the flash left by the previous request; taking it instead. \
+                     Run the app's `migrate` if the rwfw_flash table lacks the shown_* columns"
+                );
+                match flash::take(&state.db, token).await {
+                    Ok(carried) => Reading::Taken(carried.unwrap_or_default()),
+                    Err(error) => {
+                        tracing::warn!(error = %error, "Failed to read the flash left by the previous request");
+                        Reading::Spent
+                    }
+                }
+            }
+        };
+    }
+    let (carried, flash_key) = match &reading {
+        Reading::Fresh { key, carried, .. } | Reading::Shown { key, carried } => {
+            (carried.clone(), Some(key.clone()))
+        }
+        Reading::Taken(carried) => (carried.clone(), None),
+        Reading::Spent | Reading::None => (Carried::default(), None),
     };
 
     let form = Submission::of(&request).filter(|_| !precognitive);
@@ -169,7 +200,7 @@ pub async fn shared_props_middleware(
         .get::<crate::csrf::CsrfToken>()
         .map(|token| token.0.clone())
         .unwrap_or_default();
-    let shared = build_shared_props(&state, current_user, carried, csrf_token);
+    let shared = build_shared_props(&state, current_user, carried, flash_key, csrf_token);
     request.extensions_mut().insert(SharedProps(shared));
 
     let mut response = next.run(request).await;
@@ -214,10 +245,23 @@ pub async fn shared_props_middleware(
         }
     }
 
-    let cookie = match (new_token, flash_token) {
+    // The row this page read is bound to its render once the page was served; a redirect or an
+    // error leaves it, and its cookie, for the page that follows.
+    let served = response.status().is_success();
+    let cookie = match (new_token, &reading) {
         (Some(token), _) => Some(flash::cookie(&token, !state.config.is_development())),
-        (None, Some(_)) => Some(flash::expired_cookie()),
-        (None, None) => None,
+        (None, Reading::Fresh { id, key, .. }) => {
+            if served {
+                if let Err(error) = flash::mark_shown(&state.db, id, key, &session).await {
+                    tracing::warn!(error = %error, "Failed to mark the flash as shown");
+                }
+                Some(flash::expired_cookie())
+            } else {
+                None
+            }
+        }
+        (None, Reading::Spent | Reading::Taken(_)) => Some(flash::expired_cookie()),
+        (None, Reading::Shown { .. } | Reading::None) => None,
     };
     if let Some(cookie) = cookie
         && let Ok(value) = cookie.parse()
@@ -225,6 +269,24 @@ pub async fn shared_props_middleware(
         response.headers_mut().append(SET_COOKIE, value);
     }
     response
+}
+
+/// What the request read from `rwfw_flash` before the handler.
+enum Reading {
+    /// Nothing was read: no cookie, a prefetch, live validation, or a refresh without a key.
+    None,
+    /// The cookie's row nobody showed yet, with the key this render gives its `<rwfw-stream>`.
+    Fresh {
+        id: String,
+        key: String,
+        carried: Carried,
+    },
+    /// The cookie names no row to show: it is gone, shown, or past its time.
+    Spent,
+    /// The row of the cookie, already deleted: the schema has no `shown_*` columns yet.
+    Taken(Carried),
+    /// A refresh: the row its page showed, found by the page's key.
+    Shown { key: String, carried: Carried },
 }
 
 /// A form posted from a page, seen before the handler runs.
@@ -303,6 +365,7 @@ fn build_shared_props(
     state: &AppState,
     current_user: Option<CurrentUser>,
     carried: Carried,
+    flash_key: Option<String>,
     csrf_token: String,
 ) -> serde_json::Value {
     let auth = current_user.map(|user| AuthData {
@@ -322,6 +385,7 @@ fn build_shared_props(
         "errors": crate::validation::first_messages(carried.errors),
         "old": carried.old,
         "csrf_token": csrf_token,
+        "rwfw_flash_key": flash_key,
         "modules": state.modules_nav(),
         "app_title": state.config.app_title(),
         "app_url": state.config.app_url(),
