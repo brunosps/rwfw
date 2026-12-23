@@ -395,6 +395,16 @@ pub(crate) fn sqlstate(error: &DbErr) -> Option<String> {
     }
 }
 
+/// SQLSTATEs of a lock that was not got: `lock_timeout` (55P03), a deadlock (40P01) and a
+/// serialization failure (40001). Nobody's fault but the moment's: the work is tried again.
+pub(crate) fn is_lock_code(code: &str) -> bool {
+    matches!(code, "55P03" | "40P01" | "40001")
+}
+
+pub(crate) fn is_lock_error(error: &DbErr) -> bool {
+    sqlstate(error).is_some_and(|code| is_lock_code(&code))
+}
+
 /// A unique index refused the row: 23505, or SQLite's constraint codes.
 pub(crate) fn is_unique_violation(error: &DbErr) -> bool {
     match sqlstate(error).as_deref() {

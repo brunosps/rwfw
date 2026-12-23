@@ -804,8 +804,10 @@ impl Runner {
                 chain: claimed.chain.as_ref(),
                 batch: claimed.batch.as_deref(),
             },
+            false,
         )
         .await
+        .map(|_| ())
     }
 
     /// The transaction of a grouped completion without `ctx.db()`: on the jobs pool on Postgres,
@@ -818,8 +820,32 @@ impl Runner {
         Ok(tx)
     }
 
+    /// The transaction of a transition that may change a row of a group: the jobs pool and a
+    /// lock timeout when it does, the control pool (shared with the claims) when it does not.
+    async fn begin_transition(&self, claimed: &Claimed) -> Result<DatabaseTransaction, DbErr> {
+        if claimed.grouped() {
+            self.begin_grouped().await
+        } else {
+            self.control.begin().await
+        }
+    }
+
     /// The completion or the commit of `ctx.db()` failed: the outcome is an `Err`.
     async fn commit_failed(&self, plan: &Plan<'_>, error: DbErr) -> Settled {
+        // A lock the completion of a chain step or a batch member could not get (the batch row,
+        // a deadlock): not the job's fault, so it goes back with its attempt given back, up to
+        // `max_releases` as any release.
+        if plan.claimed.grouped() && driver::is_lock_error(&error) {
+            tracing::warn!(
+                target: TARGET,
+                "job #{} ({}) returned Ok, but its completion could not get a lock; it goes back: \
+                 {error}",
+                plan.claimed.id,
+                plan.name
+            );
+            let transition = self.release(plan.claimed, false);
+            return self.write(plan.claimed, transition).await;
+        }
         tracing::warn!(
             target: TARGET,
             "job #{} ({}) returned Ok, but its transaction did not commit: {error}",
@@ -1093,11 +1119,8 @@ impl Runner {
                 )
             }
             Transition::Back { back, settled, due } => {
-                let tx = control.begin().await?;
+                let tx = self.begin_transition(claimed).await?;
                 let count = claimed.batch.is_some();
-                if claimed.grouped() {
-                    group::lock_timeout(&tx).await?;
-                }
                 match dispatch!(&tx, back(&tx, &fence, back, count, now)) {
                     Ok(BackDone::State(state)) => {
                         if state == "cancelled" && claimed.grouped() {
@@ -1128,8 +1151,7 @@ impl Runner {
                     Err(error) if driver::is_unique_violation(&error) => {
                         tx.rollback().await?;
                         let newer = if claimed.grouped() {
-                            let tx = control.begin().await?;
-                            group::lock_timeout(&tx).await?;
+                            let tx = self.begin_grouped().await?;
                             let newer = dispatch!(&tx, supersede(&tx, &fence, count, now))?;
                             if newer.is_some() {
                                 self.settle(&tx, claimed, End::Cancelled).await?;
@@ -1160,11 +1182,8 @@ impl Runner {
                 error,
                 hook,
             } => {
-                let tx = control.begin().await?;
+                let tx = self.begin_transition(claimed).await?;
                 let count = claimed.batch.is_some();
-                if claimed.grouped() {
-                    group::lock_timeout(&tx).await?;
-                }
                 match dispatch!(&tx, dead(&tx, &fence, reason, error, *hook, count, now))? {
                     Some((state, row)) => {
                         if state == "dead" && *hook {
@@ -1204,8 +1223,7 @@ impl Runner {
             Transition::Cancel { reason } => {
                 let count = claimed.batch.is_some();
                 if claimed.grouped() {
-                    let tx = control.begin().await?;
-                    group::lock_timeout(&tx).await?;
+                    let tx = self.begin_grouped().await?;
                     return if dispatch!(&tx, cancel_running(&tx, &fence, reason, count, now))? {
                         self.settle(&tx, claimed, End::Cancelled).await?;
                         tx.commit().await?;

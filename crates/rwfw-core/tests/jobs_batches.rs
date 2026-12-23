@@ -8,6 +8,7 @@ use rwfw_core::jobs::Worker;
 use rwfw_core::scope::Scope;
 use rwfw_core::sql::sql;
 use rwfw_core::testing::TestApp;
+use sea_orm::ConnectionTrait;
 
 /// 5000 jobs go in as several statements of one transaction: the rows are checked, not
 /// `drain()`, which stops at 1000.
@@ -733,4 +734,225 @@ async fn cancelling_a_batch_while_members_finish_does_not_deadlock_on_postgres(a
             "then ran after a cancel"
         );
     }
+}
+
+/// Review finding: a member cancelled one by one and retried before the sweep runs on its own:
+/// the retry counts it first, and the sweep does not count it again.
+#[rwfw_macros::test(app = app)]
+async fn a_retry_before_the_sweep_counts_the_member_first(app: TestApp) {
+    let made = start(
+        &app,
+        Batch::new("early")
+            .add(note("a"))
+            .add(note("b"))
+            .finally(note("finally")),
+    )
+    .await;
+    let batch = made.id.clone();
+    let id = sql!("SELECT id FROM rwfw_jobs WHERE batch_id = {batch} ORDER BY id")
+        .one(app.db())
+        .await
+        .unwrap()
+        .try_get::<i64>("", "id")
+        .unwrap();
+    let tx = Scope::new().tenant("acme").begin(app.db()).await.unwrap();
+    assert!(
+        app.jobs()
+            .handle()
+            .cancel_in(&tx, rwfw_core::jobs::JobId::from(id))
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+    command(&app, &["jobs:retry", &id.to_string()])
+        .await
+        .unwrap();
+    app.jobs().drain().await;
+    app.jobs().maintain().await;
+    app.jobs().drain().await;
+    assert_eq!(
+        batch_row(&app, &made.id).await.unwrap(),
+        rows(2, 0, 1, 0, 1, true)
+    );
+    let seen = labels(&app).await;
+    assert!(
+        seen.contains(&"a".to_string()) && seen.contains(&"b".to_string()),
+        "{seen:?}"
+    );
+    assert_eq!(seen.iter().filter(|label| *label == "finally").count(), 1);
+}
+
+/// The members that expire while they wait are counted at the end of the round, in one go.
+#[rwfw_macros::test(app = app)]
+async fn members_that_expire_waiting_are_counted_by_the_round(app: TestApp) {
+    let late = |label: &str| {
+        Enqueue::new(note(label))
+            .delay(std::time::Duration::from_secs(600))
+            .expire_after(std::time::Duration::from_secs(60))
+    };
+    let made = start(
+        &app,
+        Batch::new("late")
+            .add(late("a"))
+            .add(late("b"))
+            .catch(note("catch"))
+            .finally(note("finally")),
+    )
+    .await;
+    app.travel(chrono::Duration::hours(2));
+    app.jobs().maintain().await;
+    assert_eq!(
+        batch_row(&app, &made.id).await.unwrap(),
+        rows(2, 0, 0, 2, 0, true)
+    );
+    app.jobs().drain().await;
+    let mut seen = labels(&app).await;
+    seen.sort();
+    assert_eq!(seen, ["catch", "finally"]);
+}
+
+/// Review finding: the callbacks leave the row as they fire. After the first death the stored
+/// `catch` and `then` are gone and `finally` stays.
+#[rwfw_macros::test(app = app)]
+async fn the_catch_and_the_then_leave_the_row_at_the_first_death(app: TestApp) {
+    let made = start(
+        &app,
+        Batch::new("shrink")
+            .add(Fail { label: "a".into() })
+            .add(Enqueue::new(note("late")).delay(std::time::Duration::from_secs(600)))
+            .then(note("then"))
+            .catch(note("catch"))
+            .finally(note("finally")),
+    )
+    .await;
+    app.jobs().run_due().await.assert_ran(1);
+    let batch = made.id.clone();
+    let text = sql!("SELECT CAST(callbacks AS TEXT) AS c FROM rwfw_job_batches WHERE id = {batch}")
+        .one(app.db())
+        .await
+        .unwrap()
+        .try_get::<String>("", "c")
+        .unwrap();
+    assert!(
+        text.contains("finally") && !text.contains("\"catch\"") && !text.contains("\"then\""),
+        "{text}"
+    );
+    app.jobs().drain().await;
+    assert_eq!(labels(&app).await, ["catch"]);
+}
+
+#[rwfw_macros::test(app = app)]
+async fn callbacks_over_max_args_bytes_are_refused(app: TestApp) {
+    let big = || note(&"x".repeat(30_000));
+    let error = app
+        .jobs()
+        .handle()
+        .batch_in(
+            app.db(),
+            Batch::new("big")
+                .add(note("a"))
+                .then(big())
+                .catch(big())
+                .finally(big()),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, QueueError::BatchTooLarge { .. }), "{error}");
+}
+
+/// Review finding: a member whose chain does not read counts failed, not completed.
+#[rwfw_macros::test(app = app)]
+async fn a_member_whose_chain_does_not_read_counts_failed(app: TestApp) {
+    let made = start(
+        &app,
+        Batch::new("unreadable")
+            .add_chain(Chain::new().then(note("a")).then(note("b")))
+            .then(note("then"))
+            .finally(note("finally")),
+    )
+    .await;
+    app.db()
+        .execute_unprepared("UPDATE rwfw_jobs SET chain = '{\"bad\": 1}'")
+        .await
+        .unwrap();
+    app.jobs().drain().await;
+    assert_eq!(
+        batch_row(&app, &made.id).await.unwrap(),
+        rows(1, 0, 0, 1, 0, true)
+    );
+    assert!(!labels(&app).await.contains(&"then".to_string()));
+}
+
+/// Review finding: `cancel_batch_in` deadlock, made deterministic. A worker holds a member row
+/// and wants the batch row; the cancel must not hold the batch row while it waits for the member.
+#[rwfw_macros::test(app = app)]
+async fn cancelling_while_a_member_completes_does_not_deadlock_on_postgres(app: TestApp) {
+    if !postgres(&app) {
+        return;
+    }
+    let jobs = app.jobs();
+    let made = jobs
+        .handle()
+        .batch_in(
+            app.db(),
+            Batch::new("lock")
+                .add(note("run"))
+                .add(note("w1"))
+                .add(note("w2"))
+                .then(note("then")),
+        )
+        .await
+        .unwrap();
+    let batch = made.id.clone();
+    // One member is running, as a worker would hold it.
+    let runner = sql!(
+        "UPDATE rwfw_jobs SET state = 'running', worker_id = 'w', lease_until = now() + interval '5 minutes', runs = 1, attempt = 1
+          WHERE id = (SELECT MIN(id) FROM rwfw_jobs WHERE batch_id = {batch}) RETURNING id"
+    )
+    .one(app.db())
+    .await
+    .unwrap()
+    .try_get::<i64>("", "id")
+    .unwrap();
+    // T1 is the worker: the member row first, the batch row after.
+    let t1 = sea_orm::TransactionTrait::begin(app.db()).await.unwrap();
+    t1.execute_unprepared(&format!(
+        "UPDATE rwfw_jobs SET state = 'completed', finished_at = now(), batch_counted = TRUE WHERE id = {runner}"
+    ))
+    .await
+    .unwrap();
+    let handle = jobs.handle().clone();
+    let db = app.db().clone();
+    let id = made.id.clone();
+    let cancel = tokio::spawn(async move { handle.cancel_batch_in(&db, &id).await });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    // The cancel is on its way and has not taken the batch row: T1 counts and commits.
+    let counted = t1
+        .query_one(sea_orm::Statement::from_string(
+            sea_orm::DatabaseBackend::Postgres,
+            format!("UPDATE rwfw_job_batches SET pending = pending - 1, completed = completed + 1 WHERE id = '{}' RETURNING pending", made.id),
+        ))
+        .await
+        .unwrap();
+    assert!(counted.is_some());
+    t1.commit().await.unwrap();
+    let found = tokio::time::timeout(std::time::Duration::from_secs(20), cancel)
+        .await
+        .expect("the cancel is stuck")
+        .unwrap()
+        .unwrap();
+    assert!(found);
+    assert_eq!(
+        batch_row(&app, &made.id).await.unwrap(),
+        Row {
+            total: 3,
+            pending: 0,
+            completed: 1,
+            failed: 0,
+            cancelled: 2,
+            finished: true,
+            cancel_asked: true,
+            caught: false
+        }
+    );
 }

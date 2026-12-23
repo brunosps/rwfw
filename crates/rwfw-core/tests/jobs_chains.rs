@@ -7,6 +7,7 @@ use rwfw_core::jobs::{Chain, Enqueue, Enqueued, QueueError};
 use rwfw_core::scope::Scope;
 use rwfw_core::sql::sql;
 use rwfw_core::testing::TestApp;
+use sea_orm::ConnectionTrait;
 use std::time::Duration;
 
 async fn start(app: &TestApp, chain: Chain) -> Enqueued {
@@ -328,4 +329,105 @@ async fn a_step_outside_a_chain_has_no_chain(app: TestApp) {
     app.jobs().handle().enqueue(step("solo")).await.unwrap();
     app.jobs().drain().await.assert_all_completed();
     assert_eq!(labels(&app).await, ["solo@-:false"]);
+}
+
+/// Review finding: a sensitive step's args leave the chain of a dead step that has an `on_dead`,
+/// at once, not when the hook has run.
+#[rwfw_macros::test(app = app)]
+async fn a_dead_step_with_a_hook_drops_the_sensitive_chain_at_once(app: TestApp) {
+    start(
+        &app,
+        Chain::new().then(Hooked).then(Secret {
+            token: "hunter2".into(),
+        }),
+    )
+    .await;
+    assert_eq!(mentions(&app, "hunter2").await, 1);
+    let jobs = app.jobs();
+    jobs.run_due().await.assert_ran(1);
+    // The hook waits; the chain is already gone.
+    assert_eq!(mentions(&app, "hunter2").await, 0);
+    jobs.drain().await;
+    assert_eq!(labels(&app).await, ["hooked-dead"]);
+}
+
+/// Review finding: `unique` has no key in the later steps, the `catch` and the callbacks, so
+/// the rule of their type does not apply, `"pending"` included. The first step still refuses it.
+#[rwfw_macros::test(app = app)]
+async fn a_unique_pending_type_is_fine_after_the_first_step_and_in_the_catch(app: TestApp) {
+    start(
+        &app,
+        Chain::new()
+            .then(step("a"))
+            .then(Pending { key: "k".into() })
+            .catch(Pending { key: "c".into() }),
+    )
+    .await;
+    app.jobs().drain().await.assert_all_completed();
+    assert_eq!(labels(&app).await, ["a@0/1:false", "pending"]);
+}
+
+#[rwfw_macros::test(app = app)]
+async fn a_delay_of_centuries_is_refused_when_the_chain_is_made(app: TestApp) {
+    let error = app
+        .jobs()
+        .handle()
+        .chain_in(
+            app.db(),
+            Chain::new()
+                .then(step("a"))
+                .then(Enqueue::new(step("b")).delay(Duration::from_secs(1_000 * 365 * 24 * 3600))),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, QueueError::TooFar { .. }), "{error}");
+    assert_eq!(count(&app, "true").await, 0);
+}
+
+/// Review finding: a chain that does not read when its step completes counts failed in the
+/// batch (see `jobs_batches`); here the step simply ends and nothing follows.
+#[rwfw_macros::test(app = app)]
+async fn a_chain_that_does_not_read_ends_where_it_is(app: TestApp) {
+    start(&app, Chain::new().then(step("a")).then(step("b"))).await;
+    app.db()
+        .execute_unprepared("UPDATE rwfw_jobs SET chain = '{\"bad\": 1}'")
+        .await
+        .unwrap();
+    app.jobs().drain().await.assert_all_completed();
+    assert_eq!(labels(&app).await, ["a@-:false"]);
+}
+
+/// Review finding: a session with a tenant refuses the later steps of a chain too, not only the
+/// first, and a plain `enqueue_many_in`, which had no guard at all.
+#[rwfw_macros::test(app = app)]
+async fn the_tenant_guard_covers_every_job_a_chain_makes_on_postgres(app: TestApp) {
+    if !postgres(&app) {
+        return;
+    }
+    let jobs = app.jobs();
+    // A first step that is `unscoped` is not guarded; the second inherits no tenant here.
+    let tx = sea_orm::TransactionTrait::begin(app.db()).await.unwrap();
+    tx.execute_unprepared("SELECT set_config('rwfw.tenant_id', 'acme', true)")
+        .await
+        .unwrap();
+    let error = jobs
+        .handle()
+        .chain_in(&tx, Chain::new().then(Sweep).then(step("b")))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, QueueError::TenantMismatch { .. }),
+        "{error}"
+    );
+    let error = jobs
+        .handle()
+        .enqueue_many_in(&tx, (0..3).map(|n| note(&n.to_string())))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, QueueError::TenantMismatch { .. }),
+        "{error}"
+    );
+    tx.rollback().await.unwrap();
+    assert_eq!(count(&app, "true").await, 0);
 }

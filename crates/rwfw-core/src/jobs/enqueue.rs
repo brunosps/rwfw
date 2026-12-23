@@ -352,6 +352,29 @@ impl Jobs {
         Ok(outcome.enqueued)
     }
 
+    /// The session's tenant against the tenant of each job that inherits it: the guard of an
+    /// insert that has none of its own (a plain set in one statement, a chain's later steps, a
+    /// batch's members and callbacks). Postgres only; the first mismatch refuses them all.
+    pub(super) async fn guard_tenants<C: ConnectionTrait>(
+        &self,
+        conn: &C,
+        jobs: &[(String, &'static str)],
+    ) -> Result<(), QueueError> {
+        if jobs.is_empty() {
+            return Ok(());
+        }
+        let Some(session) = dispatch!(conn, session_tenant(conn))? else {
+            return Ok(());
+        };
+        match jobs.iter().find(|(tenant, _)| *tenant != session) {
+            Some((_, job)) => Err(QueueError::TenantMismatch {
+                tenant: session,
+                job,
+            }),
+            None => Ok(()),
+        }
+    }
+
     /// Insert prepared jobs without a key (`Dedupe::None`) in `connection`, 1000 to a statement,
     /// and wake their queues at the commit: their ids, in order.
     pub(crate) async fn enqueue_prepared_many<C: ConnectionTrait + TransactionTrait>(
@@ -360,6 +383,12 @@ impl Jobs {
         prepared: &[&Prepared],
     ) -> Result<Vec<i64>, QueueError> {
         let now = self.now();
+        let guarded: Vec<(String, &'static str)> = prepared
+            .iter()
+            .filter(|p| !p.job.guard_free)
+            .map(|p| (p.job.tenant.clone(), p.name))
+            .collect();
+        self.guard_tenants(connection, &guarded).await?;
         let mut out = Vec::with_capacity(prepared.len());
         let mut wake: Vec<String> = Vec::new();
         for batch in prepared.chunks(SLICE) {
@@ -410,8 +439,9 @@ impl Jobs {
     /// results follow the order given, as calls one by one would: the first job of a key gets
     /// `New` (or what the key's state gives), the later ones `Duplicate` or `Merged`.
     ///
-    /// Up to 1000 plain jobs go in one statement. More, or jobs under a rule, go in several: they
-    /// run in a transaction (a savepoint inside one), so a failure leaves none of them.
+    /// On Postgres up to 1000 plain jobs go in one statement; on SQLite each goes in a statement of
+    /// its own. More than that, or jobs under a rule, go in several statements: they run in a
+    /// transaction (a savepoint inside one), so a failure leaves none of them.
     pub async fn enqueue_many_in<C: JobConnection, J: Job>(
         &self,
         conn: &C,
@@ -426,8 +456,11 @@ impl Jobs {
             return Ok(Vec::new());
         }
         let connection = conn.__connection();
+        // One statement a slice on Postgres, one a job on SQLite: more than one is a transaction.
         let several = if matches!(prepared[0].dedupe, Dedupe::None) {
             prepared.len() > SLICE
+                || (prepared.len() > 1
+                    && connection.get_database_backend() != sea_orm::DatabaseBackend::Postgres)
         } else {
             prepared.len() > 1
         };
@@ -460,6 +493,12 @@ impl Jobs {
         let mut wake: Vec<String> = Vec::new();
         let dedupe = prepared[0].dedupe;
         if matches!(dedupe, Dedupe::None) {
+            let guarded: Vec<(String, &'static str)> = prepared
+                .iter()
+                .filter(|p| !p.job.guard_free)
+                .map(|p| (p.job.tenant.clone(), p.name))
+                .collect();
+            self.guard_tenants(connection, &guarded).await?;
             for (slice, batch) in prepared.chunks(SLICE).enumerate() {
                 let rows: Vec<NewJob> = batch.iter().map(|p| p.job.clone()).collect();
                 let ids = dispatch!(connection, insert_many(connection, &rows, now))?;
