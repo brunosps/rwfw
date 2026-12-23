@@ -1,0 +1,56 @@
+{% extends "layouts/app.html.j2" %}
+
+{% block title %}Chains and batches{% endblock %}
+
+{% block content %}
+<section class="mx-auto flex max-w-xl flex-col gap-6 px-4 py-12">
+  <div>
+    <h1 class="text-2xl font-semibold text-slate-900">Chains and batches</h1>
+    <p class="mt-2 text-sm text-slate-600">
+      A chain is one job after the other: the next is born when the one before ends well, and the
+      <code>catch</code> goes out if one dies. A batch is many jobs at once, counted, with a
+      <code>then</code> when all completed, a <code>catch</code> at the first death and a
+      <code>finally</code> at the end. Each job writes its line and publishes on
+      <code>demo.batches.{id}</code>; this page listens with <code>&lt;x-stream&gt;</code> and counts again.
+    </p>
+  </div>
+
+  <div class="flex flex-col gap-3">
+    <form id="run-chain" method="post" action="{{ route('/demo/batch/chain') }}" class="flex items-center gap-4">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Run a chain</button>
+      <span class="text-sm text-slate-600">three steps and a <code>catch</code></span>
+    </form>
+    <form id="run-batch" method="post" action="{{ route('/demo/batch/run') }}" class="flex items-center gap-4">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Run a batch</button>
+      <label class="text-sm text-slate-600"><input type="checkbox" name="fail" value="1"> make one fail</label>
+    </form>
+  </div>
+
+  {% if run %}
+  <div class="rounded-lg border border-slate-200 bg-white p-4">
+    <p class="text-sm font-medium text-slate-900">Run #{{ run.id }}, a {{ run.kind }}: <span id="batch-status">{% if run.ended %}ended{% else %}running{% endif %}</span></p>
+    {% if run.kind == "batch" %}
+    <p id="batch-counters" class="mt-2 text-sm text-slate-700">
+      total <strong id="batch-total">{{ run.total }}</strong> ·
+      pending <strong id="batch-pending">{{ run.pending }}</strong> ·
+      completed <strong id="batch-completed">{{ run.completed }}</strong> ·
+      failed <strong id="batch-failed">{{ run.failed }}</strong>
+    </p>
+    <div class="mt-2 h-3 rounded bg-gray-200"><div class="h-3 rounded bg-indigo-600" style="width: {{ (run.completed + run.failed) * 100 // run.total }}%"></div></div>
+    {% else %}
+    <ol id="chain-steps" class="mt-2 list-decimal pl-5 text-sm text-slate-700">
+      {% for step in run.steps %}<li>{{ step }}</li>{% endfor %}
+    </ol>
+    {% endif %}
+    <p id="batch-callbacks" class="mt-2 text-sm text-slate-600">{% if run.callbacks %}ran: {{ run.callbacks | join(", ") }}{% else %}no callback yet{% endif %}</p>
+    {% if run.batch %}
+    <p class="mt-2 text-xs text-slate-500">The core's counters: <code>rwfw jobs batch {{ run.batch }}</code></p>
+    {% endif %}
+  </div>
+
+  <x-stream :channel="channel('demo.batches.{id}', id=run.id)" />
+  {% endif %}
+</section>
+{% endblock %}

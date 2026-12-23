@@ -44,5 +44,13 @@ pub fn migrations() -> Vec<Migration> {
         .down(include_str!(
             "202612230001_add_file_to_demo_exports.down.sql"
         )),
+        // The chain and the batch of `/demo/batch` (R28's dogfood, `src/batch.rs`).
+        Migration::with_sqlite(
+            "202612230002",
+            "create_demo_batch",
+            include_str!("202612230002_create_demo_batch.sql"),
+            include_str!("202612230002_create_demo_batch.sqlite.sql"),
+        )
+        .down(include_str!("202612230002_create_demo_batch.down.sql")),
     ]
 }

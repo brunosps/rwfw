@@ -1,3 +1,4 @@
+pub mod batch;
 pub mod channels;
 pub mod devices;
 pub mod events;
@@ -93,6 +94,9 @@ impl Module for DemoModule {
             .route(declare("/poll/broken"), axum::routing::get(broken))
             .route(declare("/export"), axum::routing::post(export::start))
             .route(declare("/exports/{id}"), axum::routing::get(export::show))
+            .route(declare("/batch"), axum::routing::get(batch::show))
+            .route(declare("/batch/chain"), axum::routing::post(batch::chain))
+            .route(declare("/batch/run"), axum::routing::post(batch::run))
             .route(
                 declare("/notifications"),
                 axum::routing::get(preferences::show).post(preferences::set),
@@ -154,6 +158,11 @@ impl Module for DemoModule {
             NavItem {
                 label: "Polling".to_string(),
                 href: route!("/demo/poll"),
+                icon: None,
+            },
+            NavItem {
+                label: "Batch".to_string(),
+                href: route!("/demo/batch"),
                 icon: None,
             },
             NavItem {
