@@ -52,6 +52,8 @@ serde_urlencoded = "0.7"
 serde_html_form = "0.2"
 serde_path_to_error = "0.1"
 form_urlencoded = "1"
+# `storage::Form`: a multipart body read part by part, the files in stream.
+multer = "3"
 # Values `route()` and `route!` put in a URL path (already in the tree through url).
 percent-encoding = "2"
 sea-orm = { workspace = true }

@@ -86,51 +86,70 @@ impl DirectUpload {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        self.content_types = allowed
-            .into_iter()
-            .map(|mime| {
-                let mime = mime.as_ref();
-                if mime == "image/*" {
-                    mime.to_string()
-                } else {
-                    types::normalize(mime).unwrap_or_else(|| mime.to_string())
-                }
-            })
-            .collect();
+        self.content_types = allowed_types(allowed);
         self
     }
 
-    /// The type the upload is stored as: the browser's, or, when it sent none (or
-    /// `octet-stream`), the one of the name's extension.
     fn content_type(&self) -> Result<String, StorageError> {
-        let given = self.request.content_type.trim();
-        let declared = if given.is_empty() {
-            None
-        } else {
-            Some(
-                types::normalize(given)
-                    .ok_or_else(|| StorageError::TypeNotAllowed(given.to_string()))?,
-            )
-        };
-        let by_name = || {
-            let (_, extension) = self.request.filename.rsplit_once('.')?;
-            types::type_for_extension(&extension.to_ascii_lowercase())
-        };
-        Ok(match declared {
-            Some(mime) if mime != types::OCTET_STREAM => mime,
-            _ => by_name().unwrap_or_else(|| types::OCTET_STREAM.to_string()),
-        })
+        declared_type(&self.request.content_type, &self.request.filename)
     }
 
     fn allows(&self, mime: &str) -> bool {
-        if self.content_types.is_empty() {
-            return mime != "image/svg+xml";
-        }
-        self.content_types.iter().any(|allowed| {
-            allowed == mime
-                || (allowed == "image/*" && mime.starts_with("image/") && types::is_inline(mime))
-        })
+        allows(&self.content_types, mime)
     }
+}
+
+/// A list of allowed types, normalized; `image/*` stays as it is.
+pub(crate) fn allowed_types<I, S>(allowed: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    allowed
+        .into_iter()
+        .map(|mime| {
+            let mime = mime.as_ref();
+            if mime == "image/*" {
+                mime.to_string()
+            } else {
+                types::normalize(mime).unwrap_or_else(|| mime.to_string())
+            }
+        })
+        .collect()
+}
+
+/// The type a file is stored as: the client's, or, when it sent none (or `octet-stream`), the
+/// one of the name's extension.
+pub(crate) fn declared_type(given: &str, filename: &str) -> Result<String, StorageError> {
+    let given = given.trim();
+    let declared = if given.is_empty() {
+        None
+    } else {
+        Some(
+            types::normalize(given)
+                .ok_or_else(|| StorageError::TypeNotAllowed(given.to_string()))?,
+        )
+    };
+    let by_name = || {
+        let (_, extension) = filename.rsplit_once('.')?;
+        types::type_for_extension(&extension.to_ascii_lowercase())
+    };
+    Ok(match declared {
+        Some(mime) if mime != types::OCTET_STREAM => mime,
+        _ => by_name().unwrap_or_else(|| types::OCTET_STREAM.to_string()),
+    })
+}
+
+/// Whether `mime` is in `allowed`: `image/*` covers the image types served inline; an empty
+/// list allows any type but SVG.
+pub(crate) fn allows(allowed: &[String], mime: &str) -> bool {
+    if allowed.is_empty() {
+        return mime != "image/svg+xml";
+    }
+    allowed.iter().any(|allowed| {
+        allowed == mime
+            || (allowed == "image/*" && mime.starts_with("image/") && types::is_inline(mime))
+    })
 }
 
 /// The signature of a local `PUT`: HMAC-SHA256 with the storage's key over

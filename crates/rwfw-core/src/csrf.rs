@@ -39,8 +39,13 @@ pub(crate) const FORM_FIELD_LIMIT: usize = 2 * 1024 * 1024;
 /// the position and not on what was read, since one frame can hold far more.
 pub(crate) const MULTIPART_FIELD_LIMIT: usize = 16 * 1024;
 
-/// How long the multipart reader waits for the next piece of the body.
+/// How long the multipart reader waits for the next piece of the body, without the
+/// `storage:` section; with it, `storage.read_idle_secs` ([`CsrfIdle`]).
 const READ_IDLE: Duration = Duration::from_secs(30);
+
+/// The wait of the multipart reader that the app's router uses: `storage.read_idle_secs`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CsrfIdle(pub(crate) Duration);
 
 const INVALID: &str = "CSRF token missing or invalid";
 const MULTIPART_REFUSED: &str = "CSRF token missing: put the _csrf field first in a multipart form";
@@ -74,7 +79,20 @@ pub fn verify_token(request_token: &str, session_token: &str) -> bool {
 /// - Issues/propagates the token (cookie + request extension) for every
 ///   non-static request, so pages can render it.
 /// - Verifies the double-submit on mutating, form-encoded, non-exempt requests.
-pub async fn csrf_middleware(mut request: Request, next: Next) -> Response {
+pub async fn csrf_middleware(request: Request, next: Next) -> Response {
+    csrf_with_idle(READ_IDLE, request, next).await
+}
+
+/// [`csrf_middleware`] with the multipart reader's wait from the config.
+pub(crate) async fn csrf_with_config(
+    axum::extract::State(idle): axum::extract::State<CsrfIdle>,
+    request: Request,
+    next: Next,
+) -> Response {
+    csrf_with_idle(idle.0, request, next).await
+}
+
+async fn csrf_with_idle(idle: Duration, mut request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
     if is_static(&path) {
         return next.run(request).await;
@@ -93,7 +111,7 @@ pub async fn csrf_middleware(mut request: Request, next: Next) -> Response {
         && method != Method::OPTIONS
         && method != Method::TRACE;
     if mutating && requires_csrf(&path, request.headers()) {
-        let (submitted, checked) = submitted_token(request).await;
+        let (submitted, checked) = submitted_token(request, idle).await;
         request = checked;
         let refusal = match (cookie_token.as_deref(), submitted) {
             (Some(cookie), Ok(sent)) if verify_token(&sent, cookie) => None,
@@ -126,7 +144,10 @@ pub async fn csrf_middleware(mut request: Request, next: Next) -> Response {
 /// Reading the field buffers the body (all of a form-encoded one, the start of a
 /// multipart one); the returned request carries the same bytes on to the handler.
 /// The error is the message of the 403.
-async fn submitted_token(request: Request) -> (Result<String, &'static str>, Request) {
+async fn submitted_token(
+    request: Request,
+    idle: Duration,
+) -> (Result<String, &'static str>, Request) {
     if let Some(sent) = request
         .headers()
         .get(CSRF_HEADER)
@@ -139,7 +160,7 @@ async fn submitted_token(request: Request) -> (Result<String, &'static str>, Req
             return (Err(MULTIPART_REFUSED), request);
         };
         let (parts, body) = request.into_parts();
-        return match first_part_token(body, &boundary, READ_IDLE).await {
+        return match first_part_token(body, &boundary, idle).await {
             Some((token, body)) => (Ok(token), Request::from_parts(parts, body)),
             None => (
                 Err(MULTIPART_REFUSED),
@@ -168,8 +189,8 @@ async fn submitted_token(request: Request) -> (Result<String, &'static str>, Req
 }
 
 /// `None` when the body is not `multipart/form-data`; `Some(None)` when it is,
-/// without exactly one valid `boundary` parameter.
-fn multipart_boundary(headers: &HeaderMap) -> Option<Option<String>> {
+/// without exactly one valid `boundary` parameter. `storage::Form` reads the same.
+pub(crate) fn multipart_boundary(headers: &HeaderMap) -> Option<Option<String>> {
     let value = headers.get(CONTENT_TYPE)?.to_str().ok()?;
     let mut params = value.split(';');
     let mime = params.next()?.trim();
@@ -343,6 +364,12 @@ fn is_csrf_disposition(headers: &[u8]) -> bool {
 /// the next `"` and takes no backslash escapes (browsers percent-encode). A
 /// repeated key, or anything that does not parse, is `None`.
 fn parse_disposition(value: &str) -> Option<Vec<(String, String)>> {
+    disposition_params(value, false)
+}
+
+/// [`parse_disposition`], with `backslash` keeping a `\` of a quoted value as
+/// itself: browsers leave it in a file's name. `storage::Form` reads its parts so.
+pub(crate) fn disposition_params(value: &str, backslash: bool) -> Option<Vec<(String, String)>> {
     let (kind, mut rest) = match value.split_once(';') {
         Some((kind, rest)) => (kind, rest),
         None => (value, ""),
@@ -366,7 +393,7 @@ fn parse_disposition(value: &str) -> Option<Vec<(String, String)>> {
             Some(quoted) => {
                 let end = quoted.find('"')?;
                 let value = &quoted[..end];
-                if value.contains('\\') {
+                if !backslash && value.contains('\\') {
                     return None;
                 }
                 (value.to_string(), &quoted[end + 1..])
@@ -394,7 +421,7 @@ fn parse_disposition(value: &str) -> Option<Vec<(String, String)>> {
 }
 
 /// RFC 9110 `tchar`.
-fn is_token_byte(b: u8) -> bool {
+pub(crate) fn is_token_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
@@ -764,6 +791,70 @@ mod tests {
             post(MULTIPART, Some("bad"), &body).await.0,
             StatusCode::FORBIDDEN
         );
+    }
+
+    /// The first part as `storage::Form` reads it: the framing of `multer`, the
+    /// `Content-Disposition` of `part_of`.
+    async fn form_first_part(body: &str) -> Option<(String, Option<String>, String)> {
+        let bytes = Bytes::from(body.to_string());
+        let stream = futures_util::stream::once(async move { Ok::<_, std::io::Error>(bytes) });
+        let mut multipart = multer::Multipart::new(stream, BOUNDARY);
+        let field = multipart.next_field().await.ok()??;
+        let part = crate::storage::form::part_of(field.headers()).ok()?;
+        let value = field.text().await.ok()?;
+        Some((part.name, part.filename, value))
+    }
+
+    #[tokio::test]
+    async fn the_reader_and_the_form_agree_on_the_first_part() {
+        let bodies = [
+            body_of(&[csrf_part(TOKEN), file_part(10)]),
+            body_of(&[csrf_part(TOKEN)]),
+            body_of(&[part("name=_csrf", "", TOKEN), file_part(10)]),
+            body_of(&[
+                format!(
+                    "--{BOUNDARY}\r\ncontent-DISPOSITION: Form-Data; NAME=\"_csrf\"\r\n\r\n{TOKEN}\r\n"
+                ),
+                file_part(10),
+            ]),
+            body_of(&[part(
+                r#"name="_csrf""#,
+                "Content-Type: text/plain\r\n",
+                TOKEN,
+            )]),
+            body_of(&[part(r#"name="_csrf""#, "X-Pad: \r\n", TOKEN)]),
+            body_of(&[format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data ;  name = \"_csrf\" \r\n\r\n{TOKEN}\r\n"
+            )]),
+            body_of(&[
+                csrf_part(TOKEN),
+                csrf_part("second"),
+                part(r#"name="_csrf""#, "", "x"),
+            ]),
+            // Refused by the reader: nothing to agree on, but none may pass with another value.
+            body_of(&[part(r#"name="title""#, "", "Oi"), csrf_part(TOKEN)]),
+            body_of(&[part(r#"name="_csrf"; filename="t""#, "", TOKEN)]),
+            body_of(&[part(r#"name="_csrf"; filename*=UTF-8''t"#, "", TOKEN)]),
+            body_of(&[part(r#"name="x"; name="_csrf""#, "", TOKEN)]),
+            format!("hello\r\n{}", body_of(&[csrf_part(TOKEN)])),
+            body_of(&[part(r#"name="_cs\"rf""#, "", TOKEN)]),
+            format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n{TOKEN}\r\n--{BOUNDARY}x\r\n"
+            ),
+        ];
+        let mut accepted = 0;
+        for body in &bodies {
+            let Scan::Token(token) = scan_first_part(body.as_bytes(), BOUNDARY, usize::MAX) else {
+                continue;
+            };
+            accepted += 1;
+            assert_eq!(
+                form_first_part(body).await,
+                Some((CSRF_FIELD.to_string(), None, token)),
+                "{body:?}"
+            );
+        }
+        assert_eq!(accepted, 8);
     }
 
     #[tokio::test]

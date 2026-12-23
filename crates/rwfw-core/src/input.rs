@@ -275,11 +275,7 @@ fn denied(parts: &Parts, state: &AppState, precognitive: bool) -> Response {
 fn read<T: DeserializeOwned>(content_type: Option<&str>, bytes: &[u8]) -> Result<T, Response> {
     match content_type {
         Some("application/x-www-form-urlencoded") => {
-            let form = serde_html_form::Deserializer::new(form_urlencoded::parse(bytes));
-            serde_path_to_error::deserialize(form).map_err(|error| {
-                let path = error.path().to_string();
-                field_error(path, error.into_inner().to_string())
-            })
+            from_form(bytes).map_err(IntoResponse::into_response)
         }
         Some(mime) if mime == "application/json" || mime.ends_with("+json") => {
             let mut json = serde_json::Deserializer::from_slice(bytes);
@@ -289,7 +285,7 @@ fn read<T: DeserializeOwned>(content_type: Option<&str>, bytes: &[u8]) -> Result
                 if inner.is_syntax() || inner.is_eof() {
                     AppError::BadRequest(format!("Malformed JSON body: {inner}")).into_response()
                 } else {
-                    field_error(path, inner.to_string())
+                    field_error(path, inner.to_string()).into_response()
                 }
             })
         }
@@ -301,8 +297,18 @@ fn read<T: DeserializeOwned>(content_type: Option<&str>, bytes: &[u8]) -> Result
     }
 }
 
+/// A form-encoded body read into `T`, repeated names into a `Vec`, as `#[input]` reads it; also
+/// `storage::FormData::parse`.
+pub(crate) fn from_form<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, AppError> {
+    let form = serde_html_form::Deserializer::new(form_urlencoded::parse(bytes));
+    serde_path_to_error::deserialize(form).map_err(|error| {
+        let path = error.path().to_string();
+        field_error(path, error.into_inner().to_string())
+    })
+}
+
 /// A body that does not fit the struct: an error of the field when one can be named, else 400.
-fn field_error(path: String, message: String) -> Response {
+fn field_error(path: String, message: String) -> AppError {
     let named = (path != ".").then_some(path);
     let missing = message
         .strip_prefix("missing field `")
@@ -320,9 +326,9 @@ fn field_error(path: String, message: String) -> Response {
             let text = format!("Invalid value for {field}");
             (field, text)
         }
-        (None, None) => return AppError::BadRequest(message).into_response(),
+        (None, None) => return AppError::BadRequest(message),
     };
-    AppError::Validation(HashMap::from([(field, vec![text])])).into_response()
+    AppError::Validation(HashMap::from([(field, vec![text])]))
 }
 
 #[cfg(test)]

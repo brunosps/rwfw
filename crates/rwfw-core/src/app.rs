@@ -821,8 +821,16 @@ impl RwfwApp {
             crate::precognition::precognition_middleware,
         ));
         // CSRF runs outermost: it issues the token (cookie + request extension)
-        // before shared props read it, and verifies double-submit on form posts.
-        router = router.layer(middleware::from_fn(crate::csrf::csrf_middleware));
+        // before shared props read it, and verifies double-submit on form posts. The reader
+        // of a multipart body's `_csrf` waits `storage.read_idle_secs` for each piece.
+        let idle = state
+            .storage
+            .config()
+            .map_or(30, |config| config.read_idle_secs);
+        router = router.layer(middleware::from_fn_with_state(
+            crate::csrf::CsrfIdle(std::time::Duration::from_secs(idle.max(1))),
+            crate::csrf::csrf_with_config,
+        ));
 
         // Security response headers (opt-out via `security.headers_enabled`).
         // Outermost, so every response gets them, including early rejections.

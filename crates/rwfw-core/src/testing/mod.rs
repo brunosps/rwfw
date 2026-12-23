@@ -59,7 +59,7 @@ pub use jobs::{Perform, Performed, Queued, Ran, TestJobs, WorkerGuard};
 pub use mail::{TestMail, TestTransport};
 pub use notifications::{NotificationRun, RenderedNotification, RenderedRow, TestNotifications};
 pub use presence::TestStreams;
-pub use request::TestRequest;
+pub use request::{Multipart, TestRequest};
 pub use response::{Node, TestResponse};
 /// `#[derive(Factory)]`: see [`Factory`].
 pub use rwfw_macros::Factory;

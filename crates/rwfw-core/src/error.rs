@@ -30,6 +30,10 @@ pub enum AppError {
     #[error("Bad gateway: {0}")]
     BadGateway(String),
 
+    /// A 413: the body is over the limit (a `storage::Form` above `storage.form_max_mb`).
+    #[error("Payload too large: {0}")]
+    PayloadTooLarge(String),
+
     #[error("Internal error: {0}")]
     Internal(anyhow::Error),
 
@@ -238,6 +242,11 @@ impl AppError {
             AppError::BadGateway(_) => (
                 StatusCode::BAD_GATEWAY,
                 serde_json::json!({ "error": "Bad gateway" }),
+                None,
+            ),
+            AppError::PayloadTooLarge(msg) => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                serde_json::json!({ "error": msg }),
                 None,
             ),
             AppError::Internal(_) => (
