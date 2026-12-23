@@ -1,7 +1,8 @@
 # R27 — Storage: disco local e S3, URLs assinadas e upload
 
-Status: segunda versão, de 22/12/2026. Já passou pela revisão adversarial (fatos, código e falhas) e espera a
-aprovação do Bruno. Não depende de outro item.
+Status: pronta em 23/12/2026, saiu na 0.1.0-alpha.29; o que a implementação mudou está em "O que a implementação
+mudou", antes das alternativas descartadas. Aprovada em 22/12/2026 (segunda versão, reescrita depois da revisão
+adversarial). Não depende de outro item.
 
 Os levantamentos estão em `~/trabalho/rwfw/r27/`: `pesquisa-codigo.md`, `levantamento-apps.md` e
 `pesquisa-referencias.md`. As escolhas do Bruno estão em `escolhas.md`. As revisões estão em `revisao-fatos.md`,
@@ -1026,6 +1027,85 @@ A rota do bilhete responde os erros como JSON `{errors: {file: [..]}}`, que o `<
 - `crates/rwfw-tauri/src/desktop.rs`: o `attach` recusa com storage.
 - `crates/modules/demo/`: a exportação, `/demo/files` e a tabela `demo_files`.
 - `crates/rwfw-app/tests/e2e.rs`: os e2e.
+
+## O que a implementação mudou
+
+- **Os textos de erro estão em inglês**, como os outros corpos de erro do framework: o 410 (`the link expired; reload
+  the page`), o `PUT` local e as mensagens do `Form` (`choose a file`, `this field does not take a file`, `send one
+  file`). A spec citava algumas em português.
+- **Três variantes novas no `AppError`:** `Conflict` (409), `BadGateway` (502, o corpo diz só `Bad gateway`) e
+  `PayloadTooLarge` (413). A tabela de mensagens pedia esses status, e o `AppError` não os tinha. Ele já era
+  `#[non_exhaustive]`, então nada deixa de compilar.
+- **Erros novos no `StorageError`:** `NoAppUrl` (o `Serve::absolute()` sem `app.url`) e `DirectUploadOff` (o
+  `direct_upload` num disco S3 sem `direct_upload: true`, lido da config antes da troca do harness).
+- **Servir:**
+  - um `Range` que começa depois do fim dá o arquivo inteiro com 200, e não 416. A RFC 9110 permite;
+  - a query da rota recusa campo desconhecido ou repetido com 404.
+- **A rota `PUT` local** está em `upload.rs`, e o `GET` em `serve.rs` (a spec dizia `route.rs`). Ela responde 400 para
+  o arquivo que não bate com o ticket, 409 para o segundo envio, 410 para o vencido ou sem linha e 408 para a
+  leitura parada.
+- **O `open_tickets_per_user`** conta por tenant e usuário. Assim, ids iguais em tenants diferentes não se bloqueiam.
+- **O `confirm`** só apaga o objeto quando o tamanho ou o tipo não bate. Num erro do provedor, deixa o objeto.
+- **A pendência:**
+  - um `delete_prefix_in` repetido recomeça do início, porque o `DO UPDATE` zera o cursor;
+  - o `Put::at` faz `head` antes da linha, para não receber o corpo à toa;
+  - os statements usam a pool dos serviços direto, sem o disjuntor do `Store`;
+  - `rwfw_storage_disks` não entra no `QUEUE_TABLES`, porque não tem `tenant_id`.
+- **O segmento de tenant:** um nome de dispositivo do Windows (`con`, `nul`) também vai para a forma `h.` com hash. Sem
+  isso, o tenant `con` daria uma chave recusada.
+- **A config:**
+  - um arquivo de ambiente pode trocar o driver de um disco. Os arquivos se fundem, e a chave do outro driver que
+    vem do `default.yaml` (o `root` de um disco `local` que vira `s3`) é descartada;
+  - a chave que nenhum driver tem continua parando o boot;
+  - sem isso, a troca que a spec descreve ("o `production.yaml` só troca o driver") não subia.
+- **O `rwfw new app`** gera um `config/default.yaml` com a seção comentada. Os testes leem `default` e `test`, e não
+  leem `development`.
+- **O formulário (`storage::Form`):**
+  - o resultado do `read` se chama `FormData`, e o `FileRule` também tem `max_bytes`;
+  - o `Content-Disposition` de cada parte é lido pelo parser do CSRF, e não pelo do `multer`, que não reconhece
+    `filename*` nem aceita maiúsculas nos parâmetros. O parser do CSRF aceita a `\` dos navegadores e decodifica
+    `%22`, `%0D` e `%0A`;
+  - **o cabeçalho de cada parte, e o preâmbulo, têm até 1 MiB de leitura**, e o leitor lê até o fim cada campo, mesmo
+    o que o `put` largou no meio. Sem isso, um cabeçalho forjado faria o `multer` guardar até o `form_max_mb` em
+    memória;
+  - a leitura parada responde 400, porque o `AppError` não tem 408. As 101 partes respondem 413 depois de ler o
+    resto, e o corpo malformado responde 400;
+  - uma parte de texto com o nome de um campo de arquivo é texto, e a regra obrigatória então pede o arquivo. Um
+    arquivo escolhido e vazio dá `Empty`;
+  - o `old` vem por um slot no pedido (`FormFields`), que o extrator preenche, porque o extrator não alcança a
+    resposta. Com isso o `_back` de um multipart também é lido; a spec dizia que só o `Referer` valia.
+- **O CSRF:** o router do app usa o `storage.read_idle_secs` como prazo da leitura da primeira parte. O
+  `csrf_middleware` público continua com 30 s.
+- **Os testes de assinatura:** os vetores das páginas da AWS não entraram, porque elas saíram do ar e o Internet
+  Archive não respondeu. No lugar entraram 5 casos da suíte oficial de assinatura da AWS (aws-c-auth, que vem dentro
+  do `aws-sigv4` 1.7.1), e o stub do S3 confere toda assinatura do `Signer`.
+- **O teste de contrato** (`storage::s3::contract`) tem sete verificações: o `If-None-Match` no `PutObject` e no
+  `CompleteMultipartUpload`, os `response-*` da URL pré-assinada, o `PUT` pré-assinado que assina o tamanho e
+  funciona uma vez, e o `storage check`. No gate, elas rodam contra o stub. Contra um provedor, só rodam com
+  `RWFW_S3_TEST_*` no ambiente. O driver ainda não rodou contra a AWS nem contra o R2, e as perguntas sobre o R2
+  continuam em aberto até alguém rodar o contrato contra um bucket.
+- **O PDF inline com `sandbox`:** o e2e confere os cabeçalhos e que a navegação do Chromium termina, mas não que o
+  visualizador abre. O guia diz isso e indica `Serve::attachment`.
+- **O build script do `rwfw-app`** lê o `CARGO_MANIFEST_DIR` quando roda, e não quando compila. Um script compilado em
+  outra worktree com o mesmo diretório de build copiava os arquivos daquela worktree.
+- **O `<x-upload>` e o refresh de um stream:**
+  - o gate achou no Postgres que a lacuna do bus (`Resumed`, quando ele passa a escutar) faz toda página logada se
+    buscar de novo, por causa do stream do sininho;
+  - o morph devolvia vazio o campo oculto do token, porque num input hidden o `value` é o atributo e ele nunca conta
+    como "digitado";
+  - o `stream.js` agora deixa o `<rwfw-upload>` inteiro durante o refresh do stream, e um teste e2e injeta a lacuna
+    depois do upload.
+- **Os e2e esperam a folga do "changed since".** Um app de teste novo abria a primeira página antes de o bus
+  completar 2 s, o stream recarregava a página e o refresh levava o flash ou os erros do formulário. No PG o primeiro
+  `LISTEN` também manda um gap. Com o `e2e.rs` em série, o `a_sign_up_confirmed_by_its_link_in_the_browser` falhava
+  3 de 3 no `main`. Agora o `TestApp` de `tests/common`, o `served()` do `e2e.rs` e o do `e2e_upload.rs` esperam,
+  como os testes live do R23/R24. Em produção, a mesma perda acontece só nos 2 s depois do boot.
+- **O gate:**
+  - o `check-sqlite-only` continua vermelho nos testes `sql` e `schedule`, que o R27 não tocou, como no R26;
+  - no Postgres, o `a_round_a_few_seconds_late_logs_at_debug` falhou uma vez, e já era conhecido do R26;
+  - numa rodada inteira do `e2e.rs` em série no Postgres, o `live_validation_shows_and_clears_the_error_of_a_touched_field`
+    falhou uma vez: o campo com foco ficou com o erro, e a mensagem sumiu. Sozinho, passou 10 de 10. O gate roda o
+    `e2e.rs` em paralelo, como no R26, e passou nos dois bancos.
 
 ## Alternativas descartadas
 
