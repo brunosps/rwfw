@@ -66,6 +66,9 @@ pub struct View {
     /// A live page's refresh: the answer is never stored by a cache.
     refresh: bool,
     sensitive: bool,
+    /// Whether a failed render shows the error on the page: only in development. Elsewhere the
+    /// page is a plain 500 and the detail stays in the log.
+    show_errors: bool,
     /// The request's import map, so the page and the response's CSP use the same one.
     import_map: Option<RequestImportMap>,
     /// When the request arrived and whose session it is, for `channel()`: `None` outside a
@@ -124,14 +127,15 @@ impl View {
                     error = %describe_error(&error, false),
                     "view render failed"
                 );
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Html(format!(
+                let page = if self.show_errors {
+                    format!(
                         "<h1>Template error</h1><pre>{}</pre>",
                         escape_html(&describe_error(&error, true))
-                    )),
-                )
-                    .into_response()
+                    )
+                } else {
+                    "<h1>Internal server error</h1>".to_string()
+                };
+                (StatusCode::INTERNAL_SERVER_ERROR, Html(page)).into_response()
             }
         };
         response
@@ -407,6 +411,7 @@ impl FromRequestParts<AppState> for View {
             blocks,
             refresh,
             sensitive: parts.extensions.get::<Sensitive>().is_some(),
+            show_errors: state.config.is_development(),
             import_map: parts.extensions.get::<RequestImportMap>().cloned(),
             stream_page: Some((arrived, user, admitted)),
             url,
@@ -468,6 +473,7 @@ mod tests {
             blocks: None,
             refresh: false,
             sensitive: false,
+            show_errors: true,
             import_map: None,
             stream_page: None,
             url: "/page".to_string(),
@@ -557,6 +563,22 @@ mod tests {
         assert!(!html.contains("<p>hidden</p>"));
         assert_eq!(v.fragment("hidden").render_fragment("page", props()), "");
         assert_eq!(v.fragment("missing").render_fragment("page", props()), "");
+    }
+
+    #[tokio::test]
+    async fn outside_development_a_failed_render_is_a_plain_500() {
+        let v = View {
+            show_errors: false,
+            ..view(None)
+        };
+        let response = v.render("outer", props());
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let html = body(response).await;
+        assert!(html.contains("Internal server error"), "{html}");
+        assert!(!html.contains("is not a duration"), "{html}");
+        assert!(!html.contains("outer"), "{html}");
+        let html = body(v.fragment("hidden").render("page", props())).await;
+        assert!(!html.contains("not part of the rendered page"), "{html}");
     }
 
     #[tokio::test]
