@@ -25,6 +25,7 @@ pub struct TestRequest {
     body: Bytes,
     csrf: bool,
     csrf_in_body: bool,
+    no_host: bool,
     multipart: Option<Multipart>,
     peer: std::net::SocketAddr,
 }
@@ -42,6 +43,7 @@ impl TestRequest {
             body: Bytes::new(),
             csrf: true,
             csrf_in_body: false,
+            no_host: false,
             multipart: None,
             peer: std::net::SocketAddr::from((DEFAULT_PEER, 40000)),
         }
@@ -98,6 +100,13 @@ impl TestRequest {
     /// [`form`](Self::form) one. The token is the jar's, as for the header.
     pub fn csrf_in_body(mut self) -> Self {
         self.csrf_in_body = true;
+        self
+    }
+
+    /// Send no `Host` header, as an HTTP/1.0 client does. By default a request names
+    /// `localhost`; `.header("host", ..)` names another host.
+    pub fn without_host(mut self) -> Self {
+        self.no_host = true;
         self
     }
 
@@ -166,12 +175,17 @@ impl TestRequest {
             mut body,
             csrf,
             csrf_in_body,
+            no_host,
             multipart,
             peer,
         } = self;
 
         let now = app.now();
-        headers.insert(HOST, HeaderValue::from_static(HOST_NAME));
+        if no_host {
+            headers.remove(HOST);
+        } else if !headers.contains_key(HOST) {
+            headers.insert(HOST, HeaderValue::from_static(HOST_NAME));
+        }
         let in_body = csrf && csrf_in_body && is_mutating(&method);
         if let Some(mut multipart) = multipart {
             if in_body {

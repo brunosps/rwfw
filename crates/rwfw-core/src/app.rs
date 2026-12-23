@@ -146,6 +146,7 @@ pub struct RwfwApp {
     channels: Vec<ChannelsHook>,
     mail_transports: std::collections::HashMap<String, Arc<dyn crate::mail::Transport>>,
     notification_channels: Vec<crate::notifications::channel::Registered>,
+    hosts: Vec<(String, Router<AppState>)>,
 }
 
 type ScheduleHook = Box<dyn FnOnce(&mut crate::schedule::Schedule) + Send>;
@@ -170,6 +171,7 @@ impl RwfwApp {
             channels: Vec::new(),
             mail_transports: std::collections::HashMap::new(),
             notification_channels: Vec::new(),
+            hosts: Vec::new(),
         }
     }
 
@@ -254,6 +256,21 @@ impl RwfwApp {
         self
     }
 
+    /// Serve another host from this process with a router of its own, without the app's
+    /// layers: no session, CSRF, flash, security headers, `/health` or framework routes. The
+    /// router gets the app's state and the framework's `ClientIp`, and shares the server and
+    /// its graceful shutdown; the app adds its own tower layers to it.
+    ///
+    /// `pattern` is a host (`files.example.com`) or `*.` and a domain (`*.example.com`), which
+    /// matches any subdomain at any depth, not the apex. The `Host` header decides (the URI's
+    /// host on HTTP/2), lower-cased and without the port; `X-Forwarded-Host` is not read. The
+    /// first pattern that matches wins; a request that matches none goes to the app. A bad or
+    /// repeated pattern fails `build_app`. See `docs/ARCHITECTURE.md`.
+    pub fn host(mut self, pattern: &str, router: Router<AppState>) -> Self {
+        self.hosts.push((pattern.to_string(), router));
+        self
+    }
+
     /// Give the app a service its handlers and jobs get with `state.get::<T>()` and
     /// `ctx.get::<T>()`: a mail backend, a payments client. The last `provide` of a type wins.
     /// A test swaps it before the boot with `TestApp::builder().provide(..)`.
@@ -334,6 +351,16 @@ impl RwfwApp {
     /// Build the app: its router and its state, for `rwfw_core::process::serve` or for a
     /// `main` that starts the worker itself (`jobs::Worker::start(state)`).
     pub async fn build_app(mut self) -> anyhow::Result<App> {
+        let hosts = std::mem::take(&mut self.hosts)
+            .into_iter()
+            .map(|(pattern, router)| Ok((HostPattern::parse(&pattern)?, router)))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let mut seen = std::collections::BTreeSet::new();
+        for (pattern, _) in &hosts {
+            if !seen.insert(pattern.source.clone()) {
+                anyhow::bail!("host pattern `{}` is given twice", pattern.source);
+            }
+        }
         // Each module checks its section first: the `when` of its mails and jobs reads it.
         for module in &self.modules {
             let name = module.name();
@@ -884,11 +911,109 @@ impl RwfwApp {
 
         // `_method` picks the handler, so it runs before routing, outside the
         // layers above: the returned router has the app as its fallback.
-        Ok(App {
-            router: crate::method_override::around(router),
-            state,
+        let router = crate::method_override::around(router);
+        let router = if hosts.is_empty() {
+            router
+        } else {
+            let hosts = hosts
+                .into_iter()
+                .map(|(pattern, router)| {
+                    let router =
+                        router
+                            .with_state(state.clone())
+                            .layer(middleware::from_fn_with_state(
+                                state.client_ip.clone(),
+                                crate::client_ip::middleware,
+                            ));
+                    (pattern, router)
+                })
+                .collect::<Vec<_>>();
+            by_host(router, hosts)
+        };
+        Ok(App { router, state })
+    }
+}
+
+/// A host pattern of [`RwfwApp::host`]: an exact host, or `*.` and a domain.
+struct HostPattern {
+    source: String,
+    /// The domain after `*.`, with the dot kept (`.example.com`), for a wildcard.
+    suffix: Option<String>,
+}
+
+impl HostPattern {
+    fn parse(pattern: &str) -> anyhow::Result<Self> {
+        let (domain, wildcard) = match pattern.strip_prefix("*.") {
+            Some(domain) => (domain, true),
+            None => (pattern, false),
+        };
+        let valid = !domain.is_empty()
+            && domain
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+            && domain.split('.').all(|label| !label.is_empty());
+        if !valid {
+            anyhow::bail!(
+                "host pattern `{pattern}` is not a host name: use lower-case letters, digits, \
+                 `-` and `.`, with an optional leading `*.`, and no scheme or port"
+            );
+        }
+        Ok(Self {
+            source: pattern.to_string(),
+            suffix: wildcard.then(|| format!(".{domain}")),
         })
     }
+
+    fn matches(&self, host: &str) -> bool {
+        match &self.suffix {
+            Some(suffix) => host.len() > suffix.len() && host.ends_with(suffix.as_str()),
+            None => host == self.source,
+        }
+    }
+}
+
+/// The host of a request: the `Host` header, or the URI's authority (HTTP/2), lower-cased and
+/// without the port. `X-Forwarded-Host` is not read: a client could set it.
+fn request_host(request: &axum::extract::Request) -> Option<String> {
+    let raw = match request.headers().get(axum::http::header::HOST) {
+        Some(value) => value.to_str().ok()?,
+        None => request.uri().host()?,
+    };
+    let host = match raw.strip_prefix('[') {
+        // An IPv6 literal: `[::1]:8080`.
+        Some(rest) => rest.split(']').next().unwrap_or(rest),
+        None => raw.split(':').next().unwrap_or(raw),
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// `app` with the host routers in front of it: the first pattern that matches the request's
+/// host serves it, and none of the app's layers run.
+fn by_host(app: Router, hosts: Vec<(HostPattern, Router)>) -> Router {
+    use tower::Layer as _;
+    use tower::ServiceExt as _;
+    let hosts = Arc::new(hosts);
+    let dispatch = middleware::from_fn(
+        move |request: axum::extract::Request, next: middleware::Next| {
+            let hosts = hosts.clone();
+            async move {
+                let chosen = request_host(&request).and_then(|host| {
+                    hosts
+                        .iter()
+                        .find(|(pattern, _)| pattern.matches(&host))
+                        .map(|(_, router)| router.clone())
+                });
+                match chosen {
+                    Some(router) => match router.oneshot(request).await {
+                        Ok(response) => response,
+                        Err(never) => match never {},
+                    },
+                    None => next.run(request).await,
+                }
+            }
+        },
+    );
+    Router::new().fallback_service(dispatch.layer(app))
 }
 
 /// A built app: its router and its state. `rwfw_core::process::serve` takes it whole; a

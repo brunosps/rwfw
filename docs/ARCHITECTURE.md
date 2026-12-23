@@ -100,6 +100,32 @@ For `0.1.0-alpha.3`, RWFW should be treated as a local-framework alpha:
   ([STORAGE.md](STORAGE.md)). Without the section nothing exists: no route, no worker for it.
 - Auth identities remain local. OIDC providers link to local `auth.users` through provider+subject identity records and RWFW still issues its own session cookie. The database keeps only the SHA-256 of that cookie ([AUTH.md](AUTH.md)).
 
+## Another host in the same process
+
+An app can serve a second host from the same binary with a router of its own, for example untrusted pages on
+`*.example-content.com` next to the app on `app.example.com`:
+
+```rust
+RwfwApp::new(config)
+    .host("*.example-content.com", content::router()) // a `Router<AppState>`
+    .host("files.example.com", other())
+    .build_app().await?
+```
+
+- A pattern is an exact host or `*.` and a domain. The wildcard matches a subdomain at any depth
+  (`a.example-content.com`, `a.b.example-content.com`) and never the apex. The first pattern that matches, in the
+  order of the calls, wins. A pattern is lower-case letters, digits, `-` and `.`, with no scheme and no port; a bad
+  or repeated one stops `build_app`.
+- The host comes from the `Host` header (the URI's authority on HTTP/2), lower-cased and without the port.
+  `X-Forwarded-Host` is not read, because a client can set it. A request with no match, or with no host, goes to
+  the app's router as always.
+- A host router gets the app's `AppState` and the framework's `ClientIp`, and it is served by the same server, so
+  it shares the graceful shutdown. It gets nothing else: no session, CSRF, flash or shared props, no security
+  headers or CSP, no method override, no body limit or timeout of the app, no `/health`, no framework routes or
+  assets, and no fallback of the app. The app adds its own tower layers to that router.
+- The dispatch sits outside the app's router, so the app's layers never see a request for another host. With no
+  `.host(..)` call the router is the same as without the feature.
+
 ## Rendering / View Layer
 
 RWFW renders HTML on the server with [MiniJinja](https://github.com/mitsuhiko/minijinja) — there is no
