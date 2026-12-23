@@ -31,10 +31,10 @@ pub(crate) async fn reap(
 ) -> Result<Vec<String>, DbErr> {
     let now = jobs.now();
     let tx = db.begin().await?;
-    let mut rows = dispatch!(&tx, lapsed(&tx, now, REAP_BATCH))?;
-    // The batch rows this round locks are taken in id order, as every reaper's: two of them
-    // never wait for each other's.
-    rows.sort_by(|a, b| a.batch.cmp(&b.batch).then(a.id.cmp(&b.id)));
+    let rows = dispatch!(&tx, lapsed(&tx, now, REAP_BATCH))?;
+    // What the round owes its batches is counted at its end, in batch id order, after every
+    // member row is written: it holds no batch row while it still takes member rows.
+    let mut tallies = group::Tallies::default();
     let mut queues = BTreeSet::new();
     let mut timed = false;
     for row in rows {
@@ -51,9 +51,11 @@ pub(crate) async fn reap(
             runs: row.runs,
             worker: None,
         };
-        match reap_one(jobs, &savepoint, &row, &fence).await {
+        let mut owed = None;
+        match reap_one(jobs, &savepoint, &row, &fence, &mut owed).await {
             Ok(queue) => {
                 savepoint.commit().await?;
+                tallies.add(owed);
                 if let Some(queue) = queue {
                     queues.insert(queue);
                 }
@@ -64,15 +66,17 @@ pub(crate) async fn reap(
                 let count = row.batch.is_some();
                 let done = async {
                     let newer = dispatch!(&savepoint, supersede(&savepoint, &fence, count, now))?;
+                    let mut owed = None;
                     if newer.is_some() && row.grouped() {
-                        settle(jobs, &savepoint, &row, End::Cancelled).await?;
+                        owed = settle(jobs, &savepoint, &row, End::Cancelled).await?;
                     }
-                    Ok::<_, DbErr>(newer)
+                    Ok::<_, DbErr>((newer, owed))
                 }
                 .await;
                 match done {
-                    Ok(newer) => {
+                    Ok((newer, owed)) => {
                         savepoint.commit().await?;
+                        tallies.add(owed);
                         if let Some(newer) = newer {
                             tracing::info!(
                                 target: TARGET,
@@ -94,6 +98,7 @@ pub(crate) async fn reap(
             }
         }
     }
+    group::apply(jobs, &tx, tallies).await?;
     tx.commit().await?;
     Ok(queues.into_iter().collect())
 }
@@ -104,7 +109,7 @@ async fn settle(
     conn: &impl ConnectionTrait,
     row: &Lapsed,
     end: End,
-) -> Result<(), DbErr> {
+) -> Result<Option<(String, driver::Tally)>, DbErr> {
     group::settle(
         jobs,
         conn,
@@ -114,6 +119,7 @@ async fn settle(
             chain: row.chain.as_ref(),
             batch: row.batch.as_deref(),
         },
+        true,
     )
     .await
 }
@@ -124,6 +130,7 @@ async fn reap_one(
     conn: &(impl ConnectionTrait + TransactionTrait),
     row: &Lapsed,
     fence: &Fence<'_>,
+    owed: &mut Option<(String, driver::Tally)>,
 ) -> Result<Option<String>, DbErr> {
     let config = jobs.config();
     let registry = jobs.registry();
@@ -170,7 +177,7 @@ async fn reap_one(
             }
             if row.grouped() {
                 let end = if is_dead { End::Dead } else { End::Cancelled };
-                settle(jobs, conn, row, end).await?;
+                *owed = settle(jobs, conn, row, end).await?;
             }
             if is_dead {
                 tracing::error!(
@@ -201,7 +208,7 @@ async fn reap_one(
     match dispatch!(conn, back(conn, fence, &back, count, now))? {
         driver::BackDone::State(state) => {
             if state == "cancelled" && row.grouped() {
-                settle(jobs, conn, row, End::Cancelled).await?;
+                *owed = settle(jobs, conn, row, End::Cancelled).await?;
             }
             tracing::warn!(
                 target: TARGET,
@@ -238,12 +245,15 @@ async fn expire(jobs: &Jobs, db: &DatabaseConnection) -> Result<(), DbErr> {
     loop {
         let now = jobs.now();
         let tx = db.begin().await?;
+        group::lock_timeout(&tx).await?;
         let rows = dispatch!(&tx, expiring(&tx, now, BATCH))?;
         let full = rows.len() as u32 >= BATCH;
+        let mut tallies = group::Tallies::default();
         for (id, name) in rows {
             let hook = jobs.registry().wants_hook(&name) && name != DEAD_HOOK;
             let savepoint = tx.begin().await?;
             let result = async {
+                let mut owed = None;
                 let error = "expired before it ran";
                 if let Some(dead) = dispatch!(
                     &savepoint,
@@ -255,14 +265,15 @@ async fn expire(jobs: &Jobs, db: &DatabaseConnection) -> Result<(), DbErr> {
                             .await
                             .map_err(|error| DbErr::Custom(error.to_string()))?;
                     }
-                    settle_cold(jobs, &savepoint, id, &dead).await?;
+                    owed = settle_cold(jobs, &savepoint, id, &dead, true).await?;
                 }
-                Ok::<_, DbErr>(())
+                Ok::<_, DbErr>(owed)
             }
             .await;
             match result {
-                Ok(()) => {
+                Ok(owed) => {
                     savepoint.commit().await?;
+                    tallies.add(owed);
                     tracing::error!(target: TARGET, "job #{id} ({name}) is dead (expired)");
                 }
                 Err(error) => {
@@ -271,6 +282,7 @@ async fn expire(jobs: &Jobs, db: &DatabaseConnection) -> Result<(), DbErr> {
                 }
             }
         }
+        group::apply(jobs, &tx, tallies).await?;
         tx.commit().await?;
         if !full || started.elapsed() > PURGE_BUDGET {
             return Ok(());
@@ -305,11 +317,11 @@ async fn settle_cold(
     conn: &impl ConnectionTrait,
     id: i64,
     dead: &driver::ColdDead,
-) -> Result<(), DbErr> {
+    defer: bool,
+) -> Result<Option<(String, driver::Tally)>, DbErr> {
     if dead.chain.is_none() && dead.batch.is_none() {
-        return Ok(());
+        return Ok(None);
     }
-    group::lock_timeout(conn).await?;
     group::settle(
         jobs,
         conn,
@@ -319,6 +331,7 @@ async fn settle_cold(
             chain: dead.chain.as_ref(),
             batch: dead.batch.as_deref(),
         },
+        defer,
     )
     .await
 }
@@ -334,8 +347,9 @@ async fn kill_waiting(
     now: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<(), DbErr> {
     let tx = db.begin().await?;
+    group::lock_timeout(&tx).await?;
     if let Some(dead) = dispatch!(&tx, dead_waiting(&tx, id, reason, error, false, now))? {
-        settle_cold(jobs, &tx, id, &dead).await?;
+        settle_cold(jobs, &tx, id, &dead, false).await?;
     }
     tx.commit().await
 }
@@ -353,7 +367,9 @@ async fn turned_off(jobs: &Jobs, db: &DatabaseConnection) -> Result<(), DbErr> {
         let error =
             format!("job `{name}` is off in this app: its `when` is false for the app's config");
         for id in &ids {
-            kill_waiting(jobs, db, *id, "off", &error, now).await?;
+            if let Err(failure) = kill_waiting(jobs, db, *id, "off", &error, now).await {
+                tracing::warn!(target: TARGET, "job #{id} was left waiting: {failure}");
+            }
         }
         tracing::warn!(
             target: TARGET,
@@ -393,7 +409,11 @@ async fn orphans(jobs: &Jobs, db: &DatabaseConnection) -> Result<(), DbErr> {
                     config.unknown_dead_hours
                 );
                 for id in &ids {
-                    kill_waiting(jobs, db, *id, "unknown_kind", &error, now).await?;
+                    if let Err(failure) =
+                        kill_waiting(jobs, db, *id, "unknown_kind", &error, now).await
+                    {
+                        tracing::warn!(target: TARGET, "job #{id} was left waiting: {failure}");
+                    }
                 }
                 if !ids.is_empty() {
                     tracing::error!(

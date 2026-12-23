@@ -416,6 +416,7 @@ impl Admin {
         // ran the job before would find the row final and send nothing.
         let mail = target.name.starts_with(crate::jobs::registry::MAIL_PREFIX);
         let tx = db.begin().await?;
+        crate::jobs::group::count_before_retry(&self.jobs, &tx, id).await?;
         let retried = dispatch!(&tx, retry(&tx, id, no_expire, now));
         if mail && matches!(retried, Ok(true)) {
             let at = self.jobs.clock().now();

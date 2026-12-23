@@ -295,3 +295,15 @@ fn an_older_table_says_to_run_migrate() {
         "the rwfw_jobs table is missing: run the app's `migrate` command"
     );
 }
+
+/// The SQLSTATEs of a lock that was not got send a grouped completion back without a failure.
+#[test]
+fn a_lock_that_was_not_got_is_told_from_a_failure() {
+    use super::driver::is_lock_code;
+    for code in ["55P03", "40P01", "40001"] {
+        assert!(is_lock_code(code), "{code}");
+    }
+    for code in ["23505", "22001", "42P01", "57014", "08006", ""] {
+        assert!(!is_lock_code(code), "{code}");
+    }
+}

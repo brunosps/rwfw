@@ -188,6 +188,25 @@ pub async fn command(app: &TestApp, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// Dies at once, and its `on_dead` writes a row.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Hooked;
+
+#[job(name = "test.hooked", attempts = 1)]
+impl Job for Hooked {
+    async fn run(self, _ctx: JobContext) -> Result<(), JobError> {
+        Err(JobError::fatal(anyhow::anyhow!("hooked")))
+    }
+
+    async fn on_dead(
+        self,
+        ctx: JobContext,
+        _failure: rwfw_core::jobs::Failure,
+    ) -> Result<(), JobError> {
+        log(&ctx, "hooked-dead").await
+    }
+}
+
 /// Answers that it is not needed.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Quit;

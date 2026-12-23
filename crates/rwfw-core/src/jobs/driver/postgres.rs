@@ -885,9 +885,7 @@ pub(crate) async fn dead(
             finished_at = {ts}, worker_id = NULL, lease_until = NULL,
             args = CASE WHEN sensitive AND (cancel_requested_at IS NOT NULL OR NOT {hook})
                         THEN NULL ELSE args END,
-            chain = CASE WHEN {CHAIN_SENSITIVE:raw}
-                              AND (cancel_requested_at IS NOT NULL OR NOT {hook})
-                         THEN NULL ELSE chain END{counted}
+            chain = CASE WHEN {CHAIN_SENSITIVE:raw} THEN NULL ELSE chain END{counted}
           WHERE {fence}
          RETURNING state, queue, tenant_id, user_id, scope_values, runs"
     )
@@ -1041,7 +1039,7 @@ pub(crate) async fn dead_waiting(
         "UPDATE public.rwfw_jobs
             SET state = 'dead', dead_reason = {reason}, last_error = {error}, finished_at = {ts},
                 args = CASE WHEN sensitive AND NOT {hook} THEN NULL ELSE args END,
-                chain = CASE WHEN {CHAIN_SENSITIVE:raw} AND NOT {hook} THEN NULL ELSE chain END
+                chain = CASE WHEN {CHAIN_SENSITIVE:raw} THEN NULL ELSE chain END
                 {counted}
           WHERE id = {id} AND state IN ('scheduled', 'available')
          RETURNING state, queue, tenant_id, user_id, scope_values, runs"
@@ -1813,14 +1811,15 @@ pub(crate) async fn insert_batch(
     Ok(())
 }
 
-/// Count members that ended, in one statement: the batch row is the last this transaction locks.
-/// `cancel` also stamps `cancelled_at`. `None` when the batch has no row, is finished, or has
+/// Count members that ended, in one statement: the batch row is the last this transaction
+/// locks. The callbacks come back (as they were) only when this count makes one due, and the
+/// `catch` and the `then` leave the stored ones at the first failure, which fires the `catch`
+/// once and makes the `then` impossible. `None` when the batch has no row, is finished, or has
 /// fewer pending than `tally` (nothing changed).
 pub(crate) async fn count_batch(
     conn: &impl ConnectionTrait,
     id: &str,
     tally: &Tally,
-    cancel: bool,
     now: Option<DateTime<Utc>>,
 ) -> Result<Option<Counted>, DbErr> {
     let ts = ts(now);
@@ -1834,17 +1833,57 @@ pub(crate) async fn count_batch(
                 cancelled = b.cancelled + {x},
                 caught_at = CASE WHEN {f} > 0 AND b.failed = 0 AND b.caught_at IS NULL
                                  THEN t.ts ELSE b.caught_at END,
-                cancelled_at = CASE WHEN {cancel} THEN COALESCE(b.cancelled_at, t.ts)
-                                    ELSE b.cancelled_at END,
-                finished_at = CASE WHEN b.pending - {n} = 0 THEN t.ts ELSE b.finished_at END
-           FROM t
-          WHERE b.id = {id} AND b.finished_at IS NULL AND b.pending >= {n}
+                finished_at = CASE WHEN b.pending - {n} = 0 THEN t.ts ELSE b.finished_at END,
+                callbacks = CASE WHEN {f} > 0 AND b.failed = 0
+                                 THEN b.callbacks - 'catch' - 'then' ELSE b.callbacks END
+           FROM t, (SELECT id, callbacks FROM public.rwfw_job_batches
+                     WHERE id = {id} FOR UPDATE) o
+          WHERE b.id = o.id AND b.finished_at IS NULL AND b.pending >= {n}
          RETURNING b.pending, b.completed, b.total, b.cancelled_at IS NOT NULL AS cancelled_at,
-                   ({f} > 0 AND b.failed = {f}) AS fire_catch, b.callbacks"
+                   ({f} > 0 AND b.failed = {f}) AS fire_catch,
+                   CASE WHEN ({f} > 0 AND b.failed = {f}) OR b.pending = 0
+                        THEN o.callbacks END AS callbacks"
     )
     .optional(conn)
     .await?;
     row.map(|row| counted_from(&row)).transpose()
+}
+
+/// The batch was asked to cancel: `cancelled_at`, and no `then` any more. A statement that
+/// touches no member. Nothing for a finished batch.
+pub(crate) async fn mark_batch_cancelled(
+    conn: &impl ConnectionTrait,
+    id: &str,
+    now: Option<DateTime<Utc>>,
+) -> Result<(), DbErr> {
+    let ts = ts(now);
+    let id = id.to_string();
+    sql!(
+        "UPDATE public.rwfw_job_batches
+            SET cancelled_at = COALESCE(cancelled_at, {ts}), callbacks = callbacks - 'then'
+          WHERE id = {id} AND finished_at IS NULL"
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// A member that ended and was not counted, marked counted, with its state and its batch:
+/// `jobs:retry` counts it before it runs again.
+pub(crate) async fn take_unsettled_job(
+    conn: &impl ConnectionTrait,
+    id: i64,
+) -> Result<Option<(String, String)>, DbErr> {
+    let row = sql!(
+        "UPDATE public.rwfw_jobs SET batch_counted = TRUE
+          WHERE id = {id} AND batch_id IS NOT NULL AND NOT batch_counted
+            AND state IN ('dead', 'cancelled')
+         RETURNING state, batch_id"
+    )
+    .optional(conn)
+    .await?;
+    row.map(|row| Ok((row.try_get("", "state")?, row.try_get("", "batch_id")?)))
+        .transpose()
 }
 
 fn counted_from(row: &sea_orm::QueryResult) -> Result<Counted, DbErr> {
@@ -1870,8 +1909,8 @@ pub(crate) async fn clear_callbacks(conn: &impl ConnectionTrait, id: &str) -> Re
     Ok(())
 }
 
-/// Whether the batch was asked to cancel, `None` without a row. `FOR SHARE` on Postgres: the
-/// step that reads it waits for a cancel in flight, or makes that cancel wait for it.
+/// Whether the batch was asked to cancel, `None` without a row. No lock: the cancel writes it
+/// before it touches a member, and a step that read the old value ends up counted anyway.
 pub(crate) async fn batch_cancelled(
     conn: &impl ConnectionTrait,
     id: &str,
@@ -1879,7 +1918,7 @@ pub(crate) async fn batch_cancelled(
     let id = id.to_string();
     let row = sql!(
         "SELECT cancelled_at IS NOT NULL AS cancelled FROM public.rwfw_job_batches
-          WHERE id = {id} FOR SHARE"
+          WHERE id = {id}"
     )
     .optional(conn)
     .await?;
@@ -2009,6 +2048,8 @@ pub(crate) async fn open_batches(
     let rows = sql!(
         "SELECT id FROM public.rwfw_job_batches
           WHERE finished_at IS NULL AND pending > 0 AND created_at < {before}::timestamptz
+            AND NOT EXISTS (SELECT 1 FROM public.rwfw_jobs j
+                             WHERE j.batch_id = rwfw_job_batches.id AND NOT j.batch_counted)
           ORDER BY created_at LIMIT {limit}"
     )
     .all(conn)

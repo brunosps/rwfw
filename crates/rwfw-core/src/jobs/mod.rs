@@ -968,6 +968,16 @@ pub enum QueueError {
     ChainTooLarge { bytes: usize, max: usize },
     #[error("a chain has 1 to 100 steps; this one has {steps}")]
     ChainSteps { steps: usize },
+    #[error(
+        "the callbacks of the batch are {bytes} bytes; jobs.max_args_bytes is {max}: keep the \
+         data in a table and pass its id"
+    )]
+    BatchTooLarge { bytes: usize, max: usize },
+    #[error("{job}: {option} is more than 100 years, too far for a job of a chain or a batch")]
+    TooFar {
+        job: &'static str,
+        option: &'static str,
+    },
     #[error("batch name `{0}` is not valid: 1 to 100 of a-z, 0-9, `_`, `.`, `:` and `-`")]
     BatchName(String),
     #[error("{job}: {option} does not apply inside a chain or a batch")]
