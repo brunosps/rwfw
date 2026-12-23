@@ -66,7 +66,8 @@ impl Worker {
     pub(crate) async fn start_with(state: AppState, start: Start) -> anyhow::Result<WorkerHandle> {
         let jobs = state.jobs.clone();
         let registry = jobs.registry().clone();
-        if registry.is_empty() {
+        // The storage's maintenance runs in the worker, with no job of the app.
+        if registry.is_empty() && !state.storage.is_configured() {
             return Ok(WorkerHandle { supervisor: None });
         }
         let config = jobs.config().clone();
@@ -705,6 +706,7 @@ impl Supervisor {
             crate::services::maintain(&self.state).await;
             crate::mail::maintain::maintain(&self.state, &self.control).await;
             crate::notifications::maintain::maintain(&self.state, &self.control).await;
+            crate::storage::maintain::maintain(&self.state.storage).await;
         }
     }
 

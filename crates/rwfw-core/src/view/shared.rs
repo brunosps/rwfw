@@ -152,6 +152,17 @@ pub async fn shared_props_middleware(
         request = keep_form_body(request).await;
     }
     let body = request.extensions().get::<FormBody>().cloned();
+    // A multipart form's text fields come from `storage::Form`, which reads the body.
+    let multipart = form
+        .as_ref()
+        .filter(|_| {
+            flash::content_type(request.headers()).is_some_and(|mime| mime == "multipart/form-data")
+        })
+        .map(|_| {
+            let fields = crate::storage::form::FormFields::default();
+            request.extensions_mut().insert(fields.clone());
+            fields
+        });
 
     let csrf_token = request
         .extensions()
@@ -167,7 +178,9 @@ pub async fn shared_props_middleware(
     }
 
     let leave = match (&form, response.extensions().get::<ValidationFailed>()) {
-        (Some(form), Some(failed)) => Some(form.back(&state, failed, body.as_ref())),
+        (Some(form), Some(failed)) => {
+            Some(form.back(&state, failed, body.as_ref(), multipart.as_ref()))
+        }
         _ => None,
     };
     let (leave, back) = match leave {
@@ -232,16 +245,20 @@ impl Submission {
         })
     }
 
-    /// What goes to the next page, and where the form goes back to.
+    /// What goes to the next page, and where the form goes back to. The fields are the
+    /// form-encoded body's, or those a `storage::Form` read of a multipart one.
     fn back(
         &self,
         state: &AppState,
         failed: &ValidationFailed,
         body: Option<&FormBody>,
+        multipart: Option<&crate::storage::form::FormFields>,
     ) -> (Carried, String) {
-        let pairs: Vec<(String, String)> = body
-            .and_then(|body| serde_urlencoded::from_bytes(&body.0).ok())
-            .unwrap_or_default();
+        let pairs: Vec<(String, String)> = match (body, multipart) {
+            (Some(body), _) => serde_urlencoded::from_bytes(&body.0).unwrap_or_default(),
+            (None, Some(fields)) => fields.0.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            (None, None) => Vec::new(),
+        };
         let (old, dropped) = flash::old_input(&pairs, &state.config.secret_fields());
         if !dropped.is_empty() {
             tracing::warn!(

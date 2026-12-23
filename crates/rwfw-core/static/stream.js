@@ -161,12 +161,14 @@ class Manager {
         element.removeAttribute("stalled");
       }
     });
-    // A stream's refresh keeps the field in focus and what the person typed.
+    // A stream's refresh keeps the field in focus and what the person typed, and an
+    // <rwfw-upload> whole: its token, progress and message are the browser's alone, and a hidden
+    // field's value is never "typed" (its value is its attribute).
     document.addEventListener("turbo:before-morph-element", (event) => {
       if (!this.applying) return;
       const element = event.target;
       const focused = element === document.activeElement && element !== document.body;
-      if (focused || dirty(element)) event.preventDefault();
+      if (focused || dirty(element) || element.localName === "rwfw-upload") event.preventDefault();
     });
     // The state of the connection is this script's, not the HTML's.
     document.addEventListener("turbo:before-morph-attribute", (event) => {

@@ -1893,7 +1893,13 @@ async fn served(
         )
         .boot(rwfw_app::build_router, rwfw_app::run_migrations)
         .await;
+    // As `e2e_bell.rs` and `e2e_upload.rs`: the bus listens before a page opens (on Postgres
+    // its first listen is a gap to every subscription), and the first page comes after the
+    // slack of "changed since". Either refreshes the page in its first seconds otherwise, and
+    // the refresh takes away a flash or a form's errors.
+    let _bus = app.bus().await;
     let base = app.serve().await;
+    tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
     (app, base)
 }
 

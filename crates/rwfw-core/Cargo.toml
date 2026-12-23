@@ -23,6 +23,8 @@ testing = ["dep:scraper", "dep:fake", "dep:tokio-tungstenite"]
 # The `ses` mail driver (R22): SigV4 signing without the AWS SDK. Off by default, so an app that
 # does not send through SES does not build the signer.
 ses = ["dep:aws-sigv4", "dep:aws-credential-types", "dep:aws-smithy-runtime-api"]
+# The `s3` storage driver (R27): the same signer, and the XML of the S3 answers. Off by default.
+s3 = ["dep:aws-sigv4", "dep:aws-credential-types", "dep:aws-smithy-runtime-api", "dep:quick-xml", "reqwest/stream"]
 
 [dependencies]
 # The checksum of a migration: SipHash-1-3 with zero keys, which is what `DefaultHasher` gives
@@ -50,6 +52,8 @@ serde_urlencoded = "0.7"
 serde_html_form = "0.2"
 serde_path_to_error = "0.1"
 form_urlencoded = "1"
+# `storage::Form`: a multipart body read part by part, the files in stream.
+multer = "3"
 # Values `route()` and `route!` put in a URL path (already in the tree through url).
 percent-encoding = "2"
 sea-orm = { workspace = true }
@@ -76,7 +80,7 @@ minijinja-autoreload = "2"
 notify = "8"
 tokio-stream = { version = "0.1", features = ["sync"] }
 validator = { version = "0.20", features = ["derive"] }
-rwfw-shared = { path = "../rwfw-shared", version = "=0.1.0-alpha.28" }
+rwfw-shared = { path = "../rwfw-shared", version = "=0.1.0-alpha.29" }
 hyper = "1"
 http = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
@@ -93,6 +97,8 @@ idna = "1"
 aws-sigv4 = { version = "1.7", optional = true }
 aws-credential-types = { version = "1", optional = true }
 aws-smithy-runtime-api = { version = "1", features = ["client"], optional = true }
+# The XML of the S3 answers (feature `s3`).
+quick-xml = { version = "0.42", features = ["serialize"], optional = true }
 # The client of `TestApp::socket` (feature `testing`).
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"], optional = true }
 # The CSS selectors of the test asserts (feature `testing`).
@@ -113,12 +119,14 @@ quick_cache = { version = "~0.8.0", default-features = false, features = ["custo
 # `Retry-After` as an HTTP date, for the budgets (already in the tree through hyper).
 httpdate = "1"
 # `sql!` (R16), which the core uses too, and the macros of `testing`.
-rwfw-macros = { path = "../rwfw-macros", version = "=0.1.0-alpha.28" }
+rwfw-macros = { path = "../rwfw-macros", version = "=0.1.0-alpha.29" }
 
 # The open files of the process (R23): the boot raises the soft limit for the live pages
 # (already in the tree through tokio).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# The storage: the local disk's reads as a stream.
+tokio-util = { version = "0.7", features = ["io"] }
 
 [[test]]
 name = "testing"

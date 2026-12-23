@@ -40,3 +40,11 @@ app:
 # /__rwfw/mail shows each one (docs/MAIL.md).
 mail:
   from: "RWFW <noreply@example.com>"
+
+# R27: the files of `/demo/files` go to a folder of the project (it is in .gitignore).
+storage:
+  default: files
+  disks:
+    files:
+      driver: local
+      root: storage/files

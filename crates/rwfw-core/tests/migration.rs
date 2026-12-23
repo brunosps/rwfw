@@ -151,10 +151,10 @@ async fn a_migration_without_a_down_stops_the_whole_rollback(app: TestApp) {
     let db = app.db();
     three_batches(db).await;
 
-    // Eleven steps reach the framework's flash table, which has no down, past the
+    // Twelve steps reach the framework's flash table, which has no down, past the storage, the
     // notifications, the presence, the mail ledger, the cache and limits, the schedules, the
     // job tables and the functions of the tenant scope, which have one.
-    let error = migration::rollback(db, &all(), Rollback::Steps(11))
+    let error = migration::rollback(db, &all(), Rollback::Steps(12))
         .await
         .unwrap_err()
         .to_string();
@@ -298,6 +298,8 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
     // The job tables came after R15: an app of then had none.
     for sql in [
         "DROP TABLE rwfw_migrations".to_string(),
+        "DROP TABLE rwfw_storage_disks".to_string(),
+        "DROP TABLE rwfw_storage_pending".to_string(),
         "DROP TABLE rwfw_notification_prefs".to_string(),
         "DROP TABLE rwfw_notification_marks".to_string(),
         "DROP TABLE rwfw_notifications".to_string(),
@@ -342,6 +344,7 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
             "rwfw:202612140002 create_rwfw_mails",
             "rwfw:202612210001 create_rwfw_presence",
             "rwfw:202612220001 create_rwfw_notifications",
+            "rwfw:202612220002 create_rwfw_storage",
             "a:1 create_mg_a1"
         ]
     );
@@ -374,6 +377,7 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
             ("rwfw", Some(2)),
             ("rwfw", Some(2)),
             ("rwfw", Some(2)),
+            ("rwfw", Some(2)),
             ("a", Some(2))
         ],
         "{backend:?}"
@@ -387,6 +391,7 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
         names(plan.migrations()),
         [
             "a:1 create_mg_a1",
+            "rwfw:202612220002 create_rwfw_storage",
             "rwfw:202612220001 create_rwfw_notifications",
             "rwfw:202612210001 create_rwfw_presence",
             "rwfw:202612140002 create_rwfw_mails",
@@ -411,7 +416,7 @@ async fn status_only_reads(app: TestApp) {
             .iter()
             .all(|status| status.state == MigrationState::Pending)
     );
-    assert_eq!(statuses.len(), 11);
+    assert_eq!(statuses.len(), 12);
     assert!(
         statuses
             .iter()

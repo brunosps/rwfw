@@ -1168,6 +1168,72 @@ mod tests {
     }
 
     #[test]
+    fn x_upload_renders_the_element_the_input_without_a_name_and_the_script() {
+        let dir = temp_dir();
+        std::fs::write(
+            dir.join("page.html.j2"),
+            "<x-upload name=\"cover\" url=\"/posts/uploads\" accept=\"image/png\" required />\
+             <x-upload name=\"docs\" url=\"/posts/uploads\" multiple />",
+        )
+        .unwrap();
+        let renderer = ViewRenderer::new(vec![TemplateRoot::app(&dir)]);
+        let html = renderer
+            .render_to_string("page", minijinja::context! {})
+            .unwrap();
+
+        assert!(
+            html.contains("<rwfw-upload data-url=\"&#x2f;posts&#x2f;uploads\" data-name=\"cover\"")
+                || html.contains("<rwfw-upload data-url=\"/posts/uploads\" data-name=\"cover\""),
+            "got: {html}"
+        );
+        assert!(
+            html.contains("data-empty=\"The file is empty.\""),
+            "got: {html}"
+        );
+        assert!(
+            html.contains("data-busy=\"Wait for the upload to finish.\""),
+            "got: {html}"
+        );
+        // The file never goes in the form: the input has no name.
+        let input_start = html.find("<input type=\"file\"").expect("file input");
+        let input = &html[input_start..input_start + html[input_start..].find('>').unwrap()];
+        assert!(!input.contains(" name="), "got: {input}");
+        assert!(input.contains("accept=\"image&#x2f;png\""), "got: {input}");
+        assert!(
+            input.contains("aria-describedby=\"rwfw-upload-cover-status\""),
+            "got: {input}"
+        );
+        // The token is a hidden field already in the page; `multiple` leaves it to the script.
+        assert!(
+            html.contains("<input type=\"hidden\" name=\"cover\" data-rwfw-upload-token required>"),
+            "got: {html}"
+        );
+        assert!(
+            !html.contains("<input type=\"hidden\" name=\"docs\""),
+            "got: {html}"
+        );
+        assert!(
+            html.contains(
+                "<input type=\"file\" multiple aria-describedby=\"rwfw-upload-docs-status\">"
+            ),
+            "got: {html}"
+        );
+        assert!(
+            html.contains("id=\"rwfw-upload-docs-status\""),
+            "got: {html}"
+        );
+        assert!(
+            html.contains("<noscript>Uploading a file needs JavaScript.</noscript>"),
+            "got: {html}"
+        );
+        let file = super::super::framework::file("upload.js").unwrap();
+        assert!(
+            html.contains(&format!("upload.js?v={}", file.version)),
+            "got: {html}"
+        );
+    }
+
+    #[test]
     fn the_frameworks_component_gives_way_to_the_apps() {
         // `<x-stream>` comes from rwfw; an app's `components/stream` wins, as any template.
         let dir = temp_dir();

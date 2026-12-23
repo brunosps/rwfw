@@ -411,12 +411,13 @@ ganhou um device de mentira. O guia é `rwfw docs sockets`.
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
 | R26 | Notificações: e-mail e banco (sininho ao vivo), opt-out e canal do app | R19, R22, R23, R24 | ✅ | [r26-notificacoes](specs/r26-notificacoes.md) |
-| R27 | Storage local/S3 com URLs assinadas e upload multipart | — | 🟨 | [r27-storage](specs/r27-storage.md) |
+| R27 | Storage local/S3 com URLs assinadas e upload multipart | — | ✅ | [r27-storage](specs/r27-storage.md) |
 | R28 | Chains e batches de jobs | R19 | ⬜ | — |
 | R29 | Workflows duráveis (`#[workflow]`, `run.step`, `run.sleep`) | R19, R20 | ⬜ | — |
 | R30 | Painel de filas em `/admin/queues` | R19, R28, R29 | ⬜ | — |
 | R31 | Feature flags no Postgres | R21 | ⬜ | — |
 | R32 | OpenTelemetry (requests, queries, jobs), com a contagem de queries por requisição nos testes e em dev | R19 | ⬜ | — |
+| R37 | O flash e os erros do formulário sobrevivem ao refresh de um stream: hoje somem quando o stream recarrega a página logo depois de um redirect (no boot, numa reconexão do bus, num gap) | R23 | ⬜ | — |
 
 O R26 ficou pronto e saiu na 0.1.0-alpha.28 em 21/12/2026. Uma notificação é uma struct com `#[notification]` no
 `notifications.rs` do módulo, que diz por quais canais sai (`via`): o banco, que é o sininho, o e-mail e os canais do
@@ -429,6 +430,18 @@ mostra a contagem, a lista e o "lida". O `<x-stream frame>` passou a recarregar 
 por usuário, membro e assunto, limpeza por `keep_days` e a fila no `/health`. Nos testes, `app.notifications()`. A
 exportação do demo avisa quem pediu, e `/demo/notifications` tem os interruptores. O guia é
 `rwfw docs notifications`.
+
+O R27 ficou pronto e saiu na 0.1.0-alpha.29 em 23/12/2026. A seção `storage` da config declara discos com nome:
+`local` (uma pasta do servidor), `s3` (AWS, R2 e compatíveis, num cliente próprio sobre o `aws-sigv4` do SES) e
+`memory`, que é o de todo disco nos testes. O app guarda uma string, o locator. Um arquivo novo fica pendente
+(`rwfw_storage_pending`) até `pending.claim_in(&tx)` na transação da linha que o guarda. Um rollback, um upload
+largado ou uma queda o deixam pendente, e o worker o apaga depois de `storage.pending_hours`. Com o
+`delete_in(&tx, ..)`, o worker apaga o arquivo depois do commit. A leitura sai por URL assinada que expira
+(`state.storage.url(.., Serve::attachment(..))`, pré-assinada no S3) ou pelo próprio app depois da sua checagem
+(`respond`). O navegador manda o arquivo grande direto ao disco pelo `<x-upload>`, com ticket e `confirm`. O
+formulário que posta ao servidor usa o `storage::Form`, que grava em stream e tem regras de tamanho e tipo, e o CSRF
+passou a ler o `_csrf` do corpo multipart. O `rwfw storage check` confere cada disco. O demo grava o CSV da
+exportação e tem `/demo/files`. O guia é `rwfw docs storage`.
 
 ### Onda 6 — identidade e acesso
 

@@ -76,6 +76,15 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Talk to the storage's providers: check [<disk>] writes, reads and deletes a probe
+    /// (`rwfw docs storage`). It runs inside the app's binary, as `__rwfw storage:check`
+    Storage {
+        /// check
+        what: String,
+        /// The command's own arguments: a disk's name
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Run database seeds
     Seed {
         #[command(subcommand)]
@@ -405,6 +414,7 @@ async fn main() -> anyhow::Result<()> {
         Commands::Mail { what, args } => {
             forward("mail", &["list", "show", "retry", "send-test"], what, args).await?
         }
+        Commands::Storage { what, args } => forward("storage", &["check"], what, args).await?,
         Commands::Seed { what } => match what {
             Some(SeedCommands::Admin {
                 name,

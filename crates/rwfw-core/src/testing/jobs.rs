@@ -164,8 +164,8 @@ impl TestJobs {
 
     /// One round of the maintenance: the due jobs staged, the lapsed leases rescued, the
     /// expired jobs, the purge, the throttle windows and the unknown names; then a batch of the
-    /// cache, of the rate limits and of the budgets, the mail ledger and the notifications past
-    /// `notifications.keep_days`.
+    /// cache, of the rate limits and of the budgets, the mail ledger, the notifications past
+    /// `notifications.keep_days` and the storage's pending objects and deletes.
     #[track_caller]
     pub fn maintain(&self) -> impl Future<Output = ()> + '_ {
         let caller = Location::caller();
@@ -182,6 +182,7 @@ impl TestJobs {
             crate::services::maintain(&self.state).await;
             crate::mail::maintain::maintain(&self.state, db).await;
             crate::notifications::maintain::maintain(&self.state, db).await;
+            crate::storage::maintain::maintain(&self.state.storage).await;
             if let Err(error) = result {
                 panic!("{caller}: maintain: {error}");
             }

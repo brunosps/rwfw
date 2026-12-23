@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 fn main() {
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    // Read when the script runs, not baked when it compiles: a script compiled in another checkout
+    // that shares the target dir would copy that checkout's files.
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let app_web = manifest.join("web");
 
     // App templates -> canonical root (no prefix).

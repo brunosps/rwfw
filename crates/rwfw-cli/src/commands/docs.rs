@@ -478,6 +478,7 @@ mod tests {
                 "sockets",
                 "sql",
                 "sso",
+                "storage",
                 "streams",
                 "template-contract",
                 "tenancy",

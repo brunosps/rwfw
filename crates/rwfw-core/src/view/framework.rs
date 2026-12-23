@@ -28,6 +28,10 @@ const TEMPLATES: &[(&str, &str)] = &[
         include_str!("../../templates/components/bell/index.html.j2"),
     ),
     (
+        "components/upload/index.html.j2",
+        include_str!("../../templates/components/upload/index.html.j2"),
+    ),
+    (
         "rwfw/notifications/bell.html.j2",
         include_str!("../../templates/rwfw/notifications/bell.html.j2"),
     ),
@@ -72,6 +76,11 @@ static FILES: LazyLock<Vec<(&'static str, StaticFile)>> = LazyLock::new(|| {
         (
             "bell.js",
             include_str!("../../static/bell.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        (
+            "upload.js",
+            include_str!("../../static/upload.js"),
             "text/javascript; charset=utf-8",
         ),
         (

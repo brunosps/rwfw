@@ -18,3 +18,4 @@ tokio = { workspace = true }
 anyhow = { workspace = true }
 sea-orm = { workspace = true }
 uuid = { workspace = true }
+validator = { version = "0.20", features = ["derive"] }

@@ -62,6 +62,10 @@ pub struct AppState {
     /// The app's notifications: `state.notify.send_in(&db, to, notification)` (see
     /// [`crate::notifications`] and `docs/NOTIFICATIONS.md`).
     pub notify: crate::notifications::Notifications,
+    /// The app's files: `state.storage.put(Put::new("exports", bytes))` (see
+    /// [`crate::storage`] and `docs/STORAGE.md`). Without the `storage:` section every call is
+    /// `StorageError::NotConfigured`.
+    pub storage: crate::storage::Storage,
     /// Each dispatch, for `app.events()`: on only when the test harness builds the app.
     pub(crate) events: crate::events::Recorder,
 }
@@ -538,6 +542,10 @@ impl RwfwApp {
         );
         let budgets =
             crate::budget::Budgets::new(budgets, &service_db, crate::clock::Clock::current());
+        // The disks of `storage:`, with the checks of the local folders and their identity.
+        let storage =
+            crate::storage::boot::setup(&self.config, &service_db, crate::clock::Clock::current())
+                .await?;
 
         // A binary served before its `migrate` says so, with what is missing; the tables of each
         // feature then answer as their guides say (the flash is lost, a form's errors answer
@@ -578,7 +586,16 @@ impl RwfwApp {
                 crate::notifications::maintain::warn_orphans(&notify).await;
             }
         }
-        let security = self.config.security();
+        let mut security = self.config.security();
+        // The direct upload's buckets join the CSP's `connect-src`, read from the config the
+        // harness does not swap (`storage::csp`).
+        if let Some(csp) = &security.content_security_policy
+            && let Ok(Some(storage)) = self.config.storage()
+        {
+            let origins = crate::storage::csp::upload_origins(&storage);
+            security.content_security_policy =
+                Some(crate::storage::csp::with_connect_origins(csp, &origins));
+        }
         let reactive_secret_key = self
             .config
             .reactive_secret_key(crate::reactive::has_registered_components())?;
@@ -659,6 +676,15 @@ impl RwfwApp {
             routes.insert(path).map_err(anyhow::Error::msg)?;
         }
         router = router.merge(framework_routes);
+        // The route of the local disks, only with the `storage:` section.
+        if storage.is_configured() {
+            let (storage_routes, storage_paths) =
+                crate::routes::collect(crate::storage::serve::routes);
+            for path in &storage_paths {
+                routes.insert(path).map_err(anyhow::Error::msg)?;
+            }
+            router = router.merge(storage_routes);
+        }
 
         for path in &self.declared_routes {
             routes
@@ -767,6 +793,7 @@ impl RwfwApp {
             mail,
             streams,
             notify,
+            storage,
             events: crate::events::Recorder::new(under_test()),
         };
 
@@ -794,8 +821,16 @@ impl RwfwApp {
             crate::precognition::precognition_middleware,
         ));
         // CSRF runs outermost: it issues the token (cookie + request extension)
-        // before shared props read it, and verifies double-submit on form posts.
-        router = router.layer(middleware::from_fn(crate::csrf::csrf_middleware));
+        // before shared props read it, and verifies double-submit on form posts. The reader
+        // of a multipart body's `_csrf` waits `storage.read_idle_secs` for each piece.
+        let idle = state
+            .storage
+            .config()
+            .map_or(30, |config| config.read_idle_secs);
+        router = router.layer(middleware::from_fn_with_state(
+            crate::csrf::CsrfIdle(std::time::Duration::from_secs(idle.max(1))),
+            crate::csrf::csrf_with_config,
+        ));
 
         // Security response headers (opt-out via `security.headers_enabled`).
         // Outermost, so every response gets them, including early rejections.
@@ -896,8 +931,20 @@ impl App {
 /// Jobs are registered, the role runs them, and the state is about to go: refuse.
 pub(crate) fn refuse_without_worker(state: &AppState) -> anyhow::Result<()> {
     let registry = state.jobs.registry();
-    if registry.is_empty() || !state.role().runs_jobs() || state.config.is_test_harness() {
+    let storage = state.storage.is_configured();
+    if (registry.is_empty() && !storage)
+        || !state.role().runs_jobs()
+        || state.config.is_test_harness()
+    {
         return Ok(());
+    }
+    if registry.is_empty() {
+        anyhow::bail!(
+            "the config has a storage: section, whose maintenance runs in the worker, but \
+             nothing in this process starts it: main.rs starts the app without \
+             rwfw_core::process::run (UPGRADING, 0.1.0-alpha.20). Set `role: web` if another \
+             process runs the worker"
+        );
     }
     anyhow::bail!(
         "jobs are registered ({}), but nothing in this process can run them: main.rs starts the \
@@ -1023,7 +1070,12 @@ async fn health_handler(
     axum::extract::State(state): axum::extract::State<AppState>,
 ) -> axum::Json<serde_json::Value> {
     let health = state.jobs.health();
-    let notifications = crate::notifications::maintain::health(&state).await;
+    // Each count has its own deadline of 2 s; together they take the longest one.
+    let (notifications, mail, storage) = tokio::join!(
+        crate::notifications::maintain::health(&state),
+        crate::mail::maintain::health(&state),
+        crate::storage::maintain::health(&state.storage),
+    );
     let mut body = serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
@@ -1037,12 +1089,16 @@ async fn health_handler(
         "cache": state.cache.health(),
         "limits": state.limits.health(),
         "budgets": state.budgets.health(),
-        "mail": crate::mail::maintain::health(&state).await,
+        "mail": mail,
         "streams": state.streams.health(&state.bus),
     });
     // Without a notification, no key.
     if let (Some(notifications), Some(body)) = (notifications, body.as_object_mut()) {
         body.insert("notifications".to_string(), notifications);
+    }
+    // Without the storage: section, no key.
+    if let (Some(storage), Some(body)) = (storage, body.as_object_mut()) {
+        body.insert("storage".to_string(), storage);
     }
     axum::Json(body)
 }
@@ -1247,12 +1303,17 @@ mod method_override_tests {
             "things"
         }
         fn routes(&self) -> Router<AppState> {
-            Router::new().route(
-                "/{id}",
-                get(|| async { "show" })
-                    .put(|| async { "updated" })
-                    .delete(|| async { "deleted" }),
-            )
+            Router::new()
+                .route(
+                    "/{id}",
+                    get(|| async { "show" })
+                        .put(|| async { "updated" })
+                        .delete(|| async { "deleted" }),
+                )
+                .route(
+                    "/{id}/files",
+                    axum::routing::post(|body: String| async move { body }),
+                )
         }
     }
 
@@ -1300,6 +1361,49 @@ mod method_override_tests {
         // No `_method`: the route has no POST handler.
         let (status, _) = send(&router, form("_csrf=tok", true)).await;
         assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    fn multipart(path: &str, fields: &[(&str, &str)]) -> (Request<Body>, String) {
+        let mut body = String::new();
+        for (name, value) in fields {
+            body.push_str(&format!(
+                "--b0undary\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            ));
+        }
+        body.push_str("--b0undary--\r\n");
+        let request = Request::post(path)
+            .header(
+                header::CONTENT_TYPE,
+                "multipart/form-data; boundary=b0undary",
+            )
+            .header(header::COOKIE, "rwfw_csrf=tok")
+            .body(Body::from(body.clone()))
+            .unwrap();
+        (request, body)
+    }
+
+    #[tokio::test]
+    async fn a_multipart_form_without_turbo_reaches_the_handler_through_the_app() {
+        let router = app(false).await;
+        let file = "x".repeat(40_000);
+        let (request, body) = multipart("/things/1/files", &[("_csrf", "tok"), ("file", &file)]);
+        assert_eq!(send(&router, request).await, (StatusCode::OK, body));
+
+        let (request, _) = multipart("/things/1/files", &[("file", &file), ("_csrf", "tok")]);
+        assert_eq!(
+            send(&router, request).await,
+            (
+                StatusCode::FORBIDDEN,
+                "CSRF token missing: put the _csrf field first in a multipart form".to_string()
+            )
+        );
+
+        // `_method` is read only from a form-encoded body: a multipart form stays a POST.
+        let (request, _) = multipart("/things/1", &[("_csrf", "tok"), ("_method", "put")]);
+        assert_eq!(
+            send(&router, request).await.0,
+            StatusCode::METHOD_NOT_ALLOWED
+        );
     }
 
     #[tokio::test]

@@ -4,10 +4,76 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
-## 0.1.0-alpha.29 (unreleased)
+## 0.1.0-alpha.29 (2026-12-23)
+
+### Added
+
+- Storage ([docs/STORAGE.md](docs/STORAGE.md), `rwfw docs storage`). Files on named disks, declared in the
+  `storage:` section of the config: `local` (a folder, written whole or not at all, with the container layer and
+  the disk's identity checked at the boot), `s3` (AWS, R2 or another S3, its own client over `aws-sigv4`, behind
+  the new cargo feature `s3` of `rwfw-core`) and `memory` (development and tests). Without the section nothing
+  changes; with it the worker starts for the maintenance, and `build()`, `into_router()` and
+  `desktop::attach` refuse an app that would run none. Keys: `default`, `pending_hours` (24), `ticket_minutes`
+  (15), `url_minutes` (60), `max_file_mb` (10), `form_max_mb` (50), `upload_memory_mb` (256), `read_idle_secs`
+  (30) and `open_tickets_per_user` (50). A `production.yaml` may change a disk's driver: the keys of the other
+  driver, merged from `default.yaml`, are dropped, and a key that no driver has stops the boot. (R27)
+- `state.storage.put(Put::new(folder, body))` or `Put::at(key, body)` writes in stream, counts the bytes and
+  hashes them, and returns a `Pending`. `pending.claim_in(&tx)` makes it the app's in the transaction that
+  saves the reference; an object not claimed (a rollback, a crash, an abandoned upload) is deleted by the
+  maintenance after `pending_hours`. `delete_in(&tx, key)`, `delete_prefix_in` and `for_tenant(&scope)
+  .delete_all_in` write the delete in the transaction, and the maintenance does it after the commit, until it
+  can. A key never changes content: `put` never overwrites. Two core tables, from the migration
+  `202612220002_create_rwfw_storage`: `rwfw_storage_pending` and `rwfw_storage_disks`. (R27)
+- Reading: `get`, `get_range`, `head`, `exists`, `list`. Keys and locators (`<disk>:<key>`); `for_tenant(&scope)`
+  holds a `Storage` to `tenants/<segment>/`. (R27)
+- Serving: `url(key, Serve)` gives a signed URL that works for between half and all of `url_minutes`, the same
+  URL for half of it (on S3, the provider's presigned `GET`; on a local disk, the route
+  `/__rwfw/storage/<disk>/<key>` with `Range`, `ETag` and a 410 once expired); `respond(key, Serve, &headers)`
+  serves through the app; `public_url(key)` for a disk with `public_url`. `Serve::attachment(name)`, `inline()`,
+  `trusted()`, `.minutes(n)`, `.absolute()` and `.cache_public(..)`. A file is a download by default, with
+  `nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`; only the images of the inline list and
+  PDF may be inline, and only when their bytes match the type; SVG, HTML and the like are always downloads.
+  (R27)
+- Direct upload: `state.storage.direct_upload(&scope, DirectUpload::new(folder, &request)..)` emits an
+  `UploadTicket` (a presigned `PUT` on S3 with a disk that has `direct_upload: true`; a signed route on a local
+  disk), and `confirm(&scope, &token)` gives the `Pending` to claim. `<x-upload name url>` and `upload.js` do the
+  browser's part, with progress; an S3 disk with `direct_upload` adds its origin to the `connect-src` of
+  `security.content_security_policy`. `StorageError::field("name")` shows an error on a form's field. A
+  stream's refresh of the page (a message, or a gap of the bus) keeps the `<rwfw-upload>` as it is, with its
+  token. (R27)
+- `storage::Form`, an extractor that reads `multipart/form-data` in stream into the disk: `Rules`, `FileRule`
+  (`max_mb`, `max_bytes`, `types`, `optional`, `max_count`) and `FormData` (`parse`, `text`, `fields`, `take`,
+  `take_all`, `discard`). Limits: 64 KiB a text field, 1 MiB of text, 100 parts, `form_max_mb` for the body. An
+  error of a field reads the rest of the body before the answer. The text fields come back as `old`, and `_back`
+  is read. (R27)
+- `StorageError` and `From<StorageError> for AppError`. `rwfw storage check [<disk>]` (`__rwfw storage:check`)
+  writes, reads and deletes a probe on each disk and checks the bucket and its CORS; `/health` shows `storage`
+  (`table`, `disks`, `expired`, `oldest_secs`, `failing`, `oldest_failing_secs`, `last_errors`, `gone_disks`).
+  (R27)
+- Tests: `app.storage()` (`TestStorage`) with `files`, `bytes`, `assert_stored`, `assert_missing`, `pending`,
+  `assert_no_pending`, `upload`, `sweep`, `fail_next` and `fail_next_on`; `TestRequest::multipart(Multipart::new()
+  .text(..).file(..).no_file(..))` and `TestRequest::csrf_in_body()`, which also sends the `_csrf` field of a
+  `.form(..)` body. (R27)
+- `AppError::Conflict` (409), `AppError::BadGateway` (502, the body says only `Bad gateway`) and
+  `AppError::PayloadTooLarge` (413). `AppError` is `#[non_exhaustive]`, so nothing stops compiling, but a `match`
+  of the app on it now sends the three to its `_` arm: add arms where the app maps errors itself. (R27)
+- `rwfw new app` writes `config/default.yaml`, read in every environment and by the tests, with the `storage:`
+  section commented (a `local` disk on `storage/files`); the swap of that disk to S3, commented, in
+  `production.yaml`; the volume, commented, in `compose.yaml`; and `/storage/` in `.gitignore`. (R27)
+- A new agent skill, `rwfw-storage`, and a rule in the AGENTS.md block. The dogfood: `/demo/files` with
+  `<x-upload>`, `confirm` and `claim_in`, a plain multipart form read by `storage::Form`, and a delete button
+  with `delete_in`, over the table `demo_files`; the export job of `/demo/export` writes its CSV (`put`, then
+  `claim_in` in the job's transaction) and its page links it with `Serve::attachment`. (R27)
 
 ### Changed
 
+- CSRF: a `multipart/form-data` form posted without the `X-CSRF-Token` header (no Turbo) is accepted when its
+  first part is the right `_csrf` field and ends within the first 16 KiB of the body. Until now it was always a
+  403. Any other order, a preamble, a repeated `boundary` or a stalled read is a 403 with `CSRF token missing: put
+  the _csrf field first in a multipart form`. What passed before still passes. (R27)
+- The core has a config section `storage`. A module named `storage` that reads a section of that name with
+  `module_config` takes another name. A component `upload` of the app replaces the framework's. `/health` counts
+  the mail, the notifications and the storage together, with 2 s each. (R27)
 - On Postgres, `app.jobs()` runs each job in its transaction, as the worker does: `run_due()`, `drain()` and
   `perform(..)`. What the job writes through `ctx.db()` commits with its completion and goes back when it fails,
   `ctx.db().commit()` ends the transaction early, and the scope's settings are set in it. Until now the

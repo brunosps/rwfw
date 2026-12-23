@@ -41,6 +41,9 @@ Rules:
   an e-mail provider's SDK of the app's own.
 - A notice to a user (in the app and by mail) is a notification and `state.notify.send_in(&db, ..)`
   (`rwfw docs notifications`), never a notifications table or a bell of the app's own.
+- A file an app keeps (an export, an avatar, an upload) goes through `state.storage` (`rwfw docs storage`): a new
+  object is claimed with `claim_in` in the transaction, deleting is `delete_in` in the transaction, a key never
+  changes content, and the app keeps the locator; never a write to disk or an S3 client of the app's own.
 - A page that shows what others or a job change is `<x-stream>` with a channel declared in the module's
   `channels.rs` (`rwfw docs streams`), never a hand-written SSE route.
 - What other code does after a write is a listener of an event (`rwfw docs events`), not a call copied

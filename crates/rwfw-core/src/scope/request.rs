@@ -56,7 +56,8 @@ impl Scoping {
     }
 
     /// The pool of the requests' transactions: `None` on SQLite and in an app that serves no
-    /// request.
+    /// request. Only the harness reads it (`app.jobs()`).
+    #[cfg(feature = "testing")]
     pub(crate) fn pool(&self) -> Option<&DatabaseConnection> {
         self.pool.as_ref()
     }
