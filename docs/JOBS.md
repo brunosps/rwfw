@@ -312,11 +312,14 @@ steps.** Each step writes to the app's table and the next reads it by id.
 **What does not apply inside a chain** (nor in a batch). One error, `QueueError::NotInGroup { job, option }`:
 - `.scope(..)` on a step, because the scope is the chain's; a job type declared `unscoped` changes only itself;
 - `debounce` and `throttle` on any job of the group, the `catch` included;
-- `unique = "pending"` on a step: a retry would `supersede` it. Only `unique = "active"` holds;
+- `unique = "pending"` on the first step: a retry would `supersede` it. Only `unique = "active"` holds;
 - `key` and `run_at` on the steps after the first, and `key` on a callback, which would mean nothing later.
 
 A `Duplicate` or `HeldByDead` on the first step leaves no chain. The next steps and the `catch` are enqueued
-with no key.
+with no key, so the type's `unique` rule, `"pending"` included, does not apply to them.
+
+Other refusals when the chain is made: `QueueError::ChainSteps` for no step or more than 100, and
+`QueueError::TooFar` for a `delay` or an `expire_after` of more than 100 years on any job of a chain or a batch.
 
 **Failure, cancellation and retry.**
 - A step that dies, for any `dead_reason` (expired, `off` and `unknown_kind` too), stops the chain. The `catch`
@@ -326,7 +329,9 @@ with no key.
   a cancel was asked of it, and a step of a cancelled batch.
 - `rwfw jobs retry` of a dead step keeps the chain: if the step ends well, the chain goes on from there. A
   chain that has a `sensitive` step does not survive its row's death (see below), so the retried step runs by
-  itself.
+  itself, and the CLI cannot tell it from a job that never had a chain.
+- A step that completes but cannot get the lock of its batch's row in 5 s (or meets a deadlock) goes back with its
+  attempt given back, up to `jobs.max_releases`, and runs again: its `ctx.db()` work was undone with it.
 
 **`sensitive`.** The args of a sensitive step ride in the chain until the step is born. A job that is sensitive
 (a mail's is, by default) clears its args when it ends, and the chain goes where its args go: when a step, or
@@ -361,8 +366,9 @@ once, in the transaction of its own transition, and the same transaction enqueue
 calls for. The callbacks are jobs of the app; they go in once.
 
 **The API.**
-- `Batch::new(name)` (the name follows the rules of a job's name) with `.add(job)`, `.add_many(iter)` and
-  `.add_chain(chain)`, which counts the chain as one member.
+- `Batch::new(name)` (1 to 100 of `a-z`, `0-9`, `_`, `.`, `:` and `-`; else `QueueError::BatchName`) with
+  `.add(job)`, `.add_many(iter)` and `.add_chain(chain)`, which counts the chain as one member. The chain takes
+  the batch's scope and has no `.scope(..)` of its own.
 - `.then(job)`, `.catch(job)` and `.finally(job)`, all optional, and `.scope(scope)`.
 - `state.jobs.batch_in(&conn, batch)` returns `BatchEnqueued { id, added, duplicates }`. The batch's row and
   its members go in one transaction; the inserts go 1000 at a time. A member that a `unique = "active"` job
@@ -385,20 +391,25 @@ completes stops the chain, which counts as `cancelled`. A batch inside a chain i
 the batch goes on with the work.
 
 **What does not apply inside a batch.** The same as in a chain ([above](#chains)): `.scope(..)` on a member,
-`debounce` and `throttle` anywhere, `unique = "pending"` on a member, `key` on a callback.
+`debounce` and `throttle` anywhere, `unique = "pending"` on a member, `key` on a callback. The callbacks have no
+key, so the type's `unique` rule does not apply to them.
 
 **Failure, cancellation and retry.**
 - A member that dies counts as `failed`, once. The other members keep running: `cancel_batch_in` is what
   stops them.
 - `cancel_batch_in(&conn, id)` writes `cancelled_at`, asks the running members to stop, and cancels the waiting
   ones and counts them. `then` does not run; `finally` runs when the last member ends. A caller sees only its
-  tenant's batches.
-- `rwfw jobs retry` of a member that the batch counted already runs by itself: the batch does not change, and
-  the CLI says so. A finished batch is not reopened.
+  tenant's batches. On Postgres the cancel runs on the framework's connection, as `cancel_in` does, not in the
+  caller's transaction: a rollback of the caller does not undo it, and the batch must be committed already.
+- `rwfw jobs retry` of a member runs it by itself when the batch counted it already, and also when it ended
+  without a count yet (cancelled while waiting, before the maintenance saw it): the retry counts it first. The
+  batch's counters do not change after that, and the CLI says so. A finished batch is not reopened.
 
 **`sensitive` and the scope.** The members, the callbacks and the batch row take the batch's scope (the
 connection's, or `.scope(..)`). A sensitive member clears its args as always. The
-callbacks wait in the batch row and leave it when the batch finishes. `rwfw jobs batch` prints names only.
+callbacks wait in the batch row: the `catch` and the `then` leave it at the first death, the `then` at a cancel,
+and the rest when the batch finishes. Together they fit in `jobs.max_args_bytes` (`QueueError::BatchTooLarge`).
+`rwfw jobs batch` prints names only.
 
 **A fan-out across tenants** is one batch per tenant, since a batch has one scope:
 

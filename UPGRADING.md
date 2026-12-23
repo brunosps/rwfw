@@ -21,7 +21,10 @@ compatibility shim for one alpha when that is cheap; the section says when the s
    shows it. A test or an app that read the detail from the page outside development reads the log.
 6. **An app that overrides `components/stream`** passes on the `flash` attribute, from the shared prop
    `rwfw_flash_key`, to `<rwfw-stream>`; without it the refresh of that page does not bring the flash back.
-7. **`rwfw agents sync`** updates the skill `rwfw-jobs`, which now has chains and batches.
+7. **`enqueue_many_in` checks the tenant.** On Postgres, a set of plain jobs made from a transaction with a tenant
+   now refuses a job whose scope has another tenant (`QueueError::TenantMismatch`), as `enqueue_in` always did.
+   An app that hit this was enqueueing jobs outside their tenant: give them the transaction's scope.
+8. **`rwfw agents sync`** updates the skill `rwfw-jobs`, which now has chains and batches.
 
 ## 0.1.0-alpha.28 → 0.1.0-alpha.29
 

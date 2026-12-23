@@ -21,8 +21,11 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
   runs jobs in parallel with a count in `rwfw_job_batches`: `then` when all completed, `catch` at the first death,
   `finally` at the end; `.add_chain(chain)` counts a chain as one member and `cancel_batch_in(&conn, id)` stops the
   rest. `ctx.chain()` and `ctx.batch_id()` are for the log. Inside a group only `unique = "active"` holds, and
-  `.scope(..)`, `debounce`, `throttle` and `unique = "pending"` are `QueueError::NotInGroup`. A chain that is too big
-  is `QueueError::ChainTooLarge`. Sensitive steps keep their args out of every row once they are gone. The maintenance
+  `.scope(..)`, `debounce`, `throttle` and `unique = "pending"` (on the first step or a member) are
+  `QueueError::NotInGroup`. A chain that is too big is `QueueError::ChainTooLarge`, too many steps
+  `QueueError::ChainSteps`, callbacks too big `QueueError::BatchTooLarge`, a bad batch name `QueueError::BatchName`,
+  and a `delay` or `expire_after` of more than 100 years in a group `QueueError::TooFar`. A completion that cannot get
+  the batch's lock goes back with its attempt given back. Sensitive steps keep their args out of every row once they are gone. The maintenance
   counts what only it can see (a waiting member cancelled by `jobs:cancel`), closes a batch whose members were
   deleted, and deletes finished batches after `jobs.batch_days` (7). The worker does not start without the
   migration. (R28)
@@ -36,8 +39,9 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
   whose counters go live to the page. (R28)
 - The flash survives the refresh of a live page. The page that shows it keeps it for 120 s under a key, which
   `<x-stream>` sends back in `X-Rwfw-Flash`, so the refresh that follows a boot, a deploy, a reconnection or a
-  message right after a redirect shows the message and the errors again instead of morphing them away. Two
-  migrations: `202612230001_add_job_chains_and_batches` and `202612230002_add_shown_to_rwfw_flash`. (R37)
+  message right after a redirect shows the message and the errors again instead of morphing them away. (R37)
+- Two core migrations: `202612230001_add_job_chains_and_batches` (R28) and `202612230002_add_shown_to_rwfw_flash`
+  (R37).
 - `RwfwApp::app_host(pattern)`: with at least one, a host that matches no `app_host` and no `host(..)` gets 421
   Misdirected Request. IP literals, `localhost` and requests with no host still go to the app.
 - The router of `RwfwApp::host(..)` runs in the app's clock (the `TestApp`'s, with `travel`), next to `ClientIp`.
@@ -53,13 +57,15 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 ### Changed
 
 - `enqueue_many_in` with more than 1000 jobs goes in several `INSERT`s of 1000, with one notice per queue, in
-  one transaction (a savepoint inside one). Up to 1000 is still one statement. Nothing changes for the caller.
-  (R28)
+  one transaction (a savepoint inside one). Up to 1000 is still one statement on Postgres; on SQLite, where each
+  job is a statement, more than one job now goes in a transaction, so a failure leaves none. (R28)
 - `AppConfig::security()` returns `anyhow::Result<SecurityConfig>`. Callers add `?`. An app whose `security:` has
   a key of the wrong type now fails the boot where it used to run with the defaults (UPGRADING).
 
 ### Fixed
 
+- `enqueue_many_in` of plain jobs checks the session's tenant on Postgres, as `enqueue_in` does: a job of another
+  tenant made from a tenant's transaction is `QueueError::TenantMismatch` instead of going in (UPGRADING).
 - CSRF: the exemption for SSO now applies only to `/auth/sso/`, not to any path with an `/sso/` segment. A form
   post to `/o/acme/p/sso/save` is checked, and `_method` works on it.
 - A template error on a page shows its detail only in development; elsewhere the page is a plain 500 and the

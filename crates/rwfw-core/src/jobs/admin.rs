@@ -359,11 +359,13 @@ impl Admin {
         let mut queues = BTreeSet::new();
         let mut refused = 0;
         for id in &ids {
-            let counted = dispatch!(db, grouped(db, *id))?
-                .and_then(|grouped| grouped.counted.then_some(grouped.batch_id).flatten());
             match self.retry_one(*id, no_expire).await? {
                 Ok(queue) => {
                     writeln!(out, "Retried job #{id}")?;
+                    // Read after the retry, which counts a member that ended without a count: it
+                    // runs on its own as well as one the batch counted before.
+                    let counted = dispatch!(db, grouped(db, *id))?
+                        .and_then(|grouped| grouped.counted.then_some(grouped.batch_id).flatten());
                     if let Some(batch) = counted {
                         writeln!(
                             out,

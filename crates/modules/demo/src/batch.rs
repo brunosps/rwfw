@@ -162,7 +162,7 @@ pub async fn chain(
     db: ScopedDb,
     Form(params): Form<Params>,
 ) -> Result<Redirect, AppError> {
-    let ms = params.ms.unwrap_or(STEP_MS);
+    let ms = params.ms.unwrap_or(STEP_MS).min(5_000);
     let run = new_run(&db, "chain", 3).await?;
     let step = |label: &str| ChainStep {
         run,
@@ -189,7 +189,7 @@ pub async fn run(
     db: ScopedDb,
     Form(params): Form<Params>,
 ) -> Result<Redirect, AppError> {
-    let ms = params.ms.unwrap_or(ITEM_MS);
+    let ms = params.ms.unwrap_or(ITEM_MS).min(5_000);
     let fail = params.fail.is_some();
     let run = new_run(&db, "batch", ITEMS).await?;
     let made = state
