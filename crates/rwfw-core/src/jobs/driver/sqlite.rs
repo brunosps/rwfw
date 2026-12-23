@@ -1952,3 +1952,95 @@ pub(crate) async fn chained_count(
     .await?;
     get_int(&row, "n")
 }
+
+// --- the CLI of chains and batches (`admin_groups`) --------------------------------------------
+
+/// `jobs:batches`: the newest first.
+pub(crate) async fn batches(
+    db: &impl ConnectionTrait,
+    open: bool,
+    name: Option<&str>,
+    limit: u32,
+) -> Result<Vec<crate::jobs::admin_groups::BatchLine>, DbErr> {
+    let columns = crate::jobs::admin_groups::BATCH_COLUMNS;
+    let mut query = sql!("SELECT {columns:raw} FROM rwfw_job_batches WHERE 1 = 1");
+    if open {
+        query.push(sql!(" AND finished_at IS NULL"));
+    }
+    if let Some(name) = name {
+        let name = name.to_string();
+        query.push(sql!(" AND name = {name}"));
+    }
+    let limit = i64::from(limit);
+    query.push(sql!(" ORDER BY created_at DESC, id DESC LIMIT {limit}"));
+    let rows = query.all(db).await?;
+    rows.iter()
+        .map(crate::jobs::admin_groups::BatchLine::read)
+        .collect()
+}
+
+/// `jobs:batch`: one batch, with its callbacks.
+pub(crate) async fn batch_line(
+    db: &impl ConnectionTrait,
+    id: &str,
+) -> Result<Option<crate::jobs::admin_groups::BatchLine>, DbErr> {
+    let columns = crate::jobs::admin_groups::BATCH_COLUMNS;
+    let id = id.to_string();
+    let row = sql!("SELECT {columns:raw}, callbacks FROM rwfw_job_batches WHERE id = {id}")
+        .optional(db)
+        .await?;
+    row.as_ref()
+        .map(crate::jobs::admin_groups::BatchLine::read)
+        .transpose()
+}
+
+/// `jobs:batch`: the first members that did not complete.
+pub(crate) async fn batch_members(
+    db: &impl ConnectionTrait,
+    id: &str,
+    limit: i64,
+) -> Result<Vec<crate::jobs::admin_groups::Member>, DbErr> {
+    let id = id.to_string();
+    let rows = sql!(
+        "SELECT id, name, state, dead_reason FROM rwfw_jobs
+          WHERE batch_id = {id} AND state <> 'completed' ORDER BY id LIMIT {limit}"
+    )
+    .all(db)
+    .await?;
+    rows.iter()
+        .map(crate::jobs::admin_groups::Member::read)
+        .collect()
+}
+
+/// `jobs:cancel --batch`: the members that wait and the ones that run, before the cancel.
+pub(crate) async fn batch_live(
+    db: &impl ConnectionTrait,
+    id: &str,
+) -> Result<crate::jobs::admin_groups::Live, DbErr> {
+    let id = id.to_string();
+    let row = sql!(
+        "SELECT COUNT(CASE WHEN state IN ('scheduled', 'available') THEN 1 END) AS waiting,
+                COUNT(CASE WHEN state = 'running' THEN 1 END) AS running
+           FROM rwfw_jobs WHERE batch_id = {id}"
+    )
+    .one(db)
+    .await?;
+    crate::jobs::admin_groups::Live::read(&row)
+}
+
+/// `jobs:show` and `jobs:retry`: the chain and the batch of a row.
+pub(crate) async fn grouped(
+    db: &impl ConnectionTrait,
+    id: i64,
+) -> Result<Option<crate::jobs::admin_groups::Grouped>, DbErr> {
+    let row = sql!(
+        "SELECT j.chain, j.batch_id, j.batch_counted, b.name AS batch_name
+           FROM rwfw_jobs j LEFT JOIN rwfw_job_batches b ON b.id = j.batch_id
+          WHERE j.id = {id}"
+    )
+    .optional(db)
+    .await?;
+    row.as_ref()
+        .map(crate::jobs::admin_groups::Grouped::read)
+        .transpose()
+}

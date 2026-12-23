@@ -24,6 +24,7 @@
 //! migration `202612110001_create_rwfw_jobs`.
 
 pub(crate) mod admin;
+pub(crate) mod admin_groups;
 mod context;
 pub(crate) mod driver;
 mod enqueue;
