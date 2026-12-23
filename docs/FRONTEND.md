@@ -517,11 +517,37 @@ runs.
     Turbo (`data-turbo="false"`, or before Turbo loads) sends the field instead.
   - On `POST`, `PUT`, `PATCH` and `DELETE`, the middleware checks the header, or else the field of a
     form-encoded body, against the cookie (double-submit).
-  - A `multipart/form-data` form without Turbo has no header, and its field is not read, so it is refused.
+  - A `multipart/form-data` form without Turbo has no header: its `_csrf` field must be the **first part** of
+    the body, ending within the first 16 KiB, which browsers do when the field is the first in the form.
+    Any other order is a 403 (`CSRF token missing: put the _csrf field first in a multipart form`).
   - JSON requests, `/api/*` and SSO callbacks are exempt.
 - **Edit and delete:** a form with a `_method` field reaches the route's `PUT` or `DELETE` handler; see
   below.
 - **Busy label:** `data-turbo-submits-with="..."` gives the submit button a busy label with no JS.
+
+### A file: `<x-upload>`
+
+A form with a file uses `<x-upload>`. The browser sends the file straight to the storage, with a progress bar,
+and the form stays urlencoded: it carries only the ticket's token, in a hidden field of the same `name`.
+
+```jinja
+<form method="post" action="{{ route('/posts') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+  <x-field name="title" label="Title" :value="old.title | default('')" />
+  <x-upload name="cover" :url="route('/posts/uploads')" accept="image/png,image/jpeg" />
+  {% if errors.cover %}<p>{{ errors.cover }}</p>{% endif %}
+  <button type="submit">Save</button>
+</form>
+```
+
+- `name` and `url` (the app's route that emits the ticket) are required; `accept`, `multiple` (one ticket and
+  one hidden field per file) and `required` are optional. Two uploads on a page need two names.
+- The component holds the form's submit while a file goes, and sends it when the last one ends.
+- The handler confirms the token and claims the file: `rwfw docs storage`, "Direct upload". The app's
+  `components/upload/index.html.j2` replaces the framework's.
+- A multipart form posted to the server, for a client with no JavaScript, is `storage::Form` (`rwfw docs
+  storage`, "The form posted to the server"): `enctype="multipart/form-data"`, and with `data-turbo="false"` the
+  `_csrf` field first in the form.
 
 ### PUT, PATCH and DELETE from a form
 
@@ -619,9 +645,10 @@ The error's place is always there, hidden when empty, so [live validation](#live
 **Catalog.** In development, `GET /components` lists every discovered component and its declared props
 (a lightweight, npm-free "Storybook").
 
-**The framework's own.** rwfw brings one component, `<x-stream>` ("Real-time"), compiled into
-`rwfw-core`. The app's `web/templates/components/stream/index.html.j2` replaces it, as any app
-template replaces a lower one.
+**The framework's own.** rwfw brings `<x-stream>` ("Real-time"), `<x-bell />` (`rwfw docs notifications`)
+and `<x-upload>` ("A file: `<x-upload>`"), compiled into `rwfw-core`. The app's
+`web/templates/components/stream/index.html.j2` replaces `<x-stream>`, as any app template replaces a lower
+one.
 
 ---
 

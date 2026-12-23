@@ -207,6 +207,7 @@ pub fn run(
     write_file(&app_dir.join("README.md"), readme_md(&context))?;
     write_file(&app_dir.join("rwfw.toml"), rwfw_toml(&context))?;
     write_file(&app_dir.join("Cargo.toml"), workspace_cargo_toml(&context))?;
+    write_file(&app_dir.join("config/default.yaml"), default_yaml())?;
     write_file(
         &app_dir.join("config/development.yaml"),
         development_yaml(&context),
@@ -767,6 +768,7 @@ Example selected: `{example}` ({example_title}).
 - `rwfw.toml`: RWFW project metadata used by the CLI to find the app crate and modules directory.
 - `Cargo.toml`: Rust workspace with the app crate and local modules.
 - `.env.example`: local environment variables for generated integrations such as SSO providers.
+- `config/default.yaml`: config read in every environment, under the environment's file (the storage, commented).
 - `config/development.yaml`: local runtime config used by `rwfw dev`.
 - `config/production.yaml`: production runtime config used by the Docker image.
 {project_db_files}
@@ -1139,6 +1141,23 @@ fn runtime_role_yaml(context: &AppTemplateContext) -> String {
         ),
         DatabaseKind::Sqlite => String::new(),
     }
+}
+
+/// `config/default.yaml`: what every environment reads, the tests included, under the file of
+/// the environment. Only the storage, commented, for now.
+fn default_yaml() -> String {
+    r#"# Read in every environment, `cargo test` included, under config/<env>.yaml.
+
+# Files (`rwfw docs storage`): uploads and generated files on a disk. `local` keeps
+# them in storage/files, which .gitignore leaves out; `rwfw migrate` creates the
+# storage's tables, and the tests get a disk in memory of the same name.
+# storage:
+#   disks:
+#     files:
+#       driver: local
+#       root: storage/files
+"#
+    .to_string()
 }
 
 fn development_yaml(context: &AppTemplateContext) -> String {
@@ -1552,6 +1571,17 @@ app:
 #       tls: starttls
 #       username: apikey
 #       password_env: SMTP_PASSWORD
+
+# Files (`rwfw docs storage`): the `local` disk of config/default.yaml keeps them in
+# /app/storage/files, which needs the volume of compose.yaml. Or, on S3 (or R2, MinIO),
+# with the `s3` feature of rwfw-core and AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY
+# in the environment of the web and the worker:
+# storage:
+#   disks:
+#     files:
+#       driver: s3
+#       bucket: my-app-files
+#       region: us-east-1
 "#,
         runtime_role = runtime_role_yaml(context),
         app_title = context.app_title,
@@ -1906,6 +1936,44 @@ mod tests {
         let prod: serde_yaml::Value = serde_yaml::from_str(&production_yaml(&context)).unwrap();
         assert!(prod["app"]["url"].is_null());
         assert!(production_yaml(&context).contains("# url: "));
+    }
+
+    #[test]
+    fn the_storage_section_is_there_commented_on_the_same_root() {
+        let context = test_context();
+        // Uncommented, a commented `storage:` block.
+        let uncomment = |yaml: &str| {
+            let start = yaml
+                .find("# storage:")
+                .expect("a commented storage section");
+            let section: String = yaml[start..]
+                .lines()
+                .take_while(|line| line.starts_with('#'))
+                .map(|line| format!("{}\n", &line[2..]))
+                .collect();
+            serde_yaml::from_str::<serde_yaml::Value>(&section).unwrap()
+        };
+        let default = default_yaml();
+        assert!(
+            serde_yaml::from_str::<serde_yaml::Value>(&default)
+                .unwrap()
+                .is_null()
+        );
+        let files = &uncomment(&default)["storage"]["disks"]["files"];
+        assert_eq!(files["driver"].as_str(), Some("local"));
+        // Inside the `/storage/` that .gitignore leaves out, and, from the image's /app, in the
+        // volume of compose.yaml.
+        assert_eq!(files["root"].as_str(), Some("storage/files"));
+        assert!(gitignore().lines().any(|line| line == "/storage/"));
+        assert!(compose_yaml(&context).contains("#   - app-storage:/app/storage\n"));
+        assert!(dockerfile(&context).contains("WORKDIR /app\n"));
+
+        let production = production_yaml(&context);
+        let value: serde_yaml::Value = serde_yaml::from_str(&production).unwrap();
+        assert!(value["storage"].is_null(), "the swap stays commented");
+        let swap = &uncomment(&production)["storage"]["disks"]["files"];
+        assert_eq!(swap["driver"].as_str(), Some("s3"));
+        assert!(development_yaml(&context).find("storage:").is_none());
     }
 
     #[test]

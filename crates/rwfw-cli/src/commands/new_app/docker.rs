@@ -8,6 +8,7 @@ pub(super) fn gitignore() -> String {
 /data/*.db
 /data/*.db-wal
 /data/*.db-shm
+/storage/
 "#
     .to_string()
 }
@@ -124,9 +125,14 @@ pub(super) fn compose_yaml(context: &AppTemplateContext) -> String {
         condition: service_healthy
     ports:
       - "8080:8080"
+    # The files of a `local` storage disk outlive the container on a volume, on the
+    # root of config/production.yaml (`rwfw docs storage`).
+    # volumes:
+    #   - app-storage:/app/storage
 
 volumes:
   postgres-data:
+  # app-storage:
 "#,
         app_name = context.app_name,
         database = context.docker_database_name,

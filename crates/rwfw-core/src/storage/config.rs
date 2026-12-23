@@ -108,6 +108,28 @@ impl Default for Base {
     }
 }
 
+/// The keys of each driver but `driver`, as their structs below read them.
+const DRIVER_KEYS: &[(&str, &[&str])] = &[
+    ("local", &["root", "ephemeral"]),
+    ("memory", &[]),
+    (
+        "s3",
+        &[
+            "bucket",
+            "region",
+            "endpoint",
+            "public_endpoint",
+            "path_style",
+            "access_key_id_env",
+            "secret_access_key_env",
+            "direct_upload",
+            "public_url",
+            "timeout_secs",
+            "part_mb",
+        ],
+    ),
+];
+
 /// `driver: local`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -304,6 +326,21 @@ fn read_disk(value: config::Value, at: &str, name: &str) -> anyhow::Result<DiskC
         .clone()
         .into_string()
         .map_err(|error| anyhow::anyhow!("config `{at}` is invalid: `driver`: {error}"))?;
+    // The files of the config merge: a `production.yaml` that turns the `local` disk of
+    // `default.yaml` into `s3` still carries its `root`. A key of another driver is dropped; one
+    // that no driver has is still refused, so a typo stops the boot.
+    let own = DRIVER_KEYS
+        .iter()
+        .find(|(name, _)| *name == driver)
+        .map_or(&[][..], |(_, keys)| *keys);
+    let mut entries = entries;
+    entries.retain(|key, _| {
+        key == "driver"
+            || own.contains(&key.as_str())
+            || !DRIVER_KEYS
+                .iter()
+                .any(|(_, keys)| keys.contains(&key.as_str()))
+    });
     let value = config::Value::new(None, config::ValueKind::Table(entries));
     match driver.as_str() {
         "local" => {
@@ -650,8 +687,55 @@ mod tests {
         let message = error("storage:\n  disks:\n    a: { driver: local, root: x, colour: red }\n");
         assert!(message.contains("colour"), "{message}");
         assert!(message.contains("storage.disks.a"), "{message}");
-        let message = error("storage:\n  disks:\n    a: { driver: memory, root: x }\n");
-        assert!(message.contains("root"), "{message}");
+        let message = error("storage:\n  disks:\n    a: { driver: memory, colour: red }\n");
+        assert!(message.contains("colour"), "{message}");
+    }
+
+    /// `default.yaml` and then `production.yaml`, merged as the boot merges them.
+    fn merged(base: &str, over: &str) -> anyhow::Result<StorageConfig> {
+        let value = config::Config::builder()
+            .add_source(config::File::from_str(base, config::FileFormat::Yaml))
+            .add_source(config::File::from_str(over, config::FileFormat::Yaml))
+            .build()
+            .unwrap()
+            .get::<config::Value>("storage")
+            .unwrap();
+        read(value)
+    }
+
+    #[test]
+    fn another_file_changes_the_driver_and_the_keys_of_the_old_one_go() {
+        let base = "storage:\n  disks:\n    files: { driver: local, root: storage/files }\n";
+        // The `root` of the local disk stays in the merge, and the s3 disk does not take it.
+        let to_s3 =
+            "storage:\n  disks:\n    files: { driver: s3, bucket: my-bucket, region: us-east-1 }\n";
+        match merged(base, to_s3) {
+            Ok(config) => {
+                assert!(S3_ENABLED);
+                assert!(matches!(config.disks["files"], DiskConfig::S3(_)));
+            }
+            Err(error) => {
+                assert!(!S3_ENABLED);
+                assert!(
+                    error.to_string().contains("needs the `s3` feature"),
+                    "{error}"
+                );
+            }
+        }
+        let to_memory = "storage:\n  disks:\n    files: { driver: memory }\n";
+        assert!(matches!(
+            merged(base, to_memory).unwrap().disks["files"],
+            DiskConfig::Memory
+        ));
+        // And the other way: the keys of s3 do not reach a local disk.
+        let back = "storage:\n  disks:\n    files: { driver: local, root: storage/files }\n";
+        let config = merged(to_s3, back).unwrap();
+        assert!(matches!(config.disks["files"], DiskConfig::Local(_)));
+        // A key that no driver has is still refused, after the merge too.
+        let typo =
+            "storage:\n  disks:\n    files: { driver: s3, bucket: b-1, region: r, rot: x }\n";
+        let message = merged(base, typo).unwrap_err().to_string();
+        assert!(message.contains("rot"), "{message}");
     }
 
     #[test]

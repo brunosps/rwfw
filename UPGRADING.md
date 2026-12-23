@@ -11,6 +11,60 @@ compatibility shim for one alpha when that is cheap; the section says when the s
    the job's transaction, as in production, and the app's row-level security policies read them. A test that
    started a worker with `start_worker()` only to get the transaction can use `drain()`. SQLite does not change.
 
+Storage ([docs/STORAGE.md](docs/STORAGE.md), `rwfw docs storage`). **An app without a `storage:` section changes
+nothing:** no route, no table read, no worker. The steps below turn it on; steps 6 and 8 reach every app.
+
+2. **Turn storage on** (optional): add the section to `config/default.yaml`, with a `local` disk, and only what
+   changes to `production.yaml`:
+
+   ```yaml
+   storage:
+     default: files
+     disks:
+       files:
+         driver: local
+         root: storage/files
+   ```
+
+   A `production.yaml` that turns the disk into S3 gives only the S3 keys: the `root` that comes from
+   `default.yaml` is dropped. An S3 disk (`driver: s3`, `bucket`, `region`, and `endpoint` for R2 or MinIO)
+   needs the cargo feature in the app's `Cargo.toml`, `rwfw-core = { .., features = ["s3"] }`, and the two
+   credential variables (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or the names `access_key_id_env` and
+   `secret_access_key_env` give) in the web and in the worker. `driver: memory` only boots in `development`
+   and `test`. In production the boot also needs `RWFW_SECRET_KEY`, since it signs the URLs and the tickets.
+3. **Run `migrate`.** The core migration `202612220002_create_rwfw_storage` creates `rwfw_storage_pending` and
+   `rwfw_storage_disks`. Until it runs, an app with the section logs an `error` at the boot, and `put`,
+   `direct_upload` and `Form` fail with `StorageError::Database` telling to run `migrate`.
+4. **The worker.** The storage's maintenance runs in the worker, which now starts even when the app has no job.
+   An app whose `main.rs` does not start the worker (it builds the router and serves it itself, UPGRADING
+   0.1.0-alpha.20) stops at the boot unless `role: web`; a desktop app calls `attach_app` and not `attach`.
+5. **A volume for a `local` root in a container.** The web and the worker mount the same one at the `root`
+   (`/var/lib/app/files` in `production.yaml`). A root in the container's layer stops the boot in production
+   (`ephemeral: true` allows it, and the files go with the next deploy), and so does a folder that is not the
+   one the other roles see. Add `/storage/` to `.gitignore` for the development folder. `rwfw new app` now
+   writes a `config/default.yaml` with the section commented (a `local` disk on `storage/files`), the swap to
+   S3 commented in `production.yaml`, the volume commented in `compose.yaml` (on `/app/storage`, the image's
+   `storage/files`) and the `.gitignore` line; an app already generated adds them by hand. The tests read
+   `config/default.yaml` and `config/test.yaml`, so a section only in `development.yaml` leaves the tests
+   without storage.
+6. **`AppError` has three new variants:** `Conflict` (409), `BadGateway` (502) and `PayloadTooLarge` (413).
+   `AppError` is `#[non_exhaustive]`, so every `match` of the app on it already has a `_` arm and still
+   compiles; the three now fall into it. Where the app maps `AppError` itself (to another response, to a log
+   line, to an error page), add an arm for each. A handler that returns the error keeps working: the framework
+   answers 409, 502 (the body says only `Bad gateway`) and 413.
+7. **The bucket's CORS**, for the direct upload (`direct_upload: true` on an S3 disk): allow `PUT` from the
+   app's origin, with `content-type`, `content-disposition` and `if-none-match` as headers (the JSON is in
+   STORAGE.md, "Direct upload"). The framework adds the bucket's origin to the `connect-src` of the CSP by
+   itself. On AWS, add a lifecycle rule `AbortIncompleteMultipartUpload`. Then `rwfw storage check`, which
+   sends the preflight and fails with what the bucket answered.
+8. **CSRF of a multipart form.** A `multipart/form-data` form posted without Turbo used to be a 403 and now
+   passes with the `_csrf` field as its first part (the forms the framework writes have it at the top). Nothing
+   that passed stops passing. A test that sent the field by hand uses `.csrf_in_body()` now.
+9. **A module named `storage`** that reads the section `storage` with `module_config` takes another name: the
+   section belongs to the core. A component `components/upload/` of the app replaces the framework's
+   `<x-upload>`.
+10. **The agent skills**: `rwfw agents sync` writes the new `rwfw-storage`.
+
 ## 0.1.0-alpha.27 → 0.1.0-alpha.28
 
 Notifications, in the bell and by mail ([docs/NOTIFICATIONS.md](docs/NOTIFICATIONS.md), `rwfw docs

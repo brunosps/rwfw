@@ -37,6 +37,11 @@ description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, 
    - a test of a notification creates the user with `UserFactory` (a `Recipient::user` without a row
      in `auth_users` fails the test), then `app.notifications().assert_notified::<N>(to).await`,
      `assert_stored(..)` and, after `app.jobs().drain()`, `app.mail().last_to(..)`;
+   - a test of files looks with `app.storage()` (`assert_stored(locator)`, `assert_no_pending().await`,
+     `bytes(..)`): the browser's direct upload is `app.storage().upload(&ticket, bytes).await`, and
+     `app.travel(..)` then `sweep().await` tests what expires; a multipart form is
+     `app.post(path).multipart(Multipart::new().text(..).file(..))`, with `.csrf_in_body()` for one posted
+     without Turbo (the `rwfw-storage` skill);
    - a test of what the app publishes takes `let bus = app.bus().await;` before the request, then
      `bus.wait_for("orders.42").await`, and `bus.settle().await` before `bus.assert_not_delivered(..)`.
      Assert on channels, never on how many messages arrived. `bus.gap().await` tests what a subscriber

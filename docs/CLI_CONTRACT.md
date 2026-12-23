@@ -75,6 +75,19 @@ Like `rwfw jobs` and `rwfw cache`, these run inside the app's binary (`__rwfw ma
 which reads the config and the ledger `rwfw_mails`; `send-test` builds only the transport and sends a fixed
 message straight through it, without the queue. `rwfw docs mail`, "Commands", explains them.
 
+## Storage
+
+```bash
+rwfw storage check            # every disk of the storage: section
+rwfw storage check media      # one disk
+```
+
+It runs inside the app's binary (`__rwfw storage:check`), with the app's config and credentials, and talks
+to the provider: it writes, reads and deletes a probe on each disk, and on S3 also checks the bucket and,
+with `direct_upload`, its CORS from the origin of `app.url`. It checks every disk, prints `FAILED` and the
+error for each one that fails, and then exits non-zero.
+`rwfw docs storage`, "Maintenance", explains it.
+
 ## Guides and Coding Agents
 
 ```bash

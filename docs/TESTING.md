@@ -167,6 +167,8 @@ server would, and gives a `TestResponse`.
 | `.turbo_frame("id")` | the `Turbo-Frame` header |
 | `.accept_turbo_stream()` | the `Accept` Turbo sends with a form |
 | `.accept_json()` | `Accept: application/json` |
+| `.multipart(Multipart::new().text(..).file(..))` | a `multipart/form-data` body with its `Content-Length` (`rwfw docs storage`, "Tests") |
+| `.csrf_in_body()` | the CSRF token in the body, as a form without Turbo sends it: the first part `_csrf` of a multipart body, or a `_csrf` field of a `.form(..)` one; no header |
 | `.without_csrf()` | no CSRF token: a form post gets 403 |
 | `.from_ip("203.0.113.7")` | the address the request comes from, as the socket the server sees |
 
@@ -174,8 +176,9 @@ server would, and gives a `TestResponse`.
   sends; a cookie past its `Max-Age` or `Expires`, on the app's clock, is dropped. `app.cookie(name)`,
   `app.set_cookie(name, value)` and `app.remove_cookie(name)` reach it.
 - **CSRF.** A POST, PUT, PATCH or DELETE sends the token in `X-CSRF-Token`, so a test does not open
-  the page to read it. To post the `_csrf` field as a browser without Turbo does, open the page,
-  take `app.cookie("rwfw_csrf")` and send it with `.without_csrf()`.
+  the page to read it. To post the `_csrf` field as a browser without Turbo does, add `.csrf_in_body()`: it
+  takes the jar's token and sends it in the body, with no header. (Before 0.1.0-alpha.29 the way was to open
+  the page, take `app.cookie("rwfw_csrf")` and send it with `.without_csrf()`; that still works.)
 - **Host.** Requests go to `localhost`.
 - **Address.** Every request comes from `192.0.2.10` (TEST-NET-1, not a trusted proxy) unless
   `.from_ip(..)` says otherwise, so the limits by address count all of a test's requests in one key.
@@ -1079,6 +1082,34 @@ assert_eq!(app.mail().last_to(&ana.email).subject(), "Your order 1042 has shippe
   `app.channel_token("rwfw.notifications.{user}", &[("user", &id)], Some(user))`. A binary whose
   notification has `to_database` puts the bell in every signed-in page: a test that reads a page's
   `<rwfw-stream>` skips the one with `frame="rwfw-bell-.."`.
+
+## Storage
+
+`app.storage()` reads what the app stored (`rwfw docs storage`, "Tests"). Under the harness every disk of the
+`storage:` section is a `memory` with its name, so a test needs no folder and no credential; without the section
+`app.storage()` panics.
+
+```rust
+let ticket: UploadTicket = app
+    .post("/posts/uploads")
+    .json(&json!({ "filename": "cover.png", "content_type": "image/png", "byte_size": PNG.len() }))
+    .await
+    .assert_ok()
+    .json();
+app.storage().upload(&ticket, PNG).await;                  // the browser's PUT
+app.post("/posts").form(&[("title", "Hi"), ("cover", ticket.token.as_str())]).await.assert_redirect("/posts");
+app.storage().assert_stored(&Post::last(app.db()).await.cover);
+app.storage().assert_no_pending().await;
+```
+
+- `files(disk)`, `bytes(key)`, `assert_stored(key)` and `assert_missing(key)` look at the objects; `pending()`
+  and `assert_no_pending()` at the rows of `rwfw_storage_pending`: an object not claimed, a delete not done.
+- `app.travel(..)` past `storage.pending_hours`, then `app.storage().sweep().await`, deletes what nobody
+  claimed; a `delete_in` takes effect at a `sweep()`. The same `travel` expires a signed URL (410), and
+  `app.get(url)` follows the URL of a `memory` disk.
+- `app.storage().fail_next(StorageOp::Write)` makes the next operation fail once, as a provider's 503.
+- A form with a file: `app.post("/tickets").multipart(Multipart::new().text("title", "x").file("attachment",
+  "a.pdf", "application/pdf", PDF))`, with `.csrf_in_body()` for a form posted without Turbo.
 
 ## Commands
 
