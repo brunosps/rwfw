@@ -37,6 +37,25 @@ pub struct Queued<J> {
     pub info: JobInfo,
 }
 
+/// A batch's counters: `app.jobs().batch(id)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BatchInfo {
+    pub name: String,
+    pub total: u64,
+    /// Members that did not end yet.
+    pub pending: u64,
+    pub completed: u64,
+    /// Members that died.
+    pub failed: u64,
+    pub cancelled: u64,
+    /// A member died: the `catch` was enqueued.
+    pub caught: bool,
+    pub cancelled_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Every member ended and the callbacks were enqueued.
+    pub finished: bool,
+}
+
 impl TestApp {
     /// The app's jobs, to enqueue, run and assert. Panics when the router did not come from
     /// `RwfwApp::build`.
@@ -285,6 +304,73 @@ impl TestJobs {
                     );
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+
+    /// A batch's counters. Fails the test when the batch has no row.
+    #[track_caller]
+    pub fn batch<'a>(&'a self, id: &'a str) -> impl Future<Output = BatchInfo> + 'a {
+        let caller = Location::caller();
+        async move {
+            let db = &self.state.db;
+            let row = dispatch!(db, batch_row(db, id))
+                .unwrap_or_else(|error| panic!("{caller}: reading batch {id}: {error}"))
+                .unwrap_or_else(|| panic!("{caller}: no batch `{id}`"));
+            BatchInfo {
+                name: row.name,
+                total: row.total as u64,
+                pending: row.pending as u64,
+                completed: row.completed as u64,
+                failed: row.failed as u64,
+                cancelled: row.cancelled as u64,
+                caught: row.caught,
+                cancelled_at: row.cancelled_at,
+                finished: row.finished,
+            }
+        }
+    }
+
+    /// Fails unless every member of the batch ended and its callbacks went in.
+    #[track_caller]
+    pub fn assert_batch_finished<'a>(&'a self, id: &'a str) -> impl Future<Output = ()> + 'a {
+        let caller = Location::caller();
+        async move {
+            let info = self.batch(id).await;
+            if !info.finished {
+                panic!("{caller}: batch `{id}` is not finished: {info:?}");
+            }
+        }
+    }
+
+    /// Fails when the batch is finished.
+    #[track_caller]
+    pub fn assert_batch_open<'a>(&'a self, id: &'a str) -> impl Future<Output = ()> + 'a {
+        let caller = Location::caller();
+        async move {
+            let info = self.batch(id).await;
+            if info.finished {
+                panic!("{caller}: batch `{id}` is finished: {info:?}");
+            }
+        }
+    }
+
+    /// Fails unless a job of type `A` waits (or ran and failed) with `B` as the next step of its
+    /// chain.
+    #[track_caller]
+    pub fn assert_chained<A: Job, B: Job>(&self) -> impl Future<Output = ()> + '_ {
+        let caller = Location::caller();
+        async move {
+            let db = &self.state.db;
+            let found = dispatch!(db, chained_count(db, A::NAME, B::NAME))
+                .unwrap_or_else(|error| panic!("{caller}: reading rwfw_jobs: {error}"));
+            if found == 0 {
+                panic!(
+                    "{caller}: no job `{}` has `{}` as the next step of its chain; {}",
+                    A::NAME,
+                    B::NAME,
+                    self.summary(caller).await
+                );
             }
         }
     }
@@ -563,6 +649,11 @@ impl Ran {
     /// The attempts that left the job dead.
     pub fn dead(&self) -> usize {
         self.count(|settled| matches!(settled, Settled::Dead(_)))
+    }
+
+    /// The attempts that left the job cancelled.
+    pub fn cancelled(&self) -> usize {
+        self.count(|settled| *settled == Settled::Cancelled)
     }
 
     /// The names of the jobs run, in order.

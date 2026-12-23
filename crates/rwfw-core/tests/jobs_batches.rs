@@ -573,3 +573,164 @@ async fn the_brake_counts_the_members_of_a_batch() {
     assert!(matches!(error, QueueError::Backlog { .. }), "{error}");
     assert_eq!(count(&app, "true").await, 8);
 }
+
+#[rwfw_macros::test(app = app)]
+async fn the_harness_reads_a_batch_and_a_chain(app: TestApp) {
+    let made = start(&app, Batch::new("h").add(note("a")).then(note("t"))).await;
+    let jobs = app.jobs();
+    jobs.assert_batch_open(&made.id).await;
+    let info = jobs.batch(&made.id).await;
+    assert_eq!((info.name.as_str(), info.total, info.pending), ("h", 1, 1));
+    assert!(!info.caught && info.cancelled_at.is_none());
+    jobs.drain().await.assert_all_completed();
+    jobs.assert_batch_finished(&made.id).await;
+
+    let tx = Scope::new().tenant("acme").begin(app.db()).await.unwrap();
+    jobs.handle()
+        .chain_in(
+            &tx,
+            Chain::new()
+                .then(Step { label: "x".into() })
+                .then(note("y")),
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    jobs.assert_chained::<Step, Record>().await;
+}
+
+/// A member that cancels itself counts as cancelled, and `then` does not run.
+#[rwfw_macros::test(app = app)]
+async fn a_member_that_cancels_itself_counts_cancelled(app: TestApp) {
+    let made = start(
+        &app,
+        Batch::new("quit")
+            .add(Quit)
+            .add(note("a"))
+            .then(note("then"))
+            .finally(note("finally")),
+    )
+    .await;
+    let ran = app.jobs().drain().await;
+    assert_eq!(ran.cancelled(), 1);
+    assert_eq!(
+        batch_row(&app, &made.id).await.unwrap(),
+        rows(2, 0, 1, 0, 1, true)
+    );
+    let seen = labels(&app).await;
+    assert!(
+        seen.contains(&"finally".to_string()) && !seen.contains(&"then".to_string()),
+        "{seen:?}"
+    );
+}
+
+// --- Postgres only --------------------------------------------------------------------------------
+
+/// A job that makes a chain and a batch in its transaction and then fails leaves neither.
+#[rwfw_macros::test(app = app)]
+async fn a_parent_that_fails_leaves_no_child_on_postgres(app: TestApp) {
+    if !postgres(&app) {
+        return;
+    }
+    app.jobs().handle().enqueue(Spawner).await.unwrap();
+    let ran = app.jobs().drain().await;
+    assert_eq!(ran.dead(), 1);
+    assert_eq!(count(&app, "name = 'test.record'").await, 0);
+    let batches = sql!("SELECT COUNT(*) AS n FROM rwfw_job_batches")
+        .one(app.db())
+        .await
+        .unwrap()
+        .try_get::<i64>("", "n")
+        .unwrap();
+    assert_eq!(batches, 0);
+}
+
+async fn finished(app: &TestApp, id: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        if app.jobs().batch(id).await.finished {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "batch {id} did not finish"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+/// Two workers finish the last members of a batch at the same moment: `then` runs once.
+#[rwfw_macros::test(app = app)]
+async fn two_workers_finishing_the_last_members_run_then_once_on_postgres(app: TestApp) {
+    if !postgres(&app) {
+        return;
+    }
+    let other = app.another_instance(build_router).await;
+    let made = start(
+        &app,
+        Batch::new("two")
+            .add_many((0..200).map(|n| note(&format!("m{n}"))))
+            .then(note("then"))
+            .finally(note("finally")),
+    )
+    .await;
+    let theirs = other.jobs();
+    let mine = app.jobs();
+    let _a = mine.start_worker().await;
+    let _b = theirs.start_worker().await;
+    finished(&app, &made.id).await;
+    mine.wait_idle().await;
+    theirs.wait_idle().await;
+    let seen = labels(&app).await;
+    assert_eq!(seen.iter().filter(|label| *label == "then").count(), 1);
+    assert_eq!(seen.iter().filter(|label| *label == "finally").count(), 1);
+    assert_eq!(seen.len(), 202);
+    assert_eq!(
+        batch_row(&app, &made.id).await.unwrap(),
+        rows(200, 0, 200, 0, 0, true)
+    );
+}
+
+/// Review finding: `cancel_batch_in` deadlock. Members finish on two workers while the batch is
+/// cancelled: no deadlock, every member is counted once, and `then` does not run after a cancel.
+#[rwfw_macros::test(app = app)]
+async fn cancelling_a_batch_while_members_finish_does_not_deadlock_on_postgres(app: TestApp) {
+    if !postgres(&app) {
+        return;
+    }
+    let other = app.another_instance(build_router).await;
+    let made = start(
+        &app,
+        Batch::new("race")
+            .add_many((0..400).map(|n| note(&format!("m{n}"))))
+            .then(note("then"))
+            .finally(note("finally")),
+    )
+    .await;
+    let theirs = other.jobs();
+    let mine = app.jobs();
+    let _a = mine.start_worker().await;
+    let _b = theirs.start_worker().await;
+    let tx = Scope::new().tenant("acme").begin(app.db()).await.unwrap();
+    assert!(mine.handle().cancel_batch_in(&tx, &made.id).await.unwrap());
+    tx.commit().await.unwrap();
+    finished(&app, &made.id).await;
+    mine.wait_idle().await;
+    theirs.wait_idle().await;
+    let info = mine.batch(&made.id).await;
+    assert_eq!(info.pending, 0);
+    assert_eq!(
+        info.completed + info.failed + info.cancelled,
+        400,
+        "{info:?}"
+    );
+    assert_eq!(count(&app, uncounted(&app)).await, 0);
+    let seen = labels(&app).await;
+    assert_eq!(seen.iter().filter(|label| *label == "finally").count(), 1);
+    if info.cancelled_at.is_some() {
+        assert!(
+            !seen.contains(&"then".to_string()),
+            "then ran after a cancel"
+        );
+    }
+}

@@ -188,6 +188,42 @@ pub async fn command(app: &TestApp, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// Answers that it is not needed.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Quit;
+
+#[job(name = "test.quit", attempts = 1)]
+impl Job for Quit {
+    async fn run(self, _ctx: JobContext) -> Result<(), JobError> {
+        Err(JobError::cancel("not needed"))
+    }
+}
+
+/// Makes a chain and a batch in its own transaction, then fails: on Postgres they go back with it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Spawner;
+
+#[job(name = "test.spawner", attempts = 1)]
+impl Job for Spawner {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        use rwfw_core::jobs::{Batch, Chain};
+        let jobs = &ctx.state().jobs;
+        jobs.chain_in(
+            ctx.db(),
+            Chain::new().then(note("child")).then(note("child2")),
+        )
+        .await
+        .map_err(JobError::fatal)?;
+        jobs.batch_in(
+            ctx.db(),
+            Batch::new("spawned").add(note("kid")).then(note("then")),
+        )
+        .await
+        .map_err(JobError::fatal)?;
+        Err(JobError::fatal(anyhow::anyhow!("after spawning")))
+    }
+}
+
 pub async fn build_router(config: AppConfig) -> anyhow::Result<Router> {
     RwfwApp::new(config).module(Box::new(Shop)).build().await
 }

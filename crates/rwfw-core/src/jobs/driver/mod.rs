@@ -262,6 +262,34 @@ pub(crate) struct Unsettled {
     pub unfinished_chain: Option<String>,
 }
 
+/// A batch's row, for the test harness.
+#[derive(Debug, Clone)]
+pub(crate) struct BatchRow {
+    pub name: String,
+    pub total: i64,
+    pub pending: i64,
+    pub completed: i64,
+    pub failed: i64,
+    pub cancelled: i64,
+    pub caught: bool,
+    pub cancelled_at: Option<DateTime<Utc>>,
+    pub finished: bool,
+}
+
+pub(crate) fn batch_row_from(row: &QueryResult) -> Result<BatchRow, DbErr> {
+    Ok(BatchRow {
+        name: row.try_get("", "name")?,
+        total: get_int(row, "total")?,
+        pending: get_int(row, "pending")?,
+        completed: get_int(row, "completed")?,
+        failed: get_int(row, "failed")?,
+        cancelled: get_int(row, "cancelled")?,
+        caught: get_time(row, "caught_at")?.is_some(),
+        cancelled_at: get_time(row, "cancelled_at")?,
+        finished: get_time(row, "finished_at")?.is_some(),
+    })
+}
+
 /// A running job whose lease lapsed, for the reaper.
 #[derive(Debug, Clone)]
 pub(crate) struct Lapsed {

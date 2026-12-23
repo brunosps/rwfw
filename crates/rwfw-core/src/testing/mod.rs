@@ -55,7 +55,7 @@ pub use cache::{TestCache, TestLimits};
 pub use database::{KEEP_DATABASE, TEST_DATABASE_URL};
 pub use events::TestEvents;
 pub use factory::{Factory, FactoryBuilder, Row, TEST_SEED};
-pub use jobs::{Perform, Performed, Queued, Ran, TestJobs, WorkerGuard};
+pub use jobs::{BatchInfo, Perform, Performed, Queued, Ran, TestJobs, WorkerGuard};
 pub use mail::{TestMail, TestTransport};
 pub use notifications::{NotificationRun, RenderedNotification, RenderedRow, TestNotifications};
 pub use presence::TestStreams;

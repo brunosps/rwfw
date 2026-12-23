@@ -1920,3 +1920,35 @@ pub(crate) async fn purge_batches(
     .execute(conn)
     .await
 }
+
+/// A batch's counters, for the test harness.
+pub(crate) async fn batch_row(
+    conn: &impl ConnectionTrait,
+    id: &str,
+) -> Result<Option<super::BatchRow>, DbErr> {
+    let id = id.to_string();
+    let row = sql!(
+        "SELECT name, total, pending, completed, failed, cancelled, caught_at, cancelled_at,
+                finished_at
+           FROM rwfw_job_batches WHERE id = {id}"
+    )
+    .optional(conn)
+    .await?;
+    row.as_ref().map(super::batch_row_from).transpose()
+}
+
+/// How many jobs named `first` have a chain whose next step is named `next`.
+pub(crate) async fn chained_count(
+    conn: &impl ConnectionTrait,
+    first: &str,
+    next: &str,
+) -> Result<i64, DbErr> {
+    let (first, next) = (first.to_string(), next.to_string());
+    let row = sql!(
+        "SELECT COUNT(*) AS n FROM rwfw_jobs
+          WHERE name = {first} AND json_extract(chain, '$.steps[0].name') = {next}"
+    )
+    .one(conn)
+    .await?;
+    get_int(&row, "n")
+}
