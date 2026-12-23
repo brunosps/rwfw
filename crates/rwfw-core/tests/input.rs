@@ -240,7 +240,8 @@ async fn a_form_with_errors_goes_back_to_its_page_with_errors_and_old(app: TestA
     // The page took the flash and cleared the cookie.
     assert_eq!(app.cookie("rwfw_flash"), None);
 
-    // The same token again finds nothing.
+    // The same token again finds nothing: the page showed the row (it stays, bound to that
+    // render, for the stream's refresh), so the cookie's token no longer reads it (R37).
     app.set_cookie("rwfw_flash", &token);
     let again = page_props(&app).await;
     assert_eq!(again["errors"], json!({}));
