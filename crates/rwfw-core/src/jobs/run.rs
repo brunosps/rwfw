@@ -485,7 +485,7 @@ impl Runner {
             options: &options,
             hook: false,
             scope,
-            clear_args: row.sensitive.then_some((dead_id, runs)),
+            clear_args: (row.sensitive || row.chain_sensitive).then_some((dead_id, runs)),
         };
         let on_dead = job_type.registration.on_dead;
         self.run_plan(plan, stop, fenced, move |ctx| on_dead(args, ctx, failure))
@@ -755,7 +755,8 @@ impl Runner {
         let fence = self.fence_of(plan.claimed);
         let delete = self.jobs().config().retention.completed_hours == 0;
         let now = self.now();
-        if !dispatch!(tx, complete(tx, &fence, delete, now))? {
+        let count = plan.claimed.batch.is_some();
+        if dispatch!(tx, complete(tx, &fence, delete, count, now))?.is_none() {
             return Ok(false);
         }
         if let Some((dead_id, runs)) = plan.clear_args {
@@ -1010,8 +1011,10 @@ impl Runner {
         match transition {
             Transition::Complete => {
                 let delete = self.jobs().config().retention.completed_hours == 0;
+                let count = claimed.batch.is_some();
                 Ok(
-                    if dispatch!(control, complete(control, &fence, delete, now))? {
+                    if dispatch!(control, complete(control, &fence, delete, count, now))?.is_some()
+                    {
                         tracing::debug!(target: TARGET, "job completed");
                         Settled::Completed
                     } else {
@@ -1021,7 +1024,8 @@ impl Runner {
             }
             Transition::Back { back, settled, due } => {
                 let tx = control.begin().await?;
-                match dispatch!(&tx, back(&tx, &fence, back, now)) {
+                let count = claimed.batch.is_some();
+                match dispatch!(&tx, back(&tx, &fence, back, count, now)) {
                     Ok(BackDone::State(state)) => {
                         if state == "available" {
                             self.jobs()
@@ -1047,7 +1051,7 @@ impl Runner {
                     }
                     Err(error) if driver::is_unique_violation(&error) => {
                         tx.rollback().await?;
-                        match dispatch!(control, supersede(control, &fence, now))? {
+                        match dispatch!(control, supersede(control, &fence, count, now))? {
                             Some(newer) => {
                                 tracing::info!(
                                     target: TARGET,
@@ -1069,7 +1073,8 @@ impl Runner {
                 hook,
             } => {
                 let tx = control.begin().await?;
-                match dispatch!(&tx, dead(&tx, &fence, reason, error, *hook, now))? {
+                let count = claimed.batch.is_some();
+                match dispatch!(&tx, dead(&tx, &fence, reason, error, *hook, count, now))? {
                     Some((state, row)) => {
                         if state == "dead" && *hook {
                             dispatch!(&tx, insert_hook(&tx, claimed.id, &row, now))?;
@@ -1098,7 +1103,8 @@ impl Runner {
                 }
             }
             Transition::Cancel { reason } => {
-                if dispatch!(control, cancel_running(control, &fence, reason, now))? {
+                let count = claimed.batch.is_some();
+                if dispatch!(control, cancel_running(control, &fence, reason, count, now))? {
                     tracing::info!(target: TARGET, "job #{} cancelled: {reason}", claimed.id);
                     Ok(Settled::Cancelled)
                 } else {

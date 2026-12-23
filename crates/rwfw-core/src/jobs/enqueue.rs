@@ -249,6 +249,9 @@ struct Outcome {
 /// How many times an insert is tried again when the job that held its key ended in between.
 const KEY_TRIES: usize = 3;
 
+/// The most jobs of one `INSERT`: `enqueue_many_in` and a batch's members go in slices of this.
+pub(crate) const SLICE: usize = 1000;
+
 impl Jobs {
     pub(crate) fn new(
         db: DatabaseConnection,
@@ -359,7 +362,7 @@ impl Jobs {
         let now = self.now();
         let mut out = Vec::with_capacity(prepared.len());
         let mut wake: Vec<String> = Vec::new();
-        for batch in prepared.chunks(1000) {
+        for batch in prepared.chunks(SLICE) {
             debug_assert!(batch.iter().all(|p| matches!(p.dedupe, Dedupe::None)));
             let rows: Vec<NewJob> = batch.iter().map(|p| p.job.clone()).collect();
             let ids = dispatch!(connection, insert_many(connection, &rows, now))?;
@@ -406,6 +409,9 @@ impl Jobs {
     /// `debounce`), and the keys go in order, so two of these at once do not deadlock. The
     /// results follow the order given, as calls one by one would: the first job of a key gets
     /// `New` (or what the key's state gives), the later ones `Duplicate` or `Merged`.
+    ///
+    /// Up to 1000 plain jobs go in one statement. More, or jobs under a rule, go in several: they
+    /// run in a transaction (a savepoint inside one), so a failure leaves none of them.
     pub async fn enqueue_many_in<C: JobConnection, J: Job>(
         &self,
         conn: &C,
@@ -420,24 +426,56 @@ impl Jobs {
             return Ok(Vec::new());
         }
         let connection = conn.__connection();
+        let several = if matches!(prepared[0].dedupe, Dedupe::None) {
+            prepared.len() > SLICE
+        } else {
+            prepared.len() > 1
+        };
+        if !several {
+            return self.enqueue_set(connection, &prepared, J::NAME).await;
+        }
+        let tx = connection.begin().await?;
+        match self.enqueue_set(&tx, &prepared, J::NAME).await {
+            Ok(results) => {
+                tx.commit().await?;
+                Ok(results)
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// The statements of `enqueue_many_in`, on a connection that is already the transaction
+    /// they need.
+    async fn enqueue_set<C: ConnectionTrait + TransactionTrait>(
+        &self,
+        connection: &C,
+        prepared: &[Prepared],
+        name: &'static str,
+    ) -> Result<Vec<Enqueued>, QueueError> {
         let now = self.now();
         let mut results: Vec<Option<Enqueued>> = vec![None; prepared.len()];
         let mut wake: Vec<String> = Vec::new();
         let dedupe = prepared[0].dedupe;
         if matches!(dedupe, Dedupe::None) {
-            let rows: Vec<NewJob> = prepared.iter().map(|p| p.job.clone()).collect();
-            let ids = dispatch!(connection, insert_many(connection, &rows, now))?;
-            if ids.len() != rows.len() {
-                return Err(QueueError::Database(DbErr::Custom(format!(
-                    "enqueue_many_in: {} jobs went in of {}; a tenant guard refused the rest",
-                    ids.len(),
-                    rows.len()
-                ))));
-            }
-            for (index, (id, available)) in ids.into_iter().enumerate() {
-                results[index] = Some(Enqueued::New(JobId(id)));
-                if available {
-                    wake.push(prepared[index].job.queue.clone());
+            for (slice, batch) in prepared.chunks(SLICE).enumerate() {
+                let rows: Vec<NewJob> = batch.iter().map(|p| p.job.clone()).collect();
+                let ids = dispatch!(connection, insert_many(connection, &rows, now))?;
+                if ids.len() != rows.len() {
+                    return Err(QueueError::Database(DbErr::Custom(format!(
+                        "enqueue_many_in: {} jobs went in of {}; a tenant guard refused the rest",
+                        ids.len(),
+                        rows.len()
+                    ))));
+                }
+                for (index, (id, available)) in ids.into_iter().enumerate() {
+                    let index = slice * SLICE + index;
+                    results[index] = Some(Enqueued::New(JobId(id)));
+                    if available {
+                        wake.push(prepared[index].job.queue.clone());
+                    }
                 }
             }
         } else {
@@ -487,7 +525,7 @@ impl Jobs {
         tracing::debug!(
             target: TARGET,
             count = prepared.len(),
-            job.name = J::NAME,
+            job.name = name,
             "jobs enqueued"
         );
         self.wake(connection, wake.iter().map(String::as_str))
@@ -740,6 +778,8 @@ impl Jobs {
                 after_dead_secs: after_dead.map(|after| after.as_secs_f64()),
                 schedule: enqueue.schedule.clone(),
                 scheduled_for: enqueue.scheduled_for,
+                chain: None,
+                batch_id: None,
             },
         })
     }

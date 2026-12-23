@@ -82,6 +82,12 @@ impl Worker {
                  the app's `migrate` command"
             );
         }
+        if !dispatch!(&db, batches_exist(&db)).map_err(anyhow::Error::from)? {
+            anyhow::bail!(
+                "the rwfw_job_batches table or the chain columns of rwfw_jobs are missing \
+                 (rwfw_jobs is older than this rwfw): run the app's `migrate` command"
+            );
+        }
         let queues = registry.worked_queues(&config);
         for queue in registry.unused_listed_queues(&config) {
             tracing::warn!(

@@ -279,6 +279,18 @@ fn an_older_table_says_to_run_migrate() {
         message
     );
     assert_eq!(
+        outdated("column \"chain\" of relation \"rwfw_jobs\" does not exist"),
+        message
+    );
+    assert_eq!(
+        outdated("table rwfw_jobs has no column named batch_id"),
+        message
+    );
+    assert_eq!(
+        outdated("relation \"public.rwfw_job_batches\" does not exist"),
+        "the rwfw_jobs table is missing: run the app's `migrate` command"
+    );
+    assert_eq!(
         outdated("relation \"public.rwfw_jobs\" does not exist"),
         "the rwfw_jobs table is missing: run the app's `migrate` command"
     );

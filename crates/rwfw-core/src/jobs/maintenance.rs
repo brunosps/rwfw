@@ -52,7 +52,8 @@ pub(crate) async fn reap(
             Err(error) if driver::is_unique_violation(&error) => {
                 savepoint.rollback().await?;
                 let savepoint = tx.begin().await?;
-                let newer = dispatch!(&savepoint, supersede(&savepoint, &fence, now))?;
+                let count = row.batch.is_some();
+                let newer = dispatch!(&savepoint, supersede(&savepoint, &fence, count, now))?;
                 savepoint.commit().await?;
                 if let Some(newer) = newer {
                     tracing::info!(
@@ -111,7 +112,9 @@ async fn reap_one(
             DeadReason::Exhausted
         };
         let reason = reason.as_str();
-        if let Some((state, dead)) = dispatch!(conn, dead(conn, fence, reason, &error, hook, now))?
+        let count = row.batch.is_some();
+        if let Some((state, dead)) =
+            dispatch!(conn, dead(conn, fence, reason, &error, hook, count, now))?
             && state == "dead"
         {
             if hook {
@@ -143,7 +146,8 @@ async fn reap_one(
         release: false,
         decode_failure: false,
     };
-    match dispatch!(conn, back(conn, fence, &back, now))? {
+    let count = row.batch.is_some();
+    match dispatch!(conn, back(conn, fence, &back, count, now))? {
         driver::BackDone::State(state) => {
             tracing::warn!(
                 target: TARGET,
@@ -184,11 +188,12 @@ async fn expire(jobs: &Jobs, db: &DatabaseConnection) -> Result<(), DbErr> {
             let savepoint = tx.begin().await?;
             let result = async {
                 let error = "expired before it ran";
-                if let Some(row) = dispatch!(
+                if let Some(dead) = dispatch!(
                     &savepoint,
                     dead_waiting(&savepoint, id, "expired", error, hook, now)
                 )? && hook
                 {
+                    let row = dead.row;
                     dispatch!(&savepoint, insert_hook(&savepoint, id, &row, now))?;
                     jobs.wake(&savepoint, [row.queue.as_str()])
                         .await

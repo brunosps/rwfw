@@ -161,6 +161,14 @@ name = "jobs"
 required-features = ["testing"]
 
 [[test]]
+name = "jobs_chains"
+required-features = ["testing"]
+
+[[test]]
+name = "jobs_batches"
+required-features = ["testing"]
+
+[[test]]
 name = "schedule"
 required-features = ["testing"]
 

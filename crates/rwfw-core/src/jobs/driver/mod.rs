@@ -65,6 +65,11 @@ pub(crate) struct NewJob {
     /// The schedule that enqueued the job, and the time it was for (R20).
     pub schedule: Option<String>,
     pub scheduled_for: Option<DateTime<Utc>>,
+    /// The chain this job is a step of, as stored (R28).
+    pub chain: Option<serde_json::Value>,
+    /// The batch this job is a member of, and still owes a count to. A step that continues a
+    /// chain already counted is born without one: it runs on its own.
+    pub batch_id: Option<String>,
 }
 
 /// What an insert of the plain or unique form gave.
@@ -112,6 +117,19 @@ pub(crate) struct Claimed {
     pub attempted_at: DateTime<Utc>,
     pub schedule: Option<String>,
     pub scheduled_for: Option<DateTime<Utc>>,
+    /// The chain column as the claim read it: what `complete` clears and the next step carries.
+    pub chain: Option<serde_json::Value>,
+    /// The batch the job still owes a count to: `None` for a job outside a batch, and for a
+    /// member that was already counted (a retry of it runs on its own).
+    pub batch: Option<String>,
+}
+
+impl Claimed {
+    /// Whether the job's end has to go through the group's settle: it is a chain step or an
+    /// uncounted batch member.
+    pub(crate) fn grouped(&self) -> bool {
+        self.chain.is_some() || self.batch.is_some()
+    }
 }
 
 /// The fence of every transition after the claim: the run that owns the row. The reaper fences
@@ -184,6 +202,17 @@ pub(crate) struct DeadRow {
     pub runs: i32,
 }
 
+/// A waiting job that died without running (`expired`, `off`, `unknown_kind`): its hook row, and
+/// what the group needs.
+#[derive(Debug, Clone)]
+pub(crate) struct ColdDead {
+    pub row: DeadRow,
+    pub chain: Option<serde_json::Value>,
+    /// The batch it owed a count to, `None` once counted or outside a batch. The statement
+    /// that killed it marked it counted.
+    pub batch: Option<String>,
+}
+
 /// A running job whose lease lapsed, for the reaper.
 #[derive(Debug, Clone)]
 pub(crate) struct Lapsed {
@@ -195,6 +224,15 @@ pub(crate) struct Lapsed {
     pub max_attempts: Option<i32>,
     pub worker_id: Option<String>,
     pub cancel_requested: bool,
+    pub chain: Option<serde_json::Value>,
+    /// As in [`Claimed::batch`].
+    pub batch: Option<String>,
+}
+
+impl Lapsed {
+    pub(crate) fn grouped(&self) -> bool {
+        self.chain.is_some() || self.batch.is_some()
+    }
 }
 
 /// A row of `rwfw_job_queues`.
@@ -293,6 +331,7 @@ pub(crate) fn is_missing_table(text: &str) -> bool {
     let table = (text.contains("rwfw_jobs")
         || text.contains("rwfw_job_queues")
         || text.contains("rwfw_job_throttles")
+        || text.contains("rwfw_job_batches")
         || text.contains("rwfw_schedules"))
         && (text.contains("does not exist") || text.contains("no such table"));
     // The columns of R20 on a database migrated up to R19.
@@ -423,6 +462,8 @@ pub(crate) fn claimed_from(row: &QueryResult) -> Result<Claimed, DbErr> {
         attempted_at: get_time_required(row, "attempted_at")?,
         schedule: row.try_get("", "schedule")?,
         scheduled_for: get_time(row, "scheduled_for")?,
+        chain: get_json(row, "chain")?,
+        batch: row.try_get("", "batch_id")?,
     })
 }
 
@@ -473,6 +514,8 @@ pub(crate) fn lapsed_from(row: &QueryResult) -> Result<Lapsed, DbErr> {
         max_attempts: get_int_opt(row, "max_attempts")?.map(|v| v as i32),
         worker_id: row.try_get("", "worker_id")?,
         cancel_requested: get_bool(row, "cancel")?,
+        chain: get_json(row, "chain")?,
+        batch: row.try_get("", "batch_id")?,
     })
 }
 
@@ -485,6 +528,8 @@ pub(crate) struct HookTarget {
     pub last_error: Option<String>,
     pub attempt: i32,
     pub sensitive: bool,
+    /// The dead row's `chain` holds a sensitive step's args: it goes with them.
+    pub chain_sensitive: bool,
 }
 
 pub(crate) fn hook_target(row: &QueryResult) -> Result<HookTarget, DbErr> {
@@ -495,5 +540,6 @@ pub(crate) fn hook_target(row: &QueryResult) -> Result<HookTarget, DbErr> {
         last_error: row.try_get("", "last_error")?,
         attempt: get_int(row, "attempt")? as i32,
         sensitive: get_bool(row, "sensitive")?,
+        chain_sensitive: get_bool(row, "chain_sensitive")?,
     })
 }
