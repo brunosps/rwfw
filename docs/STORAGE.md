@@ -791,7 +791,11 @@ async fn the_cover_is_stored(app: TestApp) {
   part of the multipart body (a `_csrf` field of a `.form(..)` one), and sends no header: a form without
   JavaScript.
 - **The framework's tests** build the `Storage` by hand when they need another driver, since the harness makes
-  every disk a `memory`: the local disk on a temporary folder, S3 against a stub of the protocol.
+  every disk a `memory`: the local disk on a temporary folder, S3 against a stub of the protocol. The checks of
+  `storage::s3::contract` run against the stub in the gate, and against a real bucket with
+  `RWFW_S3_TEST_ENDPOINT`, `RWFW_S3_TEST_BUCKET`, `RWFW_S3_TEST_ACCESS_KEY_ID` and
+  `RWFW_S3_TEST_SECRET_ACCESS_KEY` set (`cargo test -p rwfw-core --features testing,sqlite,s3 --lib
+  storage::s3::contract`).
 
 ## Rules of thumb
 
