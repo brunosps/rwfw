@@ -279,6 +279,30 @@ pub fn core_migrations() -> Vec<Migration> {
         .down_sqlite(include_str!(
             "../migrations/202612220002_create_rwfw_storage.down.sqlite.sql"
         )),
+        Migration::with_sqlite(
+            "202612230001",
+            "add_job_chains_and_batches",
+            include_str!("../migrations/202612230001_add_job_chains_and_batches.sql"),
+            include_str!("../migrations/202612230001_add_job_chains_and_batches.sqlite.sql"),
+        )
+        .down(include_str!(
+            "../migrations/202612230001_add_job_chains_and_batches.down.sql"
+        ))
+        .down_sqlite(include_str!(
+            "../migrations/202612230001_add_job_chains_and_batches.down.sqlite.sql"
+        )),
+        Migration::with_sqlite(
+            "202612230002",
+            "add_shown_to_rwfw_flash",
+            include_str!("../migrations/202612230002_add_shown_to_rwfw_flash.sql"),
+            include_str!("../migrations/202612230002_add_shown_to_rwfw_flash.sqlite.sql"),
+        )
+        .down(include_str!(
+            "../migrations/202612230002_add_shown_to_rwfw_flash.down.sql"
+        ))
+        .down_sqlite(include_str!(
+            "../migrations/202612230002_add_shown_to_rwfw_flash.down.sqlite.sql"
+        )),
     ]
 }
 
