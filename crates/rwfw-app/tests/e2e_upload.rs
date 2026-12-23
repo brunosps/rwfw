@@ -57,6 +57,9 @@ async fn served() -> (TestApp, String) {
         .config("storage.disks.files.root", "storage/files")
         .boot(build, rwfw_app::run_migrations)
         .await;
+    // The bus listens before a page opens, as in `e2e_bell.rs`: on Postgres its first listen is a
+    // gap to every subscription, and the page's refresh would take away a form's errors.
+    let _bus = app.bus().await;
     let base = app.serve().await;
     tokio::time::sleep(Duration::from_millis(2_100)).await;
     (app, base)
