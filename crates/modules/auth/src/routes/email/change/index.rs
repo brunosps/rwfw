@@ -22,7 +22,9 @@ use crate::limits::{self, Attempts};
 use crate::pages::{self, Asked, Session};
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
-    routing::get(get).post(post)
+    routing::get(get)
+        .post(post)
+        .layer(axum::middleware::from_fn(rwfw_core::view::sensitive))
 }
 
 /// What the page offers to an account.
