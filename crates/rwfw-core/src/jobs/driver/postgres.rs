@@ -1448,6 +1448,18 @@ pub(crate) async fn schedules_exist(db: &impl ConnectionTrait) -> Result<bool, D
     get_bool(&row, "present")
 }
 
+/// The `catch` of the chain of `id` was enqueued: a retry and a second death do not enqueue it
+/// again.
+pub(crate) async fn mark_caught(conn: &impl ConnectionTrait, id: i64) -> Result<(), DbErr> {
+    sql!(
+        "UPDATE public.rwfw_jobs SET chain = jsonb_set(chain, ARRAY['caught'], 'true'::jsonb)
+          WHERE id = {id} AND chain IS NOT NULL"
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// Whether R28's migration ran: `rwfw_job_batches` and the columns of `rwfw_jobs` come
 /// together.
 pub(crate) async fn batches_exist(db: &impl ConnectionTrait) -> Result<bool, DbErr> {

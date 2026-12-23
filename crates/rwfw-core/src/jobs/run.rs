@@ -7,13 +7,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use sea_orm::{DatabaseConnection, DatabaseTransaction, DbErr, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbErr, TransactionTrait};
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tracing::Instrument;
 
 use super::context::{Blocking, CancelReason, ContextParts, JobContext, Stop};
 use super::driver::{self, Back, BackDone, Claimed, Fence, dispatch};
+use super::group::{self, End, Ended};
 use super::registry::JobFuture;
 use super::{
     DEAD_HOOK, DeadReason, ErrorKind, Failure, JobError, JobId, JobOptions, Jobs, QueueError,
@@ -518,6 +519,8 @@ impl Runner {
         let ctx = JobContext::new(ContextParts {
             runs: claimed.runs,
             control: self.control.clone(),
+            chain: claimed.chain.as_ref().and_then(group::ChainInfo::of),
+            batch: claimed.batch.clone(),
             deadline: std::time::Instant::now() + timeout,
             state: self.state.clone(),
             db: db.clone(),
@@ -752,17 +755,67 @@ impl Runner {
     }
 
     async fn complete_in(&self, tx: &DatabaseTransaction, plan: &Plan<'_>) -> Result<bool, DbErr> {
-        let fence = self.fence_of(plan.claimed);
-        let delete = self.jobs().config().retention.completed_hours == 0;
-        let now = self.now();
-        let count = plan.claimed.batch.is_some();
-        if dispatch!(tx, complete(tx, &fence, delete, count, now))?.is_none() {
+        if plan.claimed.grouped() {
+            group::lock_timeout(tx).await?;
+        }
+        if !self.complete_row(tx, plan.claimed).await? {
             return Ok(false);
         }
         if let Some((dead_id, runs)) = plan.clear_args {
             dispatch!(tx, clear_dead_args(tx, dead_id, runs))?;
         }
         Ok(true)
+    }
+
+    /// The completion's statement and, for a chain step or a batch member, what follows from it:
+    /// the next step, the count. False when the fence found no row.
+    async fn complete_row(
+        &self,
+        conn: &impl ConnectionTrait,
+        claimed: &Claimed,
+    ) -> Result<bool, DbErr> {
+        let fence = self.fence_of(claimed);
+        let delete = self.jobs().config().retention.completed_hours == 0;
+        let now = self.now();
+        let count = claimed.batch.is_some();
+        let Some(cancel_requested) = dispatch!(conn, complete(conn, &fence, delete, count, now))?
+        else {
+            return Ok(false);
+        };
+        if claimed.grouped() {
+            self.settle(conn, claimed, End::Completed { cancel_requested })
+                .await?;
+        }
+        Ok(true)
+    }
+
+    async fn settle(
+        &self,
+        conn: &impl ConnectionTrait,
+        claimed: &Claimed,
+        end: End,
+    ) -> Result<(), DbErr> {
+        group::settle(
+            self.jobs(),
+            conn,
+            Ended {
+                id: claimed.id,
+                end,
+                chain: claimed.chain.as_ref(),
+                batch: claimed.batch.as_deref(),
+            },
+        )
+        .await
+    }
+
+    /// The transaction of a grouped completion without `ctx.db()`: on the jobs pool on Postgres,
+    /// where the job holds no connection of it, and on the one connection of SQLite. Never a
+    /// scope's transaction nor another pool.
+    async fn begin_grouped(&self) -> Result<DatabaseTransaction, DbErr> {
+        let pool = self.jobs_pool.as_ref().unwrap_or(&self.control);
+        let tx = pool.begin().await?;
+        group::lock_timeout(&tx).await?;
+        Ok(tx)
     }
 
     /// The completion or the commit of `ctx.db()` failed: the outcome is an `Err`.
@@ -1010,10 +1063,27 @@ impl Runner {
         let now = self.now();
         match transition {
             Transition::Complete => {
+                if claimed.grouped() {
+                    let tx = self.begin_grouped().await?;
+                    return match self.complete_row(&tx, claimed).await {
+                        Ok(true) => {
+                            tx.commit().await?;
+                            tracing::debug!(target: TARGET, "job completed");
+                            Ok(Settled::Completed)
+                        }
+                        Ok(false) => {
+                            tx.rollback().await?;
+                            Ok(self.fenced(claimed))
+                        }
+                        Err(error) => {
+                            let _ = tx.rollback().await;
+                            Err(error)
+                        }
+                    };
+                }
                 let delete = self.jobs().config().retention.completed_hours == 0;
-                let count = claimed.batch.is_some();
                 Ok(
-                    if dispatch!(control, complete(control, &fence, delete, count, now))?.is_some()
+                    if dispatch!(control, complete(control, &fence, delete, false, now))?.is_some()
                     {
                         tracing::debug!(target: TARGET, "job completed");
                         Settled::Completed
@@ -1025,8 +1095,14 @@ impl Runner {
             Transition::Back { back, settled, due } => {
                 let tx = control.begin().await?;
                 let count = claimed.batch.is_some();
+                if claimed.grouped() {
+                    group::lock_timeout(&tx).await?;
+                }
                 match dispatch!(&tx, back(&tx, &fence, back, count, now)) {
                     Ok(BackDone::State(state)) => {
+                        if state == "cancelled" && claimed.grouped() {
+                            self.settle(&tx, claimed, End::Cancelled).await?;
+                        }
                         if state == "available" {
                             self.jobs()
                                 .wake(&tx, [claimed.queue.as_str()])
@@ -1051,7 +1127,19 @@ impl Runner {
                     }
                     Err(error) if driver::is_unique_violation(&error) => {
                         tx.rollback().await?;
-                        match dispatch!(control, supersede(control, &fence, count, now))? {
+                        let newer = if claimed.grouped() {
+                            let tx = control.begin().await?;
+                            group::lock_timeout(&tx).await?;
+                            let newer = dispatch!(&tx, supersede(&tx, &fence, count, now))?;
+                            if newer.is_some() {
+                                self.settle(&tx, claimed, End::Cancelled).await?;
+                            }
+                            tx.commit().await?;
+                            newer
+                        } else {
+                            dispatch!(control, supersede(control, &fence, count, now))?
+                        };
+                        match newer {
                             Some(newer) => {
                                 tracing::info!(
                                     target: TARGET,
@@ -1074,6 +1162,9 @@ impl Runner {
             } => {
                 let tx = control.begin().await?;
                 let count = claimed.batch.is_some();
+                if claimed.grouped() {
+                    group::lock_timeout(&tx).await?;
+                }
                 match dispatch!(&tx, dead(&tx, &fence, reason, error, *hook, count, now))? {
                     Some((state, row)) => {
                         if state == "dead" && *hook {
@@ -1082,6 +1173,14 @@ impl Runner {
                                 .wake(&tx, [row.queue.as_str()])
                                 .await
                                 .map_err(queue_error)?;
+                        }
+                        if claimed.grouped() {
+                            let end = if state == "dead" {
+                                End::Dead
+                            } else {
+                                End::Cancelled
+                            };
+                            self.settle(&tx, claimed, end).await?;
                         }
                         tx.commit().await?;
                         if state == "dead" {
@@ -1104,6 +1203,19 @@ impl Runner {
             }
             Transition::Cancel { reason } => {
                 let count = claimed.batch.is_some();
+                if claimed.grouped() {
+                    let tx = control.begin().await?;
+                    group::lock_timeout(&tx).await?;
+                    return if dispatch!(&tx, cancel_running(&tx, &fence, reason, count, now))? {
+                        self.settle(&tx, claimed, End::Cancelled).await?;
+                        tx.commit().await?;
+                        tracing::info!(target: TARGET, "job #{} cancelled: {reason}", claimed.id);
+                        Ok(Settled::Cancelled)
+                    } else {
+                        tx.rollback().await?;
+                        Ok(self.fenced(claimed))
+                    };
+                }
                 if dispatch!(control, cancel_running(control, &fence, reason, count, now))? {
                     tracing::info!(target: TARGET, "job #{} cancelled: {reason}", claimed.id);
                     Ok(Settled::Cancelled)

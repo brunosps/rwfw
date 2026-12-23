@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use chrono::{DateTime, Utc};
 use tokio::sync::{Notify, watch};
 
+use super::group::ChainInfo;
 use super::{JobId, MissingService};
 use crate::app::AppState;
 use crate::scope::{Scope, ScopedDb};
@@ -147,6 +148,8 @@ struct Inner {
     runs: i32,
     control: sea_orm::DatabaseConnection,
     deadline: std::time::Instant,
+    chain: Option<ChainInfo>,
+    batch: Option<String>,
 }
 
 /// What the runner gives a context.
@@ -169,6 +172,8 @@ pub(crate) struct ContextParts {
     pub(crate) control: sea_orm::DatabaseConnection,
     /// When the attempt's timeout aborts it.
     pub(crate) deadline: std::time::Instant,
+    pub(crate) chain: Option<ChainInfo>,
+    pub(crate) batch: Option<String>,
 }
 
 impl JobContext {
@@ -190,6 +195,8 @@ impl JobContext {
                 runs: parts.runs,
                 control: parts.control,
                 deadline: parts.deadline,
+                chain: parts.chain,
+                batch: parts.batch,
             }),
         }
     }
@@ -252,6 +259,17 @@ impl JobContext {
     /// matters. `None` for a job enqueued by hand.
     pub fn scheduled_for(&self) -> Option<DateTime<Utc>> {
         self.inner.scheduled_for
+    }
+
+    /// The chain this job is a step of, for the log: `None` for a job outside a chain.
+    pub fn chain(&self) -> Option<ChainInfo> {
+        self.inner.chain.clone()
+    }
+
+    /// The batch this job is a member of and still owes a count to, for the log. `None` outside
+    /// a batch, and for a member that was already counted: a retry of it runs on its own.
+    pub fn batch_id(&self) -> Option<&str> {
+        self.inner.batch.as_deref()
     }
 
     /// `{name}:{id}`, the same in every attempt: the key for an outside API that dedupes.

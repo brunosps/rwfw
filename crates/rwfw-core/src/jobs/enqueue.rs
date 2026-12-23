@@ -228,9 +228,9 @@ impl std::fmt::Debug for Jobs {
 
 /// An enqueue checked and ready for its SQL.
 pub(crate) struct Prepared {
-    name: &'static str,
-    dedupe: Dedupe,
-    job: NewJob,
+    pub(super) name: &'static str,
+    pub(super) dedupe: Dedupe,
+    pub(super) job: NewJob,
 }
 
 impl Prepared {
@@ -671,7 +671,7 @@ impl Jobs {
         self.prepare_value(source, registration.name, args, || key, enqueue)
     }
 
-    fn prepare_value<X>(
+    pub(super) fn prepare_value<X>(
         &self,
         source: Option<&Scope>,
         name: &'static str,

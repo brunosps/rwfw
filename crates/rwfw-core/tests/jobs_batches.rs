@@ -8,7 +8,6 @@ use rwfw_core::jobs::Worker;
 use rwfw_core::scope::Scope;
 use rwfw_core::sql::sql;
 use rwfw_core::testing::TestApp;
-use sea_orm::ConnectionTrait;
 
 /// 5000 jobs go in as several statements of one transaction: the rows are checked, not
 /// `drain()`, which stops at 1000.

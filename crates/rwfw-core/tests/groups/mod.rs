@@ -58,6 +58,136 @@ impl Job for Record {
     }
 }
 
+/// A step: logs where it stands in its chain.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Step {
+    pub label: String,
+}
+
+#[job(name = "test.step", attempts = 1)]
+impl Job for Step {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        let place = match ctx.chain() {
+            Some(chain) => format!("{}/{}", chain.step, chain.remaining),
+            None => "-".into(),
+        };
+        let batch = ctx.batch_id().is_some();
+        log(&ctx, &format!("{}@{place}:{batch}", self.label)).await
+    }
+}
+
+/// Dies at once.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Fail {
+    pub label: String,
+}
+
+#[job(name = "test.fail", attempts = 1)]
+impl Job for Fail {
+    async fn run(self, _ctx: JobContext) -> Result<(), JobError> {
+        Err(JobError::fatal(anyhow::anyhow!("broken {}", self.label)))
+    }
+}
+
+/// Cancels itself and still answers `Ok`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Stubborn {
+    pub label: String,
+}
+
+#[job(name = "test.stubborn", attempts = 1)]
+impl Job for Stubborn {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        ctx.state()
+            .jobs
+            .cancel_in(ctx.db(), ctx.id())
+            .await
+            .map_err(JobError::fatal)?;
+        log(&ctx, &format!("stubborn:{}", self.label)).await
+    }
+}
+
+/// Runs without a scope.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Sweep;
+
+#[job(name = "test.sweep", unscoped = "test: every tenant")]
+impl Job for Sweep {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        log(&ctx, &format!("sweep:{}", ctx.scope().is_unscoped())).await
+    }
+}
+
+/// Its args must not outlive it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Secret {
+    pub token: String,
+}
+
+#[job(name = "test.secret", sensitive, attempts = 1)]
+impl Job for Secret {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        log(&ctx, "secret").await
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Once {
+    pub key: String,
+}
+
+#[job(name = "test.once", unique = "active", key = "{key}")]
+impl Job for Once {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        log(&ctx, &format!("once:{}", self.key)).await
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Pending {
+    pub key: String,
+}
+
+#[job(name = "test.pending", unique = "pending", key = "{key}")]
+impl Job for Pending {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        log(&ctx, "pending").await
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Settle {
+    pub key: String,
+}
+
+#[job(name = "test.settle", debounce = "1m", key = "{key}")]
+impl Job for Settle {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        log(&ctx, "settle").await
+    }
+}
+
+pub async fn command(app: &TestApp, args: &[&str]) -> Result<String, String> {
+    let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    let config = app.config().clone();
+    let mut out = Vec::new();
+    let result = app
+        .clock()
+        .scope(rwfw_core::command::run_with(
+            &args,
+            &config,
+            run_migrations,
+            Vec::new,
+            &mut out,
+        ))
+        .await;
+    let text = String::from_utf8(out).unwrap();
+    match result {
+        Ok(()) => Ok(text),
+        Err(error) => Err(format!("{text}{error:#}")),
+    }
+}
+
 pub async fn build_router(config: AppConfig) -> anyhow::Result<Router> {
     RwfwApp::new(config).module(Box::new(Shop)).build().await
 }
