@@ -2,7 +2,9 @@
 //! drives the bell. A file chosen on `/demo/files` (by the CDP, `DOM.setFileInputFiles`) goes to
 //! the disk by the ticket, its token fills the hidden field, "Save" lists it and its link serves
 //! the same bytes; a file over the limit says so and leaves the field empty; a "Save" clicked
-//! while the file is still going waits and goes out by itself. A test binary of its own, with the
+//! while the file is still going waits and goes out by itself. The second form of the page (a
+//! plain multipart one, without Turbo), a file too big for it, an expired link (410) and a PDF
+//! served inline under its `sandbox`. A test binary of its own, with the
 //! storage on, which the other e2e do not have.
 //!
 //! Gated behind `RWFW_E2E=1`, as `e2e.rs`.
@@ -17,7 +19,9 @@ use futures::StreamExt;
 use rwfw_core::app::RwfwApp;
 use rwfw_core::auth::SESSION_COOKIE;
 use rwfw_core::config::{AppConfig, STRICT_CONTENT_SECURITY_POLICY};
-use rwfw_core::testing::{TestApp, UserFactory};
+use rwfw_core::sql::sql;
+use rwfw_core::storage::Serve;
+use rwfw_core::testing::{Multipart, TestApp, UserFactory};
 use sha2::{Digest, Sha256};
 
 macro_rules! e2e_only {
@@ -391,5 +395,198 @@ async fn a_save_clicked_while_the_file_goes_waits_and_goes_out_by_itself() {
     assert_eq!(downloaded_sha256(&page, &file.name()).await, file.sha256());
     app.storage().assert_no_pending().await;
     assert_clean(&page).await;
+    chromium.close().await;
+}
+
+const PLAIN_FORM: &str = "form[action=\"/demo/files/form\"]";
+
+/// Choose `file` in the plain form's input.
+async fn choose_plain(page: &Page, file: &TempFile) {
+    let input = page
+        .find_element(format!("{PLAIN_FORM} input[type=file]"))
+        .await
+        .expect("the plain form's file input");
+    let mut params = SetFileInputFilesParams::new(vec![file.path.to_string_lossy().into_owned()]);
+    params.node_id = Some(input.node_id);
+    params.backend_node_id = Some(input.backend_node_id);
+    page.execute(params).await.expect("choose the file");
+}
+
+async fn open_plain(page: &Page, base: &str) {
+    page.goto(format!("{base}/demo/files"))
+        .await
+        .expect("goto /demo/files");
+    page.wait_for_navigation().await.expect("files loaded");
+    wait_until(
+        page,
+        &format!("!!document.querySelector('{PLAIN_FORM} input[type=file]')"),
+    )
+    .await;
+}
+
+#[rwfw_macros::test]
+async fn the_plain_form_without_turbo_saves_the_file_and_it_downloads_the_same() {
+    e2e_only!();
+    let (app, base) = served().await;
+    let session = user(&app).await;
+    let file = TempFile::new("plain.bin", 300 * 1024);
+    let chromium = Chromium::launch().await;
+    let page = chromium.page().await;
+    sign_in(&page, &base, &session).await;
+    open_plain(&page, &base).await;
+    page.evaluate("window.__mark = 'before';").await.unwrap();
+
+    choose_plain(&page, &file).await;
+    page.evaluate(format!(
+        "document.querySelector('{PLAIN_FORM} button[type=submit]').click()"
+    ))
+    .await
+    .expect("click Upload");
+    wait_until(&page, &listed(&file.name())).await;
+    // A full navigation: the mark of the old document is gone.
+    assert_eq!(
+        eval(&page, "window.__mark ?? null").await,
+        serde_json::Value::Null
+    );
+    assert_eq!(downloaded_sha256(&page, &file.name()).await, file.sha256());
+    app.storage().assert_no_pending().await;
+    chromium.close().await;
+}
+
+#[rwfw_macros::test]
+async fn a_file_too_large_for_the_plain_form_comes_back_with_the_error() {
+    e2e_only!();
+    let (app, base) = served().await;
+    let session = user(&app).await;
+    // Over MAX_BYTES (1 MiB), far below `storage.form_max_mb` (50).
+    let file = TempFile::new("huge-plain.bin", 3 * 1024 * 1024);
+    let chromium = Chromium::launch().await;
+    let page = chromium.page().await;
+    sign_in(&page, &base, &session).await;
+    open_plain(&page, &base).await;
+
+    choose_plain(&page, &file).await;
+    page.evaluate(format!(
+        "document.querySelector('{PLAIN_FORM} button[type=submit]').click()"
+    ))
+    .await
+    .expect("click Upload");
+    // The page, not a reset connection: the field's error is on it.
+    wait_until(
+        &page,
+        "document.querySelector('#upload-error') \
+         && document.querySelector('#upload-error').offsetParent !== null",
+    )
+    .await;
+    let message = eval(&page, "document.querySelector('#upload-error').textContent").await;
+    assert!(
+        message.as_str().is_some_and(|m| m.contains("larger than")),
+        "{message}"
+    );
+    assert_eq!(
+        eval(&page, "document.querySelectorAll('#files li a').length").await,
+        0
+    );
+    app.storage().assert_no_pending().await;
+    chromium.close().await;
+}
+
+#[rwfw_macros::test]
+async fn an_expired_link_is_a_410() {
+    e2e_only!();
+    let (app, base) = served().await;
+    let session = user(&app).await;
+    let file = TempFile::new("old.bin", 10 * 1024);
+    let chromium = Chromium::launch().await;
+    let page = chromium.page().await;
+    sign_in(&page, &base, &session).await;
+    open_plain(&page, &base).await;
+    choose_plain(&page, &file).await;
+    page.evaluate(format!(
+        "document.querySelector('{PLAIN_FORM} button[type=submit]').click()"
+    ))
+    .await
+    .expect("click Upload");
+    wait_until(&page, &listed(&file.name())).await;
+    let link = eval(
+        &page,
+        &format!(
+            "[...document.querySelectorAll('#files a')].find((a) => a.textContent.trim() === '{}').href",
+            file.name()
+        ),
+    )
+    .await;
+    let link = link.as_str().unwrap().to_string();
+
+    // Past `storage.url_minutes` (60): gone. The link was not fetched before: the browser would
+    // answer from its cache (`private, max-age`) without asking the server.
+    app.travel(chrono::Duration::hours(3));
+    // Navigate by the page itself: `goto` waits for a load event an error page may not fire.
+    page.evaluate(format!("location.href = {}", serde_json::json!(link)))
+        .await
+        .expect("open the link");
+    wait_until(
+        &page,
+        "performance.getEntriesByType('navigation')[0]?.responseStatus === 410",
+    )
+    .await;
+    let status = eval(
+        &page,
+        "performance.getEntriesByType('navigation')[0].responseStatus",
+    )
+    .await;
+    assert_eq!(status, 410);
+    chromium.close().await;
+}
+
+/// A PDF's bytes, enough for a type check: the storage serves what it was given.
+const PDF: &[u8] = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n\
+2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\n\
+trailer<</Root 1 0 R>>\n%%EOF\n";
+
+#[rwfw_macros::test]
+async fn a_pdf_served_inline_is_sandboxed_and_the_navigation_completes() {
+    e2e_only!();
+    let (app, base) = served().await;
+    let session = user(&app).await;
+    app.post("/demo/files/form")
+        .multipart(Multipart::new().file("upload", "doc.pdf", "application/pdf", PDF))
+        .csrf_in_body()
+        .await
+        .assert_redirect("/demo/files");
+    let locator = sql!("SELECT locator FROM demo_files")
+        .one(app.db())
+        .await
+        .unwrap()
+        .try_get::<String>("", "locator")
+        .unwrap();
+    let path = app
+        .state()
+        .storage
+        .url(&locator, Serve::inline())
+        .expect("the inline URL")
+        .replace("&amp;", "&");
+
+    let served = app.get(&path).await.assert_ok();
+    assert_eq!(served.bytes().as_ref(), PDF);
+    let csp = served
+        .header("content-security-policy")
+        .unwrap()
+        .to_string();
+    assert!(csp.contains("sandbox"), "{csp}");
+    let disposition = served.header("content-disposition").unwrap().to_string();
+    assert!(disposition.starts_with("inline"), "{disposition}");
+
+    let chromium = Chromium::launch().await;
+    let page = chromium.page().await;
+    sign_in(&page, &base, &session).await;
+    let navigation =
+        tokio::time::timeout(Duration::from_secs(20), page.goto(format!("{base}{path}"))).await;
+    // Not asserting on the viewer: only that the navigation did not hang.
+    assert!(
+        navigation.is_ok(),
+        "the navigation to the PDF never completed"
+    );
     chromium.close().await;
 }

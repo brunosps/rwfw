@@ -26,11 +26,25 @@
     </div>
   </form>
 
+  <form id="form-upload" method="post" action="{{ route('/demo/files/form') }}" enctype="multipart/form-data" data-turbo="false" class="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-4">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <p class="text-sm text-slate-600">Or a plain form: the server reads the file itself.</p>
+    <input type="file" name="upload">
+    {% if errors.upload %}<p id="upload-error" class="text-sm text-red-600">{{ errors.upload }}</p>{% endif %}
+    <div>
+      <button type="submit" class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">Upload</button>
+    </div>
+  </form>
+
   <ul id="files" class="flex flex-col gap-2">
     {% for file in files %}
     <li class="flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white p-3 text-sm">
       <a class="font-medium text-indigo-600 underline" href="{{ file.url }}">{{ file.filename }}</a>
       <span class="text-xs text-slate-500">{{ file.size }} bytes</span>
+      <form method="post" action="{{ route('/demo/files/{id}/delete', id=file.id) }}">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        <button type="submit" class="text-xs text-red-600 underline">Delete</button>
+      </form>
     </li>
     {% else %}
     <li class="text-sm text-slate-600">No files yet.</li>

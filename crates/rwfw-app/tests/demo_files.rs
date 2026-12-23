@@ -5,7 +5,7 @@
 
 use rwfw_core::sql::sql;
 use rwfw_core::storage::UploadTicket;
-use rwfw_core::testing::{TestApp, UserFactory};
+use rwfw_core::testing::{Multipart, TestApp, UserFactory};
 use serde_json::json;
 
 /// The dogfood with the `storage:` section the test config does not have.
@@ -165,4 +165,114 @@ async fn without_a_storage_section_the_page_says_so(app: TestApp) {
         .assert_ok()
         .assert_select("#files-off")
         .assert_dont_select("form[action='/demo/files']");
+}
+
+/// The multipart form's request: `upload` with `bytes`.
+fn upload(name: &str, bytes: Vec<u8>) -> Multipart {
+    Multipart::new().file("upload", name, "text/plain", bytes)
+}
+
+#[rwfw_macros::test(app = with_storage)]
+async fn the_server_side_form_saves_the_file(app: TestApp) {
+    signed_in(&app).await;
+    app.get("/demo/files")
+        .await
+        .assert_ok()
+        .assert_select(
+            "form[action='/demo/files/form'][enctype='multipart/form-data'] input[name=_csrf]",
+        )
+        .assert_select("form[action='/demo/files/form'] input[type=file][name=upload]");
+
+    let bytes = b"sent by a plain form".to_vec();
+    app.post("/demo/files/form")
+        .multipart(upload("plain.txt", bytes.clone()))
+        .csrf_in_body()
+        .await
+        .assert_redirect("/demo/files");
+    assert_eq!(rows(&app).await, 1);
+    app.storage().assert_no_pending().await;
+    let locator = sql!("SELECT locator FROM demo_files")
+        .one(app.db())
+        .await
+        .unwrap()
+        .try_get::<String>("", "locator")
+        .unwrap();
+    assert_eq!(app.storage().bytes(&locator).unwrap().as_ref(), bytes);
+
+    let page = app.get("/demo/files").await.assert_ok();
+    let page = page.assert_select_text("#files a", "plain.txt");
+    let link = page.select("#files a")[0]
+        .attr("href")
+        .unwrap()
+        .replace("&amp;", "&");
+    assert_eq!(app.get(&link).await.assert_ok().bytes().as_ref(), bytes);
+}
+
+#[rwfw_macros::test(app = with_storage)]
+async fn a_file_over_the_limit_goes_back_with_the_error_and_nothing_stays(app: TestApp) {
+    signed_in(&app).await;
+    let response = app
+        .post("/demo/files/form")
+        .from("/demo/files")
+        .multipart(upload("huge.bin", vec![7u8; 1024 * 1024 + 1]))
+        .csrf_in_body()
+        .await
+        .assert_redirect("/demo/files")
+        .assert_errors(&["upload"]);
+    // On its own form only, not on the direct upload's.
+    response
+        .follow()
+        .await
+        .assert_ok()
+        .assert_select("#upload-error")
+        .assert_dont_select("#file-error");
+    assert_eq!(rows(&app).await, 0);
+    app.storage().assert_no_pending().await;
+}
+
+#[rwfw_macros::test(app = with_storage)]
+async fn the_server_side_form_needs_the_token(app: TestApp) {
+    signed_in(&app).await;
+    app.post("/demo/files/form")
+        .multipart(upload("plain.txt", b"abc".to_vec()))
+        .without_csrf()
+        .await
+        .assert_forbidden();
+    assert_eq!(rows(&app).await, 0);
+    app.storage().assert_no_pending().await;
+}
+
+#[rwfw_macros::test(app = with_storage)]
+async fn delete_removes_the_row_and_then_the_object(app: TestApp) {
+    signed_in(&app).await;
+    app.post("/demo/files/form")
+        .multipart(upload("gone.txt", b"bye".to_vec()))
+        .csrf_in_body()
+        .await
+        .assert_redirect("/demo/files");
+    let row = sql!("SELECT id, locator FROM demo_files")
+        .one(app.db())
+        .await
+        .unwrap();
+    let id: i64 = row.try_get("", "id").unwrap();
+    let locator: String = row.try_get("", "locator").unwrap();
+
+    app.get("/demo/files")
+        .await
+        .assert_ok()
+        .assert_select(&format!(
+            "form[action='/demo/files/{id}/delete'] input[name=_csrf]"
+        ));
+    app.post(&format!("/demo/files/{id}/delete"))
+        .await
+        .assert_redirect("/demo/files");
+    assert_eq!(rows(&app).await, 0);
+    // The row is gone with the commit; the object goes at the maintenance's round.
+    app.storage().assert_stored(&locator);
+    app.storage().sweep().await;
+    app.storage().assert_missing(&locator);
+    app.get("/demo/files")
+        .await
+        .assert_ok()
+        .assert_see("No files yet.");
 }

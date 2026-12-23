@@ -18,6 +18,10 @@
     <div class="mt-2 h-3 rounded bg-gray-200"><div class="h-3 rounded bg-indigo-600" style="width: {{ export.percent }}%"></div></div>
   </div>
 
+  {% if download %}
+  <p><a id="export-download" class="text-sm font-medium text-indigo-600 underline" href="{{ download }}">Download CSV</a></p>
+  {% endif %}
+
   <x-stream :channel="channel('demo.exports.{id}', id=export.id)" />
 </section>
 {% endblock %}

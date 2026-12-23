@@ -105,6 +105,14 @@ impl Module for DemoModule {
                 declare("/files/uploads"),
                 axum::routing::post(files::ticket),
             )
+            .route(
+                declare("/files/form"),
+                axum::routing::post(files::save_form),
+            )
+            .route(
+                declare("/files/{id}/delete"),
+                axum::routing::post(files::delete),
+            )
             .merge(devices::page_routes())
     }
 

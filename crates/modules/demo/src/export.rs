@@ -19,6 +19,7 @@ use rwfw_core::jobs::{Job, JobContext, JobError, JobId, JobState, job};
 use rwfw_core::mail::Address;
 use rwfw_core::scope::ScopedDb;
 use rwfw_core::sql::{Sql, sql};
+use rwfw_core::storage::{Put, Serve};
 use rwfw_core::view::View;
 use rwfw_macros::route;
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,24 @@ impl Job for ExportDemo {
             ctx.state()
                 .bus
                 .publish(Message::new(channel.clone(), percent))
+                .await?;
+        }
+        // The CSV, when there is a storage: put before the first statement on `ctx.db()` (on
+        // Postgres its transaction opens there), claimed and referenced in that transaction.
+        if ctx.state().storage.is_configured() {
+            let mut csv = String::from("row,name,value\n");
+            for row in 1..=self.rows {
+                csv.push_str(&format!("{row},item-{row},{}\n", u64::from(row) * 7 % 1000));
+            }
+            let pending = ctx
+                .state()
+                .storage
+                .put(Put::new("exports", csv.into_bytes()).content_type("text/csv"))
+                .await?;
+            let stored = pending.claim_in(ctx.db()).await?;
+            let locator = stored.locator();
+            sql!("UPDATE demo_exports SET file = {locator} WHERE id = {id}")
+                .execute(ctx.db())
                 .await?;
         }
         // In the job's transaction on Postgres: `finished_at`, the mail's job and the message go
@@ -112,14 +131,31 @@ pub async fn show(
     v: View,
     Path(id): Path<i64>,
 ) -> Result<Response, AppError> {
-    let Some(row) = sql!("SELECT row_count, percent FROM demo_exports WHERE id = {id}")
-        .optional(&state.db)
-        .await?
+    let Some(row) = sql!(
+        "SELECT row_count, percent, file, CAST(updated_at AS TEXT) AS updated FROM demo_exports \
+         WHERE id = {id}"
+    )
+    .optional(&state.db)
+    .await?
     else {
         return Err(AppError::NotFound(format!("export {id}")));
     };
     let rows: i64 = row.try_get::<i32>("", "row_count")?.into();
     let percent: i64 = row.try_get::<i32>("", "percent")?.into();
+    // The CSV the job wrote, if it did: a signed link named for the day of the last write.
+    let file: Option<String> = row.try_get("", "file")?;
+    let download = match file {
+        Some(file) => {
+            let updated: String = row.try_get("", "updated")?;
+            let date = updated.chars().take(10).collect::<String>();
+            Some(
+                state
+                    .storage
+                    .url(&file, Serve::attachment(&format!("export-{date}.csv")))?,
+            )
+        }
+        None => None,
+    };
     let status = match state.jobs.status_in(&state.db, JobId(id)).await? {
         None => "gone",
         Some(job) => match job.state() {
@@ -136,6 +172,7 @@ pub async fn show(
         serde_json::json!({
             "export": { "id": id, "rows": rows, "percent": percent },
             "status": status,
+            "download": download,
         }),
     )
     .into_response())
