@@ -180,6 +180,11 @@ impl ModuleTemplates {
             .map(|(_, source)| *source)
     }
 
+    /// The files, by their path inside the module (without the namespace).
+    pub(super) fn files(&self) -> &'static [(&'static str, &'static str)] {
+        self.files
+    }
+
     /// Every lookup name, with the namespace.
     fn names(&self) -> impl Iterator<Item = String> + '_ {
         self.files
@@ -222,6 +227,32 @@ impl Layers {
     pub fn with_modules(mut self, modules: Vec<ModuleTemplates>) -> Self {
         self.modules = modules;
         self
+    }
+
+    /// The source of the component `name` (`components/<x>/index.html.j2`, as `<x-..>` includes
+    /// it, with no namespace) in a module: the module's folder on disk first, then what it
+    /// compiles in, the first module that has it. The app's own component wins before this.
+    fn module_component(&self, name: &str) -> Option<Result<String, MjError>> {
+        if !name.starts_with("components/") {
+            return None;
+        }
+        for root in self.roots.iter().filter(|root| root.namespace.is_some()) {
+            if let Some(path) = safe_join(&root.dir, name)
+                && path.is_file()
+            {
+                return Some(
+                    std::fs::read_to_string(&path)
+                        .map_err(|e| MjError::new(ErrorKind::TemplateNotFound, e.to_string())),
+                );
+            }
+        }
+        self.modules.iter().find_map(|module| {
+            module
+                .files
+                .iter()
+                .find(|(path, _)| *path == name)
+                .map(|(_, source)| Ok((*source).to_string()))
+        })
     }
 
     /// The source of `name` in the modules' embedded templates.
@@ -824,7 +855,11 @@ fn load_template_layered(layers: &Layers, name: &str) -> Result<Option<String>, 
     if let Some(source) = layers.module_template(name) {
         return Ok(Some(source.to_string()));
     }
-    // 5) The framework's own templates (`rwfw/..`), compiled into rwfw-core.
+    // 5) A component of a module, which `<x-name>` includes without the namespace.
+    if let Some(source) = layers.module_component(name) {
+        return source.map(Some);
+    }
+    // 6) The framework's own templates (`rwfw/..`), compiled into rwfw-core.
     Ok(super::framework::template(name).map(str::to_string))
 }
 
@@ -1165,6 +1200,64 @@ mod tests {
         assert!(html.contains("id=\"go\""), "got: {html}");
         // HTML content is not double-escaped.
         assert!(html.contains("<strong>Delete</strong>"), "got: {html}");
+    }
+
+    /// A module's `web/templates/components/<name>/` is found by `<x-name>` on an app page: the
+    /// tag includes `components/<name>/index.html.j2`, a name without the module's namespace.
+    #[test]
+    fn a_component_in_a_modules_templates_is_found() {
+        let app = temp_dir();
+        std::fs::write(app.join("page.html.j2"), "<x-etiqueta text=\"hi\" />").unwrap();
+        let module = temp_dir();
+        std::fs::create_dir_all(module.join("components/etiqueta")).unwrap();
+        std::fs::write(
+            module.join("components/etiqueta/index.html.j2"),
+            "{#def text #}<b>{{ text }}</b>",
+        )
+        .unwrap();
+        let renderer = ViewRenderer::new(vec![
+            TemplateRoot::app(&app),
+            TemplateRoot::module("kit", &module),
+        ]);
+        let html = renderer
+            .render_to_string("page", minijinja::context! {})
+            .unwrap();
+        assert_eq!(html, "<b>hi</b>");
+    }
+
+    /// The same, for the templates a module compiles into its crate, and an app's own
+    /// component of that name wins.
+    #[test]
+    fn a_component_in_a_modules_embed_is_found_and_the_apps_wins() {
+        static KIT: &[(&str, &str)] = &[
+            (
+                "components/etiqueta/index.html.j2",
+                "{#def text #}<i>{{ text }}</i>",
+            ),
+            (
+                "components/badge/index.html.j2",
+                "{#def text #}<i>module {{ text }}</i>",
+            ),
+        ];
+        let app = temp_dir();
+        std::fs::write(
+            app.join("page.html.j2"),
+            "<x-etiqueta text=\"hi\" /><x-badge text=\"b\" />",
+        )
+        .unwrap();
+        std::fs::create_dir_all(app.join("components/badge")).unwrap();
+        std::fs::write(
+            app.join("components/badge/index.html.j2"),
+            "{#def text #}<u>{{ text }}</u>",
+        )
+        .unwrap();
+        let layers = Layers::new(None, vec![TemplateRoot::app(&app)], None)
+            .with_modules(vec![ModuleTemplates::new("kit", KIT)]);
+        let renderer = ViewRenderer::layered(layers);
+        let html = renderer
+            .render_to_string("page", minijinja::context! {})
+            .unwrap();
+        assert_eq!(html, "<i>hi</i><u>b</u>");
     }
 
     #[test]

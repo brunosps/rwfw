@@ -109,6 +109,7 @@ An app can serve a second host from the same binary with a router of its own, fo
 RwfwApp::new(config)
     .host("*.example-content.com", content::router()) // a `Router<AppState>`
     .host("files.example.com", other())
+    .app_host("app.example.com") // the app's own host: see below
     .build_app().await?
 ```
 
@@ -117,14 +118,21 @@ RwfwApp::new(config)
   order of the calls, wins. A pattern is lower-case letters, digits, `-` and `.`, with no scheme and no port; a bad
   or repeated one stops `build_app`.
 - The host comes from the `Host` header (the URI's authority on HTTP/2), lower-cased and without the port.
-  `X-Forwarded-Host` is not read, because a client can set it. A request with no match, or with no host, goes to
-  the app's router as always.
-- A host router gets the app's `AppState` and the framework's `ClientIp`, and it is served by the same server, so
-  it shares the graceful shutdown. It gets nothing else: no session, CSRF, flash or shared props, no security
+  `X-Forwarded-Host` is not read, because a client can set it. Without `app_host`, a request with no match, or
+  with no host, goes to the app's router as always.
+- `RwfwApp::app_host(pattern)` declares the app's own hosts, with the same pattern format and checks as `host(..)`;
+  call it as many times as needed. With at least one, a request whose host matches no `app_host` and no `host(..)`
+  gets `421 Misdirected Request`, with a short text body and none of the app's layers: a bare domain that points
+  at the server (the prototypes' `example-content.com`) does not serve the app. Three kinds of request go to the
+  app anyway: an IP literal (IPv4 or IPv6, since the platform's health checks use the pod's IP), `localhost`, and a
+  request with no host. A pattern repeated between `app_host` and `host` stops `build_app`.
+- A host router gets the app's `AppState`, the framework's `ClientIp` and the app's clock (the `TestApp`'s, with
+  `travel`, in a test: `rwfw_core::clock`), the same infrastructure every request of the app runs in. It is served
+  by the same server, so it shares the graceful shutdown. It gets nothing else: no session, CSRF, flash or shared props, no security
   headers or CSP, no method override, no body limit or timeout of the app, no `/health`, no framework routes or
   assets, and no fallback of the app. The app adds its own tower layers to that router.
 - The dispatch sits outside the app's router, so the app's layers never see a request for another host. With no
-  `.host(..)` call the router is the same as without the feature.
+  `.host(..)` or `.app_host(..)` call the router is the same as without the feature.
 
 ## Rendering / View Layer
 
