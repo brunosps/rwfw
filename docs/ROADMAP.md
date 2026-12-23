@@ -167,6 +167,11 @@ Avisos enviados:
 | 21/12/2026 | alpha.28 | `brunosps-coffrebox` | alpha.28 no ar; app na alpha.7, passos do meio antes; `migrate`; os seis avisos de segurança saem do `tokio::spawn` como `mandatory` com `.mail_to`, pelo Mailable de texto puro (`sensitive`); os mesmos no sininho; o convite de cofre no sininho |
 | 21/12/2026 | alpha.28 | `brunosps-neodrive` | alpha.28 no ar; `server/` na alpha.7, passos do meio antes; `migrate`; o servidor não pede notificação |
 | 21/12/2026 | alpha.28 | `brunosps-vizzita` | alpha.28 no ar; api-broker numa rev, passos do meio antes; `migrate`; o alerta de saldo pode avisar o plantão por e-mail ou canal do app; o push do NestJS fica |
+| 23/12/2026 | alpha.29 | `brunosps-clia-wks` | alpha.29 pela main (path dep); o portal compila (só o aviso do `proc-macro-error2`); `migrate`; os anexos de card pelo `direct_upload`, com a chave montada no servidor, a leitura por URL assinada depois do acesso e o `delete_in` no lugar do `CASCADE`; o MinIO vira um disco `s3`; o `process::run` continua pendente |
+| 23/12/2026 | alpha.29 | `brunosps-lettrebox` | alpha.29 no ar; app na alpha.3, passos do meio antes; `migrate`; passos 1 e 6; nada pede storage |
+| 23/12/2026 | alpha.29 | `brunosps-coffrebox` | alpha.29 no ar; app na alpha.7, passos do meio antes; `migrate`; passos 1 e 6; o cofre fica no Postgres e os pacotes da extensão na imagem |
+| 23/12/2026 | alpha.29 | `brunosps-neodrive` | alpha.29 no ar; `server/` na alpha.7, passos do meio antes; `migrate`; passos 1 e 6; o servidor não guarda bytes |
+| 23/12/2026 | alpha.29 | `brunosps-vizzita` | alpha.29 no ar; api-broker numa rev, passos do meio antes; `migrate`; o `presign` à mão do instalador do Connect vira um disco `s3` com `Serve::attachment(..).minutes(5)`; o NestJS fica |
 
 ## Ordem
 
