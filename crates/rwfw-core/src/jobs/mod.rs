@@ -47,7 +47,7 @@ pub use context::{CancelFlag, CancelReason, JobContext};
 pub(crate) use enqueue::Prepared;
 pub(crate) use enqueue::SchedulerHealth;
 pub use enqueue::{JobConnection, Jobs};
-pub use group::{Chain, ChainInfo};
+pub use group::{Batch, BatchEnqueued, Chain, ChainInfo};
 #[doc(hidden)]
 pub use registry::JobRegistration;
 /// `#[job(name = "..", ..)]` on an `impl Job for T` block: see [`Job`].
@@ -967,6 +967,8 @@ pub enum QueueError {
     ChainTooLarge { bytes: usize, max: usize },
     #[error("a chain has 1 to 100 steps; this one has {steps}")]
     ChainSteps { steps: usize },
+    #[error("batch name `{0}` is not valid: 1 to 100 of a-z, 0-9, `_`, `.`, `:` and `-`")]
+    BatchName(String),
     #[error("{job}: {option} does not apply inside a chain or a batch")]
     NotInGroup {
         job: &'static str,

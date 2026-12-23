@@ -221,6 +221,9 @@ async fn reap_one(
 pub(crate) async fn maintain(jobs: &Jobs, db: &DatabaseConnection) -> Result<(), DbErr> {
     expire(jobs, db).await?;
     purge(jobs, db).await?;
+    group::sweep(jobs, db).await?;
+    group::reconcile(jobs, db).await?;
+    group::retain(jobs, db).await?;
     let now = jobs.now();
     dispatch!(db, prune_throttles(db, now))?;
     turned_off(jobs, db).await?;

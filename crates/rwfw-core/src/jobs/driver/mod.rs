@@ -213,6 +213,55 @@ pub(crate) struct ColdDead {
     pub batch: Option<String>,
 }
 
+/// The row of a batch, as `batch_in` inserts it once its members are in.
+#[derive(Debug, Clone)]
+pub(crate) struct NewBatch {
+    pub id: String,
+    pub name: String,
+    pub tenant: String,
+    pub user: Option<String>,
+    pub values: Option<serde_json::Value>,
+    pub total: i64,
+    pub callbacks: Option<serde_json::Value>,
+    /// No member went in: the batch is finished the moment it exists.
+    pub finished: bool,
+}
+
+/// How many members of a batch ended, by how.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Tally {
+    pub completed: i64,
+    pub failed: i64,
+    pub cancelled: i64,
+}
+
+impl Tally {
+    pub(crate) fn total(&self) -> i64 {
+        self.completed + self.failed + self.cancelled
+    }
+}
+
+/// A batch after a count: what decides its callbacks.
+#[derive(Debug, Clone)]
+pub(crate) struct Counted {
+    pub pending: i64,
+    pub completed: i64,
+    pub total: i64,
+    pub cancelled_at: bool,
+    /// This count made the first failure: the `catch` fires.
+    pub fire_catch: bool,
+    pub callbacks: Option<serde_json::Value>,
+}
+
+/// A member that ended and was not counted: the sweep's find.
+#[derive(Debug, Clone)]
+pub(crate) struct Unsettled {
+    pub id: i64,
+    pub state: String,
+    /// A chain with steps still to run: a completion by a worker that did not advance it.
+    pub unfinished_chain: Option<String>,
+}
+
 /// A running job whose lease lapsed, for the reaper.
 #[derive(Debug, Clone)]
 pub(crate) struct Lapsed {

@@ -5,9 +5,10 @@ use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DbErr};
 
 use super::{
-    Back, BackDone, Claimed, ColdDead, Conflict, DeadRow, Dropped, Fence, Filter, HookTarget,
-    Inserted, Lapsed, NewJob, QueueRow, claimed_from, get_bool, get_int, get_int_opt, get_json,
-    get_time, get_time_required, hook_target, info_from, lapsed_from,
+    Back, BackDone, Claimed, ColdDead, Conflict, Counted, DeadRow, Dropped, Fence, Filter,
+    HookTarget, Inserted, Lapsed, NewBatch, NewJob, QueueRow, Tally, Unsettled, claimed_from,
+    get_bool, get_int, get_int_opt, get_json, get_time, get_time_required, hook_target, info_from,
+    lapsed_from,
 };
 use crate::jobs::JobInfo;
 use crate::sql::{Sql, sql};
@@ -1777,4 +1778,274 @@ fn purge_filter(
         filter.push(sql!(" AND j.name = {name}"));
     }
     filter
+}
+
+// --- batches (R28) -----------------------------------------------------------------------------
+
+/// The row of a batch.
+pub(crate) async fn insert_batch(
+    conn: &impl ConnectionTrait,
+    batch: &NewBatch,
+    now: Option<DateTime<Utc>>,
+) -> Result<(), DbErr> {
+    let ts = ts(now);
+    let NewBatch {
+        id,
+        name,
+        tenant,
+        user,
+        values,
+        total,
+        callbacks,
+        finished,
+    } = batch.clone();
+    let pending = if finished { 0 } else { total };
+    sql!(
+        "INSERT INTO public.rwfw_job_batches
+                (id, name, tenant_id, user_id, scope_values, total, pending, callbacks,
+                 finished_at, created_at)
+         SELECT {id}, {name}, {tenant}, {user}, {values}::jsonb, {total}::bigint, {pending}::bigint,
+                {callbacks}::jsonb, CASE WHEN {finished} THEN t.ts END, t.ts
+           FROM (SELECT {ts} AS ts) t"
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Count members that ended, in one statement: the batch row is the last this transaction locks.
+/// `cancel` also stamps `cancelled_at`. `None` when the batch has no row, is finished, or has
+/// fewer pending than `tally` (nothing changed).
+pub(crate) async fn count_batch(
+    conn: &impl ConnectionTrait,
+    id: &str,
+    tally: &Tally,
+    cancel: bool,
+    now: Option<DateTime<Utc>>,
+) -> Result<Option<Counted>, DbErr> {
+    let ts = ts(now);
+    let id = id.to_string();
+    let n = tally.total();
+    let (c, f, x) = (tally.completed, tally.failed, tally.cancelled);
+    let row = sql!(
+        "WITH t AS (SELECT {ts} AS ts)
+         UPDATE public.rwfw_job_batches b
+            SET pending = b.pending - {n}, completed = b.completed + {c}, failed = b.failed + {f},
+                cancelled = b.cancelled + {x},
+                caught_at = CASE WHEN {f} > 0 AND b.failed = 0 AND b.caught_at IS NULL
+                                 THEN t.ts ELSE b.caught_at END,
+                cancelled_at = CASE WHEN {cancel} THEN COALESCE(b.cancelled_at, t.ts)
+                                    ELSE b.cancelled_at END,
+                finished_at = CASE WHEN b.pending - {n} = 0 THEN t.ts ELSE b.finished_at END
+           FROM t
+          WHERE b.id = {id} AND b.finished_at IS NULL AND b.pending >= {n}
+         RETURNING b.pending, b.completed, b.total, b.cancelled_at IS NOT NULL AS cancelled_at,
+                   ({f} > 0 AND b.failed = {f}) AS fire_catch, b.callbacks"
+    )
+    .optional(conn)
+    .await?;
+    row.map(|row| counted_from(&row)).transpose()
+}
+
+fn counted_from(row: &sea_orm::QueryResult) -> Result<Counted, DbErr> {
+    Ok(Counted {
+        pending: get_int(row, "pending")?,
+        completed: get_int(row, "completed")?,
+        total: get_int(row, "total")?,
+        cancelled_at: get_bool(row, "cancelled_at")?,
+        fire_catch: get_bool(row, "fire_catch")?,
+        callbacks: get_json(row, "callbacks")?,
+    })
+}
+
+/// A finished batch keeps no callbacks: its jobs were enqueued.
+pub(crate) async fn clear_callbacks(conn: &impl ConnectionTrait, id: &str) -> Result<(), DbErr> {
+    let id = id.to_string();
+    sql!(
+        "UPDATE public.rwfw_job_batches SET callbacks = NULL
+          WHERE id = {id} AND finished_at IS NOT NULL AND callbacks IS NOT NULL"
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Whether the batch was asked to cancel, `None` without a row. `FOR SHARE` on Postgres: the
+/// step that reads it waits for a cancel in flight, or makes that cancel wait for it.
+pub(crate) async fn batch_cancelled(
+    conn: &impl ConnectionTrait,
+    id: &str,
+) -> Result<Option<bool>, DbErr> {
+    let id = id.to_string();
+    let row = sql!(
+        "SELECT cancelled_at IS NOT NULL AS cancelled FROM public.rwfw_job_batches
+          WHERE id = {id} FOR SHARE"
+    )
+    .optional(conn)
+    .await?;
+    row.map(|row| get_bool(&row, "cancelled")).transpose()
+}
+
+/// Whether the caller sees the batch.
+pub(crate) async fn batch_visible(
+    conn: &impl ConnectionTrait,
+    id: &str,
+    who: &Filter,
+) -> Result<bool, DbErr> {
+    let id = id.to_string();
+    let who = filter(who);
+    let row = sql!("SELECT 1 AS one FROM public.rwfw_job_batches WHERE id = {id} AND {who}")
+        .optional(conn)
+        .await?;
+    Ok(row.is_some())
+}
+
+/// Cancel the members of a batch that wait, counted in the same statement: how many.
+pub(crate) async fn cancel_batch_waiting(
+    conn: &impl ConnectionTrait,
+    id: &str,
+    now: Option<DateTime<Utc>>,
+) -> Result<i64, DbErr> {
+    let ts = ts(now);
+    let id = id.to_string();
+    let changed = sql!(
+        "UPDATE public.rwfw_jobs
+            SET state = 'cancelled', finished_at = {ts}, last_error = 'batch cancelled',
+                batch_counted = TRUE,
+                args = CASE WHEN sensitive THEN NULL ELSE args END,
+                chain = CASE WHEN {CHAIN_SENSITIVE:raw} THEN NULL ELSE chain END
+          WHERE batch_id = {id} AND NOT batch_counted AND state IN ('scheduled', 'available')"
+    )
+    .execute(conn)
+    .await?;
+    Ok(changed as i64)
+}
+
+/// Ask the running members of a batch to cancel.
+pub(crate) async fn request_cancel_batch(
+    conn: &impl ConnectionTrait,
+    id: &str,
+    now: Option<DateTime<Utc>>,
+) -> Result<u64, DbErr> {
+    let ts = ts(now);
+    let id = id.to_string();
+    sql!(
+        "UPDATE public.rwfw_jobs SET cancel_requested_at = COALESCE(cancel_requested_at, {ts})
+          WHERE batch_id = {id} AND NOT batch_counted AND state = 'running'"
+    )
+    .execute(conn)
+    .await
+}
+
+/// The batches that have members that ended and were not counted.
+pub(crate) async fn unsettled_batches(
+    conn: &impl ConnectionTrait,
+    limit: i64,
+) -> Result<Vec<String>, DbErr> {
+    let rows = sql!(
+        "SELECT DISTINCT batch_id FROM (
+             SELECT batch_id FROM public.rwfw_jobs
+              WHERE batch_id IS NOT NULL AND NOT batch_counted
+                AND state IN ('completed', 'dead', 'cancelled')
+              LIMIT {limit}) u"
+    )
+    .all(conn)
+    .await?;
+    rows.iter().map(|row| row.try_get("", "batch_id")).collect()
+}
+
+/// Mark the uncounted members of a batch that ended as counted, and say what they were. Rows
+/// another transaction holds are left to its owner (`SKIP LOCKED`).
+pub(crate) async fn take_unsettled(
+    conn: &impl ConnectionTrait,
+    id: &str,
+) -> Result<Vec<Unsettled>, DbErr> {
+    let id = id.to_string();
+    let rows = sql!(
+        "UPDATE public.rwfw_jobs j SET batch_counted = TRUE
+          WHERE j.id IN (SELECT id FROM public.rwfw_jobs
+                          WHERE batch_id = {id} AND NOT batch_counted
+                            AND state IN ('completed', 'dead', 'cancelled')
+                          ORDER BY id FOR UPDATE SKIP LOCKED)
+         RETURNING j.id, j.state,
+                   CASE WHEN jsonb_array_length(COALESCE(j.chain -> 'steps', '[]'::jsonb)) > 0
+                        THEN j.chain ->> 'id' END AS chain_id"
+    )
+    .all(conn)
+    .await?;
+    rows.iter().map(unsettled_from).collect()
+}
+
+fn unsettled_from(row: &sea_orm::QueryResult) -> Result<Unsettled, DbErr> {
+    Ok(Unsettled {
+        id: get_int(row, "id")?,
+        state: row.try_get("", "state")?,
+        unfinished_chain: row.try_get("", "chain_id")?,
+    })
+}
+
+/// How many members ended before `before` and are still not counted.
+pub(crate) async fn stale_unsettled(
+    conn: &impl ConnectionTrait,
+    before: DateTime<Utc>,
+) -> Result<i64, DbErr> {
+    let row = sql!(
+        "SELECT COUNT(*) AS n FROM public.rwfw_jobs
+          WHERE batch_id IS NOT NULL AND NOT batch_counted
+            AND state IN ('completed', 'dead', 'cancelled') AND finished_at < {before}::timestamptz"
+    )
+    .one(conn)
+    .await?;
+    get_int(&row, "n")
+}
+
+/// Open batches created before `before` that count members still to end: the ones a member
+/// deleted by hand can leave stuck.
+pub(crate) async fn open_batches(
+    conn: &impl ConnectionTrait,
+    before: DateTime<Utc>,
+    limit: i64,
+) -> Result<Vec<String>, DbErr> {
+    let rows = sql!(
+        "SELECT id FROM public.rwfw_job_batches
+          WHERE finished_at IS NULL AND pending > 0 AND created_at < {before}::timestamptz
+          ORDER BY created_at LIMIT {limit}"
+    )
+    .all(conn)
+    .await?;
+    rows.iter().map(|row| row.try_get("", "id")).collect()
+}
+
+/// The members a batch still owes: the pending count of an open batch with no member left that
+/// is not counted, under the batch's lock. `None` when the batch is fine, busy or gone.
+pub(crate) async fn orphaned_pending(
+    conn: &impl ConnectionTrait,
+    id: &str,
+) -> Result<Option<i64>, DbErr> {
+    let id = id.to_string();
+    let row = sql!(
+        "SELECT pending FROM public.rwfw_job_batches b
+          WHERE b.id = {id} AND b.finished_at IS NULL AND b.pending > 0
+            AND NOT EXISTS (SELECT 1 FROM public.rwfw_jobs j
+                             WHERE j.batch_id = b.id AND NOT j.batch_counted)
+            FOR UPDATE OF b SKIP LOCKED"
+    )
+    .optional(conn)
+    .await?;
+    row.map(|row| get_int(&row, "pending")).transpose()
+}
+
+/// Delete finished batches that ended before `before`: how many (1000 at most).
+pub(crate) async fn purge_batches(
+    conn: &impl ConnectionTrait,
+    before: DateTime<Utc>,
+) -> Result<u64, DbErr> {
+    sql!(
+        "DELETE FROM public.rwfw_job_batches
+          WHERE id IN (SELECT id FROM public.rwfw_job_batches
+                        WHERE finished_at IS NOT NULL AND finished_at <= {before}::timestamptz
+                        ORDER BY finished_at LIMIT 1000)"
+    )
+    .execute(conn)
+    .await
 }

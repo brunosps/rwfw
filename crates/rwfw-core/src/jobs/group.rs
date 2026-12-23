@@ -4,12 +4,13 @@
 //! job that runs now, and [`settle`] inserts the next one in the transaction of its completion.
 //! [`settle`] is the one place every end of a job goes through; it holds the SQL of no table.
 
-use sea_orm::{ConnectionTrait, DbErr};
+use sea_orm::{ConnectionTrait, DbErr, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::driver::{Inserted, NewJob, dispatch};
-use super::enqueue::{JobConnection, Prepared};
+use super::driver;
+use super::driver::{Counted, Inserted, NewBatch, NewJob, Tally, dispatch};
+use super::enqueue::{JobConnection, Prepared, filter_of};
 use super::{Dedupe, Enqueue, Enqueued, Job, Jobs, QueueError, TARGET, UniqueMode};
 use crate::scope::Scope;
 
@@ -220,6 +221,10 @@ pub(crate) enum Role {
     First,
     /// A later step of a chain.
     Later,
+    /// A member of a batch.
+    Member,
+    /// The `then`, `catch` or `finally` of a batch.
+    Callback,
     /// The `catch` of a chain.
     Catch,
 }
@@ -242,7 +247,7 @@ impl Jobs {
         }
         // The first step and a member go in now; the rest is stored, and a stored key or time
         // would mean nothing later.
-        if !matches!(role, Role::First) {
+        if !matches!(role, Role::First | Role::Member) {
             if options.key.is_some() {
                 return Err(refuse(".key(..)"));
             }
@@ -262,7 +267,9 @@ impl Jobs {
         match prepared.dedupe {
             Dedupe::Debounce { .. } => Err(refuse("debounce")),
             Dedupe::Throttle { .. } => Err(refuse("throttle")),
-            Dedupe::Unique(UniqueMode::Pending) if matches!(role, Role::First | Role::Later) => {
+            Dedupe::Unique(UniqueMode::Pending)
+                if matches!(role, Role::First | Role::Later | Role::Member) =>
+            {
                 Err(refuse("unique = \"pending\""))
             }
             _ => Ok(prepared),
@@ -405,6 +412,97 @@ async fn put<C: ConnectionTrait>(
     }
 }
 
+/// Count members that ended in their batch and enqueue the callbacks this makes due: the `catch`
+/// at the first failure, `finally` at the last member, and `then` when every member completed
+/// and no cancel was asked. Each goes in once, since the count that decides it happens once.
+async fn count_in_batch<C: ConnectionTrait>(
+    jobs: &Jobs,
+    conn: &C,
+    id: &str,
+    tally: Tally,
+    cancel: bool,
+    wake: &mut Vec<String>,
+) -> Result<(), DbErr> {
+    let now = jobs.now();
+    let Some(counted) = dispatch!(conn, count_batch(conn, id, &tally, cancel, now))? else {
+        tracing::warn!(
+            target: TARGET,
+            "batch {id} does not take the count of {} jobs: it has no row, is finished, or has \
+             fewer pending",
+            tally.total()
+        );
+        return Ok(());
+    };
+    fire(jobs, conn, id, &counted, wake).await
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Callbacks {
+    pub then: Option<Step>,
+    pub catch: Option<Step>,
+    pub finally: Option<Step>,
+}
+
+async fn fire<C: ConnectionTrait>(
+    jobs: &Jobs,
+    conn: &C,
+    id: &str,
+    counted: &Counted,
+    wake: &mut Vec<String>,
+) -> Result<(), DbErr> {
+    let finished = counted.pending == 0;
+    if !finished && !counted.fire_catch {
+        return Ok(());
+    }
+    let callbacks: Callbacks = match &counted.callbacks {
+        Some(value) => serde_json::from_value(value.clone()).unwrap_or_else(|error| {
+            tracing::error!(target: TARGET, "batch {id}: its callbacks do not read: {error}");
+            Callbacks::default()
+        }),
+        None => Callbacks::default(),
+    };
+    let now = jobs.now();
+    let mut due: Vec<(&'static str, Step)> = Vec::new();
+    if counted.fire_catch
+        && let Some(step) = callbacks.catch
+    {
+        due.push(("catch of a batch", step));
+    }
+    if finished {
+        if counted.completed == counted.total
+            && !counted.cancelled_at
+            && let Some(step) = callbacks.then
+        {
+            due.push(("then of a batch", step));
+        }
+        if let Some(step) = callbacks.finally {
+            due.push(("finally of a batch", step));
+        }
+    }
+    for (what, step) in due {
+        put(conn, &step.new_job(), now, wake, what).await?;
+    }
+    if finished {
+        dispatch!(conn, clear_callbacks(conn, id))?;
+    }
+    Ok(())
+}
+
+async fn flush<C: ConnectionTrait>(
+    jobs: &Jobs,
+    conn: &C,
+    mut wake: Vec<String>,
+) -> Result<(), DbErr> {
+    wake.sort();
+    wake.dedup();
+    if !wake.is_empty() {
+        jobs.wake(conn, wake.iter().map(String::as_str))
+            .await
+            .map_err(wake_error)?;
+    }
+    Ok(())
+}
+
 /// What follows from the end of a job that is a step of a chain or a member of a batch, in the
 /// transaction of its transition: the next step, the `catch`, the count, the callbacks. The
 /// member's row was written first, and the batch's is the last this takes: the lock order is
@@ -430,18 +528,40 @@ pub(crate) async fn settle<C: ConnectionTrait>(
             },
         );
     let mut wake: Vec<String> = Vec::new();
-    match ended.end {
-        End::Completed { cancel_requested } => {
-            if let Some(chain) = &chain
-                && let Some((job, next)) = chain.next()
-            {
-                if cancel_requested {
+    // What the batch is owed, if the job owes it anything: a step that passes the baton owes
+    // nothing, its next step does.
+    let tally = match ended.end {
+        End::Completed { cancel_requested } => match chain.as_ref().and_then(ChainState::next) {
+            None => Tally {
+                completed: 1,
+                ..Tally::default()
+            },
+            Some((job, next)) => {
+                let chain_id = chain.as_ref().map(|chain| chain.id.as_str()).unwrap_or("");
+                let stopped = if cancel_requested {
                     tracing::info!(
                         target: TARGET,
-                        "chain {} stops at step {}: a cancel was requested of it",
-                        chain.id,
-                        chain.step
+                        "chain {chain_id} stops after step {}: a cancel was requested of it",
+                        next.step - 1
                     );
+                    true
+                } else if let Some(batch) = ended.batch
+                    && dispatch!(conn, batch_cancelled(conn, batch))? == Some(true)
+                {
+                    tracing::info!(
+                        target: TARGET,
+                        "chain {chain_id} stops after step {}: its batch was cancelled",
+                        next.step - 1
+                    );
+                    true
+                } else {
+                    false
+                };
+                if stopped {
+                    Tally {
+                        cancelled: 1,
+                        ..Tally::default()
+                    }
                 } else {
                     let mut job = job;
                     job.chain = Some(serde_json::to_value(&next).map_err(|error| {
@@ -449,9 +569,10 @@ pub(crate) async fn settle<C: ConnectionTrait>(
                     })?);
                     job.batch_id = ended.batch.map(str::to_string);
                     put(conn, &job, now, &mut wake, "next step of a chain").await?;
+                    Tally::default()
                 }
             }
-        }
+        },
         End::Dead => {
             if let Some(chain) = &chain
                 && !chain.caught
@@ -460,15 +581,509 @@ pub(crate) async fn settle<C: ConnectionTrait>(
                 put(conn, &catch.new_job(), now, &mut wake, "catch of a chain").await?;
                 dispatch!(conn, mark_caught(conn, ended.id))?;
             }
+            Tally {
+                failed: 1,
+                ..Tally::default()
+            }
         }
-        End::Cancelled => {}
+        End::Cancelled => Tally {
+            cancelled: 1,
+            ..Tally::default()
+        },
+    };
+    if let Some(batch) = ended.batch
+        && tally.total() > 0
+    {
+        count_in_batch(jobs, conn, batch, tally, false, &mut wake).await?;
     }
-    wake.sort();
-    wake.dedup();
-    if !wake.is_empty() {
-        jobs.wake(conn, wake.iter().map(String::as_str))
-            .await
-            .map_err(wake_error)?;
+    flush(jobs, conn, wake).await
+}
+
+// --- batches -------------------------------------------------------------------------------------
+
+/// What `batch_in` made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchEnqueued {
+    pub id: String,
+    /// The members that went in.
+    pub added: u64,
+    /// The members a `unique` job already held, which do not count.
+    pub duplicates: u64,
+}
+
+#[derive(Debug)]
+enum Member {
+    Job(Erased),
+    Chain(Chain),
+}
+
+/// Jobs that run on their own, counted: `then` when they all complete, `catch` at the first
+/// that dies, `finally` when the last ends.
+///
+/// ```ignore
+/// state.jobs.batch_in(&db, Batch::new("import-42")
+///     .add_many(rows.iter().map(|row| ImportRow { id: row.id }))
+///     .then(ImportDone { import })
+///     .catch(ImportFailed { import })).await?;
+/// ```
+#[derive(Debug)]
+#[must_use]
+pub struct Batch {
+    name: String,
+    members: Vec<Member>,
+    then: Option<Erased>,
+    catch: Option<Erased>,
+    finally: Option<Erased>,
+    scope: Option<Scope>,
+    error: Option<serde_json::Error>,
+}
+
+impl Batch {
+    /// `name` follows the rules of a job's name.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            members: Vec::new(),
+            then: None,
+            catch: None,
+            finally: None,
+            scope: None,
+            error: None,
+        }
+    }
+
+    #[allow(clippy::should_implement_trait)]
+    pub fn add<J: Job>(mut self, job: impl Into<Enqueue<J>>) -> Self {
+        let mut list = Vec::new();
+        push_erased(&mut list, &mut self.error, job);
+        self.members.extend(list.into_iter().map(Member::Job));
+        self
+    }
+
+    pub fn add_many<J: Job, E: Into<Enqueue<J>>>(
+        mut self,
+        jobs: impl IntoIterator<Item = E>,
+    ) -> Self {
+        let mut list = Vec::new();
+        for job in jobs {
+            push_erased::<J>(&mut list, &mut self.error, job);
+        }
+        self.members.extend(list.into_iter().map(Member::Job));
+        self
+    }
+
+    /// A chain as one member: it counts when it ends, not at each step.
+    pub fn add_chain(mut self, chain: Chain) -> Self {
+        self.members.push(Member::Chain(chain));
+        self
+    }
+
+    /// Enqueued once, when every member completed and no cancel was asked.
+    pub fn then<J: Job>(mut self, job: impl Into<Enqueue<J>>) -> Self {
+        self.then = one(&mut self.error, job);
+        self
+    }
+
+    /// Enqueued once, at the first member that dies.
+    pub fn catch<J: Job>(mut self, job: impl Into<Enqueue<J>>) -> Self {
+        self.catch = one(&mut self.error, job);
+        self
+    }
+
+    /// Enqueued once, when the last member ends, however it ends.
+    pub fn finally<J: Job>(mut self, job: impl Into<Enqueue<J>>) -> Self {
+        self.finally = one(&mut self.error, job);
+        self
+    }
+
+    /// The scope the members and the callbacks run with, over the connection's.
+    pub fn scope(mut self, scope: Scope) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+}
+
+fn one<J: Job>(
+    error: &mut Option<serde_json::Error>,
+    job: impl Into<Enqueue<J>>,
+) -> Option<Erased> {
+    let mut list = Vec::new();
+    push_erased(&mut list, error, job);
+    list.pop()
+}
+
+/// The tenant, the user and the values of a scope, as a job row keeps them.
+fn scope_parts(scope: Option<&Scope>) -> (String, Option<String>, Option<Value>) {
+    let Some(scope) = scope.filter(|scope| scope.unscoped_reason().is_none()) else {
+        return (String::new(), None, None);
+    };
+    let map: serde_json::Map<String, Value> = scope
+        .values()
+        .map(|(key, value)| (key.to_string(), Value::from(value)))
+        .collect();
+    (
+        scope.tenant_id().unwrap_or_default().to_string(),
+        scope.user_id().map(str::to_string),
+        (!map.is_empty()).then_some(Value::Object(map)),
+    )
+}
+
+impl Jobs {
+    /// Enqueue a batch in `conn`'s transaction: its members, then its row, all or none. The
+    /// members run on their own, in any order; the callbacks follow the counts.
+    ///
+    /// A member a `unique = "active"` job already holds is not added and is not counted. A batch
+    /// with no member is finished at once and runs `then` and `finally`.
+    pub async fn batch_in<C: JobConnection>(
+        &self,
+        conn: &C,
+        batch: Batch,
+    ) -> Result<BatchEnqueued, QueueError> {
+        let Batch {
+            name,
+            members,
+            then,
+            catch,
+            finally,
+            scope,
+            error,
+        } = batch;
+        if let Some(error) = error {
+            return Err(QueueError::Encode(error));
+        }
+        if !super::registry::valid_job_name(&name) {
+            return Err(QueueError::BatchName(name));
+        }
+        let id = uuid::Uuid::now_v7().to_string();
+        let source = conn.__scope();
+        let scope = scope.as_ref();
+        let mut prepared: Vec<Prepared> = Vec::with_capacity(members.len());
+        for member in members {
+            match member {
+                Member::Job(erased) => {
+                    let mut one =
+                        self.prepare_erased(source, scope, &erased, Role::Member, false)?;
+                    one.job.batch_id = Some(id.clone());
+                    prepared.push(one);
+                }
+                Member::Chain(mut chain) => {
+                    if chain.scope.is_some() {
+                        return Err(QueueError::NotInGroup {
+                            job: "chain",
+                            option: ".scope(..)",
+                        });
+                    }
+                    chain.scope = scope.cloned();
+                    prepared.push(self.prepare_chain(source, chain, Some(&id), false)?);
+                }
+            }
+        }
+        let callback = |erased: Option<Erased>| -> Result<Option<Step>, QueueError> {
+            erased
+                .map(|erased| {
+                    self.prepare_erased(source, scope, &erased, Role::Callback, false)
+                        .map(|prepared| Step::of(&prepared.job))
+                })
+                .transpose()
+        };
+        let callbacks = Callbacks {
+            then: callback(then)?,
+            catch: callback(catch)?,
+            finally: callback(finally)?,
+        };
+        // The brake, once for the batch: what each queue has waiting plus the members that go in.
+        let mut per_queue: std::collections::BTreeMap<&str, u64> = Default::default();
+        for one in &prepared {
+            *per_queue.entry(one.job.queue.as_str()).or_default() += 1;
+        }
+        for (queue, extra) in per_queue {
+            self.check_backlog_plus(queue, extra)?;
+        }
+        // Where the members' tenant must be the session's, once for each tenant.
+        let mut guarded: Vec<String> = prepared
+            .iter()
+            .filter(|one| !one.job.guard_free)
+            .map(|one| one.tenant().to_string())
+            .collect();
+        guarded.sort_unstable();
+        guarded.dedup();
+
+        let connection = conn.__connection();
+        let tx = connection.begin().await?;
+        let done = self
+            .batch_inserts(
+                &tx,
+                &id,
+                &name,
+                scope.or(source),
+                prepared,
+                callbacks,
+                &guarded,
+            )
+            .await;
+        match done {
+            Ok(result) => {
+                tx.commit().await?;
+                Ok(result)
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn batch_inserts<C: ConnectionTrait + TransactionTrait>(
+        &self,
+        tx: &C,
+        id: &str,
+        name: &str,
+        scope: Option<&Scope>,
+        prepared: Vec<Prepared>,
+        callbacks: Callbacks,
+        guarded: &[String],
+    ) -> Result<BatchEnqueued, QueueError> {
+        for tenant in guarded {
+            if let Some(session) = dispatch!(tx, session_tenant(tx))?
+                && session != tenant.as_str()
+            {
+                return Err(QueueError::TenantMismatch {
+                    tenant: session,
+                    job: "batch",
+                });
+            }
+        }
+        let now = self.now();
+        let (plain, mut ruled): (Vec<&Prepared>, Vec<&Prepared>) = prepared
+            .iter()
+            .partition(|one| matches!(one.dedupe, Dedupe::None));
+        let mut added = plain.len() as u64;
+        let mut duplicates = 0u64;
+        self.enqueue_prepared_many(tx, &plain).await?;
+        // The ones under a key go in key order, so two batches at once do not deadlock.
+        ruled.sort_by(|a, b| (&a.job.tenant, &a.job.key).cmp(&(&b.job.tenant, &b.job.key)));
+        for one in ruled {
+            match self.enqueue_prepared(tx, one).await? {
+                Enqueued::New(_) => added += 1,
+                _ => duplicates += 1,
+            }
+        }
+        let (tenant, user, values) = scope_parts(scope);
+        let finished = added == 0;
+        let batch = NewBatch {
+            id: id.to_string(),
+            name: name.to_string(),
+            tenant,
+            user,
+            values,
+            total: added as i64,
+            callbacks: if finished {
+                None
+            } else {
+                Some(serde_json::to_value(&callbacks).map_err(QueueError::Encode)?)
+            },
+            finished,
+        };
+        dispatch!(tx, insert_batch(tx, &batch, now))?;
+        if finished {
+            // Nothing to wait for: `then` and `finally` are due now.
+            let mut wake = Vec::new();
+            for (what, step) in [("then", callbacks.then), ("finally", callbacks.finally)] {
+                if let Some(step) = step {
+                    put(tx, &step.new_job(), now, &mut wake, what)
+                        .await
+                        .map_err(QueueError::Database)?;
+                }
+            }
+            flush(self, tx, wake).await.map_err(QueueError::Database)?;
+        }
+        tracing::debug!(target: TARGET, batch = id, added, duplicates, "batch enqueued");
+        Ok(BatchEnqueued {
+            id: id.to_string(),
+            added,
+            duplicates,
+        })
+    }
+
+    /// Cancel a batch the caller's scope sees: its waiting members are cancelled and counted,
+    /// its running ones asked to cancel, and the chains among them stop. `then` does not run.
+    /// False when the caller has no such batch.
+    pub async fn cancel_batch_in<C: JobConnection>(
+        &self,
+        conn: &C,
+        id: &str,
+    ) -> Result<bool, QueueError> {
+        let connection = conn.__connection();
+        let who = match filter_of(conn).await? {
+            Some(who) => who,
+            None => dispatch!(connection, caller_filter(connection))?,
+        };
+        let tx = connection.begin().await?;
+        match self.cancel_batch(&tx, id, &who).await {
+            Ok(found) => {
+                tx.commit().await?;
+                Ok(found)
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error.into())
+            }
+        }
+    }
+
+    /// The statements of `cancel_batch_in`, in the order the lock order allows: members first,
+    /// the batch row after them. The members a step of a chain or a retry brings back to
+    /// waiting in between are caught by going over them twice.
+    async fn cancel_batch<C: ConnectionTrait>(
+        &self,
+        tx: &C,
+        id: &str,
+        who: &driver::Filter,
+    ) -> Result<bool, DbErr> {
+        if !dispatch!(tx, batch_visible(tx, id, who))? {
+            return Ok(false);
+        }
+        lock_timeout(tx).await?;
+        let now = self.now();
+        let mut wake = Vec::new();
+        let waiting = dispatch!(tx, cancel_batch_waiting(tx, id, now))?;
+        count_in_batch(
+            self,
+            tx,
+            id,
+            Tally {
+                cancelled: waiting,
+                ..Tally::default()
+            },
+            true,
+            &mut wake,
+        )
+        .await?;
+        for _ in 0..2 {
+            dispatch!(tx, request_cancel_batch(tx, id, now))?;
+            let waiting = dispatch!(tx, cancel_batch_waiting(tx, id, now))?;
+            if waiting > 0 {
+                count_in_batch(
+                    self,
+                    tx,
+                    id,
+                    Tally {
+                        cancelled: waiting,
+                        ..Tally::default()
+                    },
+                    false,
+                    &mut wake,
+                )
+                .await?;
+            }
+        }
+        flush(self, tx, wake).await?;
+        Ok(true)
+    }
+}
+
+// --- the maintenance's part ------------------------------------------------------------------
+
+/// The batches a round looks at.
+const ROUND: i64 = 100;
+
+/// Count the members that ended and nothing counted: cancelled while waiting, or completed by
+/// a worker older than the batches. Each batch in a transaction of its own.
+pub(crate) async fn sweep(jobs: &Jobs, db: &sea_orm::DatabaseConnection) -> Result<(), DbErr> {
+    for id in dispatch!(db, unsettled_batches(db, ROUND * 10))? {
+        let tx = db.begin().await?;
+        let result = async {
+            lock_timeout(&tx).await?;
+            let rows = dispatch!(&tx, take_unsettled(&tx, &id))?;
+            let mut tally = Tally::default();
+            for row in &rows {
+                match row.state.as_str() {
+                    "completed" => match &row.unfinished_chain {
+                        Some(chain) => {
+                            tracing::error!(
+                                target: TARGET,
+                                "chain {chain} stopped at job #{}: a worker older than alpha.30 \
+                                 completed it, and counts as failed",
+                                row.id
+                            );
+                            tally.failed += 1;
+                        }
+                        None => tally.completed += 1,
+                    },
+                    "dead" => tally.failed += 1,
+                    _ => tally.cancelled += 1,
+                }
+            }
+            let mut wake = Vec::new();
+            if tally.total() > 0 {
+                count_in_batch(jobs, &tx, &id, tally, false, &mut wake).await?;
+            }
+            flush(jobs, &tx, wake).await
+        }
+        .await;
+        match result {
+            Ok(()) => tx.commit().await?,
+            Err(error) => {
+                let _ = tx.rollback().await;
+                tracing::warn!(target: TARGET, "the sweep left batch {id}: {error}");
+            }
+        }
+    }
+    let old = jobs.clock().now() - chrono::Duration::minutes(10);
+    let stuck = dispatch!(db, stale_unsettled(db, old))?;
+    if stuck > 0 {
+        tracing::error!(
+            target: TARGET,
+            "{stuck} batch members ended more than 10 minutes ago and are still not counted"
+        );
     }
     Ok(())
+}
+
+/// Close the batches whose members are gone (deleted by hand): what is still pending counts as
+/// failed, and the callbacks that follow run.
+pub(crate) async fn reconcile(jobs: &Jobs, db: &sea_orm::DatabaseConnection) -> Result<(), DbErr> {
+    let before = jobs.clock().now() - chrono::Duration::seconds(60);
+    for id in dispatch!(db, open_batches(db, before, ROUND))? {
+        let tx = db.begin().await?;
+        let result = async {
+            lock_timeout(&tx).await?;
+            let Some(pending) = dispatch!(&tx, orphaned_pending(&tx, &id))? else {
+                return Ok(());
+            };
+            tracing::error!(
+                target: TARGET,
+                "batch {id} has {pending} members that no longer exist: they count as failed"
+            );
+            let mut wake = Vec::new();
+            let tally = Tally {
+                failed: pending,
+                ..Tally::default()
+            };
+            count_in_batch(jobs, &tx, &id, tally, false, &mut wake).await?;
+            flush(jobs, &tx, wake).await
+        }
+        .await;
+        match result {
+            Ok(()) => tx.commit().await?,
+            Err(error) => {
+                let _ = tx.rollback().await;
+                tracing::warn!(target: TARGET, "the reconcile left batch {id}: {error}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Delete the rows of batches finished more than `jobs.batch_days` days ago.
+pub(crate) async fn retain(jobs: &Jobs, db: &sea_orm::DatabaseConnection) -> Result<(), DbErr> {
+    let before =
+        jobs.clock().now() - chrono::Duration::days(jobs.config().batch_days.min(36_500) as i64);
+    loop {
+        let deleted = dispatch!(db, purge_batches(db, before))?;
+        if deleted < 1000 {
+            return Ok(());
+        }
+    }
 }

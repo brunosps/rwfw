@@ -241,9 +241,9 @@ impl Prepared {
 }
 
 /// What one insert did, and the queue to wake when the job went in `available`.
-struct Outcome {
-    enqueued: Enqueued,
-    available: bool,
+pub(super) struct Outcome {
+    pub(super) enqueued: Enqueued,
+    pub(super) available: bool,
 }
 
 /// How many times an insert is tried again when the job that held its key ended in between.
@@ -786,6 +786,11 @@ impl Jobs {
 
     /// The brake: refuse when the watcher's last sample of `queue` is above `max_backlog`.
     fn check_backlog(&self, queue: &str) -> Result<(), QueueError> {
+        self.check_backlog_plus(queue, 0)
+    }
+
+    /// The brake for `extra` jobs that go in at once: the sample plus them, against the limit.
+    pub(super) fn check_backlog_plus(&self, queue: &str, extra: u64) -> Result<(), QueueError> {
         let limit = self.inner.config.max_backlog;
         if limit == 0 {
             return Ok(());
@@ -798,7 +803,7 @@ impl Jobs {
             .get(queue)
             .copied()
             .unwrap_or(0);
-        if waiting > limit {
+        if waiting.saturating_add(extra) > limit {
             return Err(QueueError::Backlog {
                 queue: queue.to_string(),
                 waiting: limit,
@@ -808,7 +813,7 @@ impl Jobs {
     }
 
     /// The SQL of one job, by its dedupe rule.
-    async fn insert<C: ConnectionTrait + TransactionTrait>(
+    pub(super) async fn insert<C: ConnectionTrait + TransactionTrait>(
         &self,
         conn: &C,
         prepared: &Prepared,
@@ -984,7 +989,7 @@ fn hash_args(args: &serde_json::Value) -> String {
 
 /// The filter of a scoped connection: its scope's tenant, or every tenant when unscoped.
 /// `None` for a raw connection, which the driver reads from the session.
-async fn filter_of<C: JobConnection>(conn: &C) -> Result<Option<Filter>, QueueError> {
+pub(super) async fn filter_of<C: JobConnection>(conn: &C) -> Result<Option<Filter>, QueueError> {
     Ok(conn.__scope().map(|scope| Filter {
         all: scope.is_unscoped(),
         tenant: scope.tenant_id().unwrap_or_default().to_string(),

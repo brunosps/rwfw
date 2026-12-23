@@ -234,3 +234,56 @@ pub async fn count(app: &TestApp, condition: &str) -> i64 {
         .try_get::<i64>("", "n")
         .unwrap()
 }
+
+/// The counters of a batch row, read straight from the table.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Row {
+    pub total: i64,
+    pub pending: i64,
+    pub completed: i64,
+    pub failed: i64,
+    pub cancelled: i64,
+    pub finished: bool,
+    pub cancel_asked: bool,
+    pub caught: bool,
+}
+
+pub async fn batch_row(app: &TestApp, id: &str) -> Option<Row> {
+    let row = sql!(
+        "SELECT total, pending, completed, failed, cancelled,
+                CAST(CASE WHEN finished_at IS NULL THEN 0 ELSE 1 END AS BIGINT) AS finished,
+                CAST(CASE WHEN cancelled_at IS NULL THEN 0 ELSE 1 END AS BIGINT) AS cancel_asked,
+                CAST(CASE WHEN caught_at IS NULL THEN 0 ELSE 1 END AS BIGINT) AS caught
+           FROM rwfw_job_batches WHERE id = {id}"
+    )
+    .optional(app.db())
+    .await
+    .unwrap()?;
+    let int = |name: &str| row.try_get::<i64>("", name).unwrap();
+    Some(Row {
+        total: int("total"),
+        pending: int("pending"),
+        completed: int("completed"),
+        failed: int("failed"),
+        cancelled: int("cancelled"),
+        finished: int("finished") == 1,
+        cancel_asked: int("cancel_asked") == 1,
+        caught: int("caught") == 1,
+    })
+}
+
+/// A callback or a member that logs its label.
+pub fn note(label: &str) -> Record {
+    Record {
+        label: label.into(),
+    }
+}
+
+/// The members that ended or wait and are not counted.
+pub fn uncounted(app: &TestApp) -> &'static str {
+    if postgres(app) {
+        "batch_id IS NOT NULL AND NOT batch_counted"
+    } else {
+        "batch_id IS NOT NULL AND batch_counted = 0"
+    }
+}
