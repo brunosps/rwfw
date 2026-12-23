@@ -417,6 +417,7 @@ ganhou um device de mentira. O guia é `rwfw docs sockets`.
 | R30 | Painel de filas em `/admin/queues` | R19, R28, R29 | ⬜ | — |
 | R31 | Feature flags no Postgres | R21 | ⬜ | — |
 | R32 | OpenTelemetry (requests, queries, jobs), com a contagem de queries por requisição nos testes e em dev | R19 | ⬜ | — |
+| R37 | O flash e os erros do formulário sobrevivem ao refresh de um stream: hoje somem quando o stream recarrega a página logo depois de um redirect (no boot, numa reconexão do bus, num gap) | R23 | ⬜ | — |
 
 O R26 ficou pronto e saiu na 0.1.0-alpha.28 em 21/12/2026. Uma notificação é uma struct com `#[notification]` no
 `notifications.rs` do módulo, que diz por quais canais sai (`via`): o banco, que é o sininho, o e-mail e os canais do
