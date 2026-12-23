@@ -3,6 +3,26 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.29 → 0.1.0-alpha.30
+
+1. **Run `migrate`.** Two core migrations: `202612230001_add_job_chains_and_batches` (the `chain`, `batch_id` and
+   `batch_counted` columns of `rwfw_jobs` and the table `rwfw_job_batches`) and `202612230002_add_shown_to_rwfw_flash`.
+   Without the first, the worker does not start ("run the app's `migrate`"). Without the second, a new binary reads
+   the flash as before, and loses the flash on the refresh of a live page until `migrate` runs.
+2. **Stop every alpha.29 worker before the first `chain_in` or `batch_in`.** A worker that does not know chains
+   completes a step without enqueuing the next, and the maintenance counts that as a failure. A rollback to
+   alpha.29 loses the chains in flight. An app that does not use chains or batches has nothing else to do.
+3. **`AppConfig::security()` returns `anyhow::Result<SecurityConfig>`.** A caller adds `?`. A `security:` section
+   with a key of the wrong type now stops the boot, with the error and the field, where it used to run with the
+   defaults and drop the configured CSP and HSTS: read the log of the first boot.
+4. **CSRF.** Only `/auth/sso/` is outside the check. An app that relied on `/sso/` anywhere in a path to skip it
+   sends the token now.
+5. **A template error in production is a plain 500.** The detail is in the log; only in development the page
+   shows it. A test or an app that read the detail from the page outside development reads the log.
+6. **An app that overrides `components/stream`** passes on the `flash` attribute, from the shared prop
+   `rwfw_flash_key`, to `<rwfw-stream>`; without it the refresh of that page does not bring the flash back.
+7. **`rwfw agents sync`** updates the skill `rwfw-jobs`, which now has chains and batches.
+
 ## 0.1.0-alpha.28 → 0.1.0-alpha.29
 
 1. **Tests of jobs on Postgres.** `app.jobs().run_due()`, `drain()` and `perform(..)` now run each job in its
