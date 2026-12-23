@@ -4,6 +4,17 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.30 (unreleased)
+
+### Added
+
+- `RwfwApp::host("*.example.com", router)` serves another host from the same process with a router of its own
+  (`Router<AppState>`), without the app's layers: it gets the `AppState`, `ClientIp` and the shared graceful
+  shutdown, and no session, CSRF, flash, security headers, `/health` or framework routes. A pattern is an exact host
+  or `*.` and a domain (any depth, not the apex); the `Host` header decides and `X-Forwarded-Host` is not read. A
+  bad or repeated pattern stops `build_app`. `TestRequest::without_host()` sends no `Host`, and
+  `.header("host", ..)` now names the host of a test request. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## 0.1.0-alpha.29 (2026-12-23)
 
 ### Added
