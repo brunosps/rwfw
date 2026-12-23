@@ -4,22 +4,29 @@
 .rwfw-bell { position: relative; }
 .rwfw-bell-button { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.25rem; }
 .rwfw-bell-button::-webkit-details-marker { display: none; }
-.rwfw-bell-badge { min-width: 1.25rem; padding: 0 0.35rem; border-radius: 999px; background: #dc2626; color: #fff; font-size: 0.75rem; line-height: 1.25rem; text-align: center; }
+.rwfw-bell-badge { min-width: 1.25rem; padding: 0 0.35rem; border-radius: 999px; background: var(--rwfw-bell-badge-bg, #dc2626); color: var(--rwfw-bell-badge-fg, #fff); font-size: 0.75rem; line-height: 1.25rem; text-align: center; }
 .rwfw-bell-badge[hidden] { display: none; }
-.rwfw-bell-panel { position: absolute; right: 0; z-index: 50; width: min(22rem, 90vw); max-height: 70vh; overflow-y: auto; margin-top: 0.25rem; border: 1px solid #d1d5db; border-radius: 0.5rem; background: #fff; color: #111827; box-shadow: 0 10px 25px rgb(0 0 0 / 0.12); }
+.rwfw-bell-panel { position: absolute; right: 0; z-index: 50; width: min(22rem, 90vw); max-height: 70vh; overflow-y: auto; margin-top: 0.25rem; border: 1px solid var(--rwfw-bell-border, #d1d5db); border-radius: 0.5rem; background: var(--rwfw-bell-bg, #fff); color: var(--rwfw-bell-fg, #111827); box-shadow: 0 10px 25px var(--rwfw-bell-shadow, rgb(0 0 0 / 0.12)); }
 .rwfw-bell-list { list-style: none; margin: 0; padding: 0; }
-.rwfw-bell-item + .rwfw-bell-item { border-top: 1px solid #e5e7eb; }
+.rwfw-bell-item + .rwfw-bell-item { border-top: 1px solid var(--rwfw-bell-divider, #e5e7eb); }
 .rwfw-bell-item form { margin: 0; }
 .rwfw-bell-open { display: grid; gap: 0.125rem; width: 100%; padding: 0.6rem 0.75rem; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.rwfw-bell-open:hover, .rwfw-bell-open:focus-visible { background: #f3f4f6; }
+.rwfw-bell-open:hover, .rwfw-bell-open:focus-visible { background: var(--rwfw-bell-hover, #f3f4f6); }
 .rwfw-bell-unread .rwfw-bell-title { font-weight: 600; }
-.rwfw-bell-unread .rwfw-bell-open { background: #eff6ff; }
-.rwfw-bell-body { color: #4b5563; font-size: 0.875rem; }
-.rwfw-bell-time { color: #6b7280; font-size: 0.75rem; }
-.rwfw-bell-all { margin: 0; padding: 0.5rem 0.75rem; border-top: 1px solid #e5e7eb; text-align: right; }
-.rwfw-bell-all button { border: 0; background: none; color: #2563eb; font: inherit; font-size: 0.875rem; cursor: pointer; }
-.rwfw-bell-empty { margin: 0; padding: 0.75rem; color: #6b7280; }
+.rwfw-bell-unread .rwfw-bell-open { background: var(--rwfw-bell-unread, #eff6ff); }
+.rwfw-bell-body { color: var(--rwfw-bell-body, #4b5563); font-size: 0.875rem; }
+.rwfw-bell-time { color: var(--rwfw-bell-muted, #686f7d); font-size: 0.75rem; }
+.rwfw-bell-all { margin: 0; padding: 0.5rem 0.75rem; border-top: 1px solid var(--rwfw-bell-divider, #e5e7eb); text-align: right; }
+.rwfw-bell-all button { border: 0; background: none; color: var(--rwfw-bell-link, #2563eb); font: inherit; font-size: 0.875rem; cursor: pointer; }
+.rwfw-bell-empty { margin: 0; padding: 0.75rem; color: var(--rwfw-bell-muted, #686f7d); }
 /* Where the panel opens: below and to the left by default; `<x-bell class="rwfw-bell-up" />`
    above, `rwfw-bell-start` to the right (a bell at the bottom of a sidebar). */
 .rwfw-bell-up .rwfw-bell-panel { top: auto; bottom: 100%; margin: 0 0 0.25rem; }
 .rwfw-bell-start .rwfw-bell-panel { right: auto; left: 0; }
+/* On a phone the panel is as wide as the screen, less a margin, instead of hanging off its left edge.
+   Fixed, so it does not depend on where the bell sits; with no `top`, it opens just below the bell.
+   The `up` one sits at the bottom of the screen. */
+@media (max-width: 30rem) {
+  .rwfw-bell-panel, .rwfw-bell-start .rwfw-bell-panel { position: fixed; left: 0.5rem; right: 0.5rem; width: auto; }
+  .rwfw-bell-up .rwfw-bell-panel { top: auto; bottom: 0.5rem; margin: 0; }
+}

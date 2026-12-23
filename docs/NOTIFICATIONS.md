@@ -279,8 +279,22 @@ proxy needs the SSE settings of `rwfw docs distribution`. A send to many users m
 the reloads spread over up to 2 s.
 
 **Styling.** The classes are `rwfw-bell-*`, in `/__rwfw/assets/bell.css`: the button takes the page's text
-color, and the panel is white. `rwfw-bell-up` opens the panel upwards (a bell at the bottom of a sidebar);
-`rwfw-bell-start` aligns it to the left. Attributes on `<x-bell>` go to its wrapper.
+color, and the panel is white unless the variables below say otherwise. `rwfw-bell-up` opens the panel upwards (a bell at the bottom of a sidebar);
+`rwfw-bell-start` aligns it to the left. Attributes on `<x-bell>` go to its wrapper. On a screen up to
+30rem wide the panel takes the screen's width less a margin (`rwfw-bell-up` puts it at the bottom).
+
+The colors are CSS variables, each with the light color as its fallback, so a page sets them for a dark theme:
+`--rwfw-bell-bg` and `--rwfw-bell-fg` (the panel), `--rwfw-bell-border`, `--rwfw-bell-divider` (between items),
+`--rwfw-bell-hover`, `--rwfw-bell-unread` (the background of an unread item), `--rwfw-bell-body` and
+`--rwfw-bell-muted` (the texts), `--rwfw-bell-link` ("Mark all as read"), `--rwfw-bell-badge-bg`,
+`--rwfw-bell-badge-fg` and `--rwfw-bell-shadow`.
+
+```css
+@media (prefers-color-scheme: dark) {
+  :root { --rwfw-bell-bg: #1f2937; --rwfw-bell-fg: #f9fafb; --rwfw-bell-border: #374151; --rwfw-bell-divider: #374151;
+          --rwfw-bell-hover: #374151; --rwfw-bell-unread: #1e3a5f; --rwfw-bell-body: #d1d5db; --rwfw-bell-muted: #9ca3af; }
+}
+```
 
 **A bell of the app.** `web/templates/rwfw/notifications/bell.html.j2` replaces the frame's content. Its
 context:
