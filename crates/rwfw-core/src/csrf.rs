@@ -493,9 +493,12 @@ fn is_static(path: &str) -> bool {
 
 /// Verification applies to browser-driven mutations (HTML form posts and
 /// Turbo `data-turbo-method` PUT/PATCH/DELETE, which send `X-CSRF-Token`).
-/// Exempt: JSON bodies, `/api/*`, and SSO callbacks.
+/// Exempt: JSON bodies, `/api/*`, and mod-auth's SSO routes. Those live under
+/// the fixed `/auth/sso/` prefix (mod-auth's routes are not remountable), so
+/// the match is on the start of the path: an app's own `/o/acme/p/sso/save`
+/// is checked like any other form post.
 pub(crate) fn requires_csrf(path: &str, headers: &HeaderMap) -> bool {
-    if path.starts_with("/api/") || path.contains("/sso/") {
+    if path.starts_with("/api/") || path.starts_with("/auth/sso/") {
         return false;
     }
     let is_json = headers
@@ -539,6 +542,28 @@ mod tests {
         assert!(requires_csrf("/blog/posts", &form));
         assert!(!requires_csrf("/auth/sso/google/callback", &form));
         assert!(!requires_csrf("/api/blog/posts", &form));
+        // Only mod-auth's own prefix is exempt, not any path with an `sso` segment.
+        assert!(requires_csrf("/o/acme/p/sso/salvar", &form));
+        assert!(requires_csrf("/sso/x", &form));
+        assert!(requires_csrf("/authx/sso/x", &form));
+    }
+
+    #[tokio::test]
+    async fn a_form_post_to_a_path_with_an_sso_segment_needs_the_token() {
+        use tower::ServiceExt;
+        let router = axum::Router::new()
+            .route(
+                "/o/{org}/p/sso/salvar",
+                axum::routing::post(|| async { "ok" }),
+            )
+            .layer(axum::middleware::from_fn(csrf_middleware));
+        let request = axum::http::Request::post("/o/acme/p/sso/salvar")
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(COOKIE, format!("{CSRF_COOKIE}={TOKEN}"))
+            .body(Body::from("name=a"))
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
