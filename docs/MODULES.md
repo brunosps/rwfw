@@ -627,7 +627,8 @@ fn templates(&self) -> &'static [(&'static str, &'static str)] {
   Cargo looks at the whole folder, so a new template rebuilds the crate. `rwfw new module` writes both.
 - The templates answer under the module's namespace, as on disk: `posts/show.html.j2` of `blog` is
   `blog/posts/show`.
-- Only templates go in. The component tags (`<x-..>`) and the assets of a module are still read from disk.
+- The templates go in, and so do the components under `components/` (`<x-..>`, named without the
+  namespace; see "Components" in FRONTEND.md). The assets of a module are still read from disk.
 
 ### Lookup order
 

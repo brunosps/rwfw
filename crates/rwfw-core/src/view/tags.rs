@@ -76,18 +76,27 @@ impl ComponentRegistry {
             }
         }
 
-        // 1) Embedded baseline.
+        // 1) The modules' components, below the app's: what `<x-name>` finds when the app has
+        //    none of that name (the loader's `module_component`). An earlier module wins.
+        for module in layers.modules.iter().rev() {
+            for (path, source) in module.files() {
+                if let Some(name) = component_name(path) {
+                    defs.insert(name.to_string(), parse_def(source));
+                }
+            }
+        }
+        for root in layers.roots.iter().rev() {
+            if root.namespace.is_some() {
+                scan_dir_override(&root.dir.join("components"), &mut defs);
+            }
+        }
+
+        // 2) The app's embedded baseline.
         if let Some(embed) = &layers.embed {
             for key in embed.iter() {
-                let Some(name) = key
-                    .strip_prefix("components/")
-                    .and_then(|r| r.strip_suffix("/index.html.j2"))
-                else {
+                let Some(name) = component_name(&key) else {
                     continue;
                 };
-                if name.contains('/') {
-                    continue; // top-level component dirs only
-                }
                 if let Some(bytes) = embed.get(&key) {
                     if let Ok(src) = std::str::from_utf8(&bytes) {
                         defs.insert(name.to_string(), parse_def(src));
@@ -96,12 +105,14 @@ impl ComponentRegistry {
             }
         }
 
-        // 2) Source roots override the baseline.
+        // 3) The app's source roots override the baseline.
         for root in &layers.roots {
-            scan_dir_override(&root.dir.join("components"), &mut defs);
+            if root.namespace.is_none() {
+                scan_dir_override(&root.dir.join("components"), &mut defs);
+            }
         }
 
-        // 3) Disk overlay wins.
+        // 4) Disk overlay wins.
         if let Some(overlay) = &layers.overlay_root {
             scan_dir_override(&overlay.join("templates").join("components"), &mut defs);
         }
@@ -120,6 +131,14 @@ impl ComponentRegistry {
             .map(|(name, def)| (name.clone(), def.props.clone()))
             .collect()
     }
+}
+
+/// `etiqueta` for `components/etiqueta/index.html.j2`: a top-level component folder only.
+fn component_name(key: &str) -> Option<&str> {
+    let name = key
+        .strip_prefix("components/")?
+        .strip_suffix("/index.html.j2")?;
+    (!name.contains('/')).then_some(name)
 }
 
 fn scan_dir(dir: &Path, defs: &mut BTreeMap<String, ComponentDef>) {
