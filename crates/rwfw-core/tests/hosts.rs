@@ -22,6 +22,10 @@ fn content() -> Router<AppState> {
             get(|ip: ClientIp| async move { ip.addr().to_string() }),
         )
         .route(
+            "/now",
+            get(|| async { rwfw_core::clock::now().timestamp().to_string() }),
+        )
+        .route(
             "/state",
             get(|State(state): State<AppState>| async move {
                 let greeting = state.get::<Greeting>().expect("provided");
@@ -281,4 +285,141 @@ async fn bad_patterns_fail_the_build() {
     }
     let error = rejected(&["a.example.com", "a.example.com"]).await;
     assert!(error.contains("given twice"), "{error}");
+}
+
+#[tokio::test]
+async fn the_host_router_runs_in_the_apps_clock() {
+    let app = boot().await;
+    let at = chrono::DateTime::parse_from_rfc3339("2031-05-06T07:08:09Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    app.travel_to(at);
+    app.freeze();
+    let seen = app
+        .get("/now")
+        .header("host", "x.cliausercontent.com")
+        .send()
+        .await
+        .assert_ok()
+        .text();
+    assert_eq!(seen, at.timestamp().to_string());
+    app.travel(chrono::Duration::hours(1));
+    let later = app
+        .get("/now")
+        .header("host", "x.cliausercontent.com")
+        .send()
+        .await
+        .text();
+    assert_eq!(later, (at.timestamp() + 3600).to_string());
+}
+
+/// The app's hosts declared: `studio.example.com` and `*.studio.test`, next to the content host.
+async fn boot_with_app_hosts() -> TestApp {
+    builder()
+        .boot(
+            async |config| {
+                base(config)
+                    .app_host("studio.example.com")
+                    .app_host("*.studio.test")
+                    .host("*.cliausercontent.com", content())
+                    .build()
+                    .await
+            },
+            migrate,
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_host_that_is_not_in_the_lists_gets_421() {
+    let app = boot_with_app_hosts().await;
+    for host in [
+        "cliausercontent.com",
+        "evil.test",
+        "studio.test",
+        "studio.example.com.evil.test",
+    ] {
+        let response = app.get("/pages").header("host", host).send().await;
+        assert_eq!(response.status().as_u16(), 421, "{host}");
+        assert!(
+            response.text().contains("421 Misdirected Request"),
+            "{host}"
+        );
+        // None of the app's layers: no cookie, no header.
+        assert!(
+            response.header("content-security-policy").is_none(),
+            "{host}"
+        );
+        assert!(
+            response
+                .headers()
+                .get_all("set-cookie")
+                .iter()
+                .next()
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_apps_hosts_the_ips_localhost_and_no_host_go_to_the_app() {
+    let app = boot_with_app_hosts().await;
+    for host in [
+        Some("studio.example.com"),
+        Some("STUDIO.example.com:8443"),
+        Some("a.studio.test"),
+        Some("10.1.2.3"),
+        Some("10.1.2.3:8080"),
+        Some("[::1]:8080"),
+        Some("[2001:db8::7]"),
+        Some("localhost"),
+        Some("localhost:3000"),
+        None,
+    ] {
+        let mut request = app.get("/pages");
+        request = match host {
+            Some(host) => request.header("host", host),
+            None => request.without_host(),
+        };
+        let response = request.send().await.assert_ok();
+        assert_eq!(response.text(), "app", "{host:?}");
+        assert!(
+            response.header("content-security-policy").is_some(),
+            "{host:?}"
+        );
+    }
+    // The other host still answers.
+    let body = app
+        .get("/pages")
+        .header("host", "x.cliausercontent.com")
+        .send()
+        .await
+        .text();
+    assert_eq!(body, "content");
+}
+
+#[tokio::test]
+async fn a_pattern_repeated_between_app_host_and_host_fails_the_build() {
+    let result = builder()
+        .try_boot(
+            async |config| {
+                base(config)
+                    .app_host("a.example.com")
+                    .host("a.example.com", files())
+                    .build()
+                    .await
+            },
+            migrate,
+        )
+        .await;
+    let error = format!("{:#}", result.unwrap_err());
+    assert!(error.contains("given twice"), "{error}");
+    let result = builder()
+        .try_boot(
+            async |config| base(config).app_host("X.com").build().await,
+            migrate,
+        )
+        .await;
+    let error = format!("{:#}", result.unwrap_err());
+    assert!(error.contains("is not a host name"), "{error}");
 }
