@@ -7,6 +7,8 @@ mod sign;
 mod xml;
 
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 pub(crate) mod stub;
 #[cfg(test)]
 mod tests;

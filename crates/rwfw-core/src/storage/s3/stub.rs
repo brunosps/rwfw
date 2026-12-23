@@ -1019,6 +1019,9 @@ fn parse_range(value: &str, len: usize) -> Result<Option<(usize, usize)>, ()> {
 }
 
 fn get_object(state: &State, key: &str, request: &Incoming, head: bool) -> Response {
+    // A signed request may ask for other headers in the answer (`response-*`), as S3 does.
+    let content_type = request.query.get("response-content-type");
+    let disposition = request.query.get("response-content-disposition");
     let Some(object) = state.objects.get(key) else {
         return error(404, "NoSuchKey", "The specified key does not exist.");
     };
@@ -1037,7 +1040,10 @@ fn get_object(state: &State, key: &str, request: &Incoming, head: bool) -> Respo
         },
     };
     let mut builder = Response::builder()
-        .header(header::CONTENT_TYPE, &object.content_type)
+        .header(
+            header::CONTENT_TYPE,
+            content_type.as_deref().unwrap_or(&object.content_type),
+        )
         .header(header::ETAG, format!("\"{}\"", object.etag))
         .header(header::ACCEPT_RANGES, "bytes")
         .header(
@@ -1047,7 +1053,7 @@ fn get_object(state: &State, key: &str, request: &Incoming, head: bool) -> Respo
                 .format("%a, %d %b %Y %H:%M:%S GMT")
                 .to_string(),
         );
-    if let Some(disposition) = &object.content_disposition {
+    if let Some(disposition) = disposition.as_ref().or(object.content_disposition.as_ref()) {
         builder = builder.header(header::CONTENT_DISPOSITION, disposition);
     }
     let (status, slice) = match range {
