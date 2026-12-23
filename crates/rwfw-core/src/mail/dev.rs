@@ -86,7 +86,8 @@ fn locales(state: &AppState, base: &str) -> Vec<String> {
             rest.strip_suffix(".html.j2")
                 .or_else(|| rest.strip_suffix(".txt.j2"))
         })
-        .filter(|locale| !locale.is_empty() && !locale.contains('.'))
+        // `receipt.subject.txt.j2` is the subject's template, not a locale.
+        .filter(|locale| !locale.is_empty() && !locale.contains('.') && *locale != "subject")
         .map(str::to_string)
         .collect();
     found.sort();

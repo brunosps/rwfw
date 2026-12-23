@@ -389,6 +389,14 @@ Nine Mailables, all `sensitive`, each on while its switch is:
 - Each mail's text is `auth/mail/<name>.html.j2` and `.txt.j2`, in English, in mod-auth's crate. To
   change the text or the language, put a file of the same name under `crates/app/web/templates/auth/mail/`
   ([MODULES.md](MODULES.md)). `/__rwfw/mail` in development previews each one.
+- The subject is in English too, from the mail's `envelope`. An app overrides it with
+  `auth/mail/<name>.subject.txt.j2`, which gets the mail's context, in the same place and with the same language
+  fallback as the other parts ([MAIL.md](MAIL.md)). The base paths, by mail: `auth/mail/password_reset`
+  (`auth.password_reset`; `set` is true for a first password), `auth/mail/sso_only` (`auth.sso_only`),
+  `auth/mail/password_changed` (`auth.password_changed`), `auth/mail/invite` (`auth.invite`),
+  `auth/mail/email_confirmation` (`auth.email_confirmation`), `auth/mail/account_exists`
+  (`auth.account_exists`), `auth/mail/email_change` (`auth.email_change`), `auth/mail/email_change_requested`
+  (`auth.email_change_requested`) and `auth/mail/email_changed` (`auth.email_changed`).
 - A mail with a link expires in the queue after half the link's time, and the text says how long the link
   still works when the mail is made, so a late mail does not promise an hour it no longer has. A link
   whose mail failed is deleted.
