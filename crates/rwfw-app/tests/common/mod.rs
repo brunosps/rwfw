@@ -70,6 +70,14 @@ impl TestApp {
             .expect("serve test app");
         });
 
+        // A browser test opens its first page after the slack of "changed since" (2 s), as the
+        // live tests of e2e.rs: before it, the page's stream does not know whether it missed
+        // something (the bus has just started), refreshes the page, and the refresh takes away a
+        // flash or a form's errors in the test's first seconds. The bus starts with the router.
+        if std::env::var("RWFW_E2E").ok().as_deref() == Some("1") {
+            tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
+        }
+
         let jar = Arc::new(reqwest::cookie::Jar::default());
         let client = reqwest::Client::builder()
             .cookie_provider(jar.clone())
