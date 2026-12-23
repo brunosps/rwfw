@@ -306,6 +306,66 @@ impl Mailable for Receipt {
     }
 }
 
+/// A mail whose subject comes from `titled.subject.txt.j2`; the envelope's is not the one sent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Titled {
+    to: Address,
+    name: String,
+    locale: Option<String>,
+}
+
+#[mailable(name = "shop.titled", ledger_subject = true)]
+impl Mailable for Titled {
+    fn envelope(&self) -> Envelope {
+        Envelope::to(self.to.clone()).subject("Envelope subject")
+    }
+
+    async fn context(&self, _ctx: &mut MailContext) -> Result<Value, MailError> {
+        Ok(context! { name => self.name })
+    }
+
+    fn preview() -> Self {
+        titled("ana@example.com", "42", None)
+    }
+
+    fn locale(&self) -> Option<String> {
+        self.locale.clone()
+    }
+}
+
+/// The same templates as `shop.titled`, sensitive with no subject in the ledger.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Hidden {
+    to: Address,
+    name: String,
+}
+
+#[mailable(name = "shop.hidden", template = "shop/mail/titled")]
+impl Mailable for Hidden {
+    fn envelope(&self) -> Envelope {
+        Envelope::to(self.to.clone()).subject("Envelope subject")
+    }
+
+    async fn context(&self, _ctx: &mut MailContext) -> Result<Value, MailError> {
+        Ok(context! { name => self.name })
+    }
+
+    fn preview() -> Self {
+        Hidden {
+            to: Address::parse("ana@example.com").unwrap(),
+            name: "42".into(),
+        }
+    }
+}
+
+fn titled(email: &str, name: &str, locale: Option<&str>) -> Titled {
+    Titled {
+        to: Address::parse(email).unwrap(),
+        name: name.into(),
+        locale: locale.map(str::to_string),
+    }
+}
+
 /// A mail whose `context` writes a row in `shop_stamps`, which the test creates.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Stamp {
@@ -1642,4 +1702,106 @@ async fn a_row_found_sending_follows_on_uncertain_and_a_sent_one_completes(app: 
             .any(|sent| sent.is_to("done@example.com"))
     );
     assert_eq!(contexts_of("done@example.com"), 0);
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn a_subject_template_replaces_the_envelopes_subject(app: TestApp) {
+    let mail = app.mail();
+    let id = mail
+        .handle()
+        .send(titled("en@example.com", "42", None))
+        .await
+        .unwrap();
+    // The enqueue knows the envelope only.
+    assert_eq!(mail.ledger(id).await.subject, "Envelope subject");
+    app.jobs().run_due().await.assert_all_completed();
+    let sent = mail.last_to("en@example.com");
+    // The template's trailing newline is trimmed.
+    assert_eq!(sent.subject(), "Order 42");
+    assert_eq!(sent.header("Subject"), Some("Order 42"));
+    // The ledger keeps the sent subject (this mail has `ledger_subject`).
+    assert_eq!(mail.ledger(id).await.subject, "Order 42");
+    // The harness's render and the dev page show it too.
+    assert_eq!(mail.render(Titled::preview()).await.subject(), "Order 42");
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn the_locale_picks_the_subject_template(app: TestApp) {
+    let mail = app.mail();
+    mail.handle()
+        .send(titled("pt@example.com", "7", Some("pt-br")))
+        .await
+        .unwrap();
+    mail.handle()
+        .send(titled("fr@example.com", "7", Some("fr-CA")))
+        .await
+        .unwrap();
+    app.jobs().run_due().await.assert_all_completed();
+    assert_eq!(mail.last_to("pt@example.com").subject(), "Pedido 7");
+    // Neither fr-CA nor fr: the base template.
+    assert_eq!(mail.last_to("fr@example.com").subject(), "Order 7");
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn a_subject_from_a_template_is_one_line(app: TestApp) {
+    let mail = app.mail();
+    mail.handle()
+        .send(titled("a@example.com", "7\r\nBcc: x", None))
+        .await
+        .unwrap();
+    app.jobs().run_due().await.assert_all_completed();
+    assert_eq!(mail.last_to("a@example.com").subject(), "Order 7  Bcc: x");
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn an_empty_or_long_subject_from_a_template_is_an_error(app: TestApp) {
+    let mail = app.mail();
+    let id = mail
+        .handle()
+        .send(titled("empty@example.com", "", None))
+        .await
+        .unwrap();
+    app.jobs().run_due().await;
+    mail.assert_nothing_sent();
+    let row = mail.ledger(id).await;
+    let error = row.last_error.unwrap_or_default();
+    assert!(
+        error.contains("shop/mail/titled.subject.txt.j2") && error.contains("the subject is empty"),
+        "{error}"
+    );
+    let id = mail
+        .handle()
+        .send(titled("long@example.com", &"x".repeat(1000), None))
+        .await
+        .unwrap();
+    app.jobs().run_due().await;
+    mail.assert_nothing_sent();
+    let error = mail.ledger(id).await.last_error.unwrap_or_default();
+    assert!(error.contains("at most 998"), "{error}");
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn without_a_subject_template_the_subject_is_the_envelopes(app: TestApp) {
+    let mail = app.mail();
+    mail.handle().send(notice("en@example.com")).await.unwrap();
+    app.jobs().run_due().await.assert_all_completed();
+    let sent = mail.last_to("en@example.com");
+    assert_eq!(sent.subject(), "A notice");
+    assert_eq!(mail.ledger(sent.mail_id()).await.subject, "A notice");
+}
+
+#[rwfw_macros::test(app = boot)]
+async fn a_sensitive_mail_with_a_subject_template_logs_sensitive(app: TestApp) {
+    let mail = app.mail();
+    let id = mail
+        .handle()
+        .send(Hidden {
+            to: Address::parse("s@example.com").unwrap(),
+            name: "9".into(),
+        })
+        .await
+        .unwrap();
+    app.jobs().run_due().await.assert_all_completed();
+    assert_eq!(mail.last_to("s@example.com").subject(), "Order 9");
+    assert_eq!(mail.ledger(id).await.subject, "<sensitive>");
 }

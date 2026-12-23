@@ -258,10 +258,17 @@ pub(crate) async fn run<M: Mailable>(job: MailJob<M>, ctx: JobContext) -> Result
         Ok(context) => context,
         Err(error) => return Err(failed_render(error).await),
     };
-    let (html, text) = match render::render_templates(&state.view, &templates, &context) {
+    let parts = match render::render_templates(&state.view, &templates, &context) {
         Ok(parts) => parts,
         Err(error) => return Err(failed_render(error).await),
     };
+    // The ledger got the envelope's subject at the enqueue; a template's replaces it.
+    if let Some(subject) = &parts.subject {
+        let kept = ledger_subject(&options, subject);
+        ledger::set_subject(&control, id, &kept, now())
+            .await
+            .map_err(retry_db)?;
+    }
     let reply_to = routed
         .keep_reply_to
         .then(|| {
@@ -278,11 +285,13 @@ pub(crate) async fn run<M: Mailable>(job: MailJob<M>, ctx: JobContext) -> Result
         from,
         reply_to,
         routed: routed.clone(),
-        subject: envelope.subject_line().to_string(),
+        subject: parts
+            .subject
+            .unwrap_or_else(|| envelope.subject_line().to_string()),
         headers: envelope.extra_headers().to_vec(),
         locale,
-        html,
-        text,
+        html: parts.html,
+        text: parts.text,
         attachments,
         date: SystemTime::from(now()),
     };
