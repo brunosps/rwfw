@@ -542,7 +542,8 @@ and the form stays urlencoded: it carries only the ticket's token, in a hidden f
 
 - `name` and `url` (the app's route that emits the ticket) are required; `accept`, `multiple` (one ticket and
   one hidden field per file) and `required` are optional. Two uploads on a page need two names.
-- The component holds the form's submit while a file goes, and sends it when the last one ends.
+- The component holds the form's submit while a file goes, and sends it when the last one ends. A
+  stream's refresh of the page leaves it as it is, with its token.
 - The handler confirms the token and claims the file: `rwfw docs storage`, "Direct upload". The app's
   `components/upload/index.html.j2` replaces the framework's.
 - A multipart form posted to the server, for a client with no JavaScript, is `storage::Form` (`rwfw docs
@@ -1080,9 +1081,9 @@ handler that writes through `ScopedDb` publishes in its transaction instead,
 `state.bus.publish_in(&db, message).await?`: the message goes out at the commit, and not at all on a
 rollback. `channel!` checks the parameters when the code compiles and the pattern at boot.
 
-**What the refresh keeps:** the scroll, the field in focus and what the person typed in any field.
-What JavaScript controls, such as an open menu, goes back to the server's HTML, unless it has an `id`
-and `data-turbo-permanent`. Messages that come together make one refresh.
+**What the refresh keeps:** the scroll, the field in focus, what the person typed in any field, and an
+`<x-upload>` with its token. What JavaScript controls, such as an open menu, goes back to the server's
+HTML, unless it has an `id` and `data-turbo-permanent`. Messages that come together make one refresh.
 
 **A GET never publishes.** A page whose own GET publishes on a channel it listens to would refresh in
 a loop; the script stops it after 5 refreshes in 10 s and warns in the console.

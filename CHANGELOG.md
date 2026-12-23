@@ -38,7 +38,9 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
   `UploadTicket` (a presigned `PUT` on S3 with a disk that has `direct_upload: true`; a signed route on a local
   disk), and `confirm(&scope, &token)` gives the `Pending` to claim. `<x-upload name url>` and `upload.js` do the
   browser's part, with progress; an S3 disk with `direct_upload` adds its origin to the `connect-src` of
-  `security.content_security_policy`. `StorageError::field("name")` shows an error on a form's field. (R27)
+  `security.content_security_policy`. `StorageError::field("name")` shows an error on a form's field. A
+  stream's refresh of the page (a message, or a gap of the bus) keeps the `<rwfw-upload>` as it is, with its
+  token. (R27)
 - `storage::Form`, an extractor that reads `multipart/form-data` in stream into the disk: `Rules`, `FileRule`
   (`max_mb`, `max_bytes`, `types`, `optional`, `max_count`) and `FormData` (`parse`, `text`, `fields`, `take`,
   `take_all`, `discard`). Limits: 64 KiB a text field, 1 MiB of text, 100 parts, `form_max_mb` for the body. An

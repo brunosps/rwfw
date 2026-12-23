@@ -160,7 +160,10 @@ async fn wait_until(page: &Page, condition: &str) {
     let at = eval(
         page,
         "({ url: location.href, form: (document.querySelector('form[action=\"/demo/files\"]') \
-         || { innerHTML: '' }).innerHTML.slice(0, 900) })",
+         || { innerHTML: '' }).innerHTML.slice(0, 900), errors: window.__errors, \
+         violations: window.__violations, \
+         files: [...document.querySelectorAll('input[type=file]')].map((i) => i.files.length), \
+         requests: performance.getEntriesByType('resource').map((e) => e.name + ' ' + e.responseStatus) })",
     )
     .await;
     panic!("never true: {condition}; page: {at}");
@@ -310,6 +313,45 @@ async fn a_file_chosen_is_uploaded_saved_and_downloaded_the_same() {
     assert_eq!(
         eval(&page, &format!("{UPLOAD}.querySelector('progress').hidden")).await,
         true
+    );
+
+    save(&page).await;
+    wait_until(&page, &listed(&file.name())).await;
+    assert_eq!(downloaded_sha256(&page, &file.name()).await, file.sha256());
+    app.storage().assert_no_pending().await;
+    assert_clean(&page).await;
+    chromium.close().await;
+}
+
+/// The fetches of the page itself (`/demo/files`) since it loaded: a stream's refresh is one.
+const PAGE_FETCHES: &str = "performance.getEntriesByType('resource')\
+                            .filter((e) => new URL(e.name).pathname === '/demo/files').length";
+
+#[rwfw_macros::test]
+async fn a_refresh_of_the_page_keeps_the_uploaded_file_and_its_token() {
+    e2e_only!();
+    let (app, base) = served().await;
+    let session = user(&app).await;
+    let file = TempFile::new("kept.bin", 50 * 1024);
+    let chromium = Chromium::launch().await;
+    let page = chromium.page().await;
+    sign_in(&page, &base, &session).await;
+    open_files(&page, &base).await;
+
+    choose(&page, &file).await;
+    wait_until(&page, UPLOADED).await;
+    let token = eval(&page, TOKEN).await;
+    let fetches = eval(&page, PAGE_FETCHES).await.as_u64().unwrap();
+    // What a bus that listens again sends (a Postgres connection lost and back, or the first
+    // listen): every live page GETs itself and morphs. The hidden token is not "typed", so
+    // without the <rwfw-upload> kept whole it would come back empty.
+    app.bus().await.gap().await;
+    wait_until(&page, &format!("{PAGE_FETCHES} > {fetches}")).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(eval(&page, TOKEN).await, token);
+    assert_eq!(
+        eval(&page, &format!("{OUTPUT}.textContent")).await,
+        file.name()
     );
 
     save(&page).await;
