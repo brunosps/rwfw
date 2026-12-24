@@ -22,7 +22,7 @@ pub(crate) async fn check(db: &DatabaseConnection, registry: &mut Registry) -> a
         .await
         .map_err(|problem| anyhow::anyhow!("authz: {problem}"))?;
     registry.group_tables = groups;
-    for warning in index_warnings(db, registry).await? {
+    for warning in index_warnings_in(db, registry).await? {
         tracing::warn!(target: "rwfw::authz", "{warning}");
     }
     Ok(())
@@ -502,7 +502,7 @@ async fn check_tables(
 /// On Postgres, a warning for each column the queries start from (the user, the resource and the
 /// groups' user) that no index starts with: without one, every check and every list reads the
 /// whole table. Nothing on SQLite.
-pub(crate) async fn index_warnings(
+pub(crate) async fn index_warnings_in(
     db: &DatabaseConnection,
     registry: &Registry,
 ) -> Result<Vec<String>, sea_orm::DbErr> {
@@ -547,4 +547,10 @@ pub(crate) async fn index_warnings(
         }
     }
     Ok(warnings)
+}
+
+/// The warnings of the boot's index check, for a test that reads them (the boot logs them).
+#[doc(hidden)]
+pub async fn index_warnings(state: &crate::app::AppState) -> Result<Vec<String>, sea_orm::DbErr> {
+    index_warnings_in(&state.db, &state.authz).await
 }

@@ -346,6 +346,57 @@ impl<'a> Builder<'a> {
         ))
     }
 
+    /// [`roles`](Self::roles) of many roots in one statement: one row
+    /// `(rwfw_rid, rwfw_src, rwfw_role)` each, `rwfw_rid` being the root's id as the memberships
+    /// keep it (the app's column, or the framework's text).
+    pub(crate) fn roles_many(
+        &mut self,
+        root: &Registration,
+        ids: &[RootId],
+        user: Uuid,
+        tenant: &str,
+    ) -> Result<Sql, String> {
+        let rows = self.rows(root, user, tenant)?;
+        let targets: Vec<Value> = ids
+            .iter()
+            .map(|id| match root.memberships.source {
+                Source::Framework => Value::from(id.canonical.clone()),
+                _ => id.value.clone(),
+            })
+            .collect();
+        let resource = rows.resource;
+        let (from, role) = (rows.from, rows.role);
+        let conditions = and(rows.conditions);
+        let direct = sql!(
+            "SELECT {resource} AS rwfw_rid, 'd' AS rwfw_src, {role} AS rwfw_role FROM {from} \
+             WHERE {resource} IN ({targets:list}) AND {conditions}"
+        );
+        let Source::Table(table) = &root.memberships.source else {
+            return Ok(direct);
+        };
+        let Some(inherit) = &table.inherit else {
+            return Ok(direct);
+        };
+        let up = self.get(inherit.kind)?;
+        let up_rows = self.rows(up, user, tenant)?;
+        let alias = self.alias();
+        let root_table = Sql::ident(root.table);
+        let root_id = aref(alias, root.id_column);
+        let above = aref(alias, inherit.column);
+        let above = match up.memberships.source {
+            Source::Framework => self.canonical(up.id_kind, above),
+            _ => above,
+        };
+        let own: Vec<Value> = ids.iter().map(|id| id.value.clone()).collect();
+        let (up_resource, up_role, up_from) = (up_rows.resource, up_rows.role, up_rows.from);
+        let up_conditions = and(up_rows.conditions);
+        Ok(sql!(
+            "{direct} UNION ALL SELECT {root_id} AS rwfw_rid, 'u' AS rwfw_src, {up_role} AS rwfw_role \
+             FROM {root_table} AS {alias:raw}, {up_from} \
+             WHERE {root_id} IN ({own:list}) AND {up_resource} = {above} AND {up_conditions}"
+        ))
+    }
+
     /// The ids of the roots where `user` has one of `names` (a role of its own, its groups' or
     /// inherited): what a list's condition looks for, in the form of the root's memberships.
     /// `None` when nothing can match.

@@ -16,11 +16,12 @@
 pub(crate) mod boot;
 mod check;
 mod engine;
-mod extract;
 mod memberships;
 mod query;
 mod verify;
 pub mod testing;
+#[cfg(test)]
+mod tests;
 
 use std::borrow::Cow;
 use std::fmt::Debug;
@@ -31,6 +32,8 @@ use uuid::Uuid;
 use crate::error::AppError;
 use crate::sql::Sql;
 
+#[doc(hidden)]
+pub use boot::index_warnings;
 pub use check::{Access, Authz, Change};
 pub use memberships::{Groups, Memberships, TableMemberships};
 pub use rwfw_macros::{AuthzAction as Action, AuthzRole as Role};

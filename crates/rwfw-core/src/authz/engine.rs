@@ -1,7 +1,7 @@
 //! What the methods of [`Authz`] do: the answers, the cache and the writes of the framework's
 //! table. The SQL is `query`'s.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 
 use sea_orm::{ConnectionTrait, Value};
@@ -19,6 +19,38 @@ pub(crate) const RECHECK_ALL_ABOVE: usize = 500;
 
 /// How many ids [`Authz::can_many`] sends in one query.
 pub(crate) const BATCH: usize = 500;
+
+/// The name of the role a row gives: a role of the type for a direct row, the mapped one for a
+/// row of the type above. A name the code does not know gives nothing, with a warning.
+fn map_role<P: Policy>(
+    root: &Registration,
+    inherit: Option<&super::memberships::Inherit>,
+    source: &str,
+    role: &str,
+) -> Option<&'static str> {
+    match (source, inherit) {
+        ("u", Some(inherit)) => {
+            if !inherit.up_roles.iter().any(|name| *name == role) {
+                warn_unknown_role(inherit.kind, role);
+                None
+            } else {
+                inherit
+                    .pairs
+                    .iter()
+                    .find(|(above, _)| *above == role)
+                    .map(|(_, here)| *here)
+            }
+        }
+        ("u", None) => None,
+        _ => match P::Role::from_name(role) {
+            Some(known) => Some(known.name()),
+            None => {
+                warn_unknown_role(root.kind, role);
+                None
+            }
+        },
+    }
+}
 
 /// The answer for a resource that is not there, or that the user may not see.
 pub(crate) fn not_found() -> AppError {
@@ -153,28 +185,7 @@ impl Authz {
                 for row in rows {
                     let source: String = row.try_get("", "rwfw_src")?;
                     let role: String = row.try_get("", "rwfw_role")?;
-                    let name = match (source.as_str(), inherit) {
-                        ("u", Some(inherit)) => {
-                            if !inherit.up_roles.contains(&role.as_str()) {
-                                warn_unknown_role(inherit.kind, &role);
-                                None
-                            } else {
-                                inherit
-                                    .pairs
-                                    .iter()
-                                    .find(|(above, _)| *above == role)
-                                    .map(|(_, here)| *here)
-                            }
-                        }
-                        ("u", None) => None,
-                        _ => match P::Role::from_name(&role) {
-                            Some(known) => Some(known.name()),
-                            None => {
-                                warn_unknown_role(root.kind, &role);
-                                None
-                            }
-                        },
-                    };
+                    let name = map_role::<P>(root, inherit, &source, &role);
                     if let Some(name) = name
                         && !names.contains(&name)
                     {
@@ -195,6 +206,111 @@ impl Authz {
             .copied()
             .filter(|role| names.contains(&role.name()))
             .collect())
+    }
+
+    /// The roles on each of `resources`, in one query for every 500 roots: what `access_many`
+    /// runs each row's `refine` with. The cache of the request serves what it has.
+    pub(crate) async fn roles_many_impl<P: Policy>(
+        &self,
+        db: &impl ConnectionTrait,
+        resources: &[P],
+    ) -> Result<HashMap<P::Id, Vec<P::Role>>, AppError> {
+        let mut out: HashMap<P::Id, Vec<P::Role>> = HashMap::new();
+        let Principal::User { id: user, .. } = &self.principal else {
+            for resource in resources {
+                out.insert(resource.id(), Vec::new());
+            }
+            return Ok(out);
+        };
+        let user = *user;
+        let registration = self.registration::<P>()?;
+        let root = self
+            .builder(db.get_database_backend())
+            .root_of(registration)
+            .map_err(internal)?;
+        let inherit = match &root.memberships.source {
+            Source::Table(table) => table.inherit.as_ref(),
+            _ => None,
+        };
+        // Each resource's root, and the names known for it; the rest is read by tenant.
+        let mut of_root: HashMap<(String, String), Vec<&'static str>> = HashMap::new();
+        let mut missing: HashMap<String, Vec<RootId>> = HashMap::new();
+        let mut keys: Vec<(P::Id, Option<(String, String)>)> = Vec::new();
+        for resource in resources {
+            let tenant = resource.tenant().unwrap_or_default();
+            let id = resource.id();
+            let Some(root_id) = self.root_id::<P>(db, registration, &id).await? else {
+                keys.push((id, None));
+                continue;
+            };
+            let key = (tenant.clone(), root_id.canonical.clone());
+            if !of_root.contains_key(&key) {
+                let cached = self.cache.as_ref().and_then(|cache| {
+                    cache.roles.lock().ok().and_then(|roles| {
+                        roles
+                            .get(&(Some(user), root.kind, key.1.clone(), tenant.clone()))
+                            .cloned()
+                    })
+                });
+                match cached {
+                    Some(names) => {
+                        of_root.insert(key.clone(), names);
+                    }
+                    None => {
+                        of_root.insert(key.clone(), Vec::new());
+                        missing.entry(tenant).or_default().push(root_id);
+                    }
+                }
+            }
+            keys.push((id, Some(key)));
+        }
+        for (tenant, roots) in missing {
+            for batch in roots.chunks(BATCH) {
+                let query = self
+                    .builder(db.get_database_backend())
+                    .roles_many(root, batch, user, &tenant)
+                    .map_err(internal)?;
+                self.reads.roles.fetch_add(1, Ordering::Relaxed);
+                let mut found: HashMap<String, Vec<&'static str>> = HashMap::new();
+                for row in query.all(db).await? {
+                    let canonical = match root.memberships.source {
+                        Source::Framework => row.try_get::<String>("", "rwfw_rid")?,
+                        _ => <<P::Root as Resource>::Id as AuthzId>::read(&row, "rwfw_rid")?
+                            .canonical(),
+                    };
+                    let source: String = row.try_get("", "rwfw_src")?;
+                    let role: String = row.try_get("", "rwfw_role")?;
+                    if let Some(name) = map_role::<P>(root, inherit, &source, &role) {
+                        let names = found.entry(canonical).or_default();
+                        if !names.contains(&name) {
+                            names.push(name);
+                        }
+                    }
+                }
+                for root_id in batch {
+                    let names = found.remove(&root_id.canonical).unwrap_or_default();
+                    if let Some(cache) = &self.cache
+                        && let Ok(mut roles) = cache.roles.lock()
+                    {
+                        roles.insert(
+                            (Some(user), root.kind, root_id.canonical.clone(), tenant.clone()),
+                            names.clone(),
+                        );
+                    }
+                    of_root.insert((tenant.clone(), root_id.canonical.clone()), names);
+                }
+            }
+        }
+        for (id, key) in keys {
+            let names = key.and_then(|key| of_root.get(&key)).cloned().unwrap_or_default();
+            let roles = <P::Role as Named>::ALL
+                .iter()
+                .copied()
+                .filter(|role| names.contains(&role.name()))
+                .collect();
+            out.insert(id, roles);
+        }
+        Ok(out)
     }
 
     /// The decision on a resource already loaded: 404 for whoever may not `VIEW`, 403 for whoever

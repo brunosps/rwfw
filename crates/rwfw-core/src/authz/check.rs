@@ -252,6 +252,16 @@ impl Authz {
         self.roles_impl(db, resource).await
     }
 
+    /// [`roles`](Self::roles) of each row, in one query for every 500 roots: with the roles
+    /// right for each row, `access_many` runs the `refine` of each.
+    pub async fn roles_many<P: Policy>(
+        &self,
+        db: &impl ConnectionTrait,
+        resources: &[P],
+    ) -> Result<HashMap<P::Id, Vec<P::Role>>, AppError> {
+        self.roles_many_impl(db, resources).await
+    }
+
     /// The roles and every action, with the `refine`, for the page. It does not mark the request.
     pub async fn access<P: Policy>(
         &self,
