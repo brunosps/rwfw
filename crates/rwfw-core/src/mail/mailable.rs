@@ -77,7 +77,8 @@ pub trait Mailable: Serialize + DeserializeOwned + Send + Sync + 'static {
     }
 
     /// The language of the templates (`pt-BR` finds `receipt.pt-BR.html.j2`, then
-    /// `receipt.pt.html.j2`, then `receipt.html.j2`).
+    /// `receipt.pt.html.j2`, then `receipt.html.j2`). `None` takes the locale of the request
+    /// that enqueued the mail, then `app.locale` (`docs/I18N.md`).
     fn locale(&self) -> Option<String> {
         None
     }

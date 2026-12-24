@@ -73,6 +73,21 @@ impl Locale {
         &self.tag
     }
 
+    /// Run `future` with this locale as [`current`]: what it translates, and the mail it
+    /// enqueues, speak it. For a mail to someone other than who asked for it:
+    ///
+    /// ```ignore
+    /// state.default_locale().scope(state.mail.send_in(&db, notice)).await?;
+    /// ```
+    pub async fn scope<F: Future>(self, future: F) -> F::Output {
+        scope(self, future).await
+    }
+
+    /// [`scope`](Self::scope) for code that does not await, such as a render.
+    pub(crate) fn sync_scope<R>(&self, run: impl FnOnce() -> R) -> R {
+        CURRENT.sync_scope(self.clone(), run)
+    }
+
     /// The catalog this locale translates with.
     pub fn catalog(&self) -> &Catalog {
         &self.catalog

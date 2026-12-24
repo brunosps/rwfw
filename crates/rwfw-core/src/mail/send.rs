@@ -188,6 +188,7 @@ impl Mail {
             message_id: message_id.clone(),
             data: delivery.mail,
             from_failed: super::hook::in_failed(),
+            locale: crate::i18n::current().map(|locale| locale.tag().to_string()),
         };
         let mut enqueue = Enqueue::new(job);
         if let Some(delay) = delivery.delay {

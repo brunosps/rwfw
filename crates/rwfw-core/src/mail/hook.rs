@@ -91,18 +91,23 @@ pub(crate) async fn on_dead<M: Mailable>(
         error: failure.error().map(|error| scrub(error, &addresses)),
         attempt: failure.attempt(),
     };
+    let locale = super::render::template_tag(
+        M::NAME,
+        job.data.locale(),
+        job.locale.as_deref(),
+        state.default_locale().tag(),
+    );
+    let speaks = state.i18n.locale_for(locale.as_deref());
     let mctx = MailContext {
         state,
         db: ctx.db().clone(),
         mail_id: id,
         attempt: failure.attempt(),
-        locale: job.data.locale(),
+        locale,
         attachments: Vec::new(),
     };
-    match IN_FAILED
-        .scope((), job.data.failed(&mctx, mail_failure))
-        .await
-    {
+    let failed = IN_FAILED.scope((), job.data.failed(&mctx, mail_failure));
+    match speaks.scope(failed).await {
         Ok(()) => Ok(()),
         Err(error) => match error.kind {
             MailErrorKind::Skip(_) => Ok(()),

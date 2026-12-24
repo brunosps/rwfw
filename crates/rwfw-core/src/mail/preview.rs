@@ -44,7 +44,15 @@ pub(crate) async fn render_value<M: Mailable>(
     };
     let config = &mail.config;
     let id = MailId::new();
-    let envelope = value.envelope();
+    let stamped = crate::i18n::current().map(|locale| locale.tag().to_string());
+    let locale = render::template_tag(
+        M::NAME,
+        locale.or_else(|| value.locale()),
+        stamped.as_deref(),
+        state.default_locale().tag(),
+    );
+    let speaks = state.i18n.locale_for(locale.as_deref());
+    let envelope = speaks.sync_scope(|| value.envelope());
     envelope
         .check()
         .map_err(|reason| anyhow::anyhow!("the envelope of mail `{}`: {reason}", M::NAME))?;
@@ -59,10 +67,6 @@ pub(crate) async fn render_value<M: Mailable>(
             )
         })?;
     let routed = envelope.route(config);
-    let locale = locale
-        .or_else(|| value.locale())
-        .and_then(|tag| render::locale_tag(&tag));
-
     let scope = Scope::unscoped("the preview of a mail");
     let tx = scope.begin(&state.db).await?.into_inner();
     let db = ScopedDb::held(scope, tx);
@@ -74,7 +78,7 @@ pub(crate) async fn render_value<M: Mailable>(
         locale: locale.clone(),
         attachments: Vec::new(),
     };
-    let result = value.context(&mut mctx).await;
+    let result = speaks.clone().scope(value.context(&mut mctx)).await;
     if let Some(tx) = db.take_transaction().await {
         tx.rollback().await?;
     }
@@ -104,7 +108,9 @@ pub(crate) async fn render_value<M: Mailable>(
         },
         context,
     )?;
-    let parts = render::render_templates(&state.view, &templates, &context)?;
+    let parts = speaks.sync_scope(|| {
+        render::render_templates(&state.view, &templates, &context, envelope.subject_line())
+    })?;
     let reply_to = routed
         .keep_reply_to
         .then(|| {
