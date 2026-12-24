@@ -16,9 +16,9 @@ use std::sync::Arc;
 use axum::body::{Body, HttpBody as _};
 use axum::extract::{Request, State};
 use axum::http::header::{
-    ACCEPT, ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_LENGTH, CONTENT_RANGE,
-    CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, HOST, LAST_MODIFIED, REFERER, RETRY_AFTER,
-    TRANSFER_ENCODING,
+    ACCEPT, ACCEPT_RANGES, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_LENGTH,
+    CONTENT_RANGE, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, HOST, LAST_MODIFIED, REFERER,
+    RETRY_AFTER, TRANSFER_ENCODING,
 };
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::Next;
@@ -263,6 +263,12 @@ impl ErrorPages {
         if let Ok(value) = HeaderValue::from_str(locale.tag()) {
             parts.headers.insert(CONTENT_LANGUAGE, value);
         }
+        // The page may show who is signed in, and the same URL answers JSON to another client: a
+        // shared cache keeps a 404 by default, so it is told not to. The app's own header stays.
+        parts
+            .headers
+            .entry(CACHE_CONTROL)
+            .or_insert(HeaderValue::from_static("no-store"));
         let body = if asked.head {
             Body::empty()
         } else {

@@ -118,6 +118,10 @@ impl Module for Ep {
                 get(|| async { (StatusCode::FORBIDDEN, Html("<p>mine</p>")) }),
             )
             .route(declare("/bare404"), get(|| async { StatusCode::NOT_FOUND }))
+            .route(
+                declare("/cached404"),
+                get(|| async { (StatusCode::NOT_FOUND, [("cache-control", "max-age=60")]) }),
+            )
             .route(declare("/get_only"), get(|| async { "ok" }))
             .route(declare("/post_only"), post(|| async { "ok" }))
             .route(declare("/page"), get(page))
@@ -248,6 +252,19 @@ async fn every_status_is_a_page_for_a_browser_and_json_with_its_code_for_the_res
             assert_eq!(json.json_value()["code"], code, "{path}");
         }
     }
+}
+
+/// The page may show who is signed in, and a shared cache keeps a 404 when nothing says not to.
+#[tokio::test]
+async fn the_page_is_not_cached_unless_the_app_says_so() {
+    let app = boot().await;
+    for path in ["/ep/not_found", "/ep/bare404", "/ep/internal"] {
+        let page = html(&app, path).await;
+        assert_eq!(page.header("cache-control"), Some("no-store"), "{path}");
+    }
+    let page = html(&app, "/ep/cached404").await;
+    assert!(is_html(&page));
+    assert_eq!(page.header("cache-control"), Some("max-age=60"));
 }
 
 #[tokio::test]
