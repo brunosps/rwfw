@@ -690,6 +690,7 @@ impl RwfwApp {
         let mut modules_nav = Vec::new();
         let mut template_roots: Vec<TemplateRoot> = Vec::new();
         let mut module_templates: Vec<crate::view::ModuleTemplates> = Vec::new();
+        let mut module_catalogs: Vec<crate::i18n::ModuleSource> = Vec::new();
         let mut watch_roots: Vec<PathBuf> = Vec::new();
         let mut api_prefixes: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
@@ -711,6 +712,18 @@ impl RwfwApp {
             if let Some(web) = module.web_root() {
                 template_roots.push(TemplateRoot::module(&name, web.join("templates")));
                 watch_roots.push(web);
+            }
+            let locales = module.locales();
+            let locales_dir = module
+                .web_root()
+                .map(|web| web.join("locales"))
+                .filter(|dir| dir.is_dir());
+            if !locales.is_empty() || locales_dir.is_some() {
+                module_catalogs.push(crate::i18n::ModuleSource {
+                    name: name.clone(),
+                    disk: locales_dir,
+                    embedded: locales,
+                });
             }
             let embedded = module.templates();
             if !embedded.is_empty() {
@@ -793,11 +806,39 @@ impl RwfwApp {
             self.asset_embed.clone(),
         ));
 
+        // The message catalogs, before the checks that read them: the framework's, the modules'
+        // and the app's, of the disk, the overlay and the embed (`docs/I18N.md`). A file that
+        // does not parse, or a module's key outside its own prefix, stops the boot.
+        let catalog = crate::i18n::Catalog::load(
+            crate::i18n::Sources {
+                overlay: overlay_root.as_ref().map(|root| root.join("locales")),
+                app: self.app_web_root.as_ref().map(|web| web.join("locales")),
+                app_embed: self.locale_embed.clone(),
+                modules: module_catalogs,
+                framework: crate::i18n::framework_files(),
+            },
+            crate::i18n::Policy {
+                mode: crate::i18n::mode_of(&self.config),
+                strict: i18n_strict,
+                default: app_locale.clone(),
+            },
+        )?;
+        if !catalog.has_catalog(&app_locale) && app_locale != "en" {
+            tracing::warn!(
+                target: "rwfw::i18n",
+                locale = %app_locale,
+                "app.locale has no catalog in any layer: the texts come in English"
+            );
+        }
+
         // Every `route!` in the binary and every `route('…')` with a literal path in the
         // templates must name a route, and every `asset('…')` with a literal path a file: a
         // broken link stops the boot, not the user.
         let templates = crate::view::template_sources(&layers);
         crate::routes::check(&routes, &templates, crate::routes::route_uses())?;
+        // The same for every `t('…')` with a literal key and every `i18n::key!`: in a catalog of
+        // `app.locale`'s chain, with the arguments its text asks for.
+        crate::i18n::check(&catalog, &app_locale, &templates, crate::i18n::key_uses())?;
         tracing::debug!(routes = routes.len(), "Route table checked");
         crate::assets::check(&assets, &templates)?;
         crate::streams::template::check(
@@ -816,6 +857,7 @@ impl RwfwApp {
         let view = ViewRenderer::layered_for_app(layers, Arc::new(routes), assets.clone());
         view.set_app_url(app_url.clone());
         view.set_streams(streams.clone());
+        view.set_catalog(catalog.clone());
         crate::mail::boot::check_templates(&view, &mailables)?;
         let mail = match mail_config {
             Some(config) => {
@@ -882,12 +924,10 @@ impl RwfwApp {
             notify,
             storage,
             events: crate::events::Recorder::new(under_test()),
-            // R38 stage A builds the catalog from the layers, before the route check.
             i18n: Arc::new(crate::i18n::I18n::new(
-                crate::i18n::Catalog::empty(),
+                catalog,
                 &app_locale,
                 std::mem::take(&mut self.locale_resolver),
-                i18n_strict,
             )),
         };
 
@@ -904,6 +944,12 @@ impl RwfwApp {
         // Innermost: the request's transaction ends when the handler is done, before shared
         // props store the flash and the errors of the next page.
         router = router.layer(middleware::from_fn(crate::scope::scope_middleware));
+        // The locale's second phase: the user is known by now, so `for_user` can choose, and the
+        // `locale` prop comes from the extension (`docs/I18N.md`).
+        router = router.layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::i18n::second_phase,
+        ));
         router = router.layer(middleware::from_fn_with_state(
             state.clone(),
             crate::view::shared::shared_props_middleware,
@@ -924,6 +970,11 @@ impl RwfwApp {
         router = router.layer(middleware::from_fn_with_state(
             crate::csrf::CsrfIdle(std::time::Duration::from_secs(idle.max(1))),
             crate::csrf::csrf_with_config,
+        ));
+        // The locale's first phase, outside the CSRF check, so even its 403 knows the locale.
+        router = router.layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::i18n::first_phase,
         ));
 
         // Security response headers (opt-out via `security.headers_enabled`).

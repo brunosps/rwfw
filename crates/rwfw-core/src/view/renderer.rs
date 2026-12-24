@@ -273,6 +273,8 @@ pub struct ViewRenderer {
     app_url: Arc<std::sync::RwLock<Option<String>>>,
     /// The channels and the key `channel()` signs with: set at the boot.
     streams: crate::streams::template::StreamsCell,
+    /// The catalogs `t()` reads: set at the boot.
+    catalog: crate::i18n::CatalogCell,
 }
 
 impl ViewRenderer {
@@ -315,6 +317,8 @@ impl ViewRenderer {
         let base = app_url.clone();
         let streams: crate::streams::template::StreamsCell = Arc::default();
         let channels = streams.clone();
+        let catalog: crate::i18n::CatalogCell = Arc::default();
+        let catalogs = catalog.clone();
         let reloader = AutoReloader::new(move |notifier| {
             let mut env = Environment::new();
             // Forgiving for HTML authors: `undefined.attr` yields undefined.
@@ -332,6 +336,19 @@ impl ViewRenderer {
                 if tdir.exists() {
                     notifier.watch_path(&tdir, true);
                 }
+            }
+
+            // The catalogs of `t()` reload with the templates: the same watcher, and the files of
+            // the app, the modules and the overlay that hold them.
+            let loaded = catalogs
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(loaded) = loaded {
+                for dir in loaded.watch_dirs() {
+                    notifier.watch_path(&dir, true);
+                }
+                loaded.reload();
             }
 
             let registry = super::tags::ComponentRegistry::scan_layered(&layers);
@@ -353,6 +370,7 @@ impl ViewRenderer {
                 "channel",
                 crate::streams::template::channel_function(channels.clone()),
             );
+            env.add_function("t", crate::i18n::t_function(catalogs.clone()));
             env.add_function("rwfw_asset", crate::streams::template::rwfw_asset);
             env.add_function(
                 "rwfw_bell",
@@ -374,7 +392,14 @@ impl ViewRenderer {
             assets,
             app_url,
             streams,
+            catalog,
         }
+    }
+
+    /// The catalogs `t()` translates with (`docs/I18N.md`): set at the boot, before the first
+    /// render. In `rwfw dev` they reload with the templates.
+    pub(crate) fn set_catalog(&self, catalog: crate::i18n::Catalog) {
+        *self.catalog.write().unwrap_or_else(|e| e.into_inner()) = Some(catalog);
     }
 
     /// The channels and the key `channel()` signs with.

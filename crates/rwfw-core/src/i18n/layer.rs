@@ -1,0 +1,223 @@
+//! The layers that give each request its [`Locale`], in two phases.
+//!
+//! - **First phase** ([`first_phase`]), just outside the CSRF check: it runs the resolver's
+//!   `from_request` (a cookie, a header), puts the [`Locale`] extension on the request and runs
+//!   the rest of the request inside [`current`](super::current). The CSRF 403 and every layer
+//!   inside see it. `/assets`, `/vendor`, `/__rwfw` and `/health` skip it.
+//! - **Second phase** ([`second_phase`]), just inside the shared props, which load the
+//!   `CurrentUser`: it runs the resolver's `for_user` when there is a user, replaces the
+//!   extension and the scope with what it chose, and puts the `locale` prop on the
+//!   [`SharedProps`] from the extension. It is always there: the prop comes from it, with or
+//!   without a hook.
+//!
+//! What a hook returns goes through [`locale_tag`]; a tag that is not one, or a locale no
+//! catalog has, is `app.locale`. A hook that panics is `None`, with an `error!`.
+//!
+//! On the way out both set `Content-Language` on a `text/html` response that has none, and put a
+//! clone of the [`Locale`] in the extensions of a response with a status of 400 or more, which
+//! the error pages read.
+
+use std::panic::AssertUnwindSafe;
+
+use axum::extract::{Request, State};
+use axum::http::header::{CONTENT_LANGUAGE, CONTENT_TYPE};
+use axum::http::{HeaderValue, request::Parts};
+use axum::middleware::Next;
+use axum::response::Response;
+use futures_util::FutureExt;
+
+use super::locale::{ForUser, ForUserFn, FromRequestFn, scope};
+use super::{Locale, locale_tag};
+use crate::app::AppState;
+use crate::auth::CurrentUser;
+use crate::view::shared::SharedProps;
+
+/// What the first phase chose, canonical, for the second phase's `ForUser::chosen`.
+#[derive(Clone)]
+struct Chosen(Option<String>);
+
+/// The paths the layers leave alone, as the CSRF and the shared props do.
+fn skipped(path: &str) -> bool {
+    path.starts_with("/assets/")
+        || path.starts_with("/vendor/")
+        || path.starts_with("/__rwfw/")
+        || path == "/health"
+}
+
+fn from_request(hook: &FromRequestFn, parts: &Parts) -> Option<String> {
+    match std::panic::catch_unwind(AssertUnwindSafe(|| hook(parts))) {
+        Ok(tag) => tag,
+        Err(_) => {
+            tracing::error!(
+                target: "rwfw::i18n",
+                "the `from_request` hook of the locale panicked; this request has app.locale"
+            );
+            None
+        }
+    }
+}
+
+async fn for_user(hook: &ForUserFn, user: ForUser) -> Option<String> {
+    let future = match std::panic::catch_unwind(AssertUnwindSafe(|| hook(user))) {
+        Ok(future) => future,
+        Err(_) => {
+            tracing::error!(
+                target: "rwfw::i18n",
+                "the `for_user` hook of the locale panicked; this request keeps its locale"
+            );
+            return None;
+        }
+    };
+    match AssertUnwindSafe(future).catch_unwind().await {
+        Ok(tag) => tag,
+        Err(_) => {
+            tracing::error!(
+                target: "rwfw::i18n",
+                "the `for_user` hook of the locale panicked; this request keeps its locale"
+            );
+            None
+        }
+    }
+}
+
+/// `Content-Language` on an HTML response, and the locale on an error, for the error pages.
+fn finish(response: &mut Response, locale: &Locale) {
+    let html = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.trim_start().to_ascii_lowercase().starts_with("text/html"));
+    if html
+        && !response.headers().contains_key(CONTENT_LANGUAGE)
+        && let Ok(value) = HeaderValue::from_str(locale.tag())
+    {
+        response.headers_mut().insert(CONTENT_LANGUAGE, value);
+    }
+    if response.status().as_u16() >= 400 && response.extensions().get::<Locale>().is_none() {
+        response.extensions_mut().insert(locale.clone());
+    }
+}
+
+/// The first phase: see the module's documentation.
+pub(crate) async fn first_phase(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if skipped(request.uri().path()) {
+        return next.run(request).await;
+    }
+    let (mut parts, body) = request.into_parts();
+    let chosen = state
+        .i18n
+        .resolver
+        .from_request
+        .as_ref()
+        .and_then(|hook| from_request(hook, &parts))
+        .and_then(|tag| locale_tag(&tag));
+    let locale = state.i18n.locale_for(chosen.as_deref());
+    parts.extensions.insert(Chosen(chosen));
+    parts.extensions.insert(locale.clone());
+    let request = Request::from_parts(parts, body);
+    let mut response = scope(locale.clone(), next.run(request)).await;
+    finish(&mut response, &locale);
+    response
+}
+
+/// The second phase: see the module's documentation.
+pub(crate) async fn second_phase(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let Some(mut locale) = request.extensions().get::<Locale>().cloned() else {
+        return next.run(request).await;
+    };
+    if let Some(hook) = &state.i18n.resolver.for_user
+        && let Some(user) = request.extensions().get::<CurrentUser>().cloned()
+    {
+        let chosen = request
+            .extensions()
+            .get::<Chosen>()
+            .and_then(|chosen| chosen.0.clone());
+        let input = ForUser {
+            user,
+            chosen,
+            headers: request.headers().clone(),
+            state: state.clone(),
+        };
+        if let Some(tag) = for_user(hook, input).await {
+            locale = state.i18n.locale_for(locale_tag(&tag).as_deref());
+            request.extensions_mut().insert(locale.clone());
+        }
+    }
+    if let Some(props) = request.extensions_mut().get_mut::<SharedProps>()
+        && let Some(object) = props.0.as_object_mut()
+    {
+        object.insert(
+            "locale".to_string(),
+            serde_json::Value::String(locale.tag().to_string()),
+        );
+    }
+    let mut response = scope(locale.clone(), next.run(request)).await;
+    finish(&mut response, &locale);
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+
+    #[test]
+    fn the_static_and_internal_paths_are_skipped() {
+        for path in ["/assets/app.css", "/vendor/x.js", "/__rwfw/mail", "/health"] {
+            assert!(skipped(path), "{path}");
+        }
+        for path in ["/", "/assets", "/healthz", "/blog/assets/x"] {
+            assert!(!skipped(path), "{path}");
+        }
+    }
+
+    fn html(status: StatusCode, content_type: &str) -> Response {
+        let mut response = Response::new(axum::body::Body::empty());
+        *response.status_mut() = status;
+        response
+            .headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_str(content_type).unwrap());
+        response
+    }
+
+    #[test]
+    fn an_html_response_gets_its_language() {
+        let locale = Locale::fixed("pt-BR");
+        let mut response = html(StatusCode::OK, "text/html; charset=utf-8");
+        finish(&mut response, &locale);
+        assert_eq!(response.headers()[CONTENT_LANGUAGE], "pt-BR");
+        assert!(response.extensions().get::<Locale>().is_none());
+
+        let mut json = html(StatusCode::OK, "application/json");
+        finish(&mut json, &locale);
+        assert!(json.headers().get(CONTENT_LANGUAGE).is_none());
+    }
+
+    #[test]
+    fn a_language_the_response_has_is_kept() {
+        let mut response = html(StatusCode::OK, "text/html");
+        response
+            .headers_mut()
+            .insert(CONTENT_LANGUAGE, HeaderValue::from_static("fr"));
+        finish(&mut response, &Locale::fixed("pt-BR"));
+        assert_eq!(response.headers()[CONTENT_LANGUAGE], "fr");
+    }
+
+    #[test]
+    fn an_error_carries_the_locale_for_the_error_pages() {
+        let mut response = html(StatusCode::FORBIDDEN, "text/plain");
+        finish(&mut response, &Locale::fixed("pt-BR"));
+        assert_eq!(response.extensions().get::<Locale>().unwrap().tag(), "pt-BR");
+        // The first to say it wins: the second phase's is the refined one.
+        finish(&mut response, &Locale::fixed("en"));
+        assert_eq!(response.extensions().get::<Locale>().unwrap().tag(), "pt-BR");
+    }
+}

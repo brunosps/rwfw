@@ -12,15 +12,46 @@
 //! - **The locale** of a request is [`Locale`], an extension and an extractor: `app.locale`, or
 //!   what the app's [`LocaleResolver`] chose. Code that has no request reads it with
 //!   [`current()`].
+//!
+//! The files are `yaml` (the YAML reader), `catalog` (the layers, the lookup, the text and the
+//! reaction), `plural`, `function` (`t()` in the templates), `layer` (the locale of a request),
+//! `check` (the boot's check) and `testing`.
 
 mod catalog;
+mod check;
+mod framework;
+mod function;
+mod layer;
 mod locale;
+mod plural;
 pub mod testing;
+mod yaml;
 
-pub use catalog::Catalog;
+pub use catalog::{Catalog, CatalogError};
+pub use check::{KeyCheckError, KeyProblem};
 pub use locale::{ForUser, Locale, LocaleResolver, current};
 
+pub(crate) use catalog::{ModuleSource, Policy, Sources};
+pub(crate) use check::check;
+pub(crate) use function::{CatalogCell, t_function};
+pub(crate) use layer::{first_phase, second_phase};
 pub(crate) use locale::{I18n, scope};
+
+/// The framework's own catalogs, for [`Sources`](catalog::Sources).
+pub(crate) fn framework_files() -> Vec<catalog::RawFile> {
+    framework::files()
+}
+
+/// The reaction to a key that is missing or falls back, by environment.
+pub(crate) fn mode_of(config: &crate::config::AppConfig) -> catalog::Mode {
+    if config.is_test_harness() {
+        catalog::Mode::Test
+    } else if config.is_development() {
+        catalog::Mode::Dev
+    } else {
+        catalog::Mode::Prod
+    }
+}
 
 /// A BCP 47 tag in its canonical case, `pt_br` → `pt-BR`, or `None` when it is not one.
 pub fn locale_tag(tag: &str) -> Option<String> {
