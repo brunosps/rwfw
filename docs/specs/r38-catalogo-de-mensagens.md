@@ -169,7 +169,9 @@ RwfwApp::new(config).locale(
   padrão é `en`. Uma tag inválida recusa o boot.
 - **`RwfwApp::locale(LocaleResolver)`** tem duas fases:
   - **`.from_request(fn(&Parts) -> Option<String>)`:** síncrona, fora do CSRF, para o cookie e o cabeçalho. Não roda em
-    `/assets`, `/vendor`, `/__rwfw` e `/health`.
+    `/assets`, `/vendor` e `/health`. Em `/__rwfw`, roda só nas rotas que mostram texto ao usuário: o sino, as ações
+    reativas e o storage (mudança de 24/12/2026; antes pulava `/__rwfw` inteiro, e o sino sairia sempre em
+    `app.locale`).
   - **`.for_user(async fn(&Parts, &CurrentUser, &AppState) -> Option<String>)`:** roda depois das props compartilhadas
     e refina o resultado da primeira.
 - **O resultado.** O valor passa pelo `locale_tag`. Uma tag inválida, ou um locale sem nenhum catálogo, vale como
@@ -183,6 +185,8 @@ RwfwApp::new(config).locale(
   2. o locale carimbado no job ao enfileirar, que sai do `task_local` (o campo tem `#[serde(default)]`, então um job
      da alpha.31 continua sendo lido);
   3. `app.locale`.
+
+  O job `auth.link_request` também carimba o locale de quem pediu, porque é ele que envia o e-mail do link.
 
   O `account_exists` e o `sso_only` vão ao dono do e-mail e usam `app.locale`, nunca o locale de quem disparou.
 
