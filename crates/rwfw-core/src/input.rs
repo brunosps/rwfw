@@ -91,6 +91,34 @@ impl<'a> Authorize<'a> {
         self.state
     }
 
+    /// The checks of the request by resource ([`Authz`](crate::authz::Authz)), as the user
+    /// signed in now: `auth.authz().require(&db, &project, ProjectAction::Manage).await?`. They
+    /// share the request's cache, and mark the request for `verify_authorized`. The tenant is the
+    /// scope's once something asked for it (`auth.db()`): ask for the database first.
+    pub fn authz(&mut self) -> crate::authz::Authz {
+        crate::authz::Authz::of_parts(self.parts, self.state)
+    }
+
+    /// Tell `verify_authorized` that this request was authorized: what `anyone`, `can("x")` and
+    /// `can_on` do. A rule of the app's own that decides without `auth.authz()` calls it too.
+    pub fn mark_authorized(&self) {
+        if let Some(marker) = self.parts.extensions.get::<crate::authz::Marker>() {
+            marker.mark();
+        }
+    }
+
+    /// The route's parameter `name` as the text the request carries, `None` when the route has
+    /// none by that name.
+    pub(crate) async fn route_param(&mut self, name: &str) -> Option<String> {
+        let params = axum::extract::RawPathParams::from_request_parts(self.parts, self.state)
+            .await
+            .ok()?;
+        params
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.to_string())
+    }
+
     /// The route's parameters, as `Path<T>` reads them: `let id: i32 = auth.path().await?`.
     pub async fn path<T>(&mut self) -> Result<T, AppError>
     where
@@ -143,12 +171,18 @@ impl<'a> Authorize<'a> {
 
 /// The rules `#[input(authorize = ...)]` names. A path to an
 /// `async fn(&mut Authorize<'_>) -> Result<bool, AppError>` works the same way.
+///
+/// `anyone`, `can("x")` and `can_on` mark the request as authorized for `verify_authorized`;
+/// `authenticated` does not, since being signed in is not a check of a resource.
 pub mod rules {
     use super::{AppError, Authorize};
+    use crate::authz::Load;
     use std::future::{Future, ready};
+    use std::str::FromStr;
 
     /// Anyone, signed in or not.
-    pub fn anyone(_: &mut Authorize<'_>) -> impl Future<Output = Result<bool, AppError>> + Send {
+    pub fn anyone(auth: &mut Authorize<'_>) -> impl Future<Output = Result<bool, AppError>> + Send {
+        auth.mark_authorized();
         ready(Ok(true))
     }
 
@@ -164,7 +198,43 @@ pub mod rules {
         auth: &mut Authorize<'_>,
         permission: &'static str,
     ) -> impl Future<Output = Result<bool, AppError>> + Send {
+        auth.mark_authorized();
         ready(Ok(auth.can(permission)))
+    }
+
+    /// A signed-in user with a role on the resource that allows `action`: the route's parameter
+    /// `param` is the resource's `Id`, and the check is `require_id`, with the `refine`
+    /// (`#[input(authorize = can_on(Action::X, Type, "param"))]`).
+    ///
+    /// - A `param` the route does not have, or that does not convert to the `Id`: 404.
+    /// - Nobody, or a pending user: `Ok(false)`, which is the login or a 401.
+    /// - Whoever may not even `VIEW` it: `Err(NotFound)`, as for a row that does not exist.
+    /// - Whoever sees it and may not `action`: `Ok(false)`, a 403.
+    /// - A `refine` that cuts: its [`Denied`](crate::authz::Denied), as it is.
+    pub async fn can_on<P>(
+        auth: &mut Authorize<'_>,
+        action: P::Action,
+        param: &'static str,
+    ) -> Result<bool, AppError>
+    where
+        P: Load,
+        P::Id: FromStr,
+    {
+        auth.mark_authorized();
+        if auth.user().is_none() {
+            return Ok(false);
+        }
+        let id = auth
+            .route_param(param)
+            .await
+            .and_then(|raw| raw.parse::<P::Id>().ok())
+            .ok_or_else(|| AppError::NotFound("Not found".into()))?;
+        let db = auth.db().await?;
+        match auth.authz().require_id::<P>(&db, id, action).await {
+            Ok(()) => Ok(true),
+            Err(AppError::Forbidden(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 }
 

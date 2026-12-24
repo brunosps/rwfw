@@ -17,6 +17,7 @@ pub(crate) mod boot;
 mod check;
 mod engine;
 mod memberships;
+pub(crate) mod points;
 mod query;
 mod verify;
 pub mod testing;
@@ -38,6 +39,7 @@ pub use check::{Access, Authz, Change};
 pub use memberships::{Groups, Memberships, TableMemberships};
 pub use rwfw_macros::{AuthzAction as Action, AuthzRole as Role};
 pub use verify::{Refused, VerifyAuthorized};
+pub(crate) use verify::{Marker, VerifyMode};
 
 pub(crate) use check::Registry;
 pub(crate) use memberships::Registration;

@@ -148,7 +148,7 @@ pub(crate) async fn decide(
     let registry = state.streams.registry();
     let deadline = Instant::now() + RULES_DEADLINE;
     for call in calls {
-        let cacheable = cache.filter(|_| !call.rule.is_ready_made());
+        let cacheable = cache.filter(|_| call.rule.is_cacheable());
         let cached = cacheable.and_then(|session| registry.cached_rule(session, &call.channel));
         let allowed = match cached {
             Some(allowed) => allowed,

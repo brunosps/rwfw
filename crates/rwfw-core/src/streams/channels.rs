@@ -19,13 +19,16 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::Arc;
 
 use crate::app::AppState;
 use crate::auth::CurrentUser;
+use crate::authz::{Authz, Load, Principal};
 use crate::error::AppError;
+use crate::scope::Scope;
 
 /// The most bytes of a parameter's value, once encoded.
 pub(crate) const MAX_VALUE: usize = 100;
@@ -275,6 +278,10 @@ pub(crate) enum RuleKind {
     Can(Arc<str>),
     Nobody,
     Custom(CustomRule),
+    /// `rules::can_on` (R33): a check by resource that asks the database. It is not one of
+    /// [`rules`], which decide from the user alone, and it stays out of the 30 s cache of the
+    /// `Custom` ones, so that a revoke counts at the next opening. A query that fails denies.
+    Authz(CustomRule),
 }
 
 /// Who may listen to a channel: one of [`rules`], or an `async fn(Listen) -> Result<bool,
@@ -290,6 +297,7 @@ impl fmt::Debug for Rule {
             RuleKind::Can(permission) => write!(f, "can({permission:?})"),
             RuleKind::Nobody => f.write_str("nobody"),
             RuleKind::Custom(_) => f.write_str("custom"),
+            RuleKind::Authz(_) => f.write_str("can_on"),
         }
     }
 }
@@ -304,6 +312,28 @@ pub(crate) enum Verdict {
 }
 
 impl Verdict {
+    /// The answer of a rule that fails closed (`can_on`): whatever is not a yes is a no, an
+    /// error of the database included, which goes to the log.
+    pub(crate) fn closed(answer: Result<bool, AppError>) -> Self {
+        // A refusal of the policy (a `Denied` with a 4xx) is an answer, not a failure.
+        if let Err(error) = &answer
+            && error.parts().0.is_client_error()
+        {
+            return Verdict::No;
+        }
+        match Self::of(answer) {
+            Verdict::Unknown(error) => {
+                tracing::warn!(
+                    target: "rwfw::authz",
+                    error = %format!("{error:#}"),
+                    "a channel's `can_on` could not decide: denied"
+                );
+                Verdict::No
+            }
+            decided => decided,
+        }
+    }
+
     pub(crate) fn of(answer: Result<bool, AppError>) -> Self {
         match answer {
             Ok(true) => Verdict::Yes,
@@ -326,9 +356,11 @@ impl Rule {
         matches!(self.0, RuleKind::Nobody)
     }
 
-    /// Whether the rule is one of [`rules`], which decide from the user alone.
-    pub(crate) fn is_ready_made(&self) -> bool {
-        !matches!(self.0, RuleKind::Custom(_))
+    /// Whether the stream may keep the rule's answer for 30 s: only the module's own
+    /// `async fn(Listen)`. The ready-made rules cost nothing to ask again, and `can_on` must
+    /// see a revoke at the next opening.
+    pub(crate) fn is_cacheable(&self) -> bool {
+        matches!(self.0, RuleKind::Custom(_))
     }
 
     /// Run the rule.
@@ -339,6 +371,7 @@ impl Rule {
             RuleKind::Can(permission) => Verdict::of(Ok(listen.can(permission))),
             RuleKind::Nobody => Verdict::No,
             RuleKind::Custom(rule) => Verdict::of(rule(listen).await),
+            RuleKind::Authz(rule) => Verdict::closed(rule(listen).await),
         }
     }
 }
@@ -371,7 +404,9 @@ where
 /// signatures: write `rules::anyone`.
 #[allow(non_upper_case_globals)]
 pub mod rules {
-    use super::{Rule, RuleKind};
+    use super::{CanOn, Rule, RuleKind};
+    use crate::authz::Load;
+    use std::marker::PhantomData;
 
     /// Anyone, with or without a session, a pending user included.
     pub const anyone: Rule = Rule(RuleKind::Anyone);
@@ -387,6 +422,88 @@ pub mod rules {
     pub fn can(permission: &str) -> Rule {
         Rule(RuleKind::Can(permission.into()))
     }
+
+    /// Whoever has a role on the resource that allows `action` (R33): the channel's parameter
+    /// `param` is the resource's `Id`. `.tenant("param")` gives the check the tenant a channel
+    /// parameter names; without it the check runs without one, and a table with row-level
+    /// security shows no row (it denies).
+    ///
+    /// ```ignore
+    /// channels.channel("projects.{id}", rules::can_on::<Project>(ProjectAction::View, "id"));
+    /// ```
+    pub fn can_on<P: Load>(action: P::Action, param: &'static str) -> CanOn<P> {
+        CanOn {
+            action,
+            param,
+            tenant: None,
+            resource: PhantomData,
+        }
+    }
+}
+
+/// [`rules::can_on`], with its optional tenant.
+pub struct CanOn<P: Load> {
+    action: P::Action,
+    param: &'static str,
+    tenant: Option<&'static str>,
+    resource: PhantomData<fn() -> P>,
+}
+
+impl<P: Load> CanOn<P> {
+    /// The channel's parameter that holds the tenant the resource lives in.
+    pub fn tenant(mut self, param: &'static str) -> Self {
+        self.tenant = Some(param);
+        self
+    }
+}
+
+impl<P: Load> IntoRule for CanOn<P>
+where
+    P::Id: FromStr,
+{
+    fn into_rule(self) -> Rule {
+        let Self {
+            action,
+            param,
+            tenant,
+            ..
+        } = self;
+        Rule(RuleKind::Authz(Arc::new(move |listen| {
+            Box::pin(can_on_listen::<P>(listen, action, param, tenant))
+        })))
+    }
+}
+
+/// The check of a channel's `can_on`: a short transaction with the user and the tenant, and
+/// `require_id` on it. Nobody, or a pending user, does not listen.
+async fn can_on_listen<P: Load>(
+    listen: Listen,
+    action: P::Action,
+    param: &'static str,
+    tenant: Option<&'static str>,
+) -> Result<bool, AppError>
+where
+    P::Id: FromStr,
+{
+    let Some(user) = listen.user() else {
+        return Ok(false);
+    };
+    let id: P::Id = listen.param(param)?;
+    let tenant = match tenant {
+        Some(name) => Some(listen.param::<String>(name)?),
+        None => None,
+    };
+    let mut scope = Scope::new().user(user.id);
+    if let Some(tenant) = &tenant {
+        scope = scope.tenant(tenant);
+    }
+    let state = listen.state();
+    let tx = scope.begin(&state.db).await?;
+    let authz = Authz::new(state, Principal::user(user), tenant);
+    let answer = authz.require_id::<P>(&tx, id, action).await;
+    // Only reads: nothing to keep.
+    let _ = tx.rollback().await;
+    answer.map(|()| true)
 }
 
 /// What a rule sees: who asks, for which channel, and the app.
@@ -437,6 +554,18 @@ impl Listen {
     /// Whether the admitted user has `permission`.
     pub fn can(&self, permission: &str) -> bool {
         self.user().is_some_and(|user| user.can(permission))
+    }
+
+    /// The checks by resource ([`Authz`]) of the admitted user, as they are now, with a cache of
+    /// their own: `listen.authz().require_id::<Project>(&db, id, ProjectAction::View)`. The
+    /// connection is the rule's to open: `Scope::new().user(..).begin(&state.db)`. Nobody, or a
+    /// pending user, is the anonymous. For the usual rule, `rules::can_on` does all this.
+    pub fn authz(&self) -> Authz {
+        let principal = match self.user() {
+            Some(user) => Principal::user(user),
+            None => Principal::Anonymous,
+        };
+        Authz::new(self.state(), principal, None)
     }
 
     /// The value of the parameter `name`, decoded and converted. A value that does not convert
@@ -639,6 +768,52 @@ impl ChannelTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::authz::points::fixture::{Doc, DocAction};
+    use axum::http::StatusCode;
+
+    async fn nobody_listens(_: Listen) -> Result<bool, AppError> {
+        Ok(false)
+    }
+
+    #[test]
+    fn only_the_modules_own_rule_keeps_its_answer_for_thirty_seconds() {
+        assert!(nobody_listens.into_rule().is_cacheable());
+        assert!(!rules::anyone.is_cacheable());
+        assert!(!rules::can("x").is_cacheable());
+        let can_on = rules::can_on::<Doc>(DocAction::View, "id").into_rule();
+        assert!(!can_on.is_cacheable(), "a revoke must count at the next opening");
+        assert!(!can_on.is_nobody());
+        assert_eq!(format!("{can_on:?}"), "can_on");
+    }
+
+    #[test]
+    fn can_on_takes_the_tenant_from_a_parameter_of_the_channel() {
+        let rule = rules::can_on::<Doc>(DocAction::Edit, "id").tenant("org");
+        assert_eq!(rule.tenant, Some("org"));
+        assert_eq!(rule.param, "id");
+        let _ = rule.into_rule();
+    }
+
+    #[test]
+    fn a_rule_that_fails_closed_never_asks_again_later() {
+        let denied = |answer| matches!(Verdict::closed(answer), Verdict::No);
+        assert!(matches!(Verdict::closed(Ok(true)), Verdict::Yes));
+        assert!(denied(Ok(false)));
+        assert!(denied(Err(AppError::NotFound("x".into()))));
+        assert!(denied(Err(AppError::Forbidden("x".into()))));
+        assert!(denied(Err(AppError::BadRequest("x".into()))));
+        // The `refine`'s refusal is an answer too.
+        assert!(denied(Err(crate::authz::Denied::conflict("archived", "No.").into())));
+        // A query that fails is a no, where the module's own rule would be "not known now".
+        assert!(denied(Err(AppError::Internal(anyhow::anyhow!("db down")))));
+        assert!(denied(Err(AppError::from(sea_orm::DbErr::Custom("boom".into())))));
+        assert!(matches!(
+            Verdict::of(Err(AppError::Internal(anyhow::anyhow!("db down")))),
+            Verdict::Unknown(_)
+        ));
+        let refusal = crate::authz::Denied::new(StatusCode::FORBIDDEN, "no");
+        assert!(denied(Err(refusal.into())));
+    }
 
     #[test]
     fn values_round_trip() {

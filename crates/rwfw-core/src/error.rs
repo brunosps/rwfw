@@ -465,6 +465,10 @@ impl IntoResponse for AppError {
         }
         // The request's transaction rolls back (`crate::scope`).
         response.extensions_mut().insert(crate::scope::Rollback);
+        // A refusal is not a route that forgot to check (`authz::VerifyAuthorized`).
+        if status.is_client_error() {
+            response.extensions_mut().insert(crate::authz::Refused);
+        }
         match self {
             AppError::Unauthenticated { pending } => {
                 response

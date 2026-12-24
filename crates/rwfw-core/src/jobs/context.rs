@@ -150,6 +150,8 @@ struct Inner {
     deadline: std::time::Instant,
     chain: Option<ChainInfo>,
     batch: Option<String>,
+    /// Set by `ctx.authz()`.
+    asked_authz: AtomicBool,
 }
 
 /// What the runner gives a context.
@@ -197,6 +199,7 @@ impl JobContext {
                 deadline: parts.deadline,
                 chain: parts.chain,
                 batch: parts.batch,
+                asked_authz: AtomicBool::new(false),
             }),
         }
     }
@@ -217,6 +220,30 @@ impl JobContext {
     /// The scope the job runs with: the one of the connection that enqueued it.
     pub fn scope(&self) -> &Scope {
         self.inner.db.scope()
+    }
+
+    /// The checks by resource ([`Authz`](crate::authz::Authz)) of the user the job's scope keeps
+    /// ([`Scope::user_id`]), with the roles of the time the job runs, not of the one that
+    /// enqueued it: the user is read again. A job without a user, a user that is gone and a
+    /// user id that is not a `Uuid` are the anonymous (the last two with a `warn!`).
+    ///
+    /// A refusal of these checks, returned with `?`, is a permanent failure of the job: the
+    /// job dies at once, without retries, since a role does not appear by trying again.
+    ///
+    /// ```ignore
+    /// let invoice = ctx.authz().await.find::<Invoice>(ctx.db(), self.invoice, InvoiceAction::Send).await?;
+    /// ```
+    pub async fn authz(&self) -> crate::authz::Authz {
+        self.inner.asked_authz.store(true, Ordering::Relaxed);
+        let scope = self.scope();
+        crate::authz::Authz::of_stored_user(&self.inner.state, scope.user_id(), scope.tenant_id())
+            .await
+    }
+
+    /// Whether the job asked for [`authz`](Self::authz): the runner then reads an authorization
+    /// refusal in the error as a permanent failure.
+    pub(crate) fn asked_authz(&self) -> bool {
+        self.inner.asked_authz.load(Ordering::Relaxed)
     }
 
     pub fn id(&self) -> JobId {

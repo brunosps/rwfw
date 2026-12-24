@@ -871,6 +871,14 @@ impl AppConfig {
         (!url.is_empty()).then(|| url.to_string())
     }
 
+    /// Whether `authz.verify` is `enforce`: a route inside `.verify_authorized()` that answered
+    /// without checking is a 500 in production too, not only an `error!` in the log (R33).
+    pub fn authz_verify_enforced(&self) -> bool {
+        self.inner
+            .get::<String>("authz.verify")
+            .is_ok_and(|mode| mode.trim().eq_ignore_ascii_case("enforce"))
+    }
+
     /// Form fields never given back to a page as `old` input after a validation error
     /// (`forms.secret_fields`), on top of `_csrf`, `_method`, `_back` and any name with
     /// `password` in it. A name also covers the field inside brackets: `cpf` covers
