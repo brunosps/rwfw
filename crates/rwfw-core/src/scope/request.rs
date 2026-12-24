@@ -107,6 +107,15 @@ fn commit_failed(error: &dyn std::fmt::Display) -> Response {
     .into_response()
 }
 
+/// The tenant of the request's scope, when it was resolved already: `None` before, which the
+/// checks of `authz` take as a request without a tenant.
+pub(crate) fn resolved_tenant(parts: &Parts) -> Option<String> {
+    parts
+        .extensions
+        .get::<ResolvedScope>()
+        .and_then(|ResolvedScope(scope)| scope.tenant_id().map(str::to_string))
+}
+
 /// The request's scope: from the cache, else from the app's resolver, else the user alone.
 pub(crate) async fn resolve(parts: &mut Parts, state: &AppState) -> Result<Scope, AppError> {
     if let Some(ResolvedScope(scope)) = parts.extensions.get::<ResolvedScope>() {
