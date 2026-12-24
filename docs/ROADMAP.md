@@ -178,6 +178,12 @@ Avisos enviados:
 | 23/12/2026 | alpha.30 | `brunosps-neodrive` | alpha.30 no ar; `server/` na alpha.7, passos do meio antes; `migrate`; `security()` com `?`; tenant guard do `enqueue_many_in` |
 | 23/12/2026 | alpha.30 | `brunosps-vizzita` | alpha.30 no ar; api-broker numa rev, passos do meio antes; `migrate` no container temporário; `security()` com `?`; tenant guard do `enqueue_many_in`; o NestJS fica |
 | 23/12/2026 | alpha.30 | TripHost (sessão) | alpha.30 no ar com os quatro pedidos: assunto por template, cores e celular do sino, `no-store` em `/auth/email/change`; os passos do UPGRADING; procurar `:prop` com o nome de uma prop até a alpha.31 |
+| 24/12/2026 | alpha.31 | `brunosps-clia-wks` | alpha.31 com os dois achados do studio: `:attr` de componente lê a página (não a prop declarada antes) e o `map_router` fica nos hosts do app; `App::router()` devolve `Router`; o `hosts.rs` próprio pode sair |
+| 24/12/2026 | alpha.31 | `brunosps-lettrebox` | alpha.31 no ar; passos da alpha.30 antes; procurar `:x="y"` com `y` de uma prop do mesmo componente; `App::router()` devolve `Router` |
+| 24/12/2026 | alpha.31 | `brunosps-coffrebox` | alpha.31 no ar; passos da alpha.30 antes; procurar `:x="y"` com `y` de uma prop do mesmo componente; `App::router()` devolve `Router` |
+| 24/12/2026 | alpha.31 | `brunosps-neodrive` | alpha.31 no ar; passos da alpha.30 antes; o conserto das expressões de componente; `App::router()` devolve `Router` |
+| 24/12/2026 | alpha.31 | `brunosps-vizzita` | alpha.31 no ar; passos da alpha.30 antes; o conserto das expressões de componente; `App::router()` devolve `Router`; o NestJS fica |
+| 24/12/2026 | alpha.31 | TripHost (sessão) | alpha.31 no ar; o conserto das expressões de componente avisado na alpha.30; `App::router()` devolve `Router` |
 
 ## Ordem
 
