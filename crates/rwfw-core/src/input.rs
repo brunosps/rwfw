@@ -39,7 +39,7 @@ use axum::body::Bytes;
 use axum::extract::{FromRequest, FromRequestParts, Path, Request};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 use validator::Validate;
 
@@ -267,9 +267,7 @@ fn denied(parts: &Parts, state: &AppState, precognitive: bool) -> Response {
     if precognitive || crate::flash::wants_json(parts.uri.path(), &parts.headers) {
         return AppError::Unauthorized("Unauthenticated".into()).into_response();
     }
-    let back = crate::flash::back_url(&parts.headers, &[], state.config.app_url().as_deref());
-    let query = serde_urlencoded::to_string([("return_to", back.as_str())]).unwrap_or_default();
-    Redirect::to(&format!("/auth/login?{query}")).into_response()
+    crate::auth::login_redirect(&parts.headers, state.config.app_url().as_deref())
 }
 
 fn read<T: DeserializeOwned>(content_type: Option<&str>, bytes: &[u8]) -> Result<T, Response> {

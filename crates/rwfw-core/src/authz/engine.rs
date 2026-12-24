@@ -66,13 +66,14 @@ fn internal(message: String) -> AppError {
 }
 
 impl Authz {
-    /// The user who asks, or the refusal: `pending_refusal`'s JSON for a user who has to
-    /// confirm the email, and the "not authenticated" of an `#[input]` for nobody.
+    /// The user who asks, or the refusal: `Unauthenticated` for nobody, `pending` for a user who
+    /// has to confirm the email.
     fn user(&self) -> Result<(Uuid, bool), AppError> {
         match &self.principal {
             Principal::User { id, admin } => Ok((*id, *admin)),
-            _ if self.pending => Err(AppError::Forbidden("email_not_confirmed".into())),
-            _ => Err(AppError::Unauthorized("Unauthenticated".into())),
+            _ => Err(AppError::Unauthenticated {
+                pending: self.pending,
+            }),
         }
     }
 

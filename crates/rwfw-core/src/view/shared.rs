@@ -203,9 +203,22 @@ pub async fn shared_props_middleware(
     let shared = build_shared_props(&state, current_user, carried, flash_key, csrf_token);
     request.extensions_mut().insert(SharedProps(shared));
 
+    // Read before the request goes: an `AppError::Unauthenticated` answers JSON, and a browser
+    // gets what `#[input]` gives it instead.
+    let wants_json = flash::wants_json(&path, request.headers());
+    let request_headers = request.headers().clone();
     let mut response = next.run(request).await;
     if precognitive {
         return response;
+    }
+    if let Some(required) = response.extensions().get::<crate::auth::SignInRequired>().copied()
+        && !wants_json
+    {
+        return if required.pending {
+            crate::auth::pending_refusal(&path, &request_headers, false)
+        } else {
+            crate::auth::login_redirect(&request_headers, state.config.app_url().as_deref())
+        };
     }
 
     let leave = match (&form, response.extensions().get::<ValidationFailed>()) {

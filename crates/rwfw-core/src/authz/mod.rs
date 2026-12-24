@@ -231,6 +231,9 @@ pub trait Policy: Resource {
 
     /// The SQL half of [`refine`](Policy::refine), for [`Authz::filter`]: a condition on
     /// `alias`'s columns, or `None` when `refine` cuts nothing for `action`.
+    ///
+    /// In the filter, `who.roles()` comes empty: `refine_sql` looks at the principal and at the
+    /// row's columns. A cut that depends on the role goes in the `allows` of a child type.
     fn refine_sql(who: &Who<Self::Role>, action: Self::Action, alias: &'static str) -> Option<Sql> {
         let _ = (who, action, alias);
         None

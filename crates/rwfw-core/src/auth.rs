@@ -196,6 +196,21 @@ pub(crate) fn admit_in(
 /// Where a pending user goes instead of the page.
 pub(crate) const PENDING_PATH: &str = "/auth/email/pending";
 
+/// Response extension of [`AppError::Unauthenticated`]: nobody is signed in, or (`pending`) the
+/// user has to confirm the email. The shared-props layer turns the JSON answer into the redirect
+/// of `#[input]` when the request is a browser's.
+#[derive(Clone, Copy, Debug)]
+pub struct SignInRequired {
+    pub pending: bool,
+}
+
+/// The login page, coming back to the page the request came from.
+pub(crate) fn login_redirect(headers: &axum::http::HeaderMap, app_url: Option<&str>) -> Response {
+    let back = crate::flash::back_url(headers, &[], app_url);
+    let query = serde_urlencoded::to_string([("return_to", back.as_str())]).unwrap_or_default();
+    Redirect::to(&format!("/auth/login?{query}")).into_response()
+}
+
 /// The answer to a pending user ([`PendingUser`]) where a confirmed one is needed: a 303 to the
 /// confirmation's page, or a 403 `{"error": "email_not_confirmed"}` to a request that wants JSON
 /// (or `json`: a precognitive one). For a guard of the app's own.

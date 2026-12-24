@@ -16,6 +16,13 @@ pub enum AppError {
     #[error("Forbidden: {0}")]
     Forbidden(String),
 
+    /// Nobody is signed in (401 `Unauthenticated`), or a user still has to confirm the email
+    /// (`pending`: 403 `email_not_confirmed`): the answers `#[input]` gives, which
+    /// [`Authz`](crate::authz::Authz) gives too. A browser's request is sent on to the login or
+    /// to the confirmation page by the shared-props layer, through [`crate::auth::SignInRequired`].
+    #[error("Unauthenticated")]
+    Unauthenticated { pending: bool },
+
     #[error("Validation error")]
     Validation(HashMap<String, Vec<String>>),
 
@@ -165,6 +172,8 @@ impl AppError {
             AppError::NotFound(_) => "not_found",
             AppError::Unauthorized(_) => "unauthorized",
             AppError::Forbidden(_) => "forbidden",
+            AppError::Unauthenticated { pending: false } => "unauthorized",
+            AppError::Unauthenticated { pending: true } => "email_not_confirmed",
             AppError::Validation(_) => "validation",
             AppError::BadRequest(_) => "bad_request",
             AppError::Conflict(_) => "conflict",
@@ -349,6 +358,16 @@ impl AppError {
                 serde_json::json!({ "error": msg }),
                 None,
             ),
+            AppError::Unauthenticated { pending: false } => (
+                StatusCode::UNAUTHORIZED,
+                serde_json::json!({ "error": "Unauthenticated" }),
+                None,
+            ),
+            AppError::Unauthenticated { pending: true } => (
+                StatusCode::FORBIDDEN,
+                serde_json::json!({ "error": "email_not_confirmed" }),
+                None,
+            ),
             AppError::Validation(errors) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 serde_json::json!({ "errors": errors }),
@@ -447,6 +466,11 @@ impl IntoResponse for AppError {
         // The request's transaction rolls back (`crate::scope`).
         response.extensions_mut().insert(crate::scope::Rollback);
         match self {
+            AppError::Unauthenticated { pending } => {
+                response
+                    .extensions_mut()
+                    .insert(crate::auth::SignInRequired { pending });
+            }
             AppError::Validation(errors) => {
                 response.extensions_mut().insert(ValidationFailed(errors));
             }
