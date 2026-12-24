@@ -3,5 +3,8 @@
     is the token `channel('pattern', param=value)` gives. The element is hidden; `connected` is on
     it while the stream listens, and `stalled` when a proxy holds the stream. The script is a
     module: the browser runs it once a page, however many streams the page has. -#}
-<rwfw-stream channel="{{ channel }}" hidden{{ __attrs | attrs }}></rwfw-stream>
+{#- `flash` is the key of this render's flash (R37), a shared prop: the refresh sends it back in
+    `X-Rwfw-Flash` and the server shows the same flash again. An app that overrides this
+    component must keep the attribute. -#}
+<rwfw-stream channel="{{ channel }}"{% if rwfw_flash_key %} flash="{{ rwfw_flash_key }}"{% endif %} hidden{{ __attrs | attrs }}></rwfw-stream>
 <script type="module" src="{{ rwfw_asset('stream.js') }}"></script>

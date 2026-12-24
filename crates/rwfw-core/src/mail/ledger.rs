@@ -424,6 +424,23 @@ pub(crate) async fn to_skipped(
     .await
 }
 
+/// A `queued` row gets the subject a template rendered, over the envelope's the enqueue kept.
+pub(crate) async fn set_subject(
+    db: &impl ConnectionTrait,
+    id: MailId,
+    subject: &str,
+    now: DateTime<Utc>,
+) -> Result<bool, DbErr> {
+    let at = Sql::time(now);
+    update(
+        db,
+        sql!("subject = {subject}, updated_at = {at}"),
+        id,
+        sql!("state = 'queued'"),
+    )
+    .await
+}
+
 /// A `queued` row gets the reason of the death the run is about to return (`rejected`,
 /// `too_large`, `fatal`): the hook reads it.
 pub(crate) async fn set_reason(

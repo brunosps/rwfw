@@ -537,3 +537,21 @@ async fn a_pending_user_signs_out(app: TestApp) {
         .await
         .assert_redirect("/auth/login");
 }
+
+#[rwfw_macros::test(app = required)]
+async fn the_pending_page_is_not_kept_by_the_browser(app: TestApp) {
+    UserFactory::new()
+        .email("ana@example.com")
+        .password(PASSWORD)
+        .unverified()
+        .create(&app)
+        .await;
+    app.post("/auth/login")
+        .form(&[("email", "ana@example.com"), ("password", PASSWORD)])
+        .await
+        .assert_redirect("/home");
+    app.get("/auth/email/pending")
+        .await
+        .assert_ok()
+        .assert_header("cache-control", "no-store");
+}

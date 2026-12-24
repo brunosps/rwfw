@@ -8,7 +8,8 @@
 //! - No text typed by someone else goes to an address nobody proved: the confirmation, the link
 //!   to a new address and "an account exists" carry no name.
 //! - The templates are `auth/mail/<name>.html.j2` and `.txt.j2`, in the binary: an app changes
-//!   the text or the language with a file of the same name under its `web/templates/auth/mail/`.
+//!   the text or the language with a file of the same name under its `web/templates/auth/mail/`;
+//!   `<name>.subject.txt.j2` there replaces the subject.
 
 use chrono::{DateTime, Utc};
 use rwfw_core::mail::{

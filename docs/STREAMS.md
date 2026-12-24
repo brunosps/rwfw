@@ -161,9 +161,9 @@ On each `rwfw-refresh` the script:
    most), a refresh waits, and refreshes that wait join into one. The end of the form lets it go,
    which covers a 422 that stays on the page and a form inside a frame.
 2. **GETs the page**, `fetch(location.href)` with `Accept: text/html, application/xhtml+xml` and
-   `X-Rwfw-Refresh: 1`. That header leaves the flash alone, as a prefetch does: the flash may be
-   the answer to a form sent from another tab. When every channel of the refresh has a `block`
-   here, it asks for the blocks alone ([Blocks](#blocks)).
+   `X-Rwfw-Refresh: 1`, and `X-Rwfw-Flash` with the key of the page's flash when it has one. When
+   every channel of the refresh has a `block` here, it asks for the blocks alone
+   ([Blocks](#blocks)). See [The flash](#the-flash).
 3. **Drops an answer from before a visit.** A counter goes up at each `turbo:visit` and
    `turbo:submit-start`; an answer that arrives after the counter moved is dropped, and the refresh
    is owed again. The answer of an old refresh does not land on the page a form's redirect just
@@ -194,6 +194,31 @@ stop, or past 32 channels.
 The tab whose form made the change refreshes too: its redirect already brought the new page, and
 the refresh that follows finds nothing to change. Sparing it is not done (ROADMAP, "Ainda não
 discutido").
+
+### The flash
+
+`X-Rwfw-Refresh` never takes the flash from the `rwfw_flash` cookie, as a prefetch does not: the
+flash may be the answer to a form sent from another tab. But the page that did take it would lose
+it at its first refresh, and a form that failed validation would lose its errors and `old` input
+a moment after they appeared.
+
+So a page that shows a flash does not delete it. It gives the render a random key, renders it as
+`<rwfw-stream flash="…">`, and binds the stored row to the key (by its hash) and to the session
+(the hash of the `rwfw_session` cookie) for 120 s. The refresh sends the key in `X-Rwfw-Flash`,
+and the server shows the same `flash`, `errors` and `old` again, and renders the same key, so the
+refreshes that follow work too. A refresh without the key, with another key, from another
+session (the person signed in or out in another tab), or after the 120 s, shows nothing.
+
+The row is bound only when the response is a 2xx. A redirect on the way (a login guard, a
+trailing slash) leaves the row and the cookie for the page that follows. Frames, `favicon.ico`
+and polls that carry the cookie do not find the shown row: nobody looks it up by the cookie.
+
+What it leaves out:
+
+- A form inside a `<turbo-frame>`: the frame's response is not the page, and the page's
+  `<rwfw-stream>` has no key for it.
+- An app that overrides `components/stream` has to render the `flash` attribute from the shared
+  prop `rwfw_flash_key`, as the framework's component does; without it the refresh shows no flash.
 
 ## Blocks
 

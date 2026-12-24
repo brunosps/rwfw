@@ -8,7 +8,7 @@ use super::config::{MailConfig, domain_allowed};
 /// The most recipients of one mail, To, Cc and Bcc together: what SES takes.
 pub(crate) const MAX_RECIPIENTS: usize = 50;
 /// The longest subject: a header line is 998 bytes.
-const MAX_SUBJECT: usize = 998;
+pub(crate) const MAX_SUBJECT: usize = 998;
 const MAX_HEADER_VALUE: usize = 900;
 
 /// The headers rwfw writes, and those of the transport: a Mailable's `.header(..)` cannot set

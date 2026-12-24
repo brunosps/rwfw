@@ -592,3 +592,14 @@ async fn an_address_the_undo_reserves_is_no_destination(app: TestApp) {
         EmailChangeRequested::NAME
     );
 }
+
+#[rwfw_macros::test(app = changes)]
+async fn the_change_page_is_not_kept_by_the_browser(app: TestApp) {
+    let user = ana(&app).await;
+    app.sign_in(user.id).await;
+    // It shows the account's data: the browser must not show it again on Back after a sign-out.
+    app.get("/auth/email/change")
+        .await
+        .assert_ok()
+        .assert_header("cache-control", "no-store");
+}

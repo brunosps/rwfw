@@ -147,6 +147,7 @@ pub struct RwfwApp {
     mail_transports: std::collections::HashMap<String, Arc<dyn crate::mail::Transport>>,
     notification_channels: Vec<crate::notifications::channel::Registered>,
     hosts: Vec<(String, Router<AppState>)>,
+    app_hosts: Vec<String>,
 }
 
 type ScheduleHook = Box<dyn FnOnce(&mut crate::schedule::Schedule) + Send>;
@@ -172,6 +173,7 @@ impl RwfwApp {
             mail_transports: std::collections::HashMap::new(),
             notification_channels: Vec::new(),
             hosts: Vec::new(),
+            app_hosts: Vec::new(),
         }
     }
 
@@ -258,16 +260,31 @@ impl RwfwApp {
 
     /// Serve another host from this process with a router of its own, without the app's
     /// layers: no session, CSRF, flash, security headers, `/health` or framework routes. The
-    /// router gets the app's state and the framework's `ClientIp`, and shares the server and
-    /// its graceful shutdown; the app adds its own tower layers to it.
+    /// router gets the app's state and the infrastructure every request of the app runs in: the
+    /// `ClientIp` and the app's clock (the `TestApp`'s, with `travel`, in a test). It shares the
+    /// server and its graceful shutdown; the app adds its own tower layers to it.
     ///
     /// `pattern` is a host (`files.example.com`) or `*.` and a domain (`*.example.com`), which
     /// matches any subdomain at any depth, not the apex. The `Host` header decides (the URI's
     /// host on HTTP/2), lower-cased and without the port; `X-Forwarded-Host` is not read. The
-    /// first pattern that matches wins; a request that matches none goes to the app. A bad or
-    /// repeated pattern fails `build_app`. See `docs/ARCHITECTURE.md`.
+    /// first pattern that matches wins; a request that matches none goes to the app, unless the
+    /// app declares its hosts with [`app_host`](Self::app_host). A bad or repeated pattern fails
+    /// `build_app`. See `docs/ARCHITECTURE.md`.
     pub fn host(mut self, pattern: &str, router: Router<AppState>) -> Self {
         self.hosts.push((pattern.to_string(), router));
+        self
+    }
+
+    /// Declare a host of the app itself, with the format of [`host`](Self::host)'s pattern; it
+    /// can be called many times. With at least one `app_host`, a request whose host matches
+    /// neither an `app_host` nor a `host(..)` is answered `421 Misdirected Request` with a short
+    /// text body and none of the app's layers, so a bare domain that points at the server does
+    /// not serve the app. Three kinds of request still go to the app: an IP literal (the
+    /// platform's health checks use the pod's IP), `localhost`, and a request with no host.
+    /// Without any `app_host`, a request that matches no `host(..)` goes to the app. A pattern
+    /// given twice, here or with `host(..)`, fails `build_app`.
+    pub fn app_host(mut self, pattern: &str) -> Self {
+        self.app_hosts.push(pattern.to_string());
         self
     }
 
@@ -355,8 +372,16 @@ impl RwfwApp {
             .into_iter()
             .map(|(pattern, router)| Ok((HostPattern::parse(&pattern)?, router)))
             .collect::<anyhow::Result<Vec<_>>>()?;
+        let app_hosts = std::mem::take(&mut self.app_hosts)
+            .iter()
+            .map(|pattern| HostPattern::parse(pattern))
+            .collect::<anyhow::Result<Vec<_>>>()?;
         let mut seen = std::collections::BTreeSet::new();
-        for (pattern, _) in &hosts {
+        let sources = hosts
+            .iter()
+            .map(|(pattern, _)| pattern)
+            .chain(app_hosts.iter());
+        for pattern in sources {
             if !seen.insert(pattern.source.clone()) {
                 anyhow::bail!("host pattern `{}` is given twice", pattern.source);
             }
@@ -613,7 +638,7 @@ impl RwfwApp {
                 crate::notifications::maintain::warn_orphans(&notify).await;
             }
         }
-        let mut security = self.config.security();
+        let mut security = self.config.security()?;
         // The direct upload's buckets join the CSP's `connect-src`, read from the config the
         // harness does not swap (`storage::csp`).
         if let Some(csp) = &security.content_security_policy
@@ -912,23 +937,28 @@ impl RwfwApp {
         // `_method` picks the handler, so it runs before routing, outside the
         // layers above: the returned router has the app as its fallback.
         let router = crate::method_override::around(router);
-        let router = if hosts.is_empty() {
+        let router = if hosts.is_empty() && app_hosts.is_empty() {
             router
         } else {
             let hosts = hosts
                 .into_iter()
                 .map(|(pattern, router)| {
-                    let router =
-                        router
-                            .with_state(state.clone())
-                            .layer(middleware::from_fn_with_state(
-                                state.client_ip.clone(),
-                                crate::client_ip::middleware,
-                            ));
+                    // The infrastructure of every request, as the app's router has it: the
+                    // client's address, and outermost the app's clock.
+                    let router = router
+                        .with_state(state.clone())
+                        .layer(middleware::from_fn_with_state(
+                            state.client_ip.clone(),
+                            crate::client_ip::middleware,
+                        ))
+                        .layer(middleware::from_fn_with_state(
+                            state.clock.clone(),
+                            crate::clock::clock_middleware,
+                        ));
                     (pattern, router)
                 })
                 .collect::<Vec<_>>();
-            by_host(router, hosts)
+            by_host(router, hosts, app_hosts)
         };
         Ok(App { router, state })
     }
@@ -987,22 +1017,44 @@ fn request_host(request: &axum::extract::Request) -> Option<String> {
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
+/// Whether the app serves a request whose host it did not declare: an IP literal, `localhost`.
+fn always_the_app(host: &str) -> bool {
+    host == "localhost" || host.parse::<std::net::IpAddr>().is_ok()
+}
+
 /// `app` with the host routers in front of it: the first pattern that matches the request's
-/// host serves it, and none of the app's layers run.
-fn by_host(app: Router, hosts: Vec<(HostPattern, Router)>) -> Router {
+/// host serves it, and none of the app's layers run. With `app_hosts`, a DNS host that matches
+/// none of the two lists gets a 421.
+fn by_host(app: Router, hosts: Vec<(HostPattern, Router)>, app_hosts: Vec<HostPattern>) -> Router {
+    use axum::response::IntoResponse as _;
     use tower::Layer as _;
     use tower::ServiceExt as _;
     let hosts = Arc::new(hosts);
+    let app_hosts = Arc::new(app_hosts);
     let dispatch = middleware::from_fn(
         move |request: axum::extract::Request, next: middleware::Next| {
             let hosts = hosts.clone();
+            let app_hosts = app_hosts.clone();
             async move {
-                let chosen = request_host(&request).and_then(|host| {
+                let host = request_host(&request);
+                let chosen = host.as_deref().and_then(|host| {
                     hosts
                         .iter()
-                        .find(|(pattern, _)| pattern.matches(&host))
+                        .find(|(pattern, _)| pattern.matches(host))
                         .map(|(_, router)| router.clone())
                 });
+                if chosen.is_none()
+                    && !app_hosts.is_empty()
+                    && let Some(host) = &host
+                    && !always_the_app(host)
+                    && !app_hosts.iter().any(|pattern| pattern.matches(host))
+                {
+                    return (
+                        axum::http::StatusCode::MISDIRECTED_REQUEST,
+                        "421 Misdirected Request: this host is not served here\n",
+                    )
+                        .into_response();
+                }
                 match chosen {
                     Some(router) => match router.oneshot(request).await {
                         Ok(response) => response,

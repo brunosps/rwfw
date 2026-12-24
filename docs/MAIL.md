@@ -237,6 +237,15 @@ normalized first (`pt-br` is `pt-BR`), and one outside the simple BCP 47 form is
 message gets `Content-Language` and the template gets `locale`. The subject comes from `envelope`, which has
 the value and may pick the text by its language.
 
+**The subject from a template.** A mail may have `receipt.subject.txt.j2` next to `receipt.html.j2` and
+`receipt.txt.j2`. It follows the same language fallback (`receipt.pt-BR.subject.txt.j2`, then
+`receipt.pt.subject.txt.j2`, then `receipt.subject.txt.j2`) and gets the same context, with `subject` the
+envelope's. When it exists, its text replaces the envelope's subject everywhere: the message, the ledger (still
+`<sensitive>` for a sensitive mail), the dev page and `app.mail().render(..)`. It is trimmed and a line break
+becomes a space; an empty result, or one over 998 bytes, fails the render with the template's name. It is
+optional: the boot check asks for the HTML or the text only, and a mail without it keeps the envelope's subject.
+An app uses it to change the subject of a module's mail, as it changes its body.
+
 **CSS.** After rendering, the HTML's `<style>` blocks are inlined into `style=""` on each element; media queries
 stay in a `<style>`. Nothing remote is fetched: a `<link rel="stylesheet">` leaves the message, and the boot
 warns about a mail template that has one.

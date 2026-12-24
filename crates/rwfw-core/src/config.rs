@@ -1137,12 +1137,28 @@ impl AppConfig {
         self.test_harness
     }
 
-    /// Security knobs from the `security:` section, falling back to defaults
-    /// (headers on, HSTS/rate-limit off) when the section is absent or partial.
-    pub fn security(&self) -> SecurityConfig {
-        self.inner
-            .get::<SecurityConfig>("security")
-            .unwrap_or_default()
+    /// Security knobs from the `security:` section: the defaults (headers on, HSTS off) when
+    /// the section is absent or a key is left out, an error when a key does not read (a
+    /// string where `hsts` wants a boolean), so a broken CSP or HSTS is not taken for the
+    /// defaults.
+    pub fn security(&self) -> anyhow::Result<SecurityConfig> {
+        let value = match self.inner.get::<config::Value>("security") {
+            // `security:` with every key commented out reads as null: the defaults.
+            Ok(value) if matches!(value.kind, config::ValueKind::Nil) => {
+                return Ok(SecurityConfig::default());
+            }
+            Ok(value) => value,
+            Err(config::ConfigError::NotFound(_)) => return Ok(SecurityConfig::default()),
+            Err(error) => anyhow::bail!("config `security` is invalid: {error}"),
+        };
+        serde_path_to_error::deserialize(value).map_err(|error| {
+            let path = error.path().to_string();
+            if path == "." {
+                anyhow::anyhow!("config `security` is invalid: {}", error.inner())
+            } else {
+                anyhow::anyhow!("config `security` is invalid: `{path}`: {}", error.inner())
+            }
+        })
     }
 
     /// `security.rate_limit`, removed in 0.1.0-alpha.23: `Some(enabled)` when the config still
@@ -1795,7 +1811,7 @@ mod tests {
         assert!(!Role::Web.runs_jobs() && Role::Web.serves_http());
     }
 
-    fn security_from_yaml(yaml: &str) -> SecurityConfig {
+    fn security_from_yaml(yaml: &str) -> anyhow::Result<SecurityConfig> {
         let config = Config::builder()
             .add_source(File::from_str(yaml, config::FileFormat::Yaml))
             .build()
@@ -1810,15 +1826,39 @@ mod tests {
 
     #[test]
     fn referrer_policy_defaults_when_absent_from_yaml() {
-        let security = security_from_yaml("security:\n  hsts: true\n");
+        let security = security_from_yaml("security:\n  hsts: true\n").unwrap();
         assert!(security.hsts);
         assert_eq!(security.referrer_policy, DEFAULT_REFERRER_POLICY);
     }
 
     #[test]
     fn referrer_policy_reads_from_yaml() {
-        let security = security_from_yaml("security:\n  referrer_policy: \"no-referrer\"\n");
+        let security =
+            security_from_yaml("security:\n  referrer_policy: \"no-referrer\"\n").unwrap();
         assert_eq!(security.referrer_policy, "no-referrer");
+    }
+
+    #[test]
+    fn a_missing_or_empty_security_section_is_the_defaults() {
+        for yaml in ["env: test\n", "security:\n"] {
+            let security = security_from_yaml(yaml).unwrap();
+            assert!(security.headers_enabled && !security.hsts, "{yaml}");
+        }
+    }
+
+    #[test]
+    fn a_security_key_that_does_not_read_is_an_error_naming_it() {
+        let error = security_from_yaml("security:\n  hsts: \"yes please\"\n")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with("config `security` is invalid: `hsts`"),
+            "{error}"
+        );
+        let error = security_from_yaml("security:\n  content_security_policy: [1, 2]\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("`content_security_policy`"), "{error}");
     }
 
     #[test]
@@ -1870,7 +1910,7 @@ mod tests {
             .unwrap()
             .with_override("security.hsts", true)
             .unwrap();
-        assert!(config.security().hsts);
+        assert!(config.security().unwrap().hsts);
         assert_eq!(config.database().unwrap().url, "sqlite::memory:");
     }
 

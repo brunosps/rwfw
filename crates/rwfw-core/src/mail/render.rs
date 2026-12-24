@@ -10,7 +10,7 @@ use lettre::message::header::{ContentType, HeaderName, HeaderValue};
 use lettre::message::{Attachment as AttachmentPart, Message, MultiPart, SinglePart};
 use minijinja::{Value, context};
 
-use super::envelope::Routed;
+use super::envelope::{MAX_SUBJECT, Routed};
 use super::transport::OutgoingMessage;
 use super::{Address, Attachment, MailId};
 use crate::view::ViewRenderer;
@@ -41,6 +41,8 @@ pub(crate) struct Rendered {
 pub(crate) struct Templates {
     pub(crate) html: Option<String>,
     pub(crate) text: Option<String>,
+    /// `<base>.subject.txt.j2`, optional: it is not one of the parts that make a mail.
+    pub(crate) subject: Option<String>,
 }
 
 impl Templates {
@@ -105,6 +107,7 @@ pub(crate) fn templates(view: &ViewRenderer, base: &str, locale: Option<&str>) -
     Templates {
         html: find("html.j2"),
         text: find("txt.j2"),
+        subject: find("subject.txt.j2"),
     }
 }
 
@@ -170,13 +173,21 @@ pub(crate) fn template_context(values: ContextValues<'_>, user: Value) -> anyhow
     ]))
 }
 
+/// The parts as rendered: the HTML, the text and the subject, each when its template exists.
+pub(crate) struct Parts {
+    pub(crate) html: Option<String>,
+    pub(crate) text: Option<String>,
+    /// The subject from `<base>.subject.txt.j2`, over the envelope's.
+    pub(crate) subject: Option<String>,
+}
+
 /// Render the parts. The error is the MiniJinja error's `Display`, never its `Debug`, which
 /// prints the variables' values.
 pub(crate) fn render_templates(
     view: &ViewRenderer,
     templates: &Templates,
     context: &Value,
-) -> anyhow::Result<(Option<String>, Option<String>)> {
+) -> anyhow::Result<Parts> {
     let render = |name: &Option<String>| -> anyhow::Result<Option<String>> {
         let Some(name) = name else {
             return Ok(None);
@@ -185,7 +196,35 @@ pub(crate) fn render_templates(
             .map(Some)
             .map_err(|error| anyhow::anyhow!("template {name}: {}", template_error(&error)))
     };
-    Ok((render(&templates.html)?, render(&templates.text)?))
+    let subject = match (&templates.subject, render(&templates.subject)?) {
+        (Some(name), Some(rendered)) => Some(clean_subject(name, &rendered)?),
+        _ => None,
+    };
+    Ok(Parts {
+        html: render(&templates.html)?,
+        text: render(&templates.text)?,
+        subject,
+    })
+}
+
+/// The subject a template rendered, as `Envelope::subject` keeps one: trimmed, a line break
+/// a space, and at most 998 bytes. `name` is the template, for the message.
+fn clean_subject(name: &str, rendered: &str) -> anyhow::Result<String> {
+    let subject: String = rendered
+        .trim()
+        .chars()
+        .map(|c| if matches!(c, '\r' | '\n') { ' ' } else { c })
+        .collect();
+    if subject.is_empty() {
+        anyhow::bail!("template {name}: the subject is empty");
+    }
+    if subject.len() > MAX_SUBJECT {
+        anyhow::bail!(
+            "template {name}: the subject has {} bytes; it takes at most {MAX_SUBJECT}",
+            subject.len()
+        );
+    }
+    Ok(subject)
 }
 
 /// A MiniJinja error and its causes, by `Display`.
@@ -503,6 +542,31 @@ mod tests {
         );
         let error = template_context(values(), Value::from(3)).unwrap_err();
         assert!(error.to_string().contains("is not a map"), "{error}");
+    }
+
+    #[test]
+    fn a_subject_template_is_trimmed_and_on_one_line() {
+        assert_eq!(clean_subject("t", "  Hi\r\nthere \n").unwrap(), "Hi  there");
+        assert!(
+            clean_subject("shop/mail/x.subject.txt.j2", " \n")
+                .unwrap_err()
+                .to_string()
+                .contains("shop/mail/x.subject.txt.j2: the subject is empty")
+        );
+        assert!(clean_subject("t", &"x".repeat(998)).is_ok());
+        assert!(clean_subject("t", &"x".repeat(999)).is_err());
+    }
+
+    #[test]
+    fn the_subject_template_has_its_locale_fallback() {
+        assert_eq!(
+            candidates("a/mail/b", Some("pt-BR"), "subject.txt.j2"),
+            [
+                "a/mail/b.pt-BR.subject.txt.j2",
+                "a/mail/b.pt.subject.txt.j2",
+                "a/mail/b.subject.txt.j2"
+            ]
+        );
     }
 
     #[test]

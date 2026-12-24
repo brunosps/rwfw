@@ -3727,3 +3727,174 @@ async fn a_burst_for_a_frame_reloads_it_once_or_twice() {
     let _ = browser.close().await;
     handler_task.abort();
 }
+
+/// R37: a page with a form, its errors, `old` and flash, and a stream.
+struct FlashPages;
+
+impl rwfw_core::module::Module for FlashPages {
+    fn name(&self) -> &str {
+        "flashy"
+    }
+
+    fn routes(&self) -> axum::Router<rwfw_core::app::AppState> {
+        use axum::routing::{get, post};
+        use rwfw_core::routes::declare;
+        axum::Router::new()
+            .route(declare("/page"), get(flashy_page))
+            .route(declare("/save"), post(flashy_save))
+    }
+
+    fn templates(&self) -> &'static [(&'static str, &'static str)] {
+        &[(
+            "page.html.j2",
+            r#"{% extends "layouts/app.html.j2" %}{% block content %}
+<p id="err">{{ errors.title }}</p><p id="flash-message">{{ flash.success }}</p>
+<form id="flash-form" method="post" action="{{ route('/flashy/save') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+  <input id="title" name="title" value="{{ old.title }}">
+  <input id="note" name="note" value="{{ old.note }}">
+  <button id="send" type="submit">Send</button>
+</form>
+<x-stream :channel="channel('flashy.board')" />
+{% endblock %}"#,
+        )]
+    }
+
+    fn channels(&self, c: &mut rwfw_core::streams::Channels) {
+        c.channel("flashy.board", rwfw_core::streams::rules::anyone);
+    }
+}
+
+async fn flashy_page(v: rwfw_core::view::View) -> axum::response::Response {
+    v.render("flashy/page", serde_json::json!({}))
+}
+
+#[derive(serde::Deserialize)]
+struct FlashyForm {
+    title: String,
+    #[allow(dead_code)]
+    #[serde(default)]
+    note: String,
+}
+
+/// An empty title fails validation; anything else is saved with a flash.
+async fn flashy_save(
+    axum::extract::Form(form): axum::extract::Form<FlashyForm>,
+) -> Result<axum::response::Response, rwfw_core::error::AppError> {
+    use axum::response::IntoResponse;
+    use rwfw_core::view::RedirectExt;
+    if form.title.trim().is_empty() {
+        return Err(rwfw_core::error::AppError::Validation(
+            [("title".to_string(), vec!["Title is required".to_string()])].into(),
+        ));
+    }
+    Ok(axum::response::Redirect::to("/flashy/page")
+        .with_success("Saved")
+        .into_response())
+}
+
+async fn build_flashy(config: AppConfig) -> anyhow::Result<axum::Router> {
+    let mut app = rwfw_core::app::RwfwApp::new(config)
+        .web_root(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web"))
+        .template_embed(rwfw_app::embed::template_embed())
+        .asset_embed(rwfw_app::embed::asset_embed());
+    for module in rwfw_app::registered_modules() {
+        app = app.module(module);
+    }
+    app.module(Box::new(FlashPages)).build().await
+}
+
+/// A form's errors, its `old` input and a flash survive the refresh of the page's stream. The
+/// boot has no wait for the bus's first 2 s on purpose: the page refreshes itself at its opening
+/// ("changed since"), and `gap()` forces one more, as a bus that listens again does. Before R37
+/// the page took the row and the refresh found nothing, so the errors went away.
+#[rwfw_macros::test]
+async fn the_errors_and_the_flash_survive_the_refresh_of_the_stream() {
+    e2e_only!();
+    let app = rwfw_core::testing::TestApp::builder()
+        .config(
+            "security.content_security_policy",
+            STRICT_CONTENT_SECURITY_POLICY,
+        )
+        .boot(build_flashy, rwfw_app::run_migrations)
+        .await;
+    let bus = app.bus().await;
+    let base = app.serve().await;
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    // Count the page's refreshes (`X-Rwfw-Refresh`), to know when one has come and gone.
+    page.evaluate_on_new_document(
+        "window.__refreshes = 0; const native = window.fetch.bind(window);
+         window.fetch = (input, init) => {
+           if (init && init.headers && init.headers['X-Rwfw-Refresh']) window.__refreshes++;
+           return native(input, init);
+         };",
+    )
+    .await
+    .expect("count the refreshes");
+    open_live(&page, &base, "/flashy/page").await;
+
+    // A form with no title: back to the page with the error and what was typed in `note`.
+    eval(&page, "document.querySelector('#note').value = 'kept'").await;
+    page.find_element("#send")
+        .await
+        .expect("send")
+        .click()
+        .await
+        .expect("click send");
+    wait_for_text(&page, "#err", "Title is required").await;
+    assert_eq!(
+        eval(&page, "document.querySelector('#note').defaultValue").await,
+        "kept"
+    );
+    assert!(
+        eval(
+            &page,
+            "document.querySelector('rwfw-stream').getAttribute('flash')"
+        )
+        .await
+        .is_string()
+    );
+
+    let before = eval(&page, "window.__refreshes").await.as_u64().unwrap();
+    bus.gap().await;
+    wait_until(&page, &format!("window.__refreshes > {before}")).await;
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    assert_eq!(
+        eval(&page, "document.querySelector('#err').textContent").await,
+        "Title is required"
+    );
+    assert_eq!(
+        eval(&page, "document.querySelector('#note').defaultValue").await,
+        "kept"
+    );
+
+    // A form that works: the flash stays through a refresh as well.
+    eval(&page, "document.querySelector('#title').value = 'Hello'").await;
+    page.find_element("#send")
+        .await
+        .expect("send")
+        .click()
+        .await
+        .expect("click send");
+    wait_for_text(&page, "#flash-message", "Saved").await;
+    let before = eval(&page, "window.__refreshes").await.as_u64().unwrap();
+    bus.gap().await;
+    wait_until(&page, &format!("window.__refreshes > {before}")).await;
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    assert_eq!(
+        eval(
+            &page,
+            "document.querySelector('#flash-message').textContent"
+        )
+        .await,
+        "Saved"
+    );
+    assert_eq!(eval(&page, "window.__errors").await, serde_json::json!([]));
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}

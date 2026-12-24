@@ -104,7 +104,7 @@ pub(crate) async fn render_value<M: Mailable>(
         },
         context,
     )?;
-    let (html, text) = render::render_templates(&state.view, &templates, &context)?;
+    let parts = render::render_templates(&state.view, &templates, &context)?;
     let reply_to = routed
         .keep_reply_to
         .then(|| {
@@ -121,11 +121,13 @@ pub(crate) async fn render_value<M: Mailable>(
         from,
         reply_to,
         routed,
-        subject: envelope.subject_line().to_string(),
+        subject: parts
+            .subject
+            .unwrap_or_else(|| envelope.subject_line().to_string()),
         headers: envelope.extra_headers().to_vec(),
         locale,
-        html,
-        text,
+        html: parts.html,
+        text: parts.text,
         attachments,
         date: SystemTime::from(state.clock.now()),
     };

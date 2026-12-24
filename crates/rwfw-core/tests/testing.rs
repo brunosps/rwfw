@@ -509,7 +509,8 @@ async fn errors_and_flash_asserts(app: TestApp) {
         .await
         .assert_no_errors()
         .assert_flash("success", "Saved");
-    // Read, not taken: the row is still there for the next page.
+    // Read, not taken: the row is still there for the next page (and, once a page shows it,
+    // for that page's refresh: R37).
     assert!(saved.carried().unwrap().flash.is_some());
     let db = app.db();
     let row = db

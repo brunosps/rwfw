@@ -23,7 +23,7 @@ pub const METHOD_FIELD: &str = "_method";
 /// `_method` field (`put`, `patch` or `delete`, any case) becomes the request's
 /// method. Any other value leaves the request a POST; it never becomes a GET,
 /// which would skip the CSRF check. The body reaches the handler whole,
-/// `_method` included. A path exempt from CSRF (`/api/`, SSO) keeps its method,
+/// `_method` included. A path exempt from CSRF (`/api/`, `/auth/sso/`) keeps its method,
 /// so every changed request still passes the CSRF check. A body over 2 MiB gets
 /// `413 Payload Too Large`.
 ///
@@ -93,7 +93,9 @@ mod tests {
                 .route("/posts/{id}", get(echo).put(echo).patch(echo).delete(echo))
                 .route("/only-put", put(echo))
                 .route("/both", post(echo).delete(echo))
-                .route("/api/things/{id}", post(echo).delete(echo)),
+                .route("/api/things/{id}", post(echo).delete(echo))
+                .route("/o/{org}/p/sso/{id}", post(echo).delete(echo))
+                .route("/auth/sso/{id}", post(echo).delete(echo)),
         )
     }
 
@@ -189,6 +191,15 @@ mod tests {
     #[tokio::test]
     async fn a_path_exempt_from_csrf_keeps_its_method() {
         let (_, out) = post_form("/api/things/1", "_method=delete").await;
+        assert!(out.starts_with("POST "), "{out}");
+    }
+
+    #[tokio::test]
+    async fn the_field_works_on_a_path_with_an_sso_segment() {
+        let (_, out) = post_form("/o/acme/p/sso/1", "_method=delete").await;
+        assert!(out.starts_with("DELETE "), "{out}");
+        // mod-auth's own SSO prefix stays exempt and keeps its method.
+        let (_, out) = post_form("/auth/sso/1", "_method=delete").await;
         assert!(out.starts_with("POST "), "{out}");
     }
 
