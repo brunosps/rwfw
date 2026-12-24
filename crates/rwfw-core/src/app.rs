@@ -1007,10 +1007,14 @@ impl RwfwApp {
                 app_hosts: Arc::new(app_hosts),
             })
         };
+        let error_pages = state.config.error_pages().then(|| {
+            crate::view::error_pages::ErrorPages::new(&state, &security, uses_import_map)
+        });
         Ok(App {
             router,
             state,
             hosts,
+            error_pages,
         })
     }
 }
@@ -1129,6 +1133,9 @@ pub struct App {
     /// The routers of [`RwfwApp::host`] and the patterns of [`RwfwApp::app_host`], put in front
     /// of `router` when it leaves the `App`.
     hosts: Option<Hosts>,
+    /// The layer of the error pages, put around `router` when it leaves the `App`: none with
+    /// `app.error_pages: false`.
+    error_pages: Option<Arc<crate::view::error_pages::ErrorPages>>,
 }
 
 /// The host split of an [`App`], kept apart from its router until the router leaves it.
@@ -1169,9 +1176,18 @@ impl App {
     }
 
     fn assembled(&self) -> Router {
-        match &self.hosts {
-            Some(split) => by_host(self.router.clone(), split),
+        // The error pages go around what `map_router` left, inside the host split: the app's
+        // own layers see the answers as they were, and the other hosts and the 421 get no page.
+        let router = match &self.error_pages {
+            Some(pages) => self.router.clone().layer(middleware::from_fn_with_state(
+                pages.clone(),
+                crate::view::error_pages::layer,
+            )),
             None => self.router.clone(),
+        };
+        match &self.hosts {
+            Some(split) => by_host(router, split),
+            None => router,
         }
     }
 }

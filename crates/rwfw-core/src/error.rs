@@ -449,6 +449,20 @@ impl IntoResponse for AppError {
         }
         // The request's transaction rolls back (`crate::scope`).
         response.extensions_mut().insert(crate::scope::Rollback);
+        // What the error page may show. Only the app's own error brings its sentence and
+        // details: the string of another variant (`invalid_password`, `Missing permission: ..`)
+        // is for the JSON, not for the page.
+        let (message, details) = match &self {
+            AppError::Public(public) => (public.message.clone(), public.details.clone()),
+            _ => (None, None),
+        };
+        response.extensions_mut().insert(ErrorInfo {
+            status,
+            code: Cow::Owned(self.code().to_string()),
+            message,
+            details,
+            retry_after,
+        });
         match self {
             AppError::Validation(errors) => {
                 response.extensions_mut().insert(ValidationFailed(errors));
@@ -475,6 +489,26 @@ pub struct ErrorInfo {
     pub message: Option<String>,
     pub details: Option<serde_json::Value>,
     pub retry_after: Option<Duration>,
+}
+
+impl ErrorInfo {
+    /// The mark of an error the framework answers itself (the CSRF check, the body limits): its
+    /// own code, and no sentence, since the page says the catalog's.
+    pub(crate) fn framework(status: StatusCode, code: &'static str) -> Self {
+        ErrorInfo {
+            status,
+            code: Cow::Borrowed(code),
+            message: None,
+            details: None,
+            retry_after: None,
+        }
+    }
+
+    /// `response` with this mark, for the error pages to render ([`crate::view::error_pages`]).
+    pub(crate) fn mark(self, mut response: Response) -> Response {
+        response.extensions_mut().insert(self);
+        response
+    }
 }
 
 /// Response extension on the answer of [`AppError::Validation`]. For a form posted from a page,

@@ -140,7 +140,8 @@ pub async fn precognition_middleware(request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
     let (mut parts, body) = request.into_parts();
     let Ok(body) = axum::body::to_bytes(body, crate::csrf::FORM_FIELD_LIMIT).await else {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        return crate::error::ErrorInfo::framework(StatusCode::PAYLOAD_TOO_LARGE, "too_large")
+            .mark(StatusCode::PAYLOAD_TOO_LARGE.into_response());
     };
     let content_type = crate::flash::content_type(&parts.headers);
     parts.extensions.insert(Precognitive { body, content_type });

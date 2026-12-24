@@ -38,7 +38,8 @@ pub async fn method_override(request: Request, next: Next) -> Response {
     }
     let (mut parts, body) = request.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, crate::csrf::FORM_FIELD_LIMIT).await else {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        return crate::error::ErrorInfo::framework(StatusCode::PAYLOAD_TOO_LARGE, "too_large")
+            .mark(StatusCode::PAYLOAD_TOO_LARGE.into_response());
     };
     if let Some(method) = spoofed_method(&bytes) {
         parts.method = method;

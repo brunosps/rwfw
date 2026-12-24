@@ -121,7 +121,7 @@ async fn csrf_with_idle(idle: Duration, mut request: Request, next: Next) -> Res
         if let Some(message) = refusal {
             // The rest of a multipart body is not read: no time spent on a
             // request without the token.
-            return (StatusCode::FORBIDDEN, message).into_response();
+            return refused(request.headers(), &path, message);
         }
     }
 
@@ -137,6 +137,22 @@ async fn csrf_with_idle(idle: Duration, mut request: Request, next: Next) -> Res
         }
     }
     response
+}
+
+/// The 403 of a request without a valid token. The browser gets `text/plain`, which the apps read
+/// with `starts_with(b"CSRF")`; a request that wants JSON gets `{"error": .., "code": "csrf"}`.
+/// Both carry the mark of the error pages, which render the browser's as a page.
+fn refused(headers: &HeaderMap, path: &str, message: &'static str) -> Response {
+    let response = if crate::flash::wants_json(path, headers) {
+        (
+            StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({ "error": message, "code": "csrf" })),
+        )
+            .into_response()
+    } else {
+        (StatusCode::FORBIDDEN, message).into_response()
+    };
+    crate::error::ErrorInfo::framework(StatusCode::FORBIDDEN, "csrf").mark(response)
 }
 
 /// The token the request carries: the `X-CSRF-Token` header, or else the

@@ -196,7 +196,15 @@ pub async fn extract<T: Input>(request: Request, state: &AppState) -> Result<T, 
             crate::flash::content_type(&parts.headers),
             Bytes::from_request(Request::from_parts(parts.clone(), body), state)
                 .await
-                .map_err(|rejection| answer(rejection.into_response()))?,
+                .map_err(|rejection| {
+                    // A body over the limit is the framework's 413, which the error pages
+                    // render; any other failure to read it keeps axum's answer.
+                    answer(if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                        AppError::PayloadTooLarge("Payload too large".into()).into_response()
+                    } else {
+                        rejection.into_response()
+                    })
+                })?,
         ),
     };
     let only = precognitive
