@@ -429,7 +429,15 @@ impl AppError {
 }
 
 impl IntoResponse for AppError {
-    fn into_response(self) -> Response {
+    fn into_response(mut self) -> Response {
+        // The messages that are keys, in the request's language: the JSON, the flash and the
+        // page get the sentences. A socket's reply (`parts`) is not translated.
+        match &mut self {
+            AppError::Validation(errors) | AppError::TooManyRequests { errors, .. } => {
+                crate::i18n::translate_errors(errors)
+            }
+            _ => {}
+        }
         match &self {
             AppError::Internal(err) => tracing::error!(error = %err, "Internal server error"),
             AppError::BadGateway(err) => tracing::error!(error = %err, "Bad gateway"),

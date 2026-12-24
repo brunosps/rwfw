@@ -15,7 +15,7 @@
 //!
 //! The files are `yaml` (the YAML reader), `catalog` (the layers, the lookup, the text and the
 //! reaction), `plural`, `function` (`t()` in the templates), `layer` (the locale of a request),
-//! `check` (the boot's check) and `testing`.
+//! `check` (the boot's check), `validation` (the field errors) and `testing`.
 
 mod catalog;
 mod check;
@@ -25,17 +25,20 @@ mod layer;
 mod locale;
 mod plural;
 pub mod testing;
+mod validation;
 mod yaml;
 
 pub use catalog::{Catalog, CatalogError};
 pub use check::{KeyCheckError, KeyProblem};
 pub use locale::{ForUser, Locale, LocaleResolver, current};
+pub use validation::translate_errors;
 
 pub(crate) use catalog::{ModuleSource, Policy, Sources};
 pub(crate) use check::check;
 pub(crate) use function::{CatalogCell, t_function};
 pub(crate) use layer::{first_phase, second_phase, warn_if_prop_differs};
 pub(crate) use locale::I18n;
+pub(crate) use validation::{label, validator_message};
 
 /// The framework's own catalogs, for [`Sources`](catalog::Sources).
 pub(crate) fn framework_files() -> Vec<catalog::RawFile> {

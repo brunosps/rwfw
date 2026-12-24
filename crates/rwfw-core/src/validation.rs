@@ -8,15 +8,20 @@ use std::collections::HashMap;
 /// Convert validator::ValidationErrors into our AppError::Validation format
 pub fn into_app_error(errors: ValidationErrors) -> AppError {
     let mut error_map: HashMap<String, Vec<String>> = HashMap::new();
+    // Translated here, where the error's code and params are; outside a request, a message that
+    // is a key waits for the answer, and the rest is the English of before.
+    let locale = crate::i18n::current();
 
     for (field, field_errors) in errors.field_errors() {
         let messages: Vec<String> = field_errors
             .iter()
-            .map(|e| {
-                e.message
+            .map(|e| match &locale {
+                Some(locale) => crate::i18n::validator_message(locale, &field, e),
+                None => e
+                    .message
                     .as_ref()
                     .map(|m| m.to_string())
-                    .unwrap_or_else(|| format!("Invalid value for {field}"))
+                    .unwrap_or_else(|| format!("Invalid value for {field}")),
             })
             .collect();
         error_map.insert(field.to_string(), messages);
