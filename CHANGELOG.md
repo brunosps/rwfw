@@ -4,6 +4,23 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.31 (2026-12-24)
+
+### Changed
+
+- `App::router()` returns the `Router` as it serves (owned, with the routers of other hosts in front), instead of
+  `&Router` (UPGRADING).
+
+### Fixed
+
+- `App::map_router` changes only the app's hosts. With `RwfwApp::host(..)` or `app_host(..)`, the host split was put
+  in front at `build_app`, so a route or a layer added by `map_router` (the `/` redirect, a page of errors) also
+  answered on the other hosts and wrapped the 421. The split now goes in front when the router leaves the `App`.
+- A component's `:attr="expr"` reads the page, not the component's props: the expressions are evaluated before the
+  props are bound. `<x-field name="name" :value="name" />` on a page whose `name` was "" rendered `value="name"`,
+  because `value` saw the `name` prop bound just before it; a declared prop that nobody passed (with its default),
+  `content`, `slots` and `__attrs` shadowed the page the same way. No error and no warning came of it.
+
 ## 0.1.0-alpha.30 (2026-12-23)
 
 ### Added

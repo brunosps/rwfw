@@ -423,3 +423,54 @@ async fn a_pattern_repeated_between_app_host_and_host_fails_the_build() {
     let error = format!("{:#}", result.unwrap_err());
     assert!(error.contains("is not a host name"), "{error}");
 }
+
+/// What `map_router` adds, a route or a layer, stays on the app's hosts: the other hosts and the
+/// 421 are in front of it.
+#[tokio::test]
+async fn map_router_changes_only_the_apps_hosts() {
+    let app = builder()
+        .boot(
+            async |config| {
+                base(config)
+                    .app_host("studio.example.com")
+                    .host("*.cliausercontent.com", content())
+                    .build_app()
+                    .await?
+                    .map_router(|router| {
+                        router.route("/pages", get(|| async { "mapped" })).layer(
+                            axum::middleware::map_response(
+                                |mut response: axum::response::Response| async move {
+                                    response
+                                        .headers_mut()
+                                        .insert("x-mapped", "1".parse().unwrap());
+                                    response
+                                },
+                            ),
+                        )
+                    })
+                    .into_router()
+            },
+            migrate,
+        )
+        .await;
+
+    let response = app
+        .get("/pages")
+        .header("host", "a.cliausercontent.com")
+        .send()
+        .await;
+    assert_eq!(response.text(), "content");
+    assert!(response.header("x-mapped").is_none());
+
+    let response = app.get("/pages").header("host", "evil.test").send().await;
+    assert_eq!(response.status().as_u16(), 421);
+    assert!(response.header("x-mapped").is_none());
+
+    let response = app
+        .get("/pages")
+        .header("host", "studio.example.com")
+        .send()
+        .await;
+    assert_eq!(response.text(), "mapped");
+    assert_eq!(response.header("x-mapped"), Some("1"));
+}

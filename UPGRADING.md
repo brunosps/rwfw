@@ -3,6 +3,16 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.30 → 0.1.0-alpha.31
+
+1. **`App::router()` returns `Router`**, owned, as it serves, instead of `&Router`. Code that called
+   `app.router().clone()` compiles as before; code that kept the reference takes the value.
+2. **`map_router` with `host(..)` or `app_host(..)`:** what it adds now stays on the app's hosts. An app that relied
+   on a route of `map_router` answering on another host adds it to that host's router.
+3. **Components.** A component's `:attr="expr"` now reads the page's variables, never a prop of the same component
+declared before it (CHANGELOG, "Fixed"). A page that, by chance, relied on the old reading (`:label="title"` meant
+to read the component's own `title`) passes the value itself.
+
 ## 0.1.0-alpha.29 → 0.1.0-alpha.30
 
 1. **Run `migrate`.** Two core migrations: `202612230001_add_job_chains_and_batches` (the `chain`, `batch_id` and

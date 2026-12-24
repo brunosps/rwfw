@@ -425,15 +425,25 @@ fn jinja_string_literal(value: &str) -> String {
 fn emit(name: &str, attrs_str: &str, body: &str, registry: &ComponentRegistry) -> String {
     let attrs = parse_attrs(attrs_str);
     let def = registry.get(name).cloned().unwrap_or_default();
+    let id = next_id();
+
+    // Every `:attr` expression is evaluated BEFORE the `with` block, in the caller's context, into
+    // a variable of its own. The `with` binds its names one after the other, so an expression
+    // left inside it would see the props bound before it -- `content`, `__attrs`, `slots` and the
+    // declared props, the ones nobody passed included -- instead of the page's variables:
+    // `<x-field name="name" :value="name" />` on a page whose `name` is "" rendered "name".
+    let mut prelude = String::new();
 
     // Split passed attributes into declared props vs pass-through attrs.
     let mut passed_props: BTreeMap<String, String> = BTreeMap::new();
     let mut passthrough: Vec<(String, String)> = Vec::new();
-    for attr in &attrs {
+    for (idx, attr) in attrs.iter().enumerate() {
         let value_expr = if attr.is_boolean {
             "true".to_string()
         } else if attr.is_expr {
-            attr.value.clone()
+            let var = format!("__p{id}_{idx}");
+            prelude.push_str(&format!("{{% set {var} = {} %}}", attr.value));
+            var
         } else {
             jinja_string_literal(&attr.value)
         };
@@ -472,9 +482,7 @@ fn emit(name: &str, attrs_str: &str, body: &str, registry: &ComponentRegistry) -
 
     // Extract named slots from the body; the remainder is the default content.
     let (default_body, slots) = extract_slots(body);
-    let id = next_id();
 
-    let mut prelude = String::new();
     let content_var = format!("__c{id}");
     prelude.push_str(&format!(
         "{{% set {content_var} %}}{}{{% endset %}}",
@@ -707,10 +715,74 @@ mod tests {
     }
 
     #[test]
-    fn expression_props_pass_through_raw() {
+    fn expression_props_are_evaluated_before_the_with_block() {
         let registry = reg("card", "{#def title #}");
         let out = compile("<x-card :title=\"post.title\">x</x-card>", &registry);
-        assert!(out.contains("title=post.title"));
+        let set = out.find("= post.title %}").expect(&out);
+        let with = out.find("{% with ").expect(&out);
+        assert!(set < with, "the expression goes before the with: {out}");
+        assert!(!out.contains("title=post.title"), "{out}");
+    }
+
+    /// Renders `page` with `components/<name>/index.html.j2` = `component` and the page's data.
+    fn render(
+        name: &str,
+        def: &str,
+        component: &str,
+        page: &str,
+        data: minijinja::Value,
+    ) -> Result<String, minijinja::Error> {
+        let registry = reg(name, def);
+        let compiled = compile(page, &registry);
+        let mut env = minijinja::Environment::new();
+        env.set_undefined_behavior(minijinja::UndefinedBehavior::Chainable);
+        let path = format!("components/{name}/index.html.j2");
+        env.add_template_owned(path, component.to_string())?;
+        env.add_template_owned("page", compiled)?;
+        Ok(env.get_template("page")?.render(data)?.trim().to_string())
+    }
+
+    #[test]
+    fn an_expression_reads_the_page_not_a_prop_declared_before_it() -> Result<(), minijinja::Error>
+    {
+        // The page's `name` is "b"; the component's own `name` prop is "a". `:value="name"` is the
+        // page's.
+        let out = render(
+            "c",
+            "{#def name, value #}",
+            "[{{ name }}|{{ value }}]",
+            "<x-c name=\"a\" :value=\"name\" />",
+            minijinja::context! { name => "b" },
+        )?;
+        assert_eq!(out, "[a|b]");
+        Ok(())
+    }
+
+    #[test]
+    fn an_expression_does_not_read_a_prop_nobody_passed() -> Result<(), minijinja::Error> {
+        // `size` is declared with a default and not passed: `:label="size"` is still the page's.
+        let out = render(
+            "c",
+            "{#def size=\"md\", label #}",
+            "[{{ size }}|{{ label }}]",
+            "<x-c :label=\"size\" />",
+            minijinja::context! { size => "from the page" },
+        )?;
+        assert_eq!(out, "[md|from the page]");
+        Ok(())
+    }
+
+    #[test]
+    fn content_slots_and_attrs_do_not_shadow_the_page() -> Result<(), minijinja::Error> {
+        let out = render(
+            "c",
+            "{#def a, b, d #}",
+            "[{{ a }}|{{ b }}|{{ d }}|{{ __attrs.e }}]",
+            "<x-c :a=\"content\" :b=\"slots\" :d=\"__attrs\" :e=\"content\">inside</x-c>",
+            minijinja::context! { content => "C", slots => "S", __attrs => "A" },
+        )?;
+        assert_eq!(out, "[C|S|A|C]");
+        Ok(())
     }
 
     #[test]

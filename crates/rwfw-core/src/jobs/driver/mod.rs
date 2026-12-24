@@ -263,6 +263,7 @@ pub(crate) struct Unsettled {
 }
 
 /// A batch's row, for the test harness.
+#[cfg(feature = "testing")]
 #[derive(Debug, Clone)]
 pub(crate) struct BatchRow {
     pub name: String,
@@ -276,6 +277,7 @@ pub(crate) struct BatchRow {
     pub finished: bool,
 }
 
+#[cfg(feature = "testing")]
 pub(crate) fn batch_row_from(row: &QueryResult) -> Result<BatchRow, DbErr> {
     Ok(BatchRow {
         name: row.try_get("", "name")?,

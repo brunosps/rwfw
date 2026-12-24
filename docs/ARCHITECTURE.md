@@ -131,8 +131,10 @@ RwfwApp::new(config)
   by the same server, so it shares the graceful shutdown. It gets nothing else: no session, CSRF, flash or shared props, no security
   headers or CSP, no method override, no body limit or timeout of the app, no `/health`, no framework routes or
   assets, and no fallback of the app. The app adds its own tower layers to that router.
-- The dispatch sits outside the app's router, so the app's layers never see a request for another host. With no
-  `.host(..)` or `.app_host(..)` call the router is the same as without the feature.
+- The dispatch sits outside the app's router, so the app's layers never see a request for another host. That holds
+  for `App::map_router` too: what it adds, a route such as the `/` redirect or a layer, changes only the app's
+  hosts, because the dispatch is put in front when the router leaves the `App` (`into_router`, `into_parts`,
+  `router()`). With no `.host(..)` or `.app_host(..)` call the router is the same as without the feature.
 
 ## Rendering / View Layer
 

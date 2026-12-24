@@ -1976,6 +1976,7 @@ pub(crate) async fn purge_batches(
 }
 
 /// A batch's counters, for the test harness.
+#[cfg(feature = "testing")]
 pub(crate) async fn batch_row(
     conn: &impl ConnectionTrait,
     id: &str,
@@ -1992,6 +1993,7 @@ pub(crate) async fn batch_row(
 }
 
 /// How many jobs named `first` have a chain whose next step is named `next`.
+#[cfg(feature = "testing")]
 pub(crate) async fn chained_count(
     conn: &impl ConnectionTrait,
     first: &str,
