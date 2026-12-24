@@ -329,12 +329,11 @@ fn is_router_miss(response: &Response) -> bool {
 }
 
 /// The labels of the page's links: "Go back" and "Home".
-///
-/// **Temporary (R38, stage B):** English only. Stage C takes them to the catalog
-/// (`rwfw.errors.back` and `rwfw.errors.home`).
-fn labels(locale: &Locale) -> (&'static str, &'static str) {
-    let _ = locale;
-    ("Go back", "Home")
+fn labels(locale: &Locale) -> (String, String) {
+    (
+        locale.t(crate::i18n::key!("rwfw.errors.back")),
+        locale.t(crate::i18n::key!("rwfw.errors.home")),
+    )
 }
 
 /// The page of last resort, for a template that did not render: only the status, no template and
