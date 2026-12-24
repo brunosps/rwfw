@@ -3,6 +3,37 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## Unreleased
+
+Messages by locale and error pages (R38, [docs/I18N.md](docs/I18N.md)).
+**Without `app.locale` the texts are the ones of before.**
+
+1. **A browser gets an HTML page for an error**, where it got JSON or plain text: an `AppError`, the CSRF refusal, a
+   body over the limit, a 404 and a 405 of the router. `app.error_pages: false` keeps the answers of before. An app's
+   own layers in `map_router` still receive the JSON and the text, so they keep working; one that only rebuilt the
+   errors as pages can be replaced by `errors/<status>.html.j2`, whose context has `back` for a "go back" button. A
+   test that sends `Accept: text/html` and reads the JSON of an error reads the page now.
+2. **The JSON of an error has `code`.** A test that compares the whole body adds the field.
+3. **A template variable or prop named `t` hides the function `t()`.** Rename it.
+4. **`app.locale` is now read.** A value that is not a BCP 47 tag stops the boot. Every `.yaml` and `.yml` file of
+   the app's `web/locales` is a catalog, named after its locale; another file there with that extension, or one that
+   does not read as a catalog, stops the boot.
+5. **A validation `message` that looks like a key** (`a.b_c`: lowercase, digits, `_` and dots, no space) is looked up
+   in the catalog, and is no longer shown as it is. Write the text in the catalog, or change the message.
+6. **An app with its own i18n on the shared props** moves the choice of the language to `RwfwApp::locale`, with
+   the cookie in `from_request` and the user's saved language in `for_user`. A middleware that changes only the
+   `locale` prop is not followed by `t()` in Rust, and logs a warning.
+7. **Code that calls mod-auth's use cases directly** gets keys (`auth.errors.*`) in the map of
+   `AppError::Validation`. The response translates them; code that reads the map itself translates them
+   (`i18n::translate_errors`, inside a request or a `Locale::scope`).
+8. **Copies of mod-auth's pages and mails in the app** (`web/templates/auth/`), such as the ones from before
+   alpha.24, keep their English text until they are deleted or changed to use `t()`.
+9. **To get Portuguese**, set `app.locale: pt-BR`. The app's own layouts stay as they are (write
+   `<html lang="{{ locale }}">`); an app that replaced rwfw's English sentences by matching them deletes that and
+   overrides keys in `web/locales/pt-BR.yaml`. A generated app and `rwfw generate scaffold` now come with `en`
+   and `pt-BR` catalogs.
+10. **`rwfw agents sync`** updates the skills `rwfw-frontend`, `rwfw-mail` and `rwfw-module`.
+
 ## 0.1.0-alpha.30 → 0.1.0-alpha.31
 
 1. **`App::router()` returns `Router`**, owned, as it serves, instead of `&Router`. Code that called

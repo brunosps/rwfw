@@ -4,6 +4,36 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## Unreleased
+
+Messages by locale and error pages (R38). See [docs/I18N.md](docs/I18N.md) and [UPGRADING.md](UPGRADING.md).
+
+### Added
+
+- A catalog of messages by locale: YAML in `web/locales/<locale>.yaml`, nested keys, CLDR plural forms, looked up
+  language by language (`pt-BR`, `pt`, `en`) and, inside a language, app, module, framework. `t()` in the
+  templates, the `Locale` extractor and `Locale::t`, `t_with` and `t_n` in Rust, `i18n::key!` for the boot's check,
+  `Module::locales` with `rwfw_macros::embed_locales!` and `RwfwApp::locale_embed`. (R38)
+- `app.locale` chooses the app's language, and `RwfwApp::locale(LocaleResolver)` chooses by request and by user.
+  `AppState::default_locale`, `AppState::locale_for` and `Locale::scope` for work outside a request. An HTML answer
+  gets `Content-Language`. (R38)
+- rwfw and mod-auth ship their texts in `en` and `pt-BR`: pages, mails and their subjects, flashes, validation and
+  limit messages, the storage and upload messages, the bell. An app overrides one key at a time. (R38)
+- A mail takes `Mailable::locale()`, then the locale of the request that enqueued it, then `app.locale`; a
+  `.subject.txt.j2` may use `t()`, and the other parts read the final subject as `subject`. (R38)
+- HTML error pages for a browser, from the app's `errors/<status>.html.j2` or `errors/default.html.j2`, else rwfw's;
+  `app.error_pages: false` turns them off. `AppError::public(status, code)` with `message` and `details` for an
+  error of the app, and `AppError::code()`. (R38)
+- A generated app and the code of `rwfw generate scaffold` come with `en` and `pt-BR` catalogs. (R38)
+- `i18n::testing::assert_catalog_complete` and `i18n.strict` for the tests. (R38)
+
+### Changed
+
+- A browser gets an HTML page where it got JSON or plain text on an error (UPGRADING).
+- The JSON of every `AppError`, and of the CSRF refusal, has a `code` next to `error`. (R38)
+- A validation `message` of the form of a key (`a.b`) is looked up in the catalog (UPGRADING).
+- `Envelope::subject` drops line breaks and NUL.
+
 ## 0.1.0-alpha.31 (2026-12-24)
 
 ### Changed
