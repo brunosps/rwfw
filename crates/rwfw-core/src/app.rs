@@ -939,6 +939,9 @@ impl RwfwApp {
             state.clock.clone(),
             crate::clock::clock_middleware,
         ));
+        // How `verify_authorized` answers a route that forgot to check, for the module's own
+        // router, which has no state (R33).
+        router = router.layer(axum::Extension(crate::authz::VerifyMode::of(&state.config)));
         // The client's address and the limits, for the extractors and `limits::layer`, in a
         // module's `route_layer` too, whose router has no state.
         router = router.layer(axum::Extension(state.limits.clone())).layer(
