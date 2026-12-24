@@ -8,6 +8,7 @@ use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::client_ip::ClientIp;
 use rwfw_core::error::AppError;
+use rwfw_core::i18n::{self, Locale};
 use rwfw_core::mail::{Address, MailSendError};
 use rwfw_core::view::{RedirectExt, View};
 use rwfw_macros::route;
@@ -100,6 +101,7 @@ async fn post(
     ip: ClientIp,
     asked: Asked,
     v: View,
+    locale: Locale,
     input: NewPasswordInput,
 ) -> Result<Response, AppError> {
     let hash = rwfw_core::auth::hash_password_async(&input.password).await?;
@@ -159,10 +161,10 @@ async fn post(
             json!({ "status": "password_changed" }),
         ));
     }
-    let message = if account.has_password() {
-        "Your password was changed. Sign in with the new one."
+    let message = locale.t(if account.has_password() {
+        i18n::key!("auth.flash.password_changed")
     } else {
-        "Your password is set. Sign in with it."
-    };
+        i18n::key!("auth.flash.password_set")
+    });
     Ok(Redirect::to(&route!("/auth/login")).with_success(message))
 }

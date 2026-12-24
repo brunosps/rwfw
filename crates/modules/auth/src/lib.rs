@@ -19,7 +19,13 @@ pub mod use_cases;
 use axum::Router;
 use rwfw_core::app::AppState;
 use rwfw_core::auth::Permission;
+use rwfw_core::i18n::{self, Locale};
 use rwfw_core::module::{Module, ModuleRegistration};
+
+/// The locale of the running request (or job), and `app.locale` where there is none.
+pub(crate) fn locale_of(state: &AppState) -> Locale {
+    i18n::current().unwrap_or_else(|| state.default_locale())
+}
 
 #[rwfw_macros::rwfw_routes("src/routes")]
 pub struct AuthRoutes;
@@ -95,6 +101,12 @@ impl Module for AuthModule {
     /// under its `web/templates/auth/`.
     fn templates(&self) -> &'static [(&'static str, &'static str)] {
         rwfw_macros::embed_templates!("web/templates")
+    }
+
+    /// The texts of the pages, the mails, the flashes and the errors, in `en` and `pt-BR`: an app
+    /// overrides any `auth.*` key in its `web/locales/<locale>.yaml`.
+    fn locales(&self) -> &'static [(&'static str, &'static str)] {
+        rwfw_macros::embed_locales!("web/locales")
     }
 }
 

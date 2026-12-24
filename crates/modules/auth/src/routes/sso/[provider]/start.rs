@@ -9,6 +9,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::client_ip::ClientIp;
+use rwfw_core::i18n::{self, Locale};
 use rwfw_core::view::RedirectExt;
 use std::collections::HashMap;
 use rwfw_macros::route;
@@ -26,6 +27,7 @@ async fn get(
     Path(provider): Path<String>,
     ip: ClientIp,
     headers: HeaderMap,
+    locale: Locale,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let config = AuthConfig::from_state(&state);
@@ -33,11 +35,11 @@ async fn get(
         return StatusCode::NOT_FOUND.into_response();
     }
     if let Err(limited) = state.limits.rate(limits::SSO_IP).hit_ip(&ip).await {
-        let message = limits::message(&limited, limits::Attempts::SignIn);
+        let message = limits::message(&locale, &limited, limits::Attempts::SignIn);
         return Redirect::to(&route!("/auth/login")).with_error(&message);
     }
     let Some(provider_config) = config.oidc.providers.get(&provider) else {
-        return Redirect::to(&route!("/auth/login")).with_error("Unknown SSO provider");
+        return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.unknown_provider")));
     };
 
     let redirect_url = callback_url(config.oidc.redirect_base_url.as_deref(), &provider);
@@ -45,7 +47,7 @@ async fn get(
         Ok(auth) => auth,
         Err(error) => {
             tracing::warn!(error = %error, provider = %provider, "Failed to start OIDC login");
-            return Redirect::to(&route!("/auth/login")).with_error("Failed to start SSO login");
+            return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.sso_start_failed")));
         }
     };
 
@@ -64,7 +66,7 @@ async fn get(
         .await
     {
         tracing::warn!(error = %error, provider = %provider, "Failed to persist OIDC state");
-        return Redirect::to(&route!("/auth/login")).with_error("Failed to start SSO login");
+        return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.sso_start_failed")));
     }
 
     let mut response = axum::response::Redirect::to(&auth.authorization_url).into_response();

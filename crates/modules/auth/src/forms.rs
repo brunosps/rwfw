@@ -1,5 +1,6 @@
 //! The forms of the R22a pages. Each route counts its limits before the form is read, and the
 //! pages of a link check who is signed in themselves (`SignedIn`), so the forms let anyone in.
+//! A `message` is a key of the module's catalogs, translated when the request is answered.
 
 use validator::Validate;
 
@@ -7,7 +8,7 @@ use validator::Validate;
 #[rwfw_macros::input(authorize = anyone)]
 #[derive(Debug, serde::Deserialize, Validate)]
 pub struct ForgotPasswordInput {
-    #[validate(email(message = "Invalid email address"))]
+    #[validate(email(message = "auth.errors.invalid_email"))]
     pub email: String,
 }
 
@@ -15,9 +16,9 @@ pub struct ForgotPasswordInput {
 #[rwfw_macros::input(authorize = anyone)]
 #[derive(Debug, serde::Deserialize, Validate)]
 pub struct NewPasswordInput {
-    #[validate(length(min = 8, message = "Password must be at least 8 characters"))]
+    #[validate(length(min = 8, message = "auth.errors.password_too_short"))]
     pub password: String,
-    #[validate(must_match(other = "password", message = "Passwords do not match"))]
+    #[validate(must_match(other = "password", message = "auth.errors.passwords_mismatch"))]
     pub password_confirmation: String,
 }
 
@@ -34,7 +35,7 @@ pub struct ConfirmInput {
 #[derive(Debug, Default, serde::Deserialize, Validate)]
 pub struct ResendInput {
     #[serde(default)]
-    #[validate(email(message = "Invalid email address"))]
+    #[validate(email(message = "auth.errors.invalid_email"))]
     pub email: Option<String>,
 }
 
@@ -42,8 +43,8 @@ pub struct ResendInput {
 #[rwfw_macros::input(authorize = anyone)]
 #[derive(Debug, serde::Deserialize, Validate)]
 pub struct ChangeEmailInput {
-    #[validate(email(message = "Invalid email address"))]
+    #[validate(email(message = "auth.errors.invalid_email"))]
     pub email: String,
-    #[validate(length(min = 1, message = "Password is required"))]
+    #[validate(length(min = 1, message = "auth.errors.password_required"))]
     pub password: String,
 }

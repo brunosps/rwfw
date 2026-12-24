@@ -1,5 +1,5 @@
 {% extends "layouts/auth.html.j2" %}
-{% block title %}{% if set %}Set your password{% else %}Reset your password{% endif %}{% endblock %}
+{% block title %}{% if set %}{{ t("auth.password.reset.set.title") }}{% else %}{{ t("auth.password.reset.change.title") }}{% endif %}{% endblock %}
 {% block content %}
 {#- The page of a link: no `Referer` leaves it (`Referrer-Policy: no-referrer`), so the form carries
     its own path in `_back` for an error to come back here. The email is read-only and has no
@@ -8,26 +8,26 @@
   <input type="hidden" name="_csrf" value="{{ csrf_token }}">
   <input type="hidden" name="_back" value="{{ action }}">
   <div class="space-y-1 text-center">
-    <h2 class="font-serif text-3xl font-semibold text-slate-900">{% if set %}Set your password{% else %}Reset your password{% endif %}</h2>
-    <p class="text-sm text-slate-500">Choose a password of at least 8 characters.</p>
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{% if set %}{{ t("auth.password.reset.set.title") }}{% else %}{{ t("auth.password.reset.change.title") }}{% endif %}</h2>
+    <p class="text-sm text-slate-500">{{ t("auth.password.reset.intro") }}</p>
   </div>
   <div>
-    <label for="email" class="block text-sm font-medium text-slate-700">Email</label>
+    <label for="email" class="block text-sm font-medium text-slate-700">{{ t("auth.password.reset.email") }}</label>
     <input id="email" type="email" autocomplete="username" value="{{ email }}" readonly
            class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 shadow-sm transition placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20">
   </div>
   <div>
-    <label for="password" class="block text-sm font-medium text-slate-700">New password</label>
+    <label for="password" class="block text-sm font-medium text-slate-700">{{ t("auth.password.reset.new_password") }}</label>
     <input id="password" name="password" type="password" autocomplete="new-password" minlength="8"
            class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 shadow-sm transition placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20" required>
     {% if errors.password %}<p class="mt-1.5 text-sm text-red-600">{{ errors.password }}</p>{% endif %}
   </div>
   <div>
-    <label for="password_confirmation" class="block text-sm font-medium text-slate-700">Confirm the password</label>
+    <label for="password_confirmation" class="block text-sm font-medium text-slate-700">{{ t("auth.password.reset.password_confirmation") }}</label>
     <input id="password_confirmation" name="password_confirmation" type="password" autocomplete="new-password"
            class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 shadow-sm transition placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20" required>
     {% if errors.password_confirmation %}<p class="mt-1.5 text-sm text-red-600">{{ errors.password_confirmation }}</p>{% endif %}
   </div>
-  <button type="submit" data-turbo-submits-with="Saving..." class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{% if set %}Set my password{% else %}Change my password{% endif %}</button>
+  <button type="submit" data-turbo-submits-with="{{ t('auth.password.reset.submitting') }}" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{% if set %}{{ t("auth.password.reset.set.submit") }}{% else %}{{ t("auth.password.reset.change.submit") }}{% endif %}</button>
 </form>
 {% endblock %}

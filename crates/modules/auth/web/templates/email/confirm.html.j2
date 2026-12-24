@@ -1,5 +1,5 @@
 {% extends "layouts/auth.html.j2" %}
-{% block title %}Confirm your email{% endblock %}
+{% block title %}{{ t("auth.email.confirm.title") }}{% endblock %}
 {% block content %}
 {#- `shown`: "signup" (the password chosen at the sign-up), "confirm" (signed in as the owner),
     "password" (no session, the account's password), "sign_in" (no session, no password),
@@ -8,40 +8,40 @@
 <div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
 {% if shown == "other" %}
   <div class="space-y-1 text-center">
-    <h2 class="font-serif text-3xl font-semibold text-slate-900">Another account is signed in</h2>
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.email.confirm.other_session.title") }}</h2>
     <p class="text-sm text-slate-600">{{ message }}</p>
   </div>
   <form method="post" action="{{ route('/auth/logout') }}" data-turbo="false">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-    <button type="submit" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">Sign out</button>
+    <button type="submit" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.email.confirm.other_session.sign_out") }}</button>
   </form>
 {% elif shown == "confirmed" %}
   <div class="space-y-1 text-center">
-    <h2 class="font-serif text-3xl font-semibold text-slate-900">Your email is already confirmed</h2>
-    <p class="text-sm text-slate-600">Sign in to use the app.</p>
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.email.confirm.confirmed.title") }}</h2>
+    <p class="text-sm text-slate-600">{{ t("auth.email.confirm.confirmed.text") }}</p>
   </div>
-  <a href="{{ route('/auth/login') }}" class="block w-full text-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">Sign in</a>
+  <a href="{{ route('/auth/login') }}" class="block w-full text-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.email.confirm.confirmed.button") }}</a>
 {% elif shown == "sign_in" %}
   <div class="space-y-1 text-center">
-    <h2 class="font-serif text-3xl font-semibold text-slate-900">Sign in first</h2>
-    <p class="text-sm text-slate-600">Sign in, then open the link again.</p>
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.email.confirm.sign_in.title") }}</h2>
+    <p class="text-sm text-slate-600">{{ t("auth.email.confirm.sign_in.text") }}</p>
   </div>
-  <a href="{{ route('/auth/login') }}" class="block w-full text-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">Sign in</a>
+  <a href="{{ route('/auth/login') }}" class="block w-full text-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.email.confirm.sign_in.button") }}</a>
 {% else %}
 {% if shown == "signup" %}
   <div class="space-y-1 text-center">
-    <h2 class="font-serif text-3xl font-semibold text-slate-900">Create your account</h2>
-    <p class="text-sm text-slate-600">Type the password you chose when you signed up.</p>
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.email.confirm.signup.title") }}</h2>
+    <p class="text-sm text-slate-600">{{ t("auth.email.confirm.signup.text") }}</p>
   </div>
 {% elif shown == "password" %}
   <div class="space-y-1 text-center">
-    <h2 class="font-serif text-3xl font-semibold text-slate-900">Confirm your email</h2>
-    <p class="text-sm text-slate-600">Type your password to confirm this email and sign in.</p>
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.email.confirm.title") }}</h2>
+    <p class="text-sm text-slate-600">{{ t("auth.email.confirm.password.text") }}</p>
   </div>
 {% else %}
   <div class="space-y-1 text-center">
-    <h2 class="font-serif text-3xl font-semibold text-slate-900">Confirm your email</h2>
-    <p class="text-sm text-slate-600">Confirm that this email is yours.</p>
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.email.confirm.title") }}</h2>
+    <p class="text-sm text-slate-600">{{ t("auth.email.confirm.owner.text") }}</p>
   </div>
 {% endif %}
   <form method="post" action="{{ action }}" data-turbo="false" class="space-y-6">
@@ -49,16 +49,16 @@
     <input type="hidden" name="_back" value="{{ action }}">
     {% if shown == "signup" or shown == "password" %}
     <div>
-      <label for="email" class="block text-sm font-medium text-slate-700">Email</label>
+      <label for="email" class="block text-sm font-medium text-slate-700">{{ t("auth.email.confirm.email") }}</label>
       <input id="email" type="email" autocomplete="username" value="{{ email }}" readonly class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 shadow-sm transition placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20">
     </div>
     <div>
-      <label for="password" class="block text-sm font-medium text-slate-700">Password</label>
+      <label for="password" class="block text-sm font-medium text-slate-700">{{ t("auth.email.confirm.password_label") }}</label>
       <input id="password" name="password" type="password" autocomplete="current-password" class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 shadow-sm transition placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20" required>
       {% if errors.password %}<p class="mt-1.5 text-sm text-red-600">{{ errors.password }}</p>{% endif %}
     </div>
     {% endif %}
-    <button type="submit" data-turbo-submits-with="Confirming..." class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{% if shown == "signup" %}Create my account{% elif shown == "password" %}Confirm and sign in{% else %}Confirm my email{% endif %}</button>
+    <button type="submit" data-turbo-submits-with="{{ t('auth.email.confirm.submitting') }}" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{% if shown == "signup" %}{{ t("auth.email.confirm.signup.submit") }}{% elif shown == "password" %}{{ t("auth.email.confirm.password.submit") }}{% else %}{{ t("auth.email.confirm.owner.submit") }}{% endif %}</button>
   </form>
 {% endif %}
 </div>
