@@ -178,6 +178,9 @@ pub fn embed_templates(input: TokenStream) -> TokenStream {
 ///   - `anyone`: signed in or not (login, sign-up, contact);
 ///   - `authenticated`: anyone signed in;
 ///   - `can("perm")`: a signed-in user with the RBAC permission (an admin has all);
+///   - `can_on(Action::X, Type, "param")`: a role on a resource (R33). It reads the route's
+///     parameter `param` as the `Id` of `Type: Load` and checks `Action::X` on it, with the
+///     `refine`: not found or not visible is 404, visible without the action is 403;
 ///   - a path to `async fn(auth: &mut Authorize<'_>) -> Result<bool, AppError>`, for a rule about
 ///     the record (`auth.user()`, `auth.state()`, `auth.path().await?`).
 /// - `check` is optional: a path to
