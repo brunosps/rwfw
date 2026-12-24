@@ -370,6 +370,12 @@ notices, every `streams.recheck_secs` (300) and at the end of its lifetime ([STR
 
 They run in the app's binary (`__rwfw auth:send-reset ..`), so use the CLI of the app's version.
 
+### The texts
+
+The pages, mails, subjects, flashes, validation errors and limit messages of the module come from the
+catalog, under `auth.*`, in `en` and `pt-BR`. `app.locale` chooses, and the app's catalog overrides one key
+at a time ([I18N.md](I18N.md)).
+
 ### The mails
 
 Nine Mailables, all `sensitive`, each on while its switch is:
@@ -386,17 +392,23 @@ Nine Mailables, all `sensitive`, each on while its switch is:
 | `auth.email_change_requested` | the current address | a change is asked |
 | `auth.email_changed` | the old address | a change was made; it carries the undo |
 
-- Each mail's text is `auth/mail/<name>.html.j2` and `.txt.j2`, in English, in mod-auth's crate. To
-  change the text or the language, put a file of the same name under `crates/app/web/templates/auth/mail/`
-  ([MODULES.md](MODULES.md)). `/__rwfw/mail` in development previews each one.
-- The subject is in English too, from the mail's `envelope`. An app overrides it with
-  `auth/mail/<name>.subject.txt.j2`, which gets the mail's context, in the same place and with the same language
-  fallback as the other parts ([MAIL.md](MAIL.md)). The base paths, by mail: `auth/mail/password_reset`
-  (`auth.password_reset`; `set` is true for a first password), `auth/mail/sso_only` (`auth.sso_only`),
-  `auth/mail/password_changed` (`auth.password_changed`), `auth/mail/invite` (`auth.invite`),
-  `auth/mail/email_confirmation` (`auth.email_confirmation`), `auth/mail/account_exists`
-  (`auth.account_exists`), `auth/mail/email_change` (`auth.email_change`), `auth/mail/email_change_requested`
-  (`auth.email_change_requested`) and `auth/mail/email_changed` (`auth.email_changed`).
+- Each mail is `auth/mail/<name>.html.j2`, `.txt.j2` and `.subject.txt.j2` in mod-auth's crate, and its
+  texts are the `auth.mail.*` keys of the catalog, in `en` and `pt-BR`. To change a text, or to add a
+  language, write the key in the app's `web/locales/<locale>.yaml` ([I18N.md](I18N.md)). To change a whole
+  part, put a file of the same name under `crates/app/web/templates/auth/mail/` ([MODULES.md](MODULES.md)).
+  `/__rwfw/mail` in development previews each one.
+- The base paths, by mail: `auth/mail/password_reset` (`auth.password_reset`; `set` is true for a first
+  password), `auth/mail/sso_only` (`auth.sso_only`), `auth/mail/password_changed`
+  (`auth.password_changed`), `auth/mail/invite` (`auth.invite`), `auth/mail/email_confirmation`
+  (`auth.email_confirmation`), `auth/mail/account_exists` (`auth.account_exists`), `auth/mail/email_change`
+  (`auth.email_change`), `auth/mail/email_change_requested` (`auth.email_change_requested`) and
+  `auth/mail/email_changed` (`auth.email_changed`).
+- A template with a link gets `works_for`, the sentence ("60 minutes", "3 dias"), and also
+  `works_for_count` and `works_for_unit` (`minute`, `hour` or `day`) for a text of its own.
+  `auth.email_changed` has none of the three when it carries no undo link.
+- A mail goes in the language of the request that asked for it, and `app.locale` from a command.
+  `auth.account_exists` and `auth.sso_only` go to the owner of the address, so always in `app.locale`. The
+  invite goes in the language of who invites; wrap `links::send_invite` in `Locale::scope` for another.
 - A mail with a link expires in the queue after half the link's time, and the text says how long the link
   still works when the mail is made, so a late mail does not promise an hour it no longer has. A link
   whose mail failed is deleted.

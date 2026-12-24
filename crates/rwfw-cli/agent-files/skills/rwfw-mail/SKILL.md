@@ -19,6 +19,10 @@ description: "Send transactional mail from an RWFW app: a receipt, an invite, a 
    - templates `web/templates/mail/<mail>.html.j2` and/or `.txt.j2` extend `rwfw/mail/layout.html.j2` /
      `.txt.j2`; links use `route()`, `asset()` or `absolute_url()`, which are absolute in a mail; the
      preheader is hidden with `display: none`; no `<link rel="stylesheet">` (styles go in `<style>`, inlined);
+   - the texts go in the catalog, with `t()` in the templates and in `<mail>.subject.txt.j2`, or `Locale` in
+     Rust, never a literal in one language. A mail takes `Mailable::locale()`, then the language of the request
+     that sent it, then `app.locale`; one to the owner of an address that someone else triggered is sent
+     inside `state.default_locale().scope(..)`;
    - the data are `sensitive` by default: leave it, unless the mail carries nothing personal and must be
      retried by hand (`sensitive = false`);
    - `on_uncertain = "skip"` for a mail that must not arrive twice (a one-time code); a short `expire` for a
