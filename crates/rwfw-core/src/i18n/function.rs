@@ -11,17 +11,28 @@
 //!   panic inside MiniJinja; in dev and in production, the same as in Rust.
 
 use std::borrow::Cow;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use minijinja::value::{Kwargs, Value};
 use minijinja::{AutoEscape, Error, ErrorKind, State};
 
-use super::catalog::{Arg, Catalog, Count};
-use super::{current, locale_tag};
+use super::catalog::{Arg, Catalog, Count, Policy, Sources};
+use super::{current, framework_files, locale_tag};
 
 /// The catalog the renderer's `t()` reads, set at the boot and read at each call, so the catalog
 /// is the one `rwfw dev` reloaded.
 pub(crate) type CatalogCell = Arc<RwLock<Option<Catalog>>>;
+
+/// What `t()` reads in a renderer the app did not boot (`ViewRenderer::new`): the framework's
+/// own texts, which its components and templates use. The files are compiled in and the boot
+/// of every app loads them, so they always parse.
+static FRAMEWORK: LazyLock<Catalog> = LazyLock::new(|| {
+    let sources = Sources {
+        framework: framework_files(),
+        ..Sources::default()
+    };
+    Catalog::load(sources, Policy::default()).unwrap_or_default()
+});
 
 /// The locale tag `t()` translates in, for a template's `state`.
 fn locale_of(state: &State, catalog: &Catalog) -> String {
@@ -53,7 +64,7 @@ pub(crate) fn t_function(
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-            .unwrap_or_default();
+            .unwrap_or_else(|| FRAMEWORK.clone());
         let tag = locale_of(state, &catalog);
         let escape = matches!(state.auto_escape(), AutoEscape::Html);
 

@@ -9,7 +9,7 @@
     through `| local_path`. -#}
 <turbo-frame id="{{ frame }}" target="_top">
 <details class="rwfw-bell" data-rwfw-bell data-seen-url="{{ seen_url }}" data-upto="{{ upto or '' }}">
-  <summary class="rwfw-bell-button" aria-label="Notifications{% if unseen %}: {{ badge }} new{% endif %}">
+  <summary class="rwfw-bell-button" aria-label="{% if unseen %}{{ t('rwfw.bell.label_new', count=unseen, badge=badge) }}{% else %}{{ t('rwfw.bell.label') }}{% endif %}">
     <svg class="rwfw-bell-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22Zm7-6V11a7 7 0 0 0-5.5-6.84V3a1.5 1.5 0 0 0-3 0v1.16A7 7 0 0 0 5 11v5l-2 2v1h18v-1Z"/></svg>
     <span class="rwfw-bell-badge" data-rwfw-bell-badge{% if not unseen %} hidden{% endif %}>{{ badge }}</span>
   </summary>
@@ -32,10 +32,10 @@
     <form method="post" action="{{ read_all_url }}" data-turbo-frame="{{ frame }}" class="rwfw-bell-all">
       <input type="hidden" name="_csrf" value="{{ csrf or '' }}">
       <input type="hidden" name="upto" value="{{ upto or '' }}">
-      <button type="submit">Mark all as read</button>
+      <button type="submit">{{ t('rwfw.bell.mark_all_read') }}</button>
     </form>
     {% else %}
-    <p class="rwfw-bell-empty">No notifications.</p>
+    <p class="rwfw-bell-empty">{{ t('rwfw.bell.empty') }}</p>
     {% endif %}
   </div>
 </details>

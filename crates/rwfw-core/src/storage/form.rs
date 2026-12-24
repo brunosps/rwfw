@@ -567,10 +567,10 @@ impl Reader<'_> {
             .to_string();
         let mime = match direct::declared_type(&given, &filename) {
             Ok(mime) => mime,
-            Err(error) => return self.refuse(&mut field, name, error.to_string()).await,
+            Err(error) => return self.refuse(&mut field, name, error.field_message()).await,
         };
         if !direct::allows(&rule.types, &mime) {
-            let message = StorageError::TypeNotAllowed(mime).to_string();
+            let message = StorageError::TypeNotAllowed(mime).field_message();
             return self.refuse(&mut field, name, message).await;
         }
 
@@ -588,7 +588,7 @@ impl Reader<'_> {
         match stored {
             Ok(pending) if pending.size() == 0 => {
                 let _ = pending.discard().await;
-                Err(Failure::Field(name, StorageError::Empty.to_string()))
+                Err(Failure::Field(name, StorageError::Empty.field_message()))
             }
             Ok(pending) => {
                 self.files.push((name, pending));
@@ -604,7 +604,7 @@ impl Reader<'_> {
                     if let Some(mut field) = left {
                         self.skip(&mut field).await;
                     }
-                    Err(Failure::Field(name, error.to_string()))
+                    Err(Failure::Field(name, error.field_message()))
                 } else {
                     Err(Failure::Stop(AppError::from(error)))
                 }
