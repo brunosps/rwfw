@@ -7,14 +7,14 @@
         {{ app_title | default("RWFW") }}
       </a>
       <nav class="flex items-center gap-6 text-xs font-medium uppercase tracking-[0.12em] text-stone-500">
-        <a href="/" class="transition-colors hover:text-indigo-700">Home</a>
-        <a href="/blog" class="transition-colors hover:text-indigo-700">Blog</a>
+        <a href="/" class="transition-colors hover:text-indigo-700">{{ t("app.layout.home") }}</a>
+        <a href="/blog" class="transition-colors hover:text-indigo-700">{{ t("app.layout.blog") }}</a>
         {% if auth and auth.user %}
           <span class="hidden text-stone-400 sm:inline">/</span>
           <span class="text-stone-700">{{ auth.user.name }}</span>
         {% else %}
           <span class="hidden text-stone-400 sm:inline">/</span>
-          <a href="/auth/login" class="text-indigo-700 transition-colors hover:text-indigo-800">Sign in</a>
+          <a href="/auth/login" class="text-indigo-700 transition-colors hover:text-indigo-800">{{ t("app.layout.sign_in") }}</a>
         {% endif %}
       </nav>
     </div>
@@ -28,7 +28,7 @@
   <footer class="mt-16 border-t border-stone-200">
     <div class="mx-auto max-w-3xl px-6 py-8 text-xs text-stone-400">
       <p class="font-serif text-sm text-stone-500">{{ app_title | default("RWFW") }}</p>
-      <p class="mt-1">Words, quietly published.</p>
+      <p class="mt-1">{{ t("app.layout.motto") }}</p>
     </div>
   </footer>
 </div>

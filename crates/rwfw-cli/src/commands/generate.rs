@@ -1,5 +1,6 @@
 use anyhow::Context;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tera::{Context as TeraContext, Tera};
@@ -711,7 +712,168 @@ fn generate_scaffold_pages(context: &ResourceContext, fields: &[Field]) -> anyho
         &show_page_content,
     )?;
 
+    upsert_scaffold_locales(context, fields)?;
+    if let Some(warning) = missing_locales_warning(&context.module_dir) {
+        eprintln!("{warning}");
+    }
     Ok(())
+}
+
+/// The texts of the scaffold's pages, as `(key, en, pt-BR)`: the key goes under
+/// `<module>.<table>.`, `PASCAL` and `TABLE` are the resource's names. The labels of the fields,
+/// `fields.<name>`, come on top of these.
+const SCAFFOLD_MESSAGES: [(&str, &str, &str); 26] = [
+    ("index.title", "PASCAL", "Registros"),
+    ("index.new", "New PASCAL", "Novo registro"),
+    ("index.search_placeholder", "Search TABLE...", "Buscar..."),
+    ("index.search", "Search", "Buscar"),
+    ("index.clear", "Clear", "Limpar"),
+    ("index.actions", "Actions", "Ações"),
+    ("index.view", "View", "Ver"),
+    ("index.edit", "Edit", "Editar"),
+    ("index.delete", "Delete", "Excluir"),
+    (
+        "index.delete_confirm",
+        "Delete this PASCAL?",
+        "Excluir este registro?",
+    ),
+    ("index.empty", "No records yet.", "Nenhum registro ainda."),
+    ("index.previous", "Previous", "Anterior"),
+    ("index.next", "Next", "Próxima"),
+    (
+        "index.page",
+        "Page {page} of {pages}",
+        "Página {page} de {pages}",
+    ),
+    ("form.optional", "(optional)", "(opcional)"),
+    ("form.submitting", "Saving...", "Salvando..."),
+    ("form.cancel", "Cancel", "Cancelar"),
+    ("create.title", "New PASCAL", "Novo registro"),
+    ("create.submit", "Create PASCAL", "Salvar"),
+    ("edit.title", "Edit PASCAL", "Editar registro"),
+    ("edit.submit", "Save PASCAL", "Salvar"),
+    ("show.title", "PASCAL #{id}", "Registro #{id}"),
+    ("show.back", "Back", "Voltar"),
+    ("show.edit", "Edit", "Editar"),
+    ("show.delete", "Delete PASCAL", "Excluir"),
+    (
+        "show.delete_confirm",
+        "Delete this PASCAL?",
+        "Excluir este registro?",
+    ),
+];
+
+/// Append to the module's `en.yaml` and `pt-BR.yaml` the keys the scaffold's pages use and the
+/// files do not have yet, one dotted line each, beside what they already hold: a key written
+/// twice would stop the app's boot.
+fn upsert_scaffold_locales(context: &ResourceContext, fields: &[Field]) -> anyhow::Result<()> {
+    let prefix = format!("{}.{}.", context.module, context.table);
+    let locales = context.module_dir.join("web/locales");
+    fs::create_dir_all(&locales)?;
+    for (file, portuguese) in [("en.yaml", false), ("pt-BR.yaml", true)] {
+        let pages: Vec<(String, String)> = SCAFFOLD_MESSAGES
+            .iter()
+            .map(|(key, en, pt)| {
+                let text = if portuguese { pt } else { en };
+                let text = text
+                    .replace("PASCAL", &context.pascal)
+                    .replace("TABLE", &context.table);
+                (format!("{prefix}{key}"), text)
+            })
+            .collect();
+        let labels: Vec<(String, String)> = fields
+            .iter()
+            .map(|field| {
+                (
+                    format!("{prefix}fields.{}", field.name),
+                    field.title.clone(),
+                )
+            })
+            .collect();
+
+        let path = locales.join(file);
+        let mut content = if path.exists() {
+            fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?
+        } else {
+            format!("# The texts of the {} module.\n", context.module)
+        };
+        let existing: serde_yaml::Value = serde_yaml::from_str(&content)
+            .with_context(|| format!("parsing {}", path.display()))?;
+        let mut keys = HashSet::new();
+        catalog_keys(&existing, "", &mut keys);
+        let lines = |messages: &[(String, String)]| -> String {
+            messages
+                .iter()
+                .filter(|(key, _)| !keys.contains(key))
+                .map(|(key, text)| {
+                    let text = text.replace('\\', "\\\\").replace('"', "\\\"");
+                    format!("{key}: \"{text}\"\n")
+                })
+                .collect()
+        };
+        let (pages, labels) = (lines(&pages), lines(&labels));
+        if pages.is_empty() && labels.is_empty() {
+            continue;
+        }
+
+        if !content.is_empty() && !content.ends_with('\n') {
+            content.push('\n');
+        }
+        content.push_str(&format!(
+            "\n# The pages of {} (rwfw generate scaffold).\n{pages}",
+            context.pascal
+        ));
+        if portuguese && !labels.is_empty() {
+            content.push_str("# The labels of the fields are not translated yet.\n");
+        }
+        content.push_str(&labels);
+        fs::write(&path, content).with_context(|| format!("writing {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Every key of a catalog, nested or dotted, the groups included.
+pub(crate) fn catalog_keys(value: &serde_yaml::Value, prefix: &str, keys: &mut HashSet<String>) {
+    let Some(map) = value.as_mapping() else {
+        return;
+    };
+    for (name, value) in map {
+        // A number or a boolean as a key is text, as the framework reads it.
+        let name = match name {
+            serde_yaml::Value::String(name) => name.clone(),
+            serde_yaml::Value::Number(number) => number.to_string(),
+            serde_yaml::Value::Bool(flag) => flag.to_string(),
+            _ => continue,
+        };
+        let key = format!("{prefix}{name}");
+        catalog_keys(value, &format!("{key}."), keys);
+        keys.insert(key);
+    }
+}
+
+/// What to say of a module from before the catalogs: the pages just written use `t()`, and
+/// without `Module::locales()` a binary that runs without the module's `web/` has no texts.
+fn missing_locales_warning(module_dir: &Path) -> Option<String> {
+    let lib = module_dir.join("src/lib.rs");
+    if fs::read_to_string(&lib).is_ok_and(|source| source.contains("fn locales(")) {
+        return None;
+    }
+    let mut warning = format!(
+        "warning: {} has no `Module::locales()`, so the catalogs in web/locales are not in the \
+         binary. Add to its `impl Module`:\n\n    \
+         fn locales(&self) -> &'static [(&'static str, &'static str)] {{\n        \
+         rwfw_macros::embed_locales!(\"web/locales\")\n    }}\n",
+        lib.display()
+    );
+    let build = module_dir.join("build.rs");
+    if !fs::read_to_string(&build).is_ok_and(|source| source.contains("web/locales")) {
+        warning.push_str(&format!(
+            "\nand to the `main` of {}:\n\n    \
+             println!(\"cargo:rerun-if-changed=web/locales\");\n",
+            build.display()
+        ));
+    }
+    Some(warning)
 }
 
 fn render_resource_template(
@@ -1468,27 +1630,27 @@ async fn put(
 // Tera-time loops/vars (`{% for field in fields %}`, `{{ field.name }}`,
 // `{{ module }}`...) expand at generation time.
 pub(crate) const BUILTIN_PAGE_INDEX_TEMPLATE: &str = r#"{{ "{%" }} extends "layouts/app.html.j2" {{ "%}" }}
-{{ "{%" }} block title {{ "%}" }}{{ name_pascal }}{{ "{%" }} endblock {{ "%}" }}
+{{ "{%" }} block title {{ "%}" }}{{ "{{" }} t("{{ module }}.{{ table }}.index.title") {{ "}}" }}{{ "{%" }} endblock {{ "%}" }}
 {{ "{%" }} block content {{ "%}" }}
 <div class="max-w-5xl">
   <div class="mb-8 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-    <h1 class="text-3xl font-bold text-gray-900">{{ name_pascal }}</h1>
-    <a href="{{ "{{" }} route('/{{ module }}/{{ table }}/create') {{ "}}" }}" class="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">New {{ name_pascal }}</a>
+    <h1 class="text-3xl font-bold text-gray-900">{{ "{{" }} t("{{ module }}.{{ table }}.index.title") {{ "}}" }}</h1>
+    <a href="{{ "{{" }} route('/{{ module }}/{{ table }}/create') {{ "}}" }}" class="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">{{ "{{" }} t("{{ module }}.{{ table }}.index.new") {{ "}}" }}</a>
   </div>
 
   <form method="get" action="{{ "{{" }} route('/{{ module }}/{{ table }}') {{ "}}" }}" class="mb-4 flex gap-3 rounded-lg border bg-white p-4 shadow-sm">
-    <input name="q" type="search" value="{{ "{{" }} filters.q | default('') {{ "}}" }}" placeholder="Search {{ table }}..."
+    <input name="q" type="search" value="{{ "{{" }} filters.q | default('') {{ "}}" }}" placeholder="{{ "{{" }} t('{{ module }}.{{ table }}.index.search_placeholder') {{ "}}" }}"
            class="min-w-0 flex-1 rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none">
-    <button type="submit" class="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">Search</button>
-    {{ "{%" }} if filters.q {{ "%}" }}<a href="{{ "{{" }} route('/{{ module }}/{{ table }}') {{ "}}" }}" class="rounded-md border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">Clear</a>{{ "{%" }} endif {{ "%}" }}
+    <button type="submit" class="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">{{ "{{" }} t("{{ module }}.{{ table }}.index.search") {{ "}}" }}</button>
+    {{ "{%" }} if filters.q {{ "%}" }}<a href="{{ "{{" }} route('/{{ module }}/{{ table }}') {{ "}}" }}" class="rounded-md border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">{{ "{{" }} t("{{ module }}.{{ table }}.index.clear") {{ "}}" }}</a>{{ "{%" }} endif {{ "%}" }}
   </form>
 
   <div class="overflow-hidden rounded-lg border bg-white shadow-sm">
     <table class="min-w-full divide-y divide-gray-200 text-sm">
       <thead class="bg-gray-50">
         <tr>
-{% for field in fields %}          <th class="px-4 py-2 text-left text-xs font-medium uppercase tracking-wider text-gray-500">{{ field.title }}</th>
-{% endfor %}          <th class="px-4 py-2 text-right text-xs font-medium uppercase tracking-wider text-gray-500">Actions</th>
+{% for field in fields %}          <th class="px-4 py-2 text-left text-xs font-medium uppercase tracking-wider text-gray-500">{{ "{{" }} t("{{ module }}.{{ table }}.fields.{{ field.name }}") {{ "}}" }}</th>
+{% endfor %}          <th class="px-4 py-2 text-right text-xs font-medium uppercase tracking-wider text-gray-500">{{ "{{" }} t("{{ module }}.{{ table }}.index.actions") {{ "}}" }}</th>
         </tr>
       </thead>
       <tbody class="divide-y divide-gray-100">
@@ -1496,18 +1658,18 @@ pub(crate) const BUILTIN_PAGE_INDEX_TEMPLATE: &str = r#"{{ "{%" }} extends "layo
         <tr>
 {% for field in fields %}          <td class="px-4 py-2">{{ "{{" }} item.{{ field.name }} | default('') {{ "}}" }}</td>
 {% endfor %}          <td class="px-4 py-2 text-right">
-            <a href="{{ "{{" }} route('/{{ module }}/{{ table }}/{id}', id=item.id) {{ "}}" }}" class="text-blue-600 hover:underline">View</a>
-            <a href="{{ "{{" }} route('/{{ module }}/{{ table }}/{id}/edit', id=item.id) {{ "}}" }}" class="ml-3 text-blue-600 hover:underline">Edit</a>
-            <form method="post" action="{{ "{{" }} route('/{{ module }}/{{ table }}/{id}', id=item.id) {{ "}}" }}" data-turbo-confirm="Delete this {{ name_pascal }}?" class="ml-3 inline">
+            <a href="{{ "{{" }} route('/{{ module }}/{{ table }}/{id}', id=item.id) {{ "}}" }}" class="text-blue-600 hover:underline">{{ "{{" }} t("{{ module }}.{{ table }}.index.view") {{ "}}" }}</a>
+            <a href="{{ "{{" }} route('/{{ module }}/{{ table }}/{id}/edit', id=item.id) {{ "}}" }}" class="ml-3 text-blue-600 hover:underline">{{ "{{" }} t("{{ module }}.{{ table }}.index.edit") {{ "}}" }}</a>
+            <form method="post" action="{{ "{{" }} route('/{{ module }}/{{ table }}/{id}', id=item.id) {{ "}}" }}" data-turbo-confirm="{{ "{{" }} t('{{ module }}.{{ table }}.index.delete_confirm') {{ "}}" }}" class="ml-3 inline">
               <input type="hidden" name="_csrf" value="{{ "{{" }} csrf_token {{ "}}" }}">
               <input type="hidden" name="_method" value="delete">
-              <button type="submit" class="text-red-600 hover:underline">Delete</button>
+              <button type="submit" class="text-red-600 hover:underline">{{ "{{" }} t("{{ module }}.{{ table }}.index.delete") {{ "}}" }}</button>
             </form>
           </td>
         </tr>
         {{ "{%" }} endfor {{ "%}" }}
         {{ "{%" }} if items | length == 0 {{ "%}" }}
-        <tr><td class="px-4 py-6 text-gray-500" colspan="{{ fields_colspan }}">No records yet.</td></tr>
+        <tr><td class="px-4 py-6 text-gray-500" colspan="{{ fields_colspan }}">{{ "{{" }} t("{{ module }}.{{ table }}.index.empty") {{ "}}" }}</td></tr>
         {{ "{%" }} endif {{ "%}" }}
       </tbody>
     </table>
@@ -1515,9 +1677,9 @@ pub(crate) const BUILTIN_PAGE_INDEX_TEMPLATE: &str = r#"{{ "{%" }} extends "layo
 
   {{ "{%" }} if pagination.total_pages > 1 {{ "%}" }}
   <div class="mt-6 flex items-center justify-between text-sm">
-    {{ "{%" }} if pagination.page > 1 {{ "%}" }}<a href="{{ "{{" }} route('/{{ module }}/{{ table }}', page=pagination.page - 1, q=filters.q or none) {{ "}}" }}" class="rounded-md border border-gray-300 px-3 py-2 font-semibold text-gray-700 hover:bg-gray-50">Previous</a>{{ "{%" }} else {{ "%}" }}<span></span>{{ "{%" }} endif {{ "%}" }}
-    <span class="text-gray-500">Page {{ "{{" }} pagination.page {{ "}}" }} of {{ "{{" }} pagination.total_pages {{ "}}" }}</span>
-    {{ "{%" }} if pagination.page < pagination.total_pages {{ "%}" }}<a href="{{ "{{" }} route('/{{ module }}/{{ table }}', page=pagination.page + 1, q=filters.q or none) {{ "}}" }}" class="rounded-md border border-gray-300 px-3 py-2 font-semibold text-gray-700 hover:bg-gray-50">Next</a>{{ "{%" }} else {{ "%}" }}<span></span>{{ "{%" }} endif {{ "%}" }}
+    {{ "{%" }} if pagination.page > 1 {{ "%}" }}<a href="{{ "{{" }} route('/{{ module }}/{{ table }}', page=pagination.page - 1, q=filters.q or none) {{ "}}" }}" class="rounded-md border border-gray-300 px-3 py-2 font-semibold text-gray-700 hover:bg-gray-50">{{ "{{" }} t("{{ module }}.{{ table }}.index.previous") {{ "}}" }}</a>{{ "{%" }} else {{ "%}" }}<span></span>{{ "{%" }} endif {{ "%}" }}
+    <span class="text-gray-500">{{ "{{" }} t("{{ module }}.{{ table }}.index.page", page=pagination.page, pages=pagination.total_pages) {{ "}}" }}</span>
+    {{ "{%" }} if pagination.page < pagination.total_pages {{ "%}" }}<a href="{{ "{{" }} route('/{{ module }}/{{ table }}', page=pagination.page + 1, q=filters.q or none) {{ "}}" }}" class="rounded-md border border-gray-300 px-3 py-2 font-semibold text-gray-700 hover:bg-gray-50">{{ "{{" }} t("{{ module }}.{{ table }}.index.next") {{ "}}" }}</a>{{ "{%" }} else {{ "%}" }}<span></span>{{ "{%" }} endif {{ "%}" }}
   </div>
   {{ "{%" }} endif {{ "%}" }}
 </div>
@@ -1535,11 +1697,11 @@ pub(crate) const BUILTIN_FORM_TEMPLATE: &str = r#"{{ '{#' }} Live validation (da
            {{ "{%" }} if (old.{{ field.name }} is defined) if old else item.{{ field.name }} {{ "%}" }}checked{{ "{%" }} endif {{ "%}" }}
            aria-describedby="{{ field.name }}-error"{{ "{%" }} if errors.{{ field.name }} {{ "%}" }} aria-invalid="true"{{ "{%" }} endif {{ "%}" }}
            class="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500">
-    <span class="text-sm font-medium text-gray-800">{{ field.title }}{% if field.optional %} <span class="text-xs font-normal text-gray-500">(optional)</span>{% endif %}</span>
+    <span class="text-sm font-medium text-gray-800">{{ "{{" }} t("{{ module }}.{{ table }}.fields.{{ field.name }}") {{ "}}" }}{% if field.optional %} <span class="text-xs font-normal text-gray-500">{{ "{{" }} t("{{ module }}.{{ table }}.form.optional") {{ "}}" }}</span>{% endif %}</span>
   </label>
   <p id="{{ field.name }}-error" data-precognition-error-for="{{ field.name }}" class="text-sm text-red-600"{{ "{%" }} if not errors.{{ field.name }} {{ "%}" }} hidden{{ "{%" }} endif {{ "%}" }}>{{ "{{" }} errors.{{ field.name }} {{ "}}" }}</p>
 {% else %}  <div>
-    <label for="{{ field.name }}" class="mb-1 block text-sm font-medium text-gray-700">{{ field.title }}{% if field.optional %} <span class="text-xs font-normal text-gray-500">(optional)</span>{% endif %}</label>
+    <label for="{{ field.name }}" class="mb-1 block text-sm font-medium text-gray-700">{{ "{{" }} t("{{ module }}.{{ table }}.fields.{{ field.name }}") {{ "}}" }}{% if field.optional %} <span class="text-xs font-normal text-gray-500">{{ "{{" }} t("{{ module }}.{{ table }}.form.optional") {{ "}}" }}</span>{% endif %}</label>
 {% if field.is_text %}    <textarea id="{{ field.name }}" name="{{ field.name }}" rows="6"
               aria-describedby="{{ field.name }}-error"{{ "{%" }} if errors.{{ field.name }} {{ "%}" }} aria-invalid="true"{{ "{%" }} endif {{ "%}" }}
               data-invalid-class="border-rose-300" data-valid-class="border-gray-300"
@@ -1552,64 +1714,64 @@ pub(crate) const BUILTIN_FORM_TEMPLATE: &str = r#"{{ '{#' }} Live validation (da
 {% endif %}    <p id="{{ field.name }}-error" data-precognition-error-for="{{ field.name }}" class="mt-1 text-sm text-red-600"{{ "{%" }} if not errors.{{ field.name }} {{ "%}" }} hidden{{ "{%" }} endif {{ "%}" }}>{{ "{{" }} errors.{{ field.name }} {{ "}}" }}</p>
   </div>
 {% endif %}{% endfor %}  <div class="flex items-center gap-3 pt-2">
-    <button type="submit" data-turbo-submits-with="Saving..." class="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">{{ "{{" }} submit_label {{ "}}" }}</button>
-    <a href="{{ "{{" }} route('/{{ module }}/{{ table }}') {{ "}}" }}" class="rounded-md border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">Cancel</a>
+    <button type="submit" data-turbo-submits-with="{{ "{{" }} t('{{ module }}.{{ table }}.form.submitting') {{ "}}" }}" class="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">{{ "{{" }} submit_label {{ "}}" }}</button>
+    <a href="{{ "{{" }} route('/{{ module }}/{{ table }}') {{ "}}" }}" class="rounded-md border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">{{ "{{" }} t("{{ module }}.{{ table }}.form.cancel") {{ "}}" }}</a>
   </div>
 </form>
 "#;
 
 pub(crate) const BUILTIN_PAGE_CREATE_TEMPLATE: &str = r#"{{ "{%" }} extends "layouts/app.html.j2" {{ "%}" }}
-{{ "{%" }} block title {{ "%}" }}New {{ name_pascal }}{{ "{%" }} endblock {{ "%}" }}
+{{ "{%" }} block title {{ "%}" }}{{ "{{" }} t("{{ module }}.{{ table }}.create.title") {{ "}}" }}{{ "{%" }} endblock {{ "%}" }}
 {{ "{%" }} block content {{ "%}" }}
 <div class="max-w-3xl">
   <div class="mb-8">
-    <h1 class="text-3xl font-bold text-gray-900">New {{ name_pascal }}</h1>
+    <h1 class="text-3xl font-bold text-gray-900">{{ "{{" }} t("{{ module }}.{{ table }}.create.title") {{ "}}" }}</h1>
   </div>
   {{ "{%" }} set action = route('/{{ module }}/{{ table }}') {{ "%}" }}
-  {{ "{%" }} set submit_label = "Create {{ name_pascal }}" {{ "%}" }}
+  {{ "{%" }} set submit_label = t("{{ module }}.{{ table }}.create.submit") {{ "%}" }}
   {{ "{%" }} include "{{ module }}/{{ table }}/_form.html.j2" {{ "%}" }}
 </div>
 {{ "{%" }} endblock {{ "%}" }}
 "#;
 
 pub(crate) const BUILTIN_PAGE_EDIT_TEMPLATE: &str = r#"{{ "{%" }} extends "layouts/app.html.j2" {{ "%}" }}
-{{ "{%" }} block title {{ "%}" }}Edit {{ name_pascal }}{{ "{%" }} endblock {{ "%}" }}
+{{ "{%" }} block title {{ "%}" }}{{ "{{" }} t("{{ module }}.{{ table }}.edit.title") {{ "}}" }}{{ "{%" }} endblock {{ "%}" }}
 {{ "{%" }} block content {{ "%}" }}
 <div class="max-w-3xl">
   <div class="mb-8">
-    <h1 class="text-3xl font-bold text-gray-900">Edit {{ name_pascal }}</h1>
+    <h1 class="text-3xl font-bold text-gray-900">{{ "{{" }} t("{{ module }}.{{ table }}.edit.title") {{ "}}" }}</h1>
   </div>
   {{ "{%" }} set action = route('/{{ module }}/{{ table }}/{id}', id=item.id) {{ "%}" }}
   {{ "{%" }} set method = "put" {{ "%}" }}
-  {{ "{%" }} set submit_label = "Save {{ name_pascal }}" {{ "%}" }}
+  {{ "{%" }} set submit_label = t("{{ module }}.{{ table }}.edit.submit") {{ "%}" }}
   {{ "{%" }} include "{{ module }}/{{ table }}/_form.html.j2" {{ "%}" }}
 </div>
 {{ "{%" }} endblock {{ "%}" }}
 "#;
 
 pub(crate) const BUILTIN_PAGE_SHOW_TEMPLATE: &str = r#"{{ "{%" }} extends "layouts/app.html.j2" {{ "%}" }}
-{{ "{%" }} block title {{ "%}" }}{{ name_pascal }} #{{ "{{" }} item.id {{ "}}" }}{{ "{%" }} endblock {{ "%}" }}
+{{ "{%" }} block title {{ "%}" }}{{ "{{" }} t("{{ module }}.{{ table }}.show.title", id=item.id) {{ "}}" }}{{ "{%" }} endblock {{ "%}" }}
 {{ "{%" }} block content {{ "%}" }}
 <div class="max-w-3xl">
   <div class="mb-8 flex items-start justify-between gap-4">
-    <h1 class="text-3xl font-bold text-gray-900">{{ name_pascal }} #{{ "{{" }} item.id {{ "}}" }}</h1>
+    <h1 class="text-3xl font-bold text-gray-900">{{ "{{" }} t("{{ module }}.{{ table }}.show.title", id=item.id) {{ "}}" }}</h1>
     <div class="flex gap-3">
-      <a href="{{ "{{" }} route('/{{ module }}/{{ table }}') {{ "}}" }}" class="rounded-md border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">Back</a>
-      <a href="{{ "{{" }} route('/{{ module }}/{{ table }}/{id}/edit', id=item.id) {{ "}}" }}" class="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">Edit</a>
+      <a href="{{ "{{" }} route('/{{ module }}/{{ table }}') {{ "}}" }}" class="rounded-md border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">{{ "{{" }} t("{{ module }}.{{ table }}.show.back") {{ "}}" }}</a>
+      <a href="{{ "{{" }} route('/{{ module }}/{{ table }}/{id}/edit', id=item.id) {{ "}}" }}" class="rounded-md bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">{{ "{{" }} t("{{ module }}.{{ table }}.show.edit") {{ "}}" }}</a>
     </div>
   </div>
 
   <dl class="overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
 {% for field in fields %}    <div class="border-b border-gray-100 px-6 py-4 last:border-b-0">
-      <dt class="text-xs font-semibold uppercase tracking-wider text-gray-500">{{ field.title }}</dt>
+      <dt class="text-xs font-semibold uppercase tracking-wider text-gray-500">{{ "{{" }} t("{{ module }}.{{ table }}.fields.{{ field.name }}") {{ "}}" }}</dt>
       <dd class="mt-2 whitespace-pre-wrap text-sm text-gray-900">{{ "{{" }} item.{{ field.name }} | default('') {{ "}}" }}</dd>
     </div>
 {% endfor %}  </dl>
 
-  <form method="post" action="{{ "{{" }} route('/{{ module }}/{{ table }}/{id}', id=item.id) {{ "}}" }}" data-turbo-confirm="Delete this {{ name_pascal }}?" class="mt-6">
+  <form method="post" action="{{ "{{" }} route('/{{ module }}/{{ table }}/{id}', id=item.id) {{ "}}" }}" data-turbo-confirm="{{ "{{" }} t('{{ module }}.{{ table }}.show.delete_confirm') {{ "}}" }}" class="mt-6">
     <input type="hidden" name="_csrf" value="{{ "{{" }} csrf_token {{ "}}" }}">
     <input type="hidden" name="_method" value="delete">
-    <button type="submit" class="rounded-md border border-red-200 px-4 py-2 text-sm font-semibold text-red-600 hover:bg-red-50">Delete {{ name_pascal }}</button>
+    <button type="submit" class="rounded-md border border-red-200 px-4 py-2 text-sm font-semibold text-red-600 hover:bg-red-50">{{ "{{" }} t("{{ module }}.{{ table }}.show.delete") {{ "}}" }}</button>
   </form>
 </div>
 {{ "{%" }} endblock {{ "%}" }}
@@ -2558,6 +2720,116 @@ mod tests {
         assert!(!writes_down_migration(&dir));
         fs::write(dir.join("migration.down.sql.tera"), "DROP TABLE x;").unwrap();
         assert!(writes_down_migration(&dir));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The keys of the `t()` calls of a generated page.
+    fn t_keys(page: &str) -> Vec<String> {
+        page.split("t(")
+            .skip(1)
+            .filter_map(|rest| {
+                let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+                rest[1..].split(quote).next().map(str::to_string)
+            })
+            .filter(|key| key.starts_with("shop-admin."))
+            .collect()
+    }
+
+    /// The leaf keys of a catalog, nested and dotted alike, a key written twice listed twice.
+    fn leaves(value: &serde_yaml::Value, prefix: &str, out: &mut Vec<String>) {
+        for (name, value) in value.as_mapping().expect("a map") {
+            let key = format!("{prefix}{}", name.as_str().expect("a text key"));
+            if value.is_mapping() {
+                leaves(value, &format!("{key}."), out);
+            } else {
+                out.push(key);
+            }
+        }
+    }
+
+    fn catalog(module_dir: &Path, file: &str) -> Vec<String> {
+        let source = fs::read_to_string(module_dir.join("web/locales").join(file)).unwrap();
+        let mut keys = Vec::new();
+        leaves(&serde_yaml::from_str(&source).unwrap(), "", &mut keys);
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn two_scaffolds_in_a_module_write_each_key_once() {
+        let dir = std::env::temp_dir().join(format!("rwfw-locales-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("web/locales")).unwrap();
+        // What the module had: a nested group, a dotted key of the first scaffold, and no
+        // newline at the end.
+        fs::write(
+            dir.join("web/locales/en.yaml"),
+            "shop-admin:\n  index:\n    title: \"Shop\"\n  products.index.search: \"Find\"",
+        )
+        .unwrap();
+
+        let (mut products, fields) = product();
+        products.module_dir = dir.clone();
+        let (mut orders, _) = product();
+        orders.module_dir = dir.clone();
+        orders.pascal = "Order".into();
+        orders.table = "orders".into();
+        upsert_scaffold_locales(&products, &fields).unwrap();
+        upsert_scaffold_locales(&orders, &fields).unwrap();
+        let written = fs::read_to_string(dir.join("web/locales/en.yaml")).unwrap();
+        upsert_scaffold_locales(&products, &fields).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("web/locales/en.yaml")).unwrap(),
+            written
+        );
+
+        let en = catalog(&dir, "en.yaml");
+        let mut unique = en.clone();
+        unique.dedup();
+        assert_eq!(en, unique, "{written}");
+        assert!(written.contains("products.index.search: \"Find\""));
+        assert!(!written.contains("products.index.search: \"Search"));
+        assert!(written.contains("shop-admin.orders.index.search: \"Search\""));
+
+        let pt = fs::read_to_string(dir.join("web/locales/pt-BR.yaml")).unwrap();
+        assert!(pt.contains("# The labels of the fields are not translated yet."));
+        assert!(pt.contains("shop-admin.products.create.title: \"Novo registro\""));
+
+        // Every key the pages ask for is in both files.
+        let pages = [
+            BUILTIN_PAGE_INDEX_TEMPLATE,
+            BUILTIN_FORM_TEMPLATE,
+            BUILTIN_PAGE_CREATE_TEMPLATE,
+            BUILTIN_PAGE_EDIT_TEMPLATE,
+            BUILTIN_PAGE_SHOW_TEMPLATE,
+        ];
+        let pt = catalog(&dir, "pt-BR.yaml");
+        for page in pages {
+            let keys = t_keys(&render(page));
+            assert!(!keys.is_empty(), "{page}");
+            for key in keys {
+                assert!(en.contains(&key), "en.yaml lacks {key}");
+                assert!(pt.contains(&key), "pt-BR.yaml lacks {key}");
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_module_without_locales_is_told_what_to_add() {
+        let dir = std::env::temp_dir().join(format!("rwfw-old-module-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/lib.rs"), "impl Module for Old {}\n").unwrap();
+        let warning = missing_locales_warning(&dir).expect("a warning");
+        assert!(warning.contains("fn locales(&self)"), "{warning}");
+        assert!(
+            warning.contains("cargo:rerun-if-changed=web/locales"),
+            "{warning}"
+        );
+
+        fs::write(dir.join("src/lib.rs"), "fn locales(&self) {}\n").unwrap();
+        assert_eq!(missing_locales_warning(&dir), None);
         let _ = fs::remove_dir_all(&dir);
     }
 }

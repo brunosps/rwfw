@@ -20,6 +20,7 @@ pub async fn run(name: &str) -> anyhow::Result<()> {
     fs::create_dir_all(module_dir.join("src/routes"))?;
     fs::create_dir_all(module_dir.join("src/migrations"))?;
     fs::create_dir_all(module_dir.join("web/templates/mail"))?;
+    fs::create_dir_all(module_dir.join("web/locales"))?;
 
     fs::write(
         module_dir.join("Cargo.toml"),
@@ -44,14 +45,22 @@ pub async fn run(name: &str) -> anyhow::Result<()> {
         notifications_rs(&module),
     )?;
     fs::write(module_dir.join("web/templates/mail/.gitkeep"), "")?;
+    fs::write(
+        module_dir.join("web/locales/en.yaml"),
+        locale_en(&module, &title),
+    )?;
+    fs::write(
+        module_dir.join("web/locales/pt-BR.yaml"),
+        locale_pt_br(&module, &title),
+    )?;
     fs::write(module_dir.join("build.rs"), build_rs())?;
     fs::write(
         module_dir.join("src/routes/index.rs"),
-        index_route_rs(&module, &title),
+        index_route_rs(&module),
     )?;
     fs::write(
         module_dir.join("web/templates/index.html.j2"),
-        index_page_template(&title),
+        index_page_template(&module),
     )?;
 
     insert_once(
@@ -243,6 +252,12 @@ impl Module for {pascal}Module {{
     /// app's `web/templates/{module}/` overrides one.
     fn templates(&self) -> &'static [(&'static str, &'static str)] {{
         rwfw_macros::embed_templates!("web/templates")
+    }}
+
+    /// The catalogs in the binary: the keys start with `{module}.`, and the app overrides any of
+    /// them in its `web/locales/<locale>.yaml` (`rwfw docs i18n`).
+    fn locales(&self) -> &'static [(&'static str, &'static str)] {{
+        rwfw_macros::embed_locales!("web/locales")
     }}
 
     fn schedule(&self, s: &mut rwfw_core::schedule::Schedule) {{
@@ -528,7 +543,7 @@ pub fn migrations() -> Vec<Migration> {
     .to_string()
 }
 
-fn index_route_rs(module: &str, title: &str) -> String {
+fn index_route_rs(module: &str) -> String {
     format!(
         r#"use axum::response::Response;
 use axum::routing;
@@ -540,27 +555,38 @@ pub fn route() -> axum::routing::MethodRouter<AppState> {{
 }}
 
 async fn get(v: View) -> Response {{
-    v.render(
-        "{module}/index",
-        serde_json::json!({{
-            "title": "{title}"
-        }}),
-    )
+    v.render("{module}/index", serde_json::json!({{}}))
 }}
 "#
     )
 }
 
-fn index_page_template(title: &str) -> String {
+fn index_page_template(module: &str) -> String {
     format!(
         r#"{{% extends "layouts/app.html.j2" %}}
-{{% block title %}}{{{{ title }}}}{{% endblock %}}
+{{% block title %}}{{{{ t("{module}.index.title") }}}}{{% endblock %}}
 {{% block content %}}
 <div class="max-w-4xl">
-  <h1 class="text-4xl font-bold text-gray-900 mb-4">{{{{ title | default("{title}") }}}}</h1>
+  <h1 class="text-4xl font-bold text-gray-900 mb-4">{{{{ t("{module}.index.title") }}}}</h1>
 </div>
 {{% endblock %}}
 "#
+    )
+}
+
+fn locale_en(module: &str, title: &str) -> String {
+    format!(
+        "# The texts of the {module} module in English. A key starts with `{module}.`.\n\
+         {module}.index.title: \"{title}\"\n"
+    )
+}
+
+/// The module's name is the same in both languages until someone translates it.
+fn locale_pt_br(module: &str, title: &str) -> String {
+    format!(
+        "# The texts of the {module} module in Brazilian Portuguese: the same keys as en.yaml.\n\
+         # The module's name is not translated yet.\n\
+         {module}.index.title: \"{title}\"\n"
     )
 }
 
@@ -681,4 +707,34 @@ fn to_title(value: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_module_has_its_page_in_both_catalogs() {
+        let page = index_page_template("shop-admin");
+        assert!(
+            page.contains(r#"{{ t("shop-admin.index.title") }}"#),
+            "{page}"
+        );
+        for catalog in [
+            locale_en("shop-admin", "Shop Admin"),
+            locale_pt_br("shop-admin", "Shop Admin"),
+        ] {
+            let value: serde_yaml::Value = serde_yaml::from_str(&catalog).unwrap();
+            assert_eq!(
+                value["shop-admin.index.title"].as_str(),
+                Some("Shop Admin"),
+                "{catalog}"
+            );
+        }
+        let lib = lib_rs("shop-admin", "ShopAdmin", "Shop Admin");
+        assert!(
+            lib.contains(r#"rwfw_macros::embed_locales!("web/locales")"#),
+            "{lib}"
+        );
+    }
 }

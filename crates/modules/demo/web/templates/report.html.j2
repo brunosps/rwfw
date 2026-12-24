@@ -1,17 +1,16 @@
 {% extends "layouts/app.html.j2" %}
 
-{% block title %}Report{% endblock %}
+{% block title %}{{ t("demo.report.title") }}{% endblock %}
 
 {% block content %}
 <section class="mx-auto flex max-w-xl flex-col gap-6 px-4 py-12">
   <div>
-    <h1 class="text-2xl font-semibold text-slate-950">Report</h1>
+    <h1 class="text-2xl font-semibold text-slate-950">{{ t("demo.report.title") }}</h1>
     <p class="mt-2 text-sm text-slate-600">
-      An expensive page. Its route uses <code>rwfw_core::view::no_prefetch</code>: a prefetch gets
-      <code>204 No Content</code> and the handler does not run, so a click on the link reloads the URL.
+      {{ t("demo.report.intro") }}
     </p>
-    <p class="mt-2 text-sm text-slate-700">Handler runs: <strong id="report-runs">{{ runs }}</strong></p>
+    <p class="mt-2 text-sm text-slate-700">{{ t("demo.report.runs", n=runs) }}</p>
   </div>
-  <a id="refresh-link" href="{{ route('/demo/refresh') }}" class="text-sm font-medium text-indigo-600">Back to the morph demo</a>
+  <a id="refresh-link" href="{{ route('/demo/refresh') }}" class="text-sm font-medium text-indigo-600">{{ t("demo.report.back") }}</a>
 </section>
 {% endblock %}

@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use rwfw_core::app::AppState;
 use rwfw_core::auth::CurrentUser;
 use rwfw_core::error::AppError;
+use rwfw_core::i18n::{self, Locale};
 use rwfw_core::notifications::Origin;
 use rwfw_core::scope::ScopedDb;
 use rwfw_core::view::View;
@@ -15,18 +16,18 @@ use rwfw_macros::route;
 use serde::Deserialize;
 
 /// What the screen says of a notification: the app's labels, not the framework's.
-fn label(notification: &str) -> &str {
+fn label(locale: &Locale, notification: &str) -> String {
     match notification {
-        "demo.export_ready" => "An export you asked for is ready",
-        other => other,
+        "demo.export_ready" => locale.t(i18n::key!("demo.notifications.export_ready")),
+        other => other.to_string(),
     }
 }
 
-fn channel_label(channel: &str) -> &str {
+fn channel_label(locale: &Locale, channel: &str) -> String {
     match channel {
-        "database" => "Bell",
-        "mail" => "E-mail",
-        other => other,
+        "database" => locale.t(i18n::key!("demo.notifications.channel_bell")),
+        "mail" => locale.t(i18n::key!("demo.notifications.channel_mail")),
+        other => other.to_string(),
     }
 }
 
@@ -36,6 +37,7 @@ pub async fn show(
     v: View,
     db: ScopedDb,
     user: CurrentUser,
+    locale: Locale,
 ) -> Result<Response, AppError> {
     let preferences = state.notify.preferences(&db, user.id).await?;
     let mut notifications: Vec<serde_json::Value> = Vec::new();
@@ -46,7 +48,7 @@ pub async fn show(
             .map(|preference| {
                 serde_json::json!({
                     "channel": preference.channel,
-                    "label": channel_label(preference.channel),
+                    "label": channel_label(&locale, preference.channel),
                     "enabled": preference.enabled,
                     "locked": preference.locked,
                     "from_all": preference.origin == Origin::All,
@@ -55,7 +57,7 @@ pub async fn show(
             .collect();
         notifications.push(serde_json::json!({
             "name": entry.name,
-            "label": label(entry.name),
+            "label": label(&locale, entry.name),
             "mandatory": entry.mandatory,
             "switches": switches,
         }));

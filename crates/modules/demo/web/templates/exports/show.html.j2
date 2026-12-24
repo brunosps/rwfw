@@ -1,15 +1,13 @@
 {% extends "layouts/app.html.j2" %}
 
-{% block title %}Export #{{ export.id }}{% endblock %}
+{% block title %}{{ t("demo.exports.title", id=export.id) }}{% endblock %}
 
 {% block content %}
 <section class="mx-auto flex max-w-xl flex-col gap-6 px-4 py-12">
   <div>
-    <h1 class="text-2xl font-semibold text-slate-900">Export #{{ export.id }}</h1>
+    <h1 class="text-2xl font-semibold text-slate-900">{{ t("demo.exports.title", id=export.id) }}</h1>
     <p class="mt-2 text-sm text-slate-600">
-      {{ export.rows }} rows, built in four steps by the job <code>demo.export</code>. Each step writes
-      its percent and then publishes on <code>demo.exports.{{ export.id }}</code>; this page listens
-      with <code>&lt;x-stream&gt;</code> and refreshes by morph. No polling.
+      {{ t("demo.exports.intro", rows=export.rows, id=export.id) }}
     </p>
   </div>
 
@@ -19,7 +17,7 @@
   </div>
 
   {% if download %}
-  <p><a id="export-download" class="text-sm font-medium text-indigo-600 underline" href="{{ download }}">Download CSV</a></p>
+  <p><a id="export-download" class="text-sm font-medium text-indigo-600 underline" href="{{ download }}">{{ t("demo.exports.download") }}</a></p>
   {% endif %}
 
   <x-stream :channel="channel('demo.exports.{id}', id=export.id)" />

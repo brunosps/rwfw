@@ -15,6 +15,7 @@ use rwfw_core::app::AppState;
 use rwfw_core::auth::CurrentUser;
 use rwfw_core::bus::Message;
 use rwfw_core::error::AppError;
+use rwfw_core::i18n::{self, Locale};
 use rwfw_core::jobs::{Job, JobContext, JobError, JobId, JobState, job};
 use rwfw_core::mail::Address;
 use rwfw_core::scope::ScopedDb;
@@ -129,6 +130,7 @@ pub async fn start(
 pub async fn show(
     State(state): State<AppState>,
     v: View,
+    locale: Locale,
     Path(id): Path<i64>,
 ) -> Result<Response, AppError> {
     let Some(row) = sql!(
@@ -157,21 +159,21 @@ pub async fn show(
         None => None,
     };
     let status = match state.jobs.status_in(&state.db, JobId(id)).await? {
-        None => "gone",
+        None => i18n::key!("demo.exports.status.gone"),
         Some(job) => match job.state() {
-            JobState::Scheduled | JobState::Available => "queued",
-            JobState::Running => "running",
-            JobState::Completed => "done",
-            JobState::Dead => "dead",
-            JobState::Cancelled => "cancelled",
-            _ => "unknown",
+            JobState::Scheduled | JobState::Available => i18n::key!("demo.exports.status.queued"),
+            JobState::Running => i18n::key!("demo.exports.status.running"),
+            JobState::Completed => i18n::key!("demo.exports.status.done"),
+            JobState::Dead => i18n::key!("demo.exports.status.dead"),
+            JobState::Cancelled => i18n::key!("demo.exports.status.cancelled"),
+            _ => i18n::key!("demo.exports.status.unknown"),
         },
     };
     Ok(v.render(
         "demo/exports/show",
         serde_json::json!({
             "export": { "id": id, "rows": rows, "percent": percent },
-            "status": status,
+            "status": locale.t(status),
             "download": download,
         }),
     )

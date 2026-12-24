@@ -5,6 +5,6 @@
     The `lazy` controller (web/assets/lazy.js) handles the failure. Rendered in the frame's own
     response (`turbo_frame` is this id), the frame has no `src`, which Turbo would refuse. #}
 <turbo-frame id="{{ id }}"{% if turbo_frame != id %} src="{{ src }}"{% endif %} loading="{{ loading }}" target="{{ target }}" refresh="morph" data-controller="lazy"{{ __attrs | attrs }}>
-  <template data-lazy-target="error">{% if slots.error %}{{ slots.error }}{% else %}<p class="text-sm text-rose-700">Could not load this section.</p>{% endif %}</template>
+  <template data-lazy-target="error">{% if slots.error %}{{ slots.error }}{% else %}<p class="text-sm text-rose-700">{{ t("app.components.lazy.error") }}</p>{% endif %}</template>
   {{- content }}
 </turbo-frame>
