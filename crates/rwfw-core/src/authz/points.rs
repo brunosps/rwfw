@@ -6,7 +6,8 @@
 //!   marker is the one `verify_authorized` put.
 //! - Where there is only the user's id (a job, a socket) the user is read again, so the roles are
 //!   the ones of the moment. A user that is gone, an id that is not a `Uuid` and a user who has
-//!   to confirm the email are the `Anonymous`, and the first two say so with a `warn!`.
+//!   to confirm the email are the `Anonymous`, and the first two say so with a `warn!`. A read
+//!   that fails is an error, not the anonymous: a job tries again instead of dying refused.
 
 use std::sync::Arc;
 
@@ -51,29 +52,21 @@ impl Authz {
     }
 
     /// The checks of the user `id` as they are now: for a socket's call.
-    pub(crate) async fn of_user_id(state: &AppState, id: Uuid, tenant: Option<&str>) -> Authz {
-        let found = match crate::auth::find_user_by_id(&state.db, id).await {
-            Ok(None) => {
-                tracing::warn!(
-                    target: "rwfw::authz",
-                    user = %id,
-                    "the user is gone: the check runs as the anonymous"
-                );
-                None
-            }
-            Ok(found) => found,
-            Err(error) => {
-                tracing::warn!(
-                    target: "rwfw::authz",
-                    user = %id,
-                    error = %format!("{error:#}"),
-                    "could not load the user: the check runs as the anonymous"
-                );
-                None
-            }
-        };
+    pub(crate) async fn of_user_id(
+        state: &AppState,
+        id: Uuid,
+        tenant: Option<&str>,
+    ) -> Result<Authz, AppError> {
+        let found = crate::auth::find_user_by_id(&state.db, id).await?;
+        if found.is_none() {
+            tracing::warn!(
+                target: "rwfw::authz",
+                user = %id,
+                "the user is gone: the check runs as the anonymous"
+            );
+        }
         let principal = principal_of(found, state.email_confirmation());
-        Authz::new(state, principal, tenant.map(str::to_string))
+        Ok(Authz::new(state, principal, tenant.map(str::to_string)))
     }
 
     /// The checks of the user a job's scope keeps, as text: `None` is nobody, and a text that is
@@ -82,9 +75,10 @@ impl Authz {
         state: &AppState,
         user: Option<&str>,
         tenant: Option<&str>,
-    ) -> Authz {
+    ) -> Result<Authz, AppError> {
+        let anonymous = || Authz::new(state, Principal::Anonymous, tenant.map(str::to_string));
         match user {
-            None => Authz::new(state, Principal::Anonymous, tenant.map(str::to_string)),
+            None => Ok(anonymous()),
             Some(text) => match Uuid::parse_str(text.trim()) {
                 Ok(id) => Authz::of_user_id(state, id, tenant).await,
                 Err(_) => {
@@ -93,7 +87,7 @@ impl Authz {
                         user = text,
                         "the scope's user is not a Uuid: the check runs as the anonymous"
                     );
-                    Authz::new(state, Principal::Anonymous, tenant.map(str::to_string))
+                    Ok(anonymous())
                 }
             },
         }
@@ -127,15 +121,18 @@ pub(crate) fn principal_of(user: Option<CurrentUser>, mode: EmailConfirmation) -
 }
 
 /// Whether `error`, or a cause in its chain, is the refusal of a check by resource: a 404
-/// (`NotFound`, which stands for "not visible" too), the anonymous's `Unauthorized`, a
-/// `Forbidden` or a `Denied` of the policy (a `Public` 4xx). A 429 is a limit, not a refusal.
+/// (`NotFound`, which stands for "not visible" too), the anonymous's `Unauthenticated`, an
+/// `Unauthorized`, a `Forbidden` or a `Denied` of the policy (a `Public` 4xx). A 429 is a limit, not a refusal.
 /// In a job that asked for `ctx.authz()` it is a permanent failure.
 pub(crate) fn is_refusal(error: &anyhow::Error) -> bool {
     error
         .chain()
         .filter_map(|cause| cause.downcast_ref::<AppError>())
         .any(|error| match error {
-            AppError::NotFound(_) | AppError::Unauthorized(_) | AppError::Forbidden(_) => true,
+            AppError::NotFound(_)
+            | AppError::Unauthenticated { .. }
+            | AppError::Unauthorized(_)
+            | AppError::Forbidden(_) => true,
             AppError::Public(_) => {
                 let status = error.parts().0;
                 status.is_client_error() && status != axum::http::StatusCode::TOO_MANY_REQUESTS
@@ -160,6 +157,8 @@ mod tests {
         let refusal = |error: AppError| is_refusal(&anyhow::Error::new(error));
         assert!(refusal(AppError::NotFound("x".into())));
         assert!(refusal(AppError::Unauthorized("x".into())));
+        assert!(refusal(AppError::Unauthenticated { pending: false }));
+        assert!(refusal(AppError::Unauthenticated { pending: true }));
         assert!(refusal(AppError::Forbidden("x".into())));
         assert!(refusal(Denied::conflict("archived", "No.").into()));
         assert!(refusal(Denied::not_found("draft").into()));

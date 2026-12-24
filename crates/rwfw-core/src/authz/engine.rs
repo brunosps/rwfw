@@ -52,6 +52,18 @@ fn map_role<P: Policy>(
     }
 }
 
+/// The `refine` of `action`, after the one of `VIEW`.
+pub(crate) fn refined<P: Policy>(
+    resource: &P,
+    who: &Who<P::Role>,
+    action: P::Action,
+) -> Result<(), super::Denied> {
+    if action != P::VIEW {
+        resource.refine(who, P::VIEW)?;
+    }
+    resource.refine(who, action)
+}
+
 /// The answer for a resource that is not there, or that the user may not see.
 pub(crate) fn not_found() -> AppError {
     AppError::NotFound("Not found".into())
@@ -185,7 +197,9 @@ impl Authz {
                 let mut names: Vec<&'static str> = Vec::new();
                 for row in rows {
                     let source: String = row.try_get("", "rwfw_src")?;
-                    let role: String = row.try_get("", "rwfw_role")?;
+                    let Some(role) = row.try_get::<Option<String>>("", "rwfw_role")? else {
+                        continue; // a row without a role gives none
+                    };
                     let name = map_role::<P>(root, inherit, &source, &role);
                     if let Some(name) = name
                         && !names.contains(&name)
@@ -280,7 +294,9 @@ impl Authz {
                             .canonical(),
                     };
                     let source: String = row.try_get("", "rwfw_src")?;
-                    let role: String = row.try_get("", "rwfw_role")?;
+                    let Some(role) = row.try_get::<Option<String>>("", "rwfw_role")? else {
+                        continue; // a row without a role gives none
+                    };
                     if let Some(name) = map_role::<P>(root, inherit, &source, &role) {
                         let names = found.entry(canonical).or_default();
                         if !names.contains(&name) {
@@ -316,7 +332,8 @@ impl Authz {
 
     /// The decision on a resource already loaded: 404 for whoever may not `VIEW`, 403 for whoever
     /// sees and may not act, the `Denied` of `refine` for whoever the role allowed. The `refine`
-    /// runs in every form by id.
+    /// runs in every form by id, for `VIEW` first: a resource it hides takes no other action, and
+    /// the answer does not say it is there.
     pub(crate) async fn check_impl<P: Policy>(
         &self,
         db: &impl ConnectionTrait,
@@ -336,7 +353,7 @@ impl Authz {
             return Err(forbidden());
         }
         let who = Who::new(self.principal.clone(), roles);
-        resource.refine(&who, action).map_err(AppError::from)
+        refined(resource, &who, action).map_err(AppError::from)
     }
 
     pub(crate) async fn find_impl<P: Load>(
@@ -362,15 +379,16 @@ impl Authz {
         self.mark();
         match self.check_impl(db, resource, action).await {
             Ok(()) => true,
-            Err(AppError::Internal(error)) => {
-                tracing::error!(
-                    target: "rwfw::authz",
-                    kind = P::KIND,
-                    "the check failed, so it says no: {error:#}"
-                );
+            Err(error) => {
+                if error.parts().0.is_server_error() {
+                    tracing::error!(
+                        target: "rwfw::authz",
+                        kind = P::KIND,
+                        "the check failed, so it says no: {error:?}"
+                    );
+                }
                 false
             }
-            Err(_) => false,
         }
     }
 
@@ -399,11 +417,15 @@ impl Authz {
         };
         let registration = self.registration::<P>()?;
         let who = Who::new(self.principal.clone(), Vec::new());
-        let refinement = if refine {
-            P::refine_sql(&who, action, alias)
-        } else {
-            None
-        };
+        // `VIEW`'s cut too, as the check does.
+        let mut cuts = Vec::new();
+        if refine {
+            if action != P::VIEW {
+                cuts.extend(P::refine_sql(&who, P::VIEW, alias).map(|cut| sql!("({cut})")));
+            }
+            cuts.extend(P::refine_sql(&who, action, alias).map(|cut| sql!("({cut})")));
+        }
+        let refinement = (!cuts.is_empty()).then(|| Sql::join(cuts, " AND "));
         let condition = if *admin && P::admin_passes(action) {
             Some(sql!("1=1"))
         } else {
@@ -418,7 +440,7 @@ impl Authz {
                 .map_err(internal)?
         };
         Ok(match (condition, refinement) {
-            (Some(condition), Some(refinement)) => sql!("({condition} AND ({refinement}))"),
+            (Some(condition), Some(refinement)) => sql!("({condition} AND {refinement})"),
             (Some(condition), None) => sql!("({condition})"),
             (None, _) => sql!("(1=0)"),
         })

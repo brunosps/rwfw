@@ -705,7 +705,7 @@ struct WhoRuns {
 #[job(name = "az.who")]
 impl Job for WhoRuns {
     async fn run(self, ctx: JobContext) -> Result<(), JobError> {
-        let authz = ctx.authz().await;
+        let authz = ctx.authz().await?;
         SEEN.lock()
             .unwrap()
             .push((self.tag, format!("{:?}", authz.principal())));
@@ -720,7 +720,7 @@ struct Refused;
 #[job(name = "az.refused", attempts = 5)]
 impl Job for Refused {
     async fn run(self, ctx: JobContext) -> Result<(), JobError> {
-        let _ = ctx.authz().await;
+        let _ = ctx.authz().await?;
         Err(AppError::NotFound("no such document".into()).into())
     }
 }
@@ -745,7 +745,7 @@ struct EditsDoc {
 #[job(name = "az.edits", attempts = 5)]
 impl Job for EditsDoc {
     async fn run(self, ctx: JobContext) -> Result<(), JobError> {
-        let authz = ctx.authz().await;
+        let authz = ctx.authz().await?;
         authz.require_id::<Doc>(ctx.db(), self.doc, DocAction::Edit).await?;
         Ok(())
     }

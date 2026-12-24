@@ -206,8 +206,12 @@ pub struct SignInRequired {
 
 /// The login page, coming back to the page the request came from.
 pub(crate) fn login_redirect(headers: &axum::http::HeaderMap, app_url: Option<&str>) -> Response {
-    let back = crate::flash::back_url(headers, &[], app_url);
-    let query = serde_urlencoded::to_string([("return_to", back.as_str())]).unwrap_or_default();
+    login_redirect_to(&crate::flash::back_url(headers, &[], app_url))
+}
+
+/// The login page, coming back to `back`, a path of this app.
+pub(crate) fn login_redirect_to(back: &str) -> Response {
+    let query = serde_urlencoded::to_string([("return_to", back)]).unwrap_or_default();
     refused(Redirect::to(&format!("/auth/login?{query}")).into_response())
 }
 

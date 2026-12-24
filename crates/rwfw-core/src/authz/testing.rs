@@ -60,7 +60,7 @@ pub async fn filter_vs_find<P: Load>(
     for id in rows {
         let found = match authz.find::<P>(db, id.clone(), action).await {
             Ok(_) => true,
-            Err(AppError::Internal(error)) => return Err(AppError::Internal(error)),
+            Err(error) if error.parts().0.is_server_error() => return Err(error),
             Err(_) => false,
         };
         let in_filter = listed.contains(&id);

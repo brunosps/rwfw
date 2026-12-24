@@ -387,7 +387,7 @@ fn access_with<P: Policy>(
     for action in <P::Action as Named>::ALL {
         let name = action.name();
         let refusal = if role_allows(*action) {
-            match resource.refine(&who, *action) {
+            match super::engine::refined(resource, &who, *action) {
                 Ok(()) => None,
                 Err(denied) => Some(denied.text().map(str::to_string)),
             }
@@ -446,6 +446,45 @@ mod tests {
         assert_eq!(access.can["view"], true);
         assert_eq!(access.can["edit"], false);
         assert_eq!(access.why["edit"], "The document is archived.");
+    }
+
+    /// A document whose `refine` hides it, and that forgets to cut the other actions.
+    struct Hidden;
+
+    impl super::super::Resource for Hidden {
+        const KIND: &'static str = "hidden";
+        const TABLE: &'static str = "docs";
+        type Id = i32;
+        fn id(&self) -> i32 {
+            1
+        }
+    }
+
+    impl Policy for Hidden {
+        type Root = Self;
+        type Role = DocRole;
+        type Action = DocAction;
+        const VIEW: DocAction = DocAction::View;
+
+        fn allows(_: DocRole, _: DocAction) -> bool {
+            true
+        }
+
+        fn refine(&self, _: &Who<DocRole>, action: DocAction) -> Result<(), super::super::Denied> {
+            match action {
+                DocAction::View => Err(super::super::Denied::not_found("hidden")),
+                DocAction::Edit => Ok(()),
+            }
+        }
+    }
+
+    #[test]
+    fn what_the_refine_hides_takes_no_other_action() {
+        let who = Who::new(user(false), vec![DocRole::Owner]);
+        let refused = super::super::engine::refined(&Hidden, &who, DocAction::Edit).unwrap_err();
+        assert_eq!(AppError::from(refused).parts().0.as_u16(), 404);
+        let access = access_of(&user(false), &Hidden, vec![DocRole::Owner]);
+        assert!(access.can.values().all(|can| !*can));
     }
 
     #[test]

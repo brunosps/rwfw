@@ -50,10 +50,28 @@ async fn app() -> TestApp {
 
 #[rwfw_macros::test(app = app)]
 async fn nobody_gets_the_login_page_in_a_browser(app: TestApp) {
-    let response = app.get("/pages/nobody").from("/pages/here").send().await;
-    assert!(response.status().is_redirection(), "{}", response.status());
-    let location = response.header("location").unwrap().to_string();
-    assert!(location.starts_with("/auth/login?return_to="), "{location}");
+    // A page asked for by its address comes back to itself.
+    let response = app
+        .get("/pages/nobody?tab=2")
+        .from("/pages/here")
+        .send()
+        .await;
+    assert_eq!(response.status().as_u16(), 303);
+    assert_eq!(
+        response.header("location"),
+        Some("/auth/login?return_to=%2Fpages%2Fnobody%3Ftab%3D2")
+    );
+    // A frame comes back to the page it is on, not to its own fragment.
+    let response = app
+        .get("/pages/nobody")
+        .from("/pages/here")
+        .header("turbo-frame", "results")
+        .send()
+        .await;
+    assert_eq!(
+        response.header("location"),
+        Some("/auth/login?return_to=%2Fpages%2Fhere")
+    );
 }
 
 #[rwfw_macros::test(app = app)]

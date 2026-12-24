@@ -971,21 +971,21 @@ impl<I> Call<I> {
     /// The checks by resource ([`Authz`](crate::authz::Authz)) of the socket's
     /// [`user`](SocketStream::user), as they are at this call: the user is read again, so the
     /// roles are those of now, and the tenant is the call's scope's. A socket without a user, or
-    /// whose user is gone, is the anonymous. Ask on every call that acts on a resource, and pass
+    /// whose user is gone, is the anonymous; an `Err` is a read of the user that failed. Ask on every call that acts on a resource, and pass
     /// it `call.db()`.
     ///
     /// ```ignore
-    /// let project = call.authz().await.find::<Project>(call.db(), id, ProjectAction::Comment).await?;
+    /// let project = call.authz().await?.find::<Project>(call.db(), id, ProjectAction::Comment).await?;
     /// ```
-    pub async fn authz(&self) -> crate::authz::Authz {
+    pub async fn authz(&self) -> Result<crate::authz::Authz, crate::error::AppError> {
         let tenant = self.scope().tenant_id();
         match self.inner.user {
             Some(user) => crate::authz::Authz::of_user_id(&self.inner.state, user, tenant).await,
-            None => crate::authz::Authz::new(
+            None => Ok(crate::authz::Authz::new(
                 &self.inner.state,
                 crate::authz::Principal::Anonymous,
                 tenant.map(str::to_string),
-            ),
+            )),
         }
     }
 

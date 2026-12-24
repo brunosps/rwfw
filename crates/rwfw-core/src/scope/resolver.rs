@@ -213,9 +213,12 @@ where
 fn membership(answer: Result<(), AppError>) -> Result<bool, AppError> {
     match answer {
         Ok(()) => Ok(true),
-        Err(AppError::NotFound(_) | AppError::Forbidden(_) | AppError::Unauthorized(_)) => {
-            Ok(false)
-        }
+        Err(
+            AppError::NotFound(_)
+            | AppError::Forbidden(_)
+            | AppError::Unauthenticated { .. }
+            | AppError::Unauthorized(_),
+        ) => Ok(false),
         Err(error) => Err(error),
     }
 }
@@ -355,6 +358,7 @@ mod tests {
             AppError::NotFound("x".into()),
             AppError::Forbidden("x".into()),
             AppError::Unauthorized("x".into()),
+            AppError::Unauthenticated { pending: false },
         ] {
             assert!(matches!(membership(Err(refused)), Ok(false)));
         }

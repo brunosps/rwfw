@@ -370,7 +370,7 @@ impl Policy for Loose {
 
 const POSTGRES: &str = "
 CREATE TABLE ac_orgs (id UUID PRIMARY KEY);
-CREATE TABLE ac_org_roles (org_id UUID NOT NULL, user_id UUID, role TEXT NOT NULL);
+CREATE TABLE ac_org_roles (org_id UUID NOT NULL, user_id UUID, role TEXT);
 CREATE INDEX ac_org_roles_user ON ac_org_roles (user_id);
 CREATE INDEX ac_org_roles_org ON ac_org_roles (org_id);
 CREATE TABLE ac_projects (id UUID PRIMARY KEY, tenant_id TEXT NOT NULL, org_id UUID,
@@ -393,7 +393,7 @@ CREATE TABLE ac_loose_roles (loose_id UUID NOT NULL, user_id UUID NOT NULL, role
 
 const SQLITE: &str = "
 CREATE TABLE ac_orgs (id BLOB PRIMARY KEY);
-CREATE TABLE ac_org_roles (org_id BLOB NOT NULL, user_id BLOB, role TEXT NOT NULL);
+CREATE TABLE ac_org_roles (org_id BLOB NOT NULL, user_id BLOB, role TEXT);
 CREATE TABLE ac_projects (id BLOB PRIMARY KEY, tenant_id TEXT NOT NULL, org_id BLOB,
     archived INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE ac_project_roles (project_id BLOB NOT NULL, user_id BLOB, group_id BLOB,
@@ -584,6 +584,12 @@ async fn seed(app: &TestApp) {
     run(
         app,
         sql!("INSERT INTO ac_org_roles (org_id, user_id, role) VALUES ({O1}, {EVA}, {owner})"),
+    )
+    .await;
+    // A row whose role is NULL gives none, and breaks no check.
+    run(
+        app,
+        sql!("INSERT INTO ac_org_roles (org_id, user_id, role) VALUES ({O1}, {HAL}, NULL)"),
     )
     .await;
     project(app, P1, T1, Some(O1), false).await;
@@ -944,6 +950,9 @@ async fn the_roles_are_the_union_in_the_order_of_the_enum(app: TestApp) {
     let (_, many) = get_as(&app, "/ac/roles-many", Some(IAN)).await;
     assert_eq!(many[P1.simple().to_string()], json!(["author", "viewer"]));
     assert_eq!(many[P2.simple().to_string()], json!([]));
+    let (status, many) = get_as(&app, "/ac/roles-many", Some(HAL)).await;
+    assert_eq!(status, 200);
+    assert_eq!(many[P1.simple().to_string()], json!([]));
     let (_, many) = get_as(&app, "/ac/roles-many", Some(EVA)).await;
     assert_eq!(many[P1.simple().to_string()], json!(["manager"]));
     assert_eq!(many[P3.simple().to_string()], json!(["manager"]));

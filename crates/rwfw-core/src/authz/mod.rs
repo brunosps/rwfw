@@ -226,6 +226,10 @@ pub trait Policy: Resource {
 
     /// A cut that is not about the role (an archived project, a draft): it runs once the role
     /// allowed, with the resource loaded, and only restricts. Pure: no database.
+    ///
+    /// Every check of another action runs it for [`VIEW`](Policy::VIEW) first: what it hides
+    /// takes no action either. Hide with [`Denied::not_found`], and mind that its code goes in
+    /// the answer.
     fn refine(&self, who: &Who<Self::Role>, action: Self::Action) -> Result<(), Denied> {
         let _ = (who, action);
         Ok(())
@@ -233,6 +237,8 @@ pub trait Policy: Resource {
 
     /// The SQL half of [`refine`](Policy::refine), for [`Authz::filter`]: a condition on
     /// `alias`'s columns, or `None` when `refine` cuts nothing for `action`.
+    ///
+    /// [`VIEW`](Policy::VIEW)'s condition joins the one of every other action, as in the check.
     ///
     /// In the filter, `who.roles()` comes empty: `refine_sql` looks at the principal and at the
     /// row's columns. A cut that depends on the role goes in the `allows` of a child type.
