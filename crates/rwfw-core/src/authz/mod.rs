@@ -13,6 +13,7 @@
 //! **Stage 0 of R33:** the types and the signatures. Stage A writes the queries, the cache and
 //! the boot's checks; stage B the checking points; stage C the harness and the CLI.
 
+pub(crate) mod admin;
 pub(crate) mod boot;
 mod check;
 mod engine;

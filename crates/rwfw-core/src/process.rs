@@ -109,7 +109,7 @@ impl Entry {
 /// | `web` | HTTP only; enqueues work |
 /// | `worker` | the worker only, no HTTP listener |
 /// | `all` | both |
-/// | `__rwfw <command>` | `rwfw_core::command::run` |
+/// | `__rwfw <command>` | `rwfw_core::command::run`; `authz:*` builds the app first |
 /// | anything else | the app's [`commands`](Entry::commands) |
 pub async fn run(entry: Entry) -> anyhow::Result<()> {
     let config = AppConfig::load()?;
@@ -122,6 +122,17 @@ pub async fn run(entry: Entry) -> anyhow::Result<()> {
         Argument::None => config.role()?,
         Argument::Role(role) => role,
         Argument::Rwfw(command) => {
+            // The `authz:*` commands read the resource types, which only `build_app` declares.
+            if let Some((name, args)) = command.split_first()
+                && crate::authz::admin::COMMANDS.contains(&name.as_str())
+            {
+                let app = (entry.build)(config).await?;
+                let state = app.state();
+                let result =
+                    crate::authz::admin::run(name, args, state, &mut std::io::stdout()).await;
+                state.bus.close();
+                return result;
+            }
             let migrations = entry.migrations.clone();
             let migrate = async |config: &AppConfig| match &migrations {
                 Some(migrations) => migrations(config.clone()).await,

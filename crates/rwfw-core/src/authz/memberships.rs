@@ -220,6 +220,8 @@ pub(crate) struct Registration {
     pub(crate) id_kind: IdKind,
     pub(crate) role_type: TypeId,
     pub(crate) role_type_name: &'static str,
+    /// Every role of the type, by name, for the commands.
+    pub(crate) roles: Vec<&'static str>,
     pub(crate) parent: Option<super::Parent>,
     pub(crate) root_kind: &'static str,
     pub(crate) memberships: Memberships,
@@ -237,6 +239,7 @@ impl Registration {
             id_kind: <P::Id as AuthzId>::KIND,
             role_type: TypeId::of::<P::Role>(),
             role_type_name: std::any::type_name::<P::Role>(),
+            roles: P::Role::ALL.iter().map(|role| role.name()).collect(),
             parent: P::PARENT,
             root_kind: <P::Root as super::Resource>::KIND,
             memberships,

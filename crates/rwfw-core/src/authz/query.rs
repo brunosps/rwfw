@@ -22,7 +22,7 @@ use sea_orm::{DatabaseBackend, Value};
 use uuid::Uuid;
 
 use super::check::Registry;
-use super::memberships::Source;
+use super::memberships::{Source, TableMemberships};
 use super::{AuthzId, IdKind, Registration};
 use crate::sql::{Sql, sql};
 
@@ -115,6 +115,25 @@ fn text(column: Sql) -> Sql {
 
 fn and(conditions: Vec<Sql>) -> Sql {
     Sql::join(conditions, " AND ")
+}
+
+/// What makes a row of the app's table count: `.active`, `.until` and `.kind`.
+fn counting(table: &TableMemberships, alias: &'static str) -> Vec<Sql> {
+    let mut conditions = Vec::new();
+    if let Some((column, values)) = table.active {
+        let column = text(aref(alias, column));
+        conditions.push(sql!("{column} IN ({values:list})"));
+    }
+    if let Some(column) = table.until {
+        let column = aref(alias, column);
+        let now = Sql::now();
+        conditions.push(sql!("({column} IS NULL OR {column} > {now})"));
+    }
+    if let Some((column, value)) = table.kind {
+        let column = text(aref(alias, column));
+        conditions.push(sql!("{column} = {value}"));
+    }
+    conditions
 }
 
 /// The rows of a type's memberships that belong to a user: where they come from, the conditions
@@ -241,19 +260,7 @@ impl<'a> Builder<'a> {
                     }
                 };
                 let mut conditions = vec![person];
-                if let Some((column, values)) = table.active {
-                    let column = text(aref(alias, column));
-                    conditions.push(sql!("{column} IN ({values:list})"));
-                }
-                if let Some(column) = table.until {
-                    let column = aref(alias, column);
-                    let now = Sql::now();
-                    conditions.push(sql!("({column} IS NULL OR {column} > {now})"));
-                }
-                if let Some((column, value)) = table.kind {
-                    let column = text(aref(alias, column));
-                    conditions.push(sql!("{column} = {value}"));
-                }
+                conditions.extend(counting(table, alias));
                 Ok(Rows {
                     from,
                     conditions,
@@ -266,6 +273,44 @@ impl<'a> Builder<'a> {
                 registration.kind
             )),
         }
+    }
+
+    /// Every membership of the app's table that counts on the resource `id`, for the command
+    /// that lists them: one row `(rwfw_user, rwfw_group, rwfw_role)` each. `rwfw_group` is the
+    /// group's id as text, `NULL` for a person's row or a table without groups.
+    pub(crate) fn listed(&mut self, table: &TableMemberships, id: Value) -> Result<Sql, String> {
+        let (Some(resource), Some(user), Some(role)) = (table.resource, table.user, table.role)
+        else {
+            return Err(format!(
+                "the table `{}` needs .resource(..), .user(..) and .role(..)",
+                table.table
+            ));
+        };
+        let alias = self.alias();
+        let group = match &table.groups {
+            None => sql!("CAST(NULL AS TEXT)"),
+            Some((column, members)) => {
+                // The form of the group's id: the boot read it from the members' table.
+                let kind = self
+                    .registry
+                    .group_tables
+                    .iter()
+                    .find(|known| known.table == members.table && known.group == members.group)
+                    .map_or(IdKind::Int, |known| known.kind);
+                self.canonical(kind, aref(alias, column))
+            }
+        };
+        let mut conditions = vec![{
+            let resource = aref(alias, resource);
+            sql!("{resource} = {id}")
+        }];
+        conditions.extend(counting(table, alias));
+        let (user, role) = (aref(alias, user), text(aref(alias, role)));
+        let (name, conditions) = (Sql::ident(table.table), and(conditions));
+        Ok(sql!(
+            "SELECT {user} AS rwfw_user, {group} AS rwfw_group, {role} AS rwfw_role \
+             FROM {name} AS {alias:raw} WHERE {conditions}"
+        ))
     }
 
     /// The climb from a row of `registration` to the id of its root: nested subqueries, one per
@@ -525,6 +570,15 @@ impl<'a> Builder<'a> {
         sql!(
             "DELETE FROM rwfw_memberships WHERE tenant_id = {tenant} AND resource_kind = {kind} \
              AND resource_id = {resource} AND user_id = {user} AND role = {role}"
+        )
+    }
+
+    /// The memberships of a resource of the framework's table, one row `(user_id, role)` each.
+    pub(crate) fn framework_listed(tenant: &str, kind: &'static str, resource: &str) -> Sql {
+        let (tenant, resource) = (tenant.to_string(), resource.to_string());
+        sql!(
+            "SELECT user_id, role FROM rwfw_memberships WHERE tenant_id = {tenant} \
+             AND resource_kind = {kind} AND resource_id = {resource} ORDER BY role"
         )
     }
 
