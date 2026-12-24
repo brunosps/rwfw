@@ -10,24 +10,32 @@ use axum::http::{StatusCode, header};
 use axum::response::Html;
 use axum::routing::{get, post};
 use rwfw_core::app::{AppState, RwfwApp};
+use rwfw_core::auth::session_token_hash;
 use rwfw_core::config::AppConfig;
 use rwfw_core::error::AppError;
 use rwfw_core::i18n::{self, LocaleResolver};
 use rwfw_core::mail::{
     Address, Envelope, MailContext, MailError, Mailable, Value, context, mailable,
 };
-use rwfw_core::migration::{MigrationReport, run_pending_migrations};
+use rwfw_core::migration::{Migration, MigrationReport, run_pending_migrations};
 use rwfw_core::module::Module;
+use rwfw_core::notifications::{DatabaseMessage, Notification, Recipient, Via, notification};
+use rwfw_core::reactive::Ctx;
 use rwfw_core::routes::declare;
+use rwfw_core::sql::sql;
 use rwfw_core::storage::StorageError;
-use rwfw_core::testing::TestApp;
-use rwfw_core::view::TemplateEmbed;
-use rwfw_macros::input;
+use rwfw_core::testing::{TestApp, UserFactory};
+use rwfw_core::view::{TemplateEmbed, View};
+use rwfw_macros::{ReactiveComponent, input, reactive_actions};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use validator::Validate;
 
 const TEMPLATES: &[(&str, &str)] = &[
+    (
+        "greeter.html.j2",
+        "<p>{{ t('rwfw.locale.name') }} / {{ said }}</p>",
+    ),
     (
         "widgets.html.j2",
         "<x-upload name=\"cover\" url=\"/shop/uploads\" />",
@@ -112,6 +120,112 @@ fn hello(email: &str, locale: Option<&str>) -> Hello {
     }
 }
 
+/// A notification in the bell, so that the bell's route renders.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Shipped;
+
+#[notification(name = "shop.shipped")]
+impl Notification for Shipped {
+    fn via(&self, _to: &Recipient) -> Via<Self> {
+        Via::new().database()
+    }
+
+    fn to_database(&self, _to: &Recipient) -> DatabaseMessage {
+        DatabaseMessage::new("Shipped")
+    }
+}
+
+/// A component whose action keeps the locale it ran in.
+#[derive(Debug, Serialize, Deserialize, ReactiveComponent)]
+#[reactive(name = "greeter", template = "shop/greeter")]
+struct Greeter {
+    said: String,
+}
+
+#[reactive_actions]
+impl Greeter {
+    #[action]
+    fn say(&mut self, _ctx: &Ctx<'_>) {
+        self.said = i18n::current().map_or_else(String::new, |locale| locale.tag().to_string());
+    }
+}
+
+async fn greeter(v: View) -> Html<String> {
+    Html(v.reactive(&Greeter {
+        said: "first".into(),
+    }))
+}
+
+/// mod-auth's tables of users and sessions, as the core reads them.
+struct Accounts;
+
+#[async_trait::async_trait]
+impl Module for Accounts {
+    fn name(&self) -> &str {
+        "auth"
+    }
+
+    fn routes(&self) -> Router<AppState> {
+        Router::new()
+    }
+
+    fn migrations(&self) -> Vec<Migration> {
+        vec![
+            Migration::with_sqlite(
+                "202612240101",
+                "create_auth_users",
+                "CREATE TABLE auth_users (id UUID PRIMARY KEY, name VARCHAR(255) NOT NULL,
+                     email VARCHAR(255) NOT NULL UNIQUE, password_hash VARCHAR(255),
+                     created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL,
+                     email_verified_at TIMESTAMPTZ)",
+                "CREATE TABLE auth_users (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
+                     email TEXT NOT NULL UNIQUE, password_hash TEXT, created_at TEXT NOT NULL,
+                     updated_at TEXT NOT NULL, email_verified_at TEXT)",
+            ),
+            Migration::new(
+                "202612240102",
+                "create_auth_sessions",
+                "CREATE TABLE auth_sessions (token VARCHAR(64) PRIMARY KEY, user_id UUID NOT NULL,
+                     expires_at TIMESTAMPTZ NOT NULL)",
+            ),
+            Migration::new(
+                "202612240103",
+                "create_auth_roles",
+                "CREATE TABLE auth_roles (id UUID PRIMARY KEY, name VARCHAR(255) NOT NULL)",
+            ),
+            Migration::new(
+                "202612240104",
+                "create_auth_user_roles",
+                "CREATE TABLE auth_user_roles (user_id UUID NOT NULL, role_id UUID NOT NULL)",
+            ),
+            Migration::new(
+                "202612240105",
+                "create_auth_permissions",
+                "CREATE TABLE auth_permissions (id UUID PRIMARY KEY, name VARCHAR(255) NOT NULL)",
+            ),
+            Migration::new(
+                "202612240106",
+                "create_auth_role_permissions",
+                "CREATE TABLE auth_role_permissions (role_id UUID NOT NULL,
+                     permission_id UUID NOT NULL)",
+            ),
+        ]
+    }
+}
+
+/// A user with a session, whose cookie goes with the next requests of `app`.
+async fn sign_in(app: &TestApp) {
+    let user = UserFactory::new().create(app).await;
+    let hash = session_token_hash("the-session");
+    let id = user.id;
+    let expires = app.now() + chrono::TimeDelta::hours(1);
+    sql!("INSERT INTO auth_sessions (token, user_id, expires_at) VALUES ({hash}, {id}, {expires})")
+        .execute(app.db())
+        .await
+        .unwrap();
+    app.set_cookie("rwfw_session", "the-session");
+}
+
 struct Shop;
 
 #[async_trait::async_trait]
@@ -126,6 +240,7 @@ impl Module for Shop {
             .route(declare("/manual"), get(manual))
             .route(declare("/storage/{kind}"), get(storage))
             .route(declare("/widgets"), get(widgets))
+            .route(declare("/greeter"), get(greeter))
             .route(declare("/bell/{unseen}"), get(bell))
             .route(
                 declare("/archived"),
@@ -215,7 +330,7 @@ async fn send_as_app(State(state): State<AppState>, Path(email): Path<String>) -
 
 async fn run_migrations(config: &AppConfig) -> anyhow::Result<MigrationReport> {
     let db = rwfw_core::db::connect(config).await?;
-    let modules: Vec<Box<dyn Module>> = vec![Box::new(Shop)];
+    let modules: Vec<Box<dyn Module>> = vec![Box::new(Accounts), Box::new(Shop)];
     let report = run_pending_migrations(&db, &modules).await;
     let _ = db.close().await;
     report
@@ -234,14 +349,22 @@ async fn boot(locale: Option<&str>) -> TestApp {
     builder
         .boot(
             async move |config| {
-                let resolver = LocaleResolver::new().from_request(|parts| {
-                    parts
-                        .headers
-                        .get("x-lang")
-                        .and_then(|value| value.to_str().ok())
-                        .map(str::to_string)
-                });
+                let resolver = LocaleResolver::new()
+                    .from_request(|parts| {
+                        parts
+                            .headers
+                            .get("x-lang")
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_string)
+                    })
+                    .for_user(|user| async move {
+                        user.headers
+                            .get("x-user-lang")
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_string)
+                    });
                 RwfwApp::new(config)
+                    .module(Box::new(Accounts))
                     .module(Box::new(Shop))
                     .locale_embed(app_catalogs())
                     .locale(resolver)
@@ -499,6 +622,61 @@ async fn the_bell_and_the_upload_in_both_languages() {
         .await
         .assert_ok()
         .assert_see("Nenhuma notificação.");
+}
+
+// -- The framework's own routes ---------------------------------------------------------------
+
+#[rwfw_macros::test]
+async fn the_bell_route_takes_the_locale_of_the_request_and_of_the_user() {
+    let app = boot(None).await;
+    sign_in(&app).await;
+    let bell = "/__rwfw/notifications/bell";
+    app.get(bell)
+        .await
+        .assert_ok()
+        .assert_header("content-language", "en")
+        .assert_see("No notifications.");
+    app.get(bell)
+        .header("x-lang", "pt-BR")
+        .await
+        .assert_ok()
+        .assert_header("content-language", "pt-BR")
+        .assert_see("Nenhuma notificação.");
+    app.get(bell)
+        .header("x-user-lang", "pt-BR")
+        .await
+        .assert_ok()
+        .assert_header("content-language", "pt-BR")
+        .assert_see("Nenhuma notificação.");
+}
+
+async fn say(app: &TestApp, header: (&str, &str)) -> String {
+    let page = app
+        .get("/shop/greeter")
+        .header(header.0, header.1)
+        .await
+        .assert_ok()
+        .text();
+    let marker = "data-reactive-token=\"";
+    let rest = &page[page.find(marker).expect("a token") + marker.len()..];
+    let token = &rest[..rest.find('"').expect("the end of the token")];
+    assert!(page.contains("Português (Brasil) / first"), "{page}");
+    app.post("/__rwfw/reactive/actions")
+        .header(header.0, header.1)
+        .json(&json!({ "token": token, "act": "say", "params": {} }))
+        .await
+        .assert_ok()
+        .text()
+}
+
+#[rwfw_macros::test]
+async fn a_reactive_action_speaks_the_language_of_its_page() {
+    let app = boot(None).await;
+    let answer = say(&app, ("x-lang", "pt-BR")).await;
+    assert!(answer.contains("Português (Brasil) / pt-BR"), "{answer}");
+    sign_in(&app).await;
+    let answer = say(&app, ("x-user-lang", "pt-BR")).await;
+    assert!(answer.contains("Português (Brasil) / pt-BR"), "{answer}");
 }
 
 // -- Mail -------------------------------------------------------------------------------------

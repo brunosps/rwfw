@@ -36,7 +36,7 @@ pub use validation::translate_errors;
 pub(crate) use catalog::{ModuleSource, Policy, Sources};
 pub(crate) use check::check;
 pub(crate) use function::{CatalogCell, t_function};
-pub(crate) use layer::{first_phase, second_phase, warn_if_prop_differs};
+pub(crate) use layer::{chosen, finish, first_phase, refine, second_phase, warn_if_prop_differs};
 pub(crate) use locale::I18n;
 pub(crate) use validation::{label, validator_message};
 

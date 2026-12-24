@@ -177,7 +177,8 @@ impl LocaleResolver {
     }
 
     /// The first phase: from the request alone, synchronous. It runs on every request but
-    /// `/assets`, `/vendor`, `/__rwfw` and `/health`.
+    /// `/assets`, `/vendor`, `/health` and `/__rwfw`, where it runs only for the routes that show
+    /// text to the user (the bell, the reactive actions and the storage).
     pub fn from_request(
         mut self,
         resolve: impl Fn(&Parts) -> Option<String> + Send + Sync + 'static,
