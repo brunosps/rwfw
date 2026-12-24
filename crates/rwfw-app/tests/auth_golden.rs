@@ -264,12 +264,7 @@ fn to() -> Address {
 }
 
 /// The three files of a rendered mail.
-async fn mail<T: rwfw_core::mail::Mailable>(
-    g: &mut Golden,
-    app: &TestApp,
-    name: &str,
-    value: T,
-) {
+async fn mail<T: rwfw_core::mail::Mailable>(g: &mut Golden, app: &TestApp, name: &str, value: T) {
     let sent = app.mail().render(value).await;
     g.check(
         &format!("mail/{name}.html"),
@@ -343,7 +338,13 @@ async fn the_mails_with_the_reset_on(app: TestApp) {
             expires_at: in_secs(86_400),
             signup,
         };
-        mail(&mut g, &app, &format!("email_confirmation.{variant}"), value).await;
+        mail(
+            &mut g,
+            &app,
+            &format!("email_confirmation.{variant}"),
+            value,
+        )
+        .await;
     }
     // What the mail says follows `reset` (on here), `has_password`, the providers and the reason.
     let exists = |reason, has_password, providers: &[&str]| AccountExists {
@@ -353,26 +354,14 @@ async fn the_mails_with_the_reset_on(app: TestApp) {
         providers: providers.iter().map(|name| name.to_string()).collect(),
     };
     for (variant, value) in [
-        (
-            "signup.password",
-            exists(Exists::Signup, true, &[]),
-        ),
-        (
-            "change.password",
-            exists(Exists::EmailChange, true, &[]),
-        ),
-        (
-            "signup.sso",
-            exists(Exists::Signup, false, &["Google"]),
-        ),
+        ("signup.password", exists(Exists::Signup, true, &[])),
+        ("change.password", exists(Exists::EmailChange, true, &[])),
+        ("signup.sso", exists(Exists::Signup, false, &["Google"])),
         (
             "change.sso",
             exists(Exists::EmailChange, false, &["Google", "GitHub"]),
         ),
-        (
-            "signup.nothing",
-            exists(Exists::Signup, false, &[]),
-        ),
+        ("signup.nothing", exists(Exists::Signup, false, &[])),
         (
             "signup.password_and_sso",
             exists(Exists::Signup, true, &["Google"]),
@@ -510,13 +499,7 @@ fn normalize(html: &str, secrets: &[&str]) -> String {
 }
 
 /// A page: the status is asserted, the HTML is normalized and checked.
-async fn page(
-    g: &mut Golden,
-    name: &str,
-    response: TestResponse,
-    status: u16,
-    secrets: &[&str],
-) {
+async fn page(g: &mut Golden, name: &str, response: TestResponse, status: u16, secrets: &[&str]) {
     assert_eq!(response.status().as_u16(), status, "{name}: {response:?}");
     g.check(
         &format!("pages/{name}.html"),
@@ -536,7 +519,14 @@ async fn the_pages_of_the_default_config(app: TestApp) {
         &[],
     )
     .await;
-    page(&mut g, "register", app.get("/auth/register").await, 200, &[]).await;
+    page(
+        &mut g,
+        "register",
+        app.get("/auth/register").await,
+        200,
+        &[],
+    )
+    .await;
     page(
         &mut g,
         "register.prefilled",
@@ -553,7 +543,10 @@ async fn the_pages_of_the_default_config(app: TestApp) {
     let wrong = app
         .post("/auth/login")
         .from("/auth/login")
-        .form(&[("email", "ana@example.com"), ("password", "not-the-password")])
+        .form(&[
+            ("email", "ana@example.com"),
+            ("password", "not-the-password"),
+        ])
         .await;
     page(
         &mut g,
@@ -573,14 +566,7 @@ async fn the_pages_of_the_default_config(app: TestApp) {
             ("password_confirmation", "different"),
         ])
         .await;
-    page(
-        &mut g,
-        "register.invalid",
-        invalid.follow().await,
-        200,
-        &[],
-    )
-    .await;
+    page(&mut g, "register.invalid", invalid.follow().await, 200, &[]).await;
     let taken = app
         .post("/auth/register")
         .from("/auth/register")
@@ -607,7 +593,14 @@ async fn the_pages_of_the_closed_and_sso_configs(_app: TestApp) {
     let mut g = Golden::default();
     // Sign-up closed.
     let closed = boot_with(TestApp::builder().config("auth.registration", false)).await;
-    page(&mut g, "login.closed", closed.get("/auth/login").await, 200, &[]).await;
+    page(
+        &mut g,
+        "login.closed",
+        closed.get("/auth/login").await,
+        200,
+        &[],
+    )
+    .await;
     page(
         &mut g,
         "register.closed",
@@ -672,7 +665,8 @@ async fn the_pages_of_the_links(app: TestApp) {
     page(
         &mut g,
         "password_forgot.prefilled",
-        app.get("/auth/password/forgot?email=ana%40example.com").await,
+        app.get("/auth/password/forgot?email=ana%40example.com")
+            .await,
         200,
         &[],
     )
@@ -746,7 +740,9 @@ async fn the_pages_of_the_links(app: TestApp) {
         &["not-a-live-token"],
     )
     .await;
-    let new_hash = rwfw_core::auth::hash_password_async(PASSWORD).await.unwrap();
+    let new_hash = rwfw_core::auth::hash_password_async(PASSWORD)
+        .await
+        .unwrap();
     let signup = token_with(
         &app,
         Purpose::Signup,
@@ -756,7 +752,14 @@ async fn the_pages_of_the_links(app: TestApp) {
     )
     .await;
     let path = format!("/auth/email/confirm/{signup}");
-    page(&mut g, "email_confirm.signup", app.get(&path).await, 200, &[&signup]).await;
+    page(
+        &mut g,
+        "email_confirm.signup",
+        app.get(&path).await,
+        200,
+        &[&signup],
+    )
+    .await;
     let bad = app
         .post(&path)
         .form(&[("password", "not-the-password"), ("_back", &path)])
@@ -771,25 +774,59 @@ async fn the_pages_of_the_links(app: TestApp) {
     .await;
 
     let pending = unconfirmed(&app, "carlos@example.com").await;
-    let confirm = token(&app, Purpose::EmailConfirmation, Some(&pending), &pending.email).await;
+    let confirm = token(
+        &app,
+        Purpose::EmailConfirmation,
+        Some(&pending),
+        &pending.email,
+    )
+    .await;
     let path = format!("/auth/email/confirm/{confirm}");
-    page(&mut g, "email_confirm.password", app.get(&path).await, 200, &[&confirm]).await;
+    page(
+        &mut g,
+        "email_confirm.password",
+        app.get(&path).await,
+        200,
+        &[&confirm],
+    )
+    .await;
     app.sign_in(pending.id).await;
-    page(&mut g, "email_confirm.confirm", app.get(&path).await, 200, &[&confirm]).await;
+    page(
+        &mut g,
+        "email_confirm.confirm",
+        app.get(&path).await,
+        200,
+        &[&confirm],
+    )
+    .await;
     signed_out(&app);
     app.sign_in(user.id).await;
-    page(&mut g, "email_confirm.other", app.get(&path).await, 403, &[&confirm]).await;
+    page(
+        &mut g,
+        "email_confirm.other",
+        app.get(&path).await,
+        403,
+        &[&confirm],
+    )
+    .await;
     signed_out(&app);
-    let nameless = mod_auth::accounts::create_without_password(app.db(), "Dani", "dani@example.com")
-        .await
-        .unwrap();
+    let nameless =
+        mod_auth::accounts::create_without_password(app.db(), "Dani", "dani@example.com")
+            .await
+            .unwrap();
     let nameless = TestUser {
         id: nameless,
         name: "Dani".into(),
         email: "dani@example.com".into(),
         password: String::new(),
     };
-    let no_password = token(&app, Purpose::EmailConfirmation, Some(&nameless), &nameless.email).await;
+    let no_password = token(
+        &app,
+        Purpose::EmailConfirmation,
+        Some(&nameless),
+        &nameless.email,
+    )
+    .await;
     page(
         &mut g,
         "email_confirm.sign_in",
@@ -809,7 +846,14 @@ async fn the_pages_of_the_links(app: TestApp) {
     .await;
 
     // "Check your email", and the page of a user who has not confirmed.
-    page(&mut g, "email_sent", app.get("/auth/email/sent").await, 200, &[]).await;
+    page(
+        &mut g,
+        "email_sent",
+        app.get("/auth/email/sent").await,
+        200,
+        &[],
+    )
+    .await;
     app.sign_in(pending.id).await;
     page(
         &mut g,
@@ -842,11 +886,21 @@ async fn the_pages_of_the_links(app: TestApp) {
     .await;
 
     // The change of email: what the page offers to each kind of account.
-    page(&mut g, "email_change.form", app.get("/auth/email/change").await, 200, &[]).await;
+    page(
+        &mut g,
+        "email_change.form",
+        app.get("/auth/email/change").await,
+        200,
+        &[],
+    )
+    .await;
     let wrong = app
         .post("/auth/email/change")
         .from("/auth/email/change")
-        .form(&[("email", "ana@example.com"), ("password", "not-the-password")])
+        .form(&[
+            ("email", "ana@example.com"),
+            ("password", "not-the-password"),
+        ])
         .await;
     page(
         &mut g,
@@ -888,12 +942,33 @@ async fn the_pages_of_the_links(app: TestApp) {
     )
     .await;
     let path = format!("/auth/email/change/{change}");
-    page(&mut g, "email_change_link.sign_in", app.get(&path).await, 200, &[&change]).await;
+    page(
+        &mut g,
+        "email_change_link.sign_in",
+        app.get(&path).await,
+        200,
+        &[&change],
+    )
+    .await;
     app.sign_in(user.id).await;
-    page(&mut g, "email_change_link.confirm", app.get(&path).await, 200, &[&change]).await;
+    page(
+        &mut g,
+        "email_change_link.confirm",
+        app.get(&path).await,
+        200,
+        &[&change],
+    )
+    .await;
     signed_out(&app);
     app.sign_in(pending.id).await;
-    page(&mut g, "email_change_link.other", app.get(&path).await, 403, &[&change]).await;
+    page(
+        &mut g,
+        "email_change_link.other",
+        app.get(&path).await,
+        403,
+        &[&change],
+    )
+    .await;
     signed_out(&app);
     page(
         &mut g,
@@ -1011,7 +1086,10 @@ async fn the_errors_of_the_forms(app: TestApp) {
             post_json(
                 &app,
                 "/auth/login",
-                &[("email", "ana@example.com"), ("password", "not-the-password")],
+                &[
+                    ("email", "ana@example.com"),
+                    ("password", "not-the-password"),
+                ],
             )
             .await,
         )
@@ -1186,7 +1264,10 @@ async fn the_errors_of_the_forms(app: TestApp) {
         )
         .await;
     cases
-        .add("no_fields", post_json(&app, "/auth/password/forgot", &[]).await)
+        .add(
+            "no_fields",
+            post_json(&app, "/auth/password/forgot", &[]).await,
+        )
         .await;
     cases.check(&mut g, "auth_password_forgot");
 
@@ -1249,7 +1330,10 @@ async fn the_errors_of_the_forms(app: TestApp) {
     // "Send me a link"
     let mut cases = Cases::default();
     cases
-        .add("no_email_signed_out", post_json(&app, "/auth/email/resend", &[]).await)
+        .add(
+            "no_email_signed_out",
+            post_json(&app, "/auth/email/resend", &[]).await,
+        )
         .await;
     cases
         .add(
@@ -1291,16 +1375,23 @@ async fn the_errors_of_the_forms(app: TestApp) {
         .add("other_session", post_json(&app, &path, &[]).await)
         .await;
     signed_out(&app);
-    let nameless = mod_auth::accounts::create_without_password(app.db(), "Dani", "dani@example.com")
-        .await
-        .unwrap();
+    let nameless =
+        mod_auth::accounts::create_without_password(app.db(), "Dani", "dani@example.com")
+            .await
+            .unwrap();
     let nameless = TestUser {
         id: nameless,
         name: "Dani".into(),
         email: "dani@example.com".into(),
         password: String::new(),
     };
-    let sign_in_first = token(&app, Purpose::EmailConfirmation, Some(&nameless), &nameless.email).await;
+    let sign_in_first = token(
+        &app,
+        Purpose::EmailConfirmation,
+        Some(&nameless),
+        &nameless.email,
+    )
+    .await;
     cases
         .add(
             "sign_in_first",
@@ -1313,7 +1404,10 @@ async fn the_errors_of_the_forms(app: TestApp) {
     app.sign_in(user.id).await;
     let mut cases = Cases::default();
     cases
-        .add("no_fields", post_json(&app, "/auth/email/change", &[]).await)
+        .add(
+            "no_fields",
+            post_json(&app, "/auth/email/change", &[]).await,
+        )
         .await;
     cases
         .add(
@@ -1332,7 +1426,10 @@ async fn the_errors_of_the_forms(app: TestApp) {
             post_json(
                 &app,
                 "/auth/email/change",
-                &[("email", "ana.new@example.org"), ("password", "not-the-password")],
+                &[
+                    ("email", "ana.new@example.org"),
+                    ("password", "not-the-password"),
+                ],
             )
             .await,
         )
@@ -1393,7 +1490,10 @@ async fn the_errors_of_the_forms(app: TestApp) {
     let path = format!("/auth/email/change/{change}");
     let mut cases = Cases::default();
     cases
-        .add("invalid_link", post_json(&app, "/auth/email/change/not-a-live-token", &[]).await)
+        .add(
+            "invalid_link",
+            post_json(&app, "/auth/email/change/not-a-live-token", &[]).await,
+        )
         .await;
     cases
         .add("sign_in_first", post_json(&app, &path, &[]).await)
@@ -1474,7 +1574,10 @@ async fn the_limits_of_the_forms(app: TestApp) {
             post_json(
                 &app,
                 "/auth/login",
-                &[("email", "ana@example.com"), ("password", "not-the-password")],
+                &[
+                    ("email", "ana@example.com"),
+                    ("password", "not-the-password"),
+                ],
             )
             .await,
         );
@@ -1508,7 +1611,12 @@ async fn the_limits_of_the_forms(app: TestApp) {
     let mut last = None;
     for _ in 0..6 {
         last = Some(
-            post_json(&app, "/auth/password/forgot", &[("email", "ana@example.com")]).await,
+            post_json(
+                &app,
+                "/auth/password/forgot",
+                &[("email", "ana@example.com")],
+            )
+            .await,
         );
     }
     cases.add("reset_requests", last.unwrap()).await;
@@ -1547,7 +1655,12 @@ async fn the_limits_of_the_forms(app: TestApp) {
     let mut last = None;
     for _ in 0..4 {
         last = Some(
-            post_json(&app, "/auth/email/resend", &[("email", "carlos@example.com")]).await,
+            post_json(
+                &app,
+                "/auth/email/resend",
+                &[("email", "carlos@example.com")],
+            )
+            .await,
         );
     }
     cases.add("link_requests", last.unwrap()).await;
@@ -1562,7 +1675,10 @@ async fn the_limits_of_the_forms(app: TestApp) {
             post_json(
                 &app,
                 "/auth/email/change",
-                &[("email", "ana.new@example.org"), ("password", "not-the-password")],
+                &[
+                    ("email", "ana.new@example.org"),
+                    ("password", "not-the-password"),
+                ],
             )
             .await,
         );
@@ -1610,7 +1726,10 @@ struct Flashes(Vec<String>);
 impl Flashes {
     /// `flow.kind: text`
     fn add(&mut self, flow: &str, response: &TestResponse) {
-        let (kind, text) = flash(response).split_once(": ").map(|(k, t)| (k.to_string(), t.to_string())).unwrap();
+        let (kind, text) = flash(response)
+            .split_once(": ")
+            .map(|(k, t)| (k.to_string(), t.to_string()))
+            .unwrap();
         assert!(!text.contains('\n'), "{flow}: the flash has a line break");
         self.0.push(format!("{flow}.{kind}: {text}"));
     }
@@ -1624,7 +1743,12 @@ async fn the_flashes_of_the_flows(app: TestApp) {
     let pending = unconfirmed(&app, "carlos@example.com").await;
 
     // Forgot your password?
-    let sent = post_html(&app, "/auth/password/forgot", &[("email", "ana@example.com")]).await;
+    let sent = post_html(
+        &app,
+        "/auth/password/forgot",
+        &[("email", "ana@example.com")],
+    )
+    .await;
     flashes.add("password_forgot", &sent);
 
     // The new password, of an account with a password and of one without.
@@ -1679,7 +1803,12 @@ async fn the_flashes_of_the_flows(app: TestApp) {
     )
     .await;
     flashes.add("register.confirmation_on", &registered);
-    let resent = post_html(&app, "/auth/email/resend", &[("email", "carlos@example.com")]).await;
+    let resent = post_html(
+        &app,
+        "/auth/email/resend",
+        &[("email", "carlos@example.com")],
+    )
+    .await;
     flashes.add("email_resend.signed_out", &resent);
     app.sign_in(pending.id).await;
     let resent = post_html(&app, "/auth/email/resend", &[]).await;
@@ -1687,9 +1816,18 @@ async fn the_flashes_of_the_flows(app: TestApp) {
     signed_out(&app);
 
     // The confirmation by its link.
-    let hash = rwfw_core::auth::hash_password_async(PASSWORD).await.unwrap();
+    let hash = rwfw_core::auth::hash_password_async(PASSWORD)
+        .await
+        .unwrap();
     let signup = |name: &'static str| json!({ "password_hash": hash, "name": name });
-    let ready = token_with(&app, Purpose::Signup, None, "fresh@example.com", Some(signup("Fresh"))).await;
+    let ready = token_with(
+        &app,
+        Purpose::Signup,
+        None,
+        "fresh@example.com",
+        Some(signup("Fresh")),
+    )
+    .await;
     let done = post_html(
         &app,
         &format!("/auth/email/confirm/{ready}"),
@@ -1698,7 +1836,14 @@ async fn the_flashes_of_the_flows(app: TestApp) {
     .await;
     flashes.add("email_confirm.signup", &done);
     signed_out(&app);
-    let again = token_with(&app, Purpose::Signup, None, "ana@example.com", Some(signup("Ana"))).await;
+    let again = token_with(
+        &app,
+        Purpose::Signup,
+        None,
+        "ana@example.com",
+        Some(signup("Ana")),
+    )
+    .await;
     let exists = post_html(
         &app,
         &format!("/auth/email/confirm/{again}"),
@@ -1706,19 +1851,32 @@ async fn the_flashes_of_the_flows(app: TestApp) {
     )
     .await;
     flashes.add("email_confirm.signup_account_exists", &exists);
-    let nameless = mod_auth::accounts::create_without_password(app.db(), "Dani", "dani@example.com")
-        .await
-        .unwrap();
+    let nameless =
+        mod_auth::accounts::create_without_password(app.db(), "Dani", "dani@example.com")
+            .await
+            .unwrap();
     let nameless = TestUser {
         id: nameless,
         name: "Dani".into(),
         email: "dani@example.com".into(),
         password: String::new(),
     };
-    let first = token(&app, Purpose::EmailConfirmation, Some(&nameless), &nameless.email).await;
+    let first = token(
+        &app,
+        Purpose::EmailConfirmation,
+        Some(&nameless),
+        &nameless.email,
+    )
+    .await;
     let sign_in = post_html(&app, &format!("/auth/email/confirm/{first}"), &[]).await;
     flashes.add("email_confirm.sign_in_first", &sign_in);
-    let confirm = token(&app, Purpose::EmailConfirmation, Some(&pending), &pending.email).await;
+    let confirm = token(
+        &app,
+        Purpose::EmailConfirmation,
+        Some(&pending),
+        &pending.email,
+    )
+    .await;
     app.sign_in(pending.id).await;
     let confirmed = post_html(&app, &format!("/auth/email/confirm/{confirm}"), &[]).await;
     flashes.add("email_confirm.confirm", &confirmed);
@@ -1772,8 +1930,16 @@ async fn the_flashes_of_the_flows(app: TestApp) {
         ("sso_callback.denied", "error=access_denied", PROVIDER),
         ("sso_callback.no_code", "state=abc", PROVIDER),
         ("sso_callback.no_state", "code=abc", PROVIDER),
-        ("sso_callback.unknown_provider", "code=abc&state=abc", "nowhere"),
-        ("sso_callback.state_not_ours", "code=abc&state=abc", PROVIDER),
+        (
+            "sso_callback.unknown_provider",
+            "code=abc&state=abc",
+            "nowhere",
+        ),
+        (
+            "sso_callback.state_not_ours",
+            "code=abc&state=abc",
+            PROVIDER,
+        ),
     ] {
         let response = sso
             .get(&format!("/auth/sso/{provider}/callback?{query}"))
@@ -1799,16 +1965,14 @@ async fn the_flashes_of_the_flows(app: TestApp) {
     };
     flashes.add("sso_callback.signed_in", &signed_in);
     // The refusals of `resolve`.
-    for (flow, claims) in [
-        (
-            "sso_callback.not_verified",
-            Claims {
-                subject: "sso-user-2".into(),
-                email: "unverified@example.com".into(),
-                verified: false,
-            },
-        ),
-    ] {
+    for (flow, claims) in [(
+        "sso_callback.not_verified",
+        Claims {
+            subject: "sso-user-2".into(),
+            email: "unverified@example.com".into(),
+            verified: false,
+        },
+    )] {
         idp.signs_in(claims);
         let state = start(&sso, &idp).await;
         flashes.add(flow, &callback(&sso, &state).await);
@@ -1857,7 +2021,11 @@ async fn the_flashes_of_the_flows(app: TestApp) {
     // The start of the SSO past its limit.
     let mut limited = None;
     for _ in 0..31 {
-        limited = Some(sso.get(&format!("/auth/sso/{PROVIDER}/start")).from_ip("198.51.100.9").await);
+        limited = Some(
+            sso.get(&format!("/auth/sso/{PROVIDER}/start"))
+                .from_ip("198.51.100.9")
+                .await,
+        );
     }
     flashes.add("sso_start.rate_limited", &limited.unwrap());
     // The IdP is down: the start cannot build the URL.
@@ -1890,8 +2058,14 @@ async fn answer(lines: &mut Vec<String>, case: &str, response: axum::response::R
         lines,
         case,
         parts.status.as_u16(),
-        parts.headers.get("content-type").and_then(|v| v.to_str().ok()),
-        parts.headers.get("retry-after").and_then(|v| v.to_str().ok()),
+        parts
+            .headers
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        parts
+            .headers
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok()),
         &String::from_utf8_lossy(&bytes),
     );
 }
@@ -1936,15 +2110,27 @@ async fn the_answers_of_the_core(app: TestApp) {
     };
     let errors: Vec<(&str, AppError)> = vec![
         ("app_error.not_found", AppError::NotFound("Post".into())),
-        ("app_error.unauthorized", AppError::Unauthorized("who are you".into())),
-        ("app_error.forbidden", AppError::Forbidden("not yours".into())),
+        (
+            "app_error.unauthorized",
+            AppError::Unauthorized("who are you".into()),
+        ),
+        (
+            "app_error.forbidden",
+            AppError::Forbidden("not yours".into()),
+        ),
         (
             "app_error.validation",
             AppError::Validation(one("title", "Title is required")),
         ),
-        ("app_error.bad_request", AppError::BadRequest("a bad one".into())),
+        (
+            "app_error.bad_request",
+            AppError::BadRequest("a bad one".into()),
+        ),
         ("app_error.conflict", AppError::Conflict("key taken".into())),
-        ("app_error.bad_gateway", AppError::BadGateway("the s3 said no".into())),
+        (
+            "app_error.bad_gateway",
+            AppError::BadGateway("the s3 said no".into()),
+        ),
         (
             "app_error.payload_too_large",
             AppError::PayloadTooLarge("the file is over 10 MB".into()),
@@ -1953,7 +2139,10 @@ async fn the_answers_of_the_core(app: TestApp) {
             "app_error.internal",
             AppError::Internal(anyhow::anyhow!("a secret detail")),
         ),
-        ("app_error.too_many_requests.no_wait", AppError::too_many_requests(None)),
+        (
+            "app_error.too_many_requests.no_wait",
+            AppError::too_many_requests(None),
+        ),
         (
             "app_error.too_many_requests.wait",
             AppError::too_many_requests(Some(Duration::from_millis(1500))),
@@ -1962,10 +2151,16 @@ async fn the_answers_of_the_core(app: TestApp) {
             "app_error.too_many_requests.errors",
             AppError::TooManyRequests {
                 retry_after: Some(Duration::from_secs(90)),
-                errors: one("email", "Too many sign-in attempts. Try again in 2 minutes."),
+                errors: one(
+                    "email",
+                    "Too many sign-in attempts. Try again in 2 minutes.",
+                ),
             },
         ),
-        ("app_error.unavailable.no_wait", AppError::Unavailable { retry_after: None }),
+        (
+            "app_error.unavailable.no_wait",
+            AppError::Unavailable { retry_after: None },
+        ),
         (
             "app_error.unavailable.wait",
             AppError::Unavailable {
@@ -1978,7 +2173,11 @@ async fn the_answers_of_the_core(app: TestApp) {
     }
 
     // The router and the layers, with a request.
-    described(&mut lines, "router.not_found.html", &app.get("/no/such/page").await);
+    described(
+        &mut lines,
+        "router.not_found.html",
+        &app.get("/no/such/page").await,
+    );
     described(
         &mut lines,
         "router.not_found.json",
