@@ -1,4 +1,4 @@
-# Os erros do storage que aparecem no campo do formulário.
+# Os erros do storage e do upload que aparecem no campo do formulário.
 rwfw:
   storage:
     too_large: "O arquivo passa do limite de {max} bytes."
@@ -9,3 +9,15 @@ rwfw:
     invalid_ticket: "Não deu para validar este envio. Envie o arquivo de novo."
     upload_missing: "O arquivo não foi enviado."
     upload_mismatch: "O arquivo enviado não é o mesmo que foi escolhido."
+    required: "Escolha um arquivo."
+    no_rule: "Este campo não aceita arquivo."
+    text_too_long: "O texto passa de 64 KiB."
+    text_total: "Os textos do formulário passam de 1 MiB."
+    not_utf8: "O texto não está em UTF-8."
+    link_expired: "O link de envio expirou. Escolha o arquivo de novo."
+    ticket_mismatch: "O arquivo não é o mesmo que foi escolhido. Envie o arquivo de novo."
+    already_sent: "Este envio já foi feito."
+    too_many_tickets: "Há envios demais esperando. Termine ou descarte os que estão em andamento."
+    too_many_files:
+      one: "Envie um arquivo só."
+      other: "Envie no máximo {count} arquivos."

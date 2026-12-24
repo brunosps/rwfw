@@ -146,8 +146,9 @@ impl StorageError {
         AppError::from(self)
     }
 
-    /// The sentence a form shows for this error: `rwfw.storage.*` for the 422 kinds, in the
-    /// request's language. Outside a request, and for the other kinds, the English `Display`.
+    /// The sentence a form shows for this error: `rwfw.storage.*` for the 422 kinds and for too
+    /// many tickets, in the request's language. Outside a request, and for the other kinds, the
+    /// English `Display`.
     pub(crate) fn field_message(&self) -> String {
         let Some(locale) = crate::i18n::current() else {
             return self.to_string();
@@ -174,6 +175,9 @@ impl StorageError {
             }
             StorageError::UploadMismatch => {
                 locale.t(crate::i18n::key!("rwfw.storage.upload_mismatch"))
+            }
+            StorageError::TooManyTickets => {
+                locale.t(crate::i18n::key!("rwfw.storage.too_many_tickets"))
             }
             _ => self.to_string(),
         }
@@ -205,6 +209,12 @@ impl From<sea_orm::DbErr> for StorageError {
     fn from(error: sea_orm::DbErr) -> Self {
         StorageError::Database(error.to_string())
     }
+}
+
+/// A field message of the storage that is not a [`StorageError`]: `key`'s text in the request's
+/// language, or `english` outside a request.
+pub(crate) fn field_text(key: &str, english: &str) -> String {
+    crate::i18n::current().map_or_else(|| english.to_string(), |locale| locale.t(key))
 }
 
 #[cfg(test)]

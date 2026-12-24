@@ -35,6 +35,7 @@ use futures_util::{Stream, StreamExt};
 use serde::de::DeserializeOwned;
 use validator::Validate;
 
+use super::error::field_text;
 use super::read::ByteStream;
 use super::{Body, Pending, Put, Storage, StorageError, TARGET, direct, key};
 use crate::error::AppError;
@@ -349,6 +350,19 @@ fn too_large(form_max_mb: u64) -> AppError {
     AppError::PayloadTooLarge(format!("the form is larger than {form_max_mb} MB"))
 }
 
+/// The sentence of a file past the field's `max_count`.
+fn too_many_files(most: usize) -> String {
+    match crate::i18n::current() {
+        Some(locale) => locale.t_n(
+            crate::i18n::key!("rwfw.storage.too_many_files"),
+            i64::try_from(most).unwrap_or(i64::MAX),
+            &[],
+        ),
+        None if most == 1 => "send one file".to_string(),
+        None => format!("send at most {most} files"),
+    }
+}
+
 /// How a part went wrong: on its field (the rest of the body is read before the answer), or for
 /// the whole request (answered at once).
 enum Failure {
@@ -413,7 +427,15 @@ impl Reader<'_> {
             .filter(|(name, rule)| {
                 !rule.optional && !self.files.iter().any(|(seen, _)| seen == name)
             })
-            .map(|(name, _)| (name.clone(), vec![REQUIRED.to_string()]))
+            .map(|(name, _)| {
+                (
+                    name.clone(),
+                    vec![field_text(
+                        crate::i18n::key!("rwfw.storage.required"),
+                        REQUIRED,
+                    )],
+                )
+            })
             .collect();
         if !missing.is_empty() {
             return Err(AppError::Validation(missing));
@@ -525,7 +547,14 @@ impl Reader<'_> {
                 self.text.push((name, value));
                 Ok(())
             }
-            Err(message) => Err(Failure::Field(name, message.to_string())),
+            Err(message) => {
+                let key = match message {
+                    TEXT_TOO_LONG => crate::i18n::key!("rwfw.storage.text_too_long"),
+                    TEXT_TOTAL => crate::i18n::key!("rwfw.storage.text_total"),
+                    _ => crate::i18n::key!("rwfw.storage.not_utf8"),
+                };
+                Err(Failure::Field(name, field_text(key, message)))
+            }
         }
     }
 
@@ -549,14 +578,12 @@ impl Reader<'_> {
             None
         };
         let Some(rule) = self.rules.get(&name).cloned() else {
-            return self.refuse(&mut field, name, NO_RULE.to_string()).await;
+            let message = field_text(crate::i18n::key!("rwfw.storage.no_rule"), NO_RULE);
+            return self.refuse(&mut field, name, message).await;
         };
         let count = self.files.iter().filter(|(seen, _)| *seen == name).count();
         if count >= rule.max_count {
-            let message = match rule.max_count {
-                1 => "send one file".to_string(),
-                most => format!("send at most {most} files"),
-            };
+            let message = too_many_files(rule.max_count);
             return self.refuse(&mut field, name, message).await;
         }
         let given = field

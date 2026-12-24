@@ -22,9 +22,10 @@ use rwfw_core::module::Module;
 use rwfw_core::notifications::{DatabaseMessage, Notification, Recipient, Via, notification};
 use rwfw_core::reactive::Ctx;
 use rwfw_core::routes::declare;
+use rwfw_core::scope::Scope;
 use rwfw_core::sql::sql;
-use rwfw_core::storage::StorageError;
-use rwfw_core::testing::{TestApp, UserFactory};
+use rwfw_core::storage::{DirectUpload, FileRule, Form, Rules, StorageError, TicketRequest};
+use rwfw_core::testing::{Multipart, TestApp, UserFactory};
 use rwfw_core::view::{TemplateEmbed, View};
 use rwfw_macros::{ReactiveComponent, input, reactive_actions};
 use serde::{Deserialize, Serialize};
@@ -239,6 +240,8 @@ impl Module for Shop {
             .route(declare("/signup"), post(|_: Signup| async { "ok" }))
             .route(declare("/manual"), get(manual))
             .route(declare("/storage/{kind}"), get(storage))
+            .route(declare("/attach"), post(attach))
+            .route(declare("/ticket"), get(ticket))
             .route(declare("/widgets"), get(widgets))
             .route(declare("/greeter"), get(greeter))
             .route(declare("/bell/{unseen}"), get(bell))
@@ -285,9 +288,34 @@ async fn storage(Path(kind): Path<String>) -> Result<&'static str, AppError> {
         "not_pending" => StorageError::NotPending,
         "invalid_ticket" => StorageError::InvalidTicket,
         "upload_missing" => StorageError::UploadMissing,
+        "too_many_tickets" => StorageError::TooManyTickets,
         _ => StorageError::UploadMismatch,
     };
     Err(error.field("cover"))
+}
+
+/// A required file, up to two optional ones and no other field.
+async fn attach(State(state): State<AppState>, form: Form) -> Result<&'static str, AppError> {
+    let rules = Rules::new()
+        .file("main", FileRule::new("docs"))
+        .file("docs", FileRule::new("docs").max_count(2).optional());
+    form.read(&state.storage, rules).await?;
+    Ok("ok")
+}
+
+/// The URL of a ticket for a PNG of 12 bytes.
+async fn ticket(State(state): State<AppState>) -> Result<String, AppError> {
+    let request = TicketRequest {
+        filename: "a.png".into(),
+        content_type: "image/png".into(),
+        byte_size: 12,
+    };
+    let ticket = state
+        .storage
+        .direct_upload(&Scope::new(), DirectUpload::new("docs", &request))
+        .await
+        .map_err(|error| error.field("file"))?;
+    Ok(ticket.url)
 }
 
 async fn widgets(State(state): State<AppState>) -> Html<String> {
@@ -342,7 +370,10 @@ async fn boot(locale: Option<&str>) -> TestApp {
     let mut builder = TestApp::builder()
         .config("app.title", "Shop")
         .config("app.url", "https://shop.example.com/")
-        .config("mail.from", "Shop <noreply@shop.example.com>");
+        .config("mail.from", "Shop <noreply@shop.example.com>")
+        .config("storage.default", "files")
+        .config("storage.disks.files.driver", "local")
+        .config("storage.disks.files.root", "storage/files");
     if let Some(locale) = locale {
         builder = builder.config("app.locale", locale);
     }
@@ -569,6 +600,21 @@ async fn the_storage_field_errors_in_both_languages() {
         ),
     ];
     let app = boot(None).await;
+    app.get("/shop/storage/too_many_tickets")
+        .await
+        .assert_status(429)
+        .assert_json(
+            "/errors/cover/0",
+            "too many uploads waiting: finish or discard the ones in progress",
+        );
+    app.get("/shop/storage/too_many_tickets")
+        .header("x-lang", "pt-BR")
+        .await
+        .assert_status(429)
+        .assert_json(
+            "/errors/cover/0",
+            "Há envios demais esperando. Termine ou descarte os que estão em andamento.",
+        );
     for (kind, en, pt) in cases {
         let path = format!("/shop/storage/{kind}");
         app.get(&path)
@@ -622,6 +668,80 @@ async fn the_bell_and_the_upload_in_both_languages() {
         .await
         .assert_ok()
         .assert_see("Nenhuma notificação.");
+}
+
+// -- The messages of a file field ------------------------------------------------------------
+
+#[rwfw_macros::test]
+async fn the_form_and_the_put_of_an_upload_speak_the_locale() {
+    let app = boot(None).await;
+    let file = |form: Multipart, name: &str| form.file(name, "a.txt", "text/plain", "a");
+    let many =
+        |name: &str, count: usize| (0..count).fold(Multipart::new(), |form, _| file(form, name));
+    let long = "a".repeat(65 * 1024);
+    let cases = [
+        (
+            Multipart::new(),
+            "main",
+            "choose a file",
+            "Escolha um arquivo.",
+        ),
+        (
+            file(Multipart::new(), "other"),
+            "other",
+            "this field does not take a file",
+            "Este campo não aceita arquivo.",
+        ),
+        (
+            many("main", 2),
+            "main",
+            "send one file",
+            "Envie um arquivo só.",
+        ),
+        (
+            many("docs", 3),
+            "docs",
+            "send at most 2 files",
+            "Envie no máximo 2 arquivos.",
+        ),
+        (
+            Multipart::new().text("title", &long),
+            "title",
+            "the text is longer than 64 KiB",
+            "O texto passa de 64 KiB.",
+        ),
+    ];
+    for (form, field, en, pt) in cases {
+        let pointer = format!("/errors/{field}/0");
+        app.post("/shop/attach")
+            .multipart(form.clone())
+            .await
+            .assert_status(422)
+            .assert_json(&pointer, en);
+        app.post("/shop/attach")
+            .header("x-lang", "pt-BR")
+            .multipart(form)
+            .await
+            .assert_status(422)
+            .assert_json(&pointer, pt);
+    }
+
+    let url = app.get("/shop/ticket").await.assert_ok().text();
+    for (language, message) in [
+        ("en", "the file does not match its upload ticket"),
+        (
+            "pt-BR",
+            "O arquivo não é o mesmo que foi escolhido. Envie o arquivo de novo.",
+        ),
+    ] {
+        app.put(&url)
+            .header("x-lang", language)
+            .header("content-length", "1")
+            .body("a", "text/plain")
+            .await
+            .assert_status(400)
+            .assert_json("/errors/file/0", message);
+    }
 }
 
 // -- The framework's own routes ---------------------------------------------------------------
