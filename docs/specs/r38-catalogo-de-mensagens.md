@@ -187,6 +187,9 @@ RwfwApp::new(config).locale(
   3. `app.locale`.
 
   O job `auth.link_request` também carimba o locale de quem pediu, porque é ele que envia o e-mail do link.
+- **A notificação** (acréscimo de 24/12/2026) fala o idioma do `Recipient::locale(..)`, depois o de quem enviou e por
+  fim o `app.locale`. O `to_database`, o `to_mail` e os canais do app rodam nele. Sem isso, o e-mail que passa pelo job
+  da notificação sairia sempre em `app.locale`, ao contrário do enviado direto.
 
   O `account_exists` e o `sso_only` vão ao dono do e-mail e usam `app.locale`, nunca o locale de quem disparou.
 
@@ -311,7 +314,8 @@ RwfwApp::new(config).locale(
   - o JSON `errors` e os flashes de cada rota;
   - o `error` do JSON.
 
-  Depois da migração, sem `app.locale`, o resultado é igual byte a byte.
+  Depois da migração, sem `app.locale`, o resultado é igual byte a byte, menos o `<html lang>` do layout base do demo,
+  que era `pt-br` fixo sobre textos em inglês e passa a dizer o locale.
 - **Busca:**
   - a ordem idioma → camada;
   - o `en` do app contra o `pt-BR` do framework;
