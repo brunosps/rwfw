@@ -299,9 +299,10 @@ impl RwfwApp {
 
     /// Serve another host from this process with a router of its own, without the app's
     /// layers: no session, CSRF, flash, security headers, `/health` or framework routes. The
-    /// router gets the app's state and the infrastructure every request of the app runs in: the
-    /// `ClientIp` and the app's clock (the `TestApp`'s, with `travel`, in a test). It shares the
-    /// server and its graceful shutdown; the app adds its own tower layers to it.
+    /// router gets the app's state and the infrastructure every request of the app runs in:
+    /// `app.locale` as the current locale, the `ClientIp` and the app's clock (the `TestApp`'s,
+    /// with `travel`, in a test). It shares the server and its graceful shutdown; the app adds
+    /// its own tower layers to it.
     ///
     /// `pattern` is a host (`files.example.com`) or `*.` and a domain (`*.example.com`), which
     /// matches any subdomain at any depth, not the apex. The `Host` header decides (the URI's

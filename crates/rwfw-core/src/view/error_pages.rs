@@ -71,6 +71,7 @@ impl ErrorPages {
 
 /// The request, as far as the page needs it.
 struct Asked {
+    head: bool,
     /// Only a GET or a HEAD that failed by its own URL loses its `back`.
     reads: bool,
     path_and_query: String,
@@ -94,6 +95,7 @@ impl Asked {
                 .map(str::to_string)
         };
         Some(Self {
+            head: request.method() == Method::HEAD,
             reads: matches!(*request.method(), Method::GET | Method::HEAD),
             path_and_query: request
                 .uri()
@@ -112,21 +114,26 @@ impl Asked {
     }
 }
 
-/// Whether a request for `path` with `headers` gets an HTML page when it fails.
-fn wants_page(path: &str, headers: &HeaderMap) -> bool {
-    let skipped = ["/assets", "/vendor", "/__rwfw", "/health"]
+/// Whether no request for `path` gets a page.
+fn is_skipped(path: &str) -> bool {
+    ["/assets", "/vendor", "/__rwfw", "/health"]
         .iter()
         .any(|prefix| {
             path == *prefix
                 || path
                     .strip_prefix(prefix)
                     .is_some_and(|rest| rest.starts_with('/'))
-        });
+        })
+}
+
+/// Whether a request for `path` with `headers` gets an HTML page when it fails. The headers it
+/// reads are the ones of [`vary_if_stored`].
+fn wants_page(path: &str, headers: &HeaderMap) -> bool {
     let html = headers
         .get(ACCEPT)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|accept| accept.to_ascii_lowercase().contains("text/html"));
-    !skipped
+    !is_skipped(path)
         && html
         && !crate::flash::wants_json(path, headers)
         && !headers.contains_key(TURBO_FRAME)
@@ -154,8 +161,11 @@ pub(crate) async fn layer(
     next: Next,
 ) -> Response {
     let Some(asked) = Asked::of(&request) else {
+        let skipped = is_skipped(request.uri().path());
         let mut response = next.run(request).await;
-        if response.extensions().get::<ErrorInfo>().is_some() {
+        // What another request for this URL gets as a page.
+        let error = response.extensions().get::<ErrorInfo>().is_some() || is_router_miss(&response);
+        if error && !skipped {
             vary_if_stored(response.headers_mut());
         }
         return response;
@@ -270,8 +280,17 @@ impl ErrorPages {
                 .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
         }
         vary_if_stored(&mut parts.headers);
-        // The body goes on a HEAD too: axum takes its length and drops it.
-        let mut page = Response::from_parts(parts, Body::from(html));
+        // A HEAD has the length of the page and no body. This layer is outside the routes, where
+        // axum does that.
+        let body = if asked.head {
+            parts
+                .headers
+                .insert(CONTENT_LENGTH, HeaderValue::from(html.len()));
+            Body::empty()
+        } else {
+            Body::from(html)
+        };
+        let mut page = Response::from_parts(parts, body);
         // The page renders outside the CSP layer of the app, so it asks for the same header: the
         // policy with the import map's hash, or as the config has it.
         if let Some(csp) = &self.hashed_csp {
@@ -309,15 +328,18 @@ impl ErrorPages {
     }
 }
 
-/// The same URL answers a page or JSON by the `Accept`, so an error the app lets a cache keep
-/// says so.
+/// The same URL answers a page, JSON or nothing by the headers [`wants_page`] reads, so an error
+/// a cache may keep names them. Without a `Cache-Control` a cache keeps a 404 too.
 fn vary_if_stored(headers: &mut HeaderMap) {
     let stored = headers
         .get(CACHE_CONTROL)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| !value.contains("no-store"));
+        .is_none_or(|value| !value.contains("no-store"));
     if stored {
-        headers.append(VARY, HeaderValue::from_static("Accept"));
+        headers.append(
+            VARY,
+            HeaderValue::from_static("Accept, Turbo-Frame, X-Rwfw-Refresh, X-Rwfw-Block"),
+        );
     }
 }
 
@@ -429,6 +451,7 @@ mod tests {
 
     fn asked(method: Method, uri: &str, referer: Option<&str>) -> Asked {
         Asked {
+            head: method == Method::HEAD,
             reads: matches!(method, Method::GET | Method::HEAD),
             path_and_query: uri.to_string(),
             host: Some("app.test".to_string()),

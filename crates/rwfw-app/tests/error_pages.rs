@@ -2,6 +2,7 @@
 //! and never the `csrf_token`, and the app's own routes answer with the stable code.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::Router;
 use axum::routing::get;
@@ -11,9 +12,15 @@ use rwfw_core::module::Module;
 use rwfw_core::routes::declare;
 use rwfw_core::testing::{TestApp, UserFactory};
 
-/// A `web/` with an error template that shows what the page got.
+/// A `web/` with an error template that shows what the page got, one per call: the tests run in
+/// parallel.
 fn web() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rwfw_app_error_pages_{}", std::process::id()));
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "rwfw_app_error_pages_{}_{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     let templates = dir.join("templates/errors");
     std::fs::create_dir_all(&templates).unwrap();
     std::fs::write(

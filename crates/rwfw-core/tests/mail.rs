@@ -1809,6 +1809,8 @@ async fn the_envelope_and_failed_run_in_the_mails_language(app: TestApp) {
             .unwrap();
         assert_eq!(mail.ledger(id).await.subject, name);
         assert_eq!(app.jobs().run_due().await.dead(), 1);
+        // `failed` runs in the next pass.
+        app.jobs().run_due().await.assert_all_completed();
         let spoken = SPOKEN.lock().unwrap().clone();
         assert!(
             spoken.contains(&(email.to_string(), name.to_string())),

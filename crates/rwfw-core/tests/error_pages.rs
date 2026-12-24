@@ -278,21 +278,29 @@ async fn the_page_is_not_cached_unless_the_app_says_so() {
 }
 
 #[tokio::test]
-async fn an_error_a_cache_may_keep_says_it_varies_by_accept() {
+async fn an_error_a_cache_may_keep_says_what_it_varies_by() {
     let app = boot().await;
     let varies = |response: &TestResponse| {
         response
             .headers()
             .get_all("vary")
             .iter()
-            .any(|value| value == "Accept")
+            .any(|value| value == "Accept, Turbo-Frame, X-Rwfw-Refresh, X-Rwfw-Block")
     };
     let page = html(&app, "/ep/stored404").await;
     assert!(is_html(&page) && varies(&page), "{:?}", page.headers());
     let json = app.get("/ep/stored404").accept_json().send().await;
     assert_eq!(json.json_value()["code"], "not_found");
     assert!(varies(&json), "{:?}", json.headers());
+    // Without a `Cache-Control`, a cache may keep a 404; and the empty 404 is a page for others.
+    for path in ["/ep/not_found", "/ep/cached404", "/nowhere"] {
+        let other = app.get(path).accept_json().send().await;
+        assert!(varies(&other), "{path}: {:?}", other.headers());
+    }
+    // A page that is never stored, and a path no request gets a page for.
     assert!(!varies(&html(&app, "/ep/not_found").await));
+    let asset = app.get("/assets/none.js").accept_json().send().await;
+    assert!(!varies(&asset), "{:?}", asset.headers());
 }
 
 #[tokio::test]

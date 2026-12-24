@@ -60,7 +60,7 @@ A Mailable is a type with the mail's data, which go in its job, and an `impl Mai
 | `envelope(&self)` | at the enqueue and in the worker | recipients, subject, sender and headers, from the value alone |
 | `context(&self, ctx)` | in the worker, on each attempt | reads the database, attaches files, and returns the template's context |
 | `preview()` | on the dev page and in tests | a sample value |
-| `locale(&self)` | in the worker | the language of the mail; `None` by default |
+| `locale(&self)` | at the enqueue and in the worker | the language of the mail, from the value alone; `None` by default |
 | `failed(self, ctx, failure)` | when the mail dies | the compensation; nothing by default |
 
 `MailContext` has `state()`, `db()` (the job's `ScopedDb`, with the tenant and the user of whoever enqueued),

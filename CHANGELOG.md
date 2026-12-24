@@ -38,10 +38,6 @@ Messages by locale and error pages (R38). See [docs/I18N.md](docs/I18N.md) and [
 - `Envelope::subject` drops NUL (a line break already became a space).
 - `Mailable::envelope` runs in the mail's language, at the enqueue and in the death hook too. (R38)
 
-### Fixed
-
-- `AppError::Internal(..).message(..)`, and the same on `BadGateway`, log the cause, which was lost.
-
 ## 0.1.0-alpha.31 (2026-12-24)
 
 ### Changed
