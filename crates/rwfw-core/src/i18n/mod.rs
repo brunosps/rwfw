@@ -15,7 +15,7 @@
 //!
 //! The files are `yaml` (the YAML reader), `catalog` (the layers, the lookup, the text and the
 //! reaction), `plural`, `function` (`t()` in the templates), `layer` (the locale of a request),
-//! `check` (the boot's check) and `testing`.
+//! `check` (the boot's check), `validation` (the field errors) and `testing`.
 
 mod catalog;
 mod check;
@@ -25,17 +25,20 @@ mod layer;
 mod locale;
 mod plural;
 pub mod testing;
+mod validation;
 mod yaml;
 
 pub use catalog::{Catalog, CatalogError};
 pub use check::{KeyCheckError, KeyProblem};
 pub use locale::{ForUser, Locale, LocaleResolver, current};
+pub use validation::translate_errors;
 
 pub(crate) use catalog::{ModuleSource, Policy, Sources};
 pub(crate) use check::check;
 pub(crate) use function::{CatalogCell, t_function};
-pub(crate) use layer::{first_phase, second_phase, warn_if_prop_differs};
+pub(crate) use layer::{chosen, finish, first_phase, refine, second_phase, warn_if_prop_differs};
 pub(crate) use locale::I18n;
+pub(crate) use validation::{label, validator_message};
 
 /// The framework's own catalogs, for [`Sources`](catalog::Sources).
 pub(crate) fn framework_files() -> Vec<catalog::RawFile> {
@@ -119,51 +122,21 @@ macro_rules! i18n_key {
 #[doc(inline)]
 pub use crate::i18n_key as key;
 
-/// The title and the text of the error page for `code`, in `locale`.
-///
-/// **Temporary (stage 0 of R38):** the English texts of the framework's codes, so the error
-/// pages (stage B) do not wait for the catalog (stage A). Stage C turns this into a lookup of
-/// `errors.<code>` (the app's) and then `rwfw.errors.<code>`, falling back to the status's code.
+/// The title and the text of the error page for `code`, in `locale`: the app's `errors.<code>`,
+/// then the framework's `rwfw.errors.<code>`, then the text of the status. Each of the two is
+/// looked up by itself, and a code of the app without texts is not a missing key.
 pub(crate) fn error_text(locale: &Locale, code: &str, status: u16) -> (String, String) {
-    let _ = locale;
-    let code = match code {
-        "not_found" | "unauthorized" | "forbidden" | "validation" | "bad_request" | "conflict"
-        | "bad_gateway" | "too_large" | "internal" | "rate_limited" | "unavailable" | "csrf"
-        | "method_not_allowed" => code,
-        _ => status_code(status),
+    let part = |name: &str| {
+        let key = [
+            format!("errors.{code}.{name}"),
+            format!("rwfw.errors.{code}.{name}"),
+        ]
+        .into_iter()
+        .find(|key| locale.catalog().describe(locale.tag(), key).is_some())
+        .unwrap_or_else(|| format!("rwfw.errors.{}.{name}", status_code(status)));
+        locale.t(&key)
     };
-    let (title, text) = match code {
-        "not_found" => ("Page not found", "The page you asked for does not exist."),
-        "unauthorized" => ("Sign in", "Sign in to see this page."),
-        "forbidden" => ("Access denied", "You do not have access to this page."),
-        "validation" | "bad_request" => (
-            "Something is not right",
-            "The request could not be understood. Check what you sent and try again.",
-        ),
-        "conflict" => (
-            "This changed",
-            "What you tried to change is in another state now. Reload the page and try again.",
-        ),
-        "too_large" => (
-            "Too large",
-            "What you sent is larger than this page accepts.",
-        ),
-        "rate_limited" => ("Too many attempts", "Wait a moment and try again."),
-        "unavailable" | "bad_gateway" => (
-            "Temporarily unavailable",
-            "The service is busy right now. Try again in a moment.",
-        ),
-        "csrf" => (
-            "Page expired",
-            "This page was open for too long. Go back, reload it and try again.",
-        ),
-        "method_not_allowed" => ("Not allowed", "This address does not accept that request."),
-        _ => (
-            "Something went wrong",
-            "An error on our side stopped this page. Try again in a moment.",
-        ),
-    };
-    (title.to_string(), text.to_string())
+    (part("title"), part("text"))
 }
 
 /// The framework's code for a status without one of its own.
@@ -209,7 +182,12 @@ mod tests {
 
     #[test]
     fn an_app_code_without_texts_takes_its_status() {
-        let locale = Locale::fixed("en");
+        let sources = Sources {
+            framework: framework_files(),
+            ..Sources::default()
+        };
+        let catalog = Catalog::load(sources, Policy::default()).unwrap();
+        let locale = Locale::new("en", catalog);
         assert_eq!(
             error_text(&locale, "project_archived", 409),
             error_text(&locale, "conflict", 409)

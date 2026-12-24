@@ -1058,9 +1058,10 @@ impl RwfwApp {
                 app_hosts: Arc::new(app_hosts),
             })
         };
-        let error_pages = state.config.error_pages().then(|| {
-            crate::view::error_pages::ErrorPages::new(&state, &security, uses_import_map)
-        });
+        let error_pages = state
+            .config
+            .error_pages()
+            .then(|| crate::view::error_pages::ErrorPages::new(&state, &security, uses_import_map));
         Ok(App {
             router,
             state,

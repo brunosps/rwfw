@@ -34,9 +34,8 @@ fn expand(dir: &LitStr) -> syn::Result<proc_macro2::TokenStream> {
     let mut files: Vec<(String, String)> = Vec::new();
     if root.is_dir() {
         for entry in walkdir::WalkDir::new(&root).follow_links(true) {
-            let entry = entry.map_err(|error| {
-                syn::Error::new(dir.span(), format!("embed_locales!: {error}"))
-            })?;
+            let entry = entry
+                .map_err(|error| syn::Error::new(dir.span(), format!("embed_locales!: {error}")))?;
             if !entry.file_type().is_file() {
                 continue;
             }

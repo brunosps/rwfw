@@ -73,6 +73,21 @@ impl Locale {
         &self.tag
     }
 
+    /// Run `future` with this locale as [`current`]: what it translates, and the mail it
+    /// enqueues, speak it. For a mail to someone other than who asked for it:
+    ///
+    /// ```ignore
+    /// state.default_locale().scope(state.mail.send_in(&db, notice)).await?;
+    /// ```
+    pub async fn scope<F: Future>(self, future: F) -> F::Output {
+        scope(self, future).await
+    }
+
+    /// [`scope`](Self::scope) for code that does not await, such as a render.
+    pub(crate) fn sync_scope<R>(&self, run: impl FnOnce() -> R) -> R {
+        CURRENT.sync_scope(self.clone(), run)
+    }
+
     /// The catalog this locale translates with.
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
@@ -162,7 +177,8 @@ impl LocaleResolver {
     }
 
     /// The first phase: from the request alone, synchronous. It runs on every request but
-    /// `/assets`, `/vendor`, `/__rwfw` and `/health`.
+    /// `/assets`, `/vendor`, `/health` and `/__rwfw`, where it runs only for the routes that show
+    /// text to the user (the bell, the reactive actions and the storage).
     pub fn from_request(
         mut self,
         resolve: impl Fn(&Parts) -> Option<String> + Send + Sync + 'static,
@@ -214,9 +230,7 @@ impl I18n {
     /// `app.locale` otherwise.
     pub(crate) fn locale_for(&self, tag: Option<&str>) -> Locale {
         match tag {
-            Some(tag) if self.catalog.has_catalog(tag) => {
-                Locale::new(tag, self.catalog.clone())
-            }
+            Some(tag) if self.catalog.has_catalog(tag) => Locale::new(tag, self.catalog.clone()),
             _ => self.default.clone(),
         }
     }
@@ -235,8 +249,14 @@ mod tests {
         };
         let sources = Sources {
             framework: vec![
-                file("en", "k:\n  hi: \"Hi, {name}\"\n  n:\n    one: \"{count} thing\"\n    other: \"{count} things\"\n"),
-                file("pt-BR", "k:\n  n:\n    one: \"{count} coisa\"\n    other: \"{count} coisas\"\n"),
+                file(
+                    "en",
+                    "k:\n  hi: \"Hi, {name}\"\n  n:\n    one: \"{count} thing\"\n    other: \"{count} things\"\n",
+                ),
+                file(
+                    "pt-BR",
+                    "k:\n  n:\n    one: \"{count} coisa\"\n    other: \"{count} coisas\"\n",
+                ),
             ],
             ..Sources::default()
         };

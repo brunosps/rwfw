@@ -179,10 +179,7 @@ fn web(files: &[(&str, &str)]) -> PathBuf {
 }
 
 async fn html(app: &TestApp, path: &str) -> TestResponse {
-    app.get(path)
-        .header("accept", "text/html")
-        .send()
-        .await
+    app.get(path).header("accept", "text/html").send().await
 }
 
 fn is_html(response: &TestResponse) -> bool {
@@ -195,13 +192,33 @@ const STATUSES: [(&str, u16, &str, &str); 11] = [
     ("/ep/not_found", 404, "not_found", "Page not found"),
     ("/ep/unauthorized", 401, "unauthorized", "Sign in"),
     ("/ep/forbidden", 403, "forbidden", "Access denied"),
-    ("/ep/bad_request", 400, "bad_request", "Something is not right"),
+    (
+        "/ep/bad_request",
+        400,
+        "bad_request",
+        "Something is not right",
+    ),
     ("/ep/conflict", 409, "conflict", "This changed"),
-    ("/ep/validation", 422, "validation", "Something is not right"),
+    (
+        "/ep/validation",
+        422,
+        "validation",
+        "Something is not right",
+    ),
     ("/ep/too_large", 413, "too_large", "Too large"),
     ("/ep/rate", 429, "rate_limited", "Too many attempts"),
-    ("/ep/unavailable", 503, "unavailable", "Temporarily unavailable"),
-    ("/ep/bad_gateway", 502, "bad_gateway", "Temporarily unavailable"),
+    (
+        "/ep/unavailable",
+        503,
+        "unavailable",
+        "Temporarily unavailable",
+    ),
+    (
+        "/ep/bad_gateway",
+        502,
+        "bad_gateway",
+        "Temporarily unavailable",
+    ),
     ("/ep/internal", 500, "internal", "Something went wrong"),
 ];
 
@@ -261,9 +278,18 @@ async fn the_apps_own_error_brings_its_sentence_and_its_details() {
     let app = boot().await;
     let page = html(&app, "/ep/public").await;
     assert_eq!(page.status(), StatusCode::CONFLICT);
-    assert!(page.text().contains("The project is archived."), "{}", page.text());
+    assert!(
+        page.text().contains("The project is archived."),
+        "{}",
+        page.text()
+    );
 
-    let json = app.get("/ep/public").accept_json().send().await.json_value();
+    let json = app
+        .get("/ep/public")
+        .accept_json()
+        .send()
+        .await
+        .json_value();
     assert_eq!(json["code"], "project_archived");
     assert_eq!(json["error"], "The project is archived.");
     assert_eq!(json["details"]["managers"][1], "Bruno");
@@ -275,7 +301,10 @@ async fn the_apps_own_error_brings_its_sentence_and_its_details() {
     )]);
     let app = boot_with(TestApp::builder(), Some(web)).await;
     let page = html(&app, "/ep/public").await;
-    assert_eq!(page.text(), "409|project_archived|The project is archived.|Ana,Bruno");
+    assert_eq!(
+        page.text(),
+        "409|project_archived|The project is archived.|Ana,Bruno"
+    );
     // Another error has neither.
     let page = html(&app, "/ep/unauthorized").await;
     assert_eq!(page.text(), "401|unauthorized||");
@@ -351,12 +380,20 @@ async fn head_gets_the_status_and_the_headers_without_a_body_and_a_405_keeps_all
         .await;
     assert_eq!(wrong.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert!(is_html(&wrong));
-    assert!(wrong.header("allow").is_some_and(|allow| allow.contains("GET")));
+    assert!(
+        wrong
+            .header("allow")
+            .is_some_and(|allow| allow.contains("GET"))
+    );
     assert!(wrong.text().contains("Not allowed"), "{}", wrong.text());
 
     let wrong = html(&app, "/ep/post_only").await;
     assert_eq!(wrong.status(), StatusCode::METHOD_NOT_ALLOWED);
-    assert!(wrong.header("allow").is_some_and(|allow| allow.contains("POST")));
+    assert!(
+        wrong
+            .header("allow")
+            .is_some_and(|allow| allow.contains("POST"))
+    );
 }
 
 #[tokio::test]
@@ -365,7 +402,11 @@ async fn a_router_404_with_no_body_is_a_page_and_an_asset_stays_empty() {
     let missing = html(&app, "/nowhere").await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     assert!(is_html(&missing));
-    assert!(missing.text().contains("Page not found"), "{}", missing.text());
+    assert!(
+        missing.text().contains("Page not found"),
+        "{}",
+        missing.text()
+    );
     // A handler's bare status is the same.
     let bare = html(&app, "/ep/bare404").await;
     assert!(is_html(&bare), "{:?}", bare.header("content-type"));
@@ -537,11 +578,7 @@ async fn a_body_over_the_limit_is_a_413_in_the_method_override_and_in_input() {
 
 #[tokio::test]
 async fn a_template_error_in_development_keeps_its_diagnosis() {
-    let app = boot_with(
-        TestApp::builder().config("env", "development"),
-        None,
-    )
-    .await;
+    let app = boot_with(TestApp::builder().config("env", "development"), None).await;
     let page = html(&app, "/ep/page").await;
     assert_eq!(page.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let text = page.text();
@@ -558,10 +595,16 @@ async fn a_page_that_does_not_render_falls_to_the_fixed_one_and_logs() {
     assert_eq!(page.status(), StatusCode::CONFLICT);
     assert!(is_html(&page));
     let text = page.text();
-    assert!(text.contains("<h1>409</h1>") && text.contains("Conflict"), "{text}");
+    assert!(
+        text.contains("<h1>409</h1>") && text.contains("Conflict"),
+        "{text}"
+    );
     assert!(!text.contains("zzz"), "{text}");
     let line = logs.line("the error page did not render");
-    assert!(line.contains("ERROR") && line.contains("rwfw::view"), "{line}");
+    assert!(
+        line.contains("ERROR") && line.contains("rwfw::view"),
+        "{line}"
+    );
 }
 
 #[tokio::test]
@@ -586,7 +629,9 @@ async fn rebuild(request: Request, next: Next) -> Response {
     let (mut parts, _body) = response.into_parts();
     parts.headers.remove("content-length");
     if wants_html_body {
-        parts.headers.insert("content-type", "text/html".parse().unwrap());
+        parts
+            .headers
+            .insert("content-type", "text/html".parse().unwrap());
         Response::from_parts(parts, axum::body::Body::from("<p>the app's own 404</p>"))
     } else {
         parts
@@ -640,7 +685,10 @@ async fn the_page_gets_the_csp_with_the_hash_of_its_import_map() {
         ),
     ]);
     let app = boot_with(
-        TestApp::builder().config("security.content_security_policy", STRICT_CONTENT_SECURITY_POLICY),
+        TestApp::builder().config(
+            "security.content_security_policy",
+            STRICT_CONTENT_SECURITY_POLICY,
+        ),
         Some(web),
     )
     .await;
@@ -649,7 +697,10 @@ async fn the_page_gets_the_csp_with_the_hash_of_its_import_map() {
         assert_eq!(page.status(), StatusCode::NOT_FOUND, "{path}");
         let text = page.text();
         let open = "<script type=\"importmap\" data-turbo-track=\"reload\">";
-        let start = text.find(open).unwrap_or_else(|| panic!("{path}: no import map: {text}")) + open.len();
+        let start = text
+            .find(open)
+            .unwrap_or_else(|| panic!("{path}: no import map: {text}"))
+            + open.len();
         let end = start + text[start..].find("</script>").expect("the script closes");
         let hash = base64::engine::general_purpose::STANDARD
             .encode(Sha256::digest(text[start..end].as_bytes()));
@@ -664,7 +715,10 @@ async fn the_page_gets_the_csp_with_the_hash_of_its_import_map() {
 
 #[tokio::test]
 async fn the_page_gets_the_configured_csp_when_it_has_no_import_map() {
-    let app = TestApp::builder().config("security.content_security_policy", STRICT_CONTENT_SECURITY_POLICY);
+    let app = TestApp::builder().config(
+        "security.content_security_policy",
+        STRICT_CONTENT_SECURITY_POLICY,
+    );
     let app = boot_with(app, None).await;
     let page = html(&app, "/ep/not_found").await;
     assert_eq!(

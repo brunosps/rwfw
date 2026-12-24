@@ -1,0 +1,8 @@
+# O `<x-upload>`: o que o upload.js mostra, pelos `data-*`.
+rwfw:
+  upload:
+    empty: "O arquivo está vazio."
+    failed: "Não foi possível enviar. Tente de novo."
+    uploading: "Enviando…"
+    busy: "Espere o envio terminar."
+    noscript: "Para enviar um arquivo, ative o JavaScript."

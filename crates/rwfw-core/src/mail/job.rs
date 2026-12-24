@@ -20,6 +20,10 @@ pub struct MailJob<M> {
     /// to an address that is refused does not loop.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) from_failed: bool,
+    /// The locale of who enqueued it (the request's), for a Mailable without its own. A job of
+    /// before has none, and takes `app.locale`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) locale: Option<String>,
 }
 
 impl<M: Mailable> Job for MailJob<M> {
@@ -128,4 +132,22 @@ pub(crate) fn off_names(
         .filter(|registration| !registration.is_on(config))
         .map(|registration| registration.name)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_enqueued_before_the_locale_is_still_read() {
+        let id = MailId::new();
+        let job: MailJob<String> = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "message_id": "<a@example.com>",
+            "data": "x",
+        }))
+        .unwrap();
+        assert_eq!(job.locale, None);
+        assert!(!job.from_failed);
+    }
 }

@@ -153,7 +153,10 @@ async fn imported(State(state): State<AppState>) -> Response {
     page(&state, "shop/imported.html.j2", minijinja::context! {})
 }
 
-async fn computed(State(state): State<AppState>, axum::extract::Path(key): axum::extract::Path<String>) -> Response {
+async fn computed(
+    State(state): State<AppState>,
+    axum::extract::Path(key): axum::extract::Path<String>,
+) -> Response {
     page(
         &state,
         "shop/computed.html.j2",
@@ -249,7 +252,11 @@ async fn in_a_page_only_the_arguments_are_escaped() {
 #[rwfw_macros::test]
 async fn in_a_plain_text_template_nothing_is_escaped() {
     let app = app_with("pt-BR", Shop::pt_only(), None).await;
-    let body = app.get("/shop/note?who=%3Cb%3E%26").await.assert_ok().text();
+    let body = app
+        .get("/shop/note?who=%3Cb%3E%26")
+        .await
+        .assert_ok()
+        .text();
     assert_eq!(body, "Olá, <b>&!");
 }
 
@@ -287,9 +294,8 @@ async fn a_response_that_is_not_html_has_no_content_language() {
 async fn the_apps_embed_overrides_the_module() {
     let embed = TemplateEmbed::new(
         |name| {
-            (name == "pt-BR.yaml").then(|| {
-                Cow::Borrowed(b"shop:\n  apostrophe: \"Do app\"\n".as_slice())
-            })
+            (name == "pt-BR.yaml")
+                .then(|| Cow::Borrowed(b"shop:\n  apostrophe: \"Do app\"\n".as_slice()))
         },
         || vec![Cow::Borrowed("pt-BR.yaml")],
     );
@@ -331,7 +337,10 @@ async fn the_apps_files_on_disk_override_the_module() {
             run_migrations,
         )
         .await;
-    app.get("/shop/bare").await.assert_ok().assert_see("Do disco");
+    app.get("/shop/bare")
+        .await
+        .assert_ok()
+        .assert_see("Do disco");
 }
 
 // -- The reaction to a missing key ------------------------------------------------------------
@@ -401,7 +410,10 @@ fn header_resolver() -> LocaleResolver {
 #[rwfw_macros::test]
 async fn the_first_phase_chooses_by_the_request() {
     let app = app_with("en", Shop::with_locales(EN_AND_PT), Some(header_resolver())).await;
-    assert_eq!(app.get("/shop/rust").await.assert_ok().text(), "Rust says Z");
+    assert_eq!(
+        app.get("/shop/rust").await.assert_ok().text(),
+        "Rust says Z"
+    );
 
     let pt = app.get("/shop/rust").header("x-locale", "pt-BR").await;
     assert_eq!(pt.assert_ok().text(), "Rust diz Z");
@@ -448,14 +460,20 @@ async fn a_module_key_outside_its_prefix_stops_the_boot() {
     const STRAY: &[(&str, &str)] = &[("en.yaml", "shop:\n  ok: fine\nauth:\n  login: no\n")];
     let error = boot_error("en", Shop::with_locales(STRAY)).await;
     assert!(error.contains("outside its own `shop.*`"), "{error}");
-    assert!(error.contains("`auth.login`") && error.contains("en.yaml:4"), "{error}");
+    assert!(
+        error.contains("`auth.login`") && error.contains("en.yaml:4"),
+        "{error}"
+    );
 }
 
 #[rwfw_macros::test]
 async fn a_catalog_that_does_not_parse_stops_the_boot_with_its_line() {
     const BAD: &[(&str, &str)] = &[("en.yaml", "shop:\n  ok: fine\n  count: 12\n")];
     let error = boot_error("en", Shop::with_locales(BAD)).await;
-    assert!(error.contains("en.yaml:3") && error.contains("a number"), "{error}");
+    assert!(
+        error.contains("en.yaml:3") && error.contains("a number"),
+        "{error}"
+    );
 }
 
 #[rwfw_macros::test]

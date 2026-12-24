@@ -97,8 +97,16 @@ pub(crate) async fn run<M: Mailable>(job: MailJob<M>, ctx: JobContext) -> Result
         }
     }
 
-    // 2. The envelope, routed.
-    let envelope = job.data.envelope();
+    // 2. The envelope, routed. The envelope, the context and the templates run in the mail's
+    // locale.
+    let locale = render::template_tag(
+        M::NAME,
+        job.data.locale(),
+        job.locale.as_deref(),
+        state.default_locale().tag(),
+    );
+    let speaks = state.i18n.locale_for(locale.as_deref());
+    let envelope = speaks.sync_scope(|| job.data.envelope());
     let addresses: Vec<Address> = envelope.recipients().cloned().collect();
     let clean = |text: &str| scrub(text, &addresses);
     let config = &mail.config;
@@ -181,17 +189,6 @@ pub(crate) async fn run<M: Mailable>(job: MailJob<M>, ctx: JobContext) -> Result
     }
 
     // 4. The context, the render and the message.
-    let locale = job
-        .data
-        .locale()
-        .and_then(|tag| match render::locale_tag(&tag) {
-            Some(tag) => Some(tag),
-            None => {
-                tracing::warn!(target: TARGET, mail = M::NAME, locale = %tag,
-                "the locale is not a BCP 47 tag; the mail goes without one");
-                None
-            }
-        });
     let mut mctx = MailContext {
         state: state.clone(),
         db: ctx.db().clone(),
@@ -200,7 +197,7 @@ pub(crate) async fn run<M: Mailable>(job: MailJob<M>, ctx: JobContext) -> Result
         locale: locale.clone(),
         attachments: Vec::new(),
     };
-    let value = match job.data.context(&mut mctx).await {
+    let value = match speaks.clone().scope(job.data.context(&mut mctx)).await {
         Ok(value) => value,
         Err(error) => match error.kind {
             MailErrorKind::Skip(why) => {
@@ -258,7 +255,10 @@ pub(crate) async fn run<M: Mailable>(job: MailJob<M>, ctx: JobContext) -> Result
         Ok(context) => context,
         Err(error) => return Err(failed_render(error).await),
     };
-    let parts = match render::render_templates(&state.view, &templates, &context) {
+    let rendered = speaks.sync_scope(|| {
+        render::render_templates(&state.view, &templates, &context, envelope.subject_line())
+    });
+    let parts = match rendered {
         Ok(parts) => parts,
         Err(error) => return Err(failed_render(error).await),
     };

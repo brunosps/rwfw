@@ -429,7 +429,15 @@ impl AppError {
 }
 
 impl IntoResponse for AppError {
-    fn into_response(self) -> Response {
+    fn into_response(mut self) -> Response {
+        // The messages that are keys, in the request's language: the JSON, the flash and the
+        // page get the sentences. A socket's reply (`parts`) is not translated.
+        match &mut self {
+            AppError::Validation(errors) | AppError::TooManyRequests { errors, .. } => {
+                crate::i18n::translate_errors(errors)
+            }
+            _ => {}
+        }
         match &self {
             AppError::Internal(err) => tracing::error!(error = %err, "Internal server error"),
             AppError::BadGateway(err) => tracing::error!(error = %err, "Bad gateway"),
@@ -678,7 +686,11 @@ mod tests {
             (AppError::Forbidden("no".into()), "no", "forbidden"),
             (AppError::BadRequest("bad".into()), "bad", "bad_request"),
             (AppError::Conflict("busy".into()), "busy", "conflict"),
-            (AppError::BadGateway("secret".into()), "Bad gateway", "bad_gateway"),
+            (
+                AppError::BadGateway("secret".into()),
+                "Bad gateway",
+                "bad_gateway",
+            ),
             (AppError::PayloadTooLarge("big".into()), "big", "too_large"),
             (
                 AppError::Internal(anyhow::anyhow!("secret")),
@@ -708,7 +720,11 @@ mod tests {
         ];
         for (error, text, code) in cases {
             let (_, body, _) = error.parts();
-            assert_eq!(body, serde_json::json!({ "error": text, "code": code }), "{error:?}");
+            assert_eq!(
+                body,
+                serde_json::json!({ "error": text, "code": code }),
+                "{error:?}"
+            );
         }
         let errors = HashMap::from([("name".to_string(), vec!["required".to_string()])]);
         let (_, body, _) = AppError::Validation(errors.clone()).parts();

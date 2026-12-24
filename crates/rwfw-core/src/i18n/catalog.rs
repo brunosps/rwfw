@@ -93,7 +93,12 @@ impl Template {
 
     /// The text, or the name of the first argument that was not given. Only the arguments are
     /// escaped, never the text of the catalog.
-    fn render(&self, args: &[Arg<'_>], count: Option<&Arg<'_>>, escape: bool) -> Result<String, String> {
+    fn render(
+        &self,
+        args: &[Arg<'_>],
+        count: Option<&Arg<'_>>,
+        escape: bool,
+    ) -> Result<String, String> {
         let mut out = String::new();
         for part in &self.parts {
             match part {
@@ -279,9 +284,10 @@ impl Data {
 
     /// Whether some layer has a catalog for the language of `tag` (any region of it).
     fn has_language(&self, language: &str) -> bool {
-        self.tiers.iter().flat_map(|tier| tier.keys()).any(|locale| {
-            plural::language(locale) == language
-        })
+        self.tiers
+            .iter()
+            .flat_map(|tier| tier.keys())
+            .any(|locale| plural::language(locale) == language)
     }
 
     /// Whether the tag or one of its parents has a catalog.
@@ -349,7 +355,9 @@ fn locale_of_file(name: &str) -> Result<String, String> {
         .or_else(|| file.strip_suffix(".yml"))
         .unwrap_or(file);
     super::locale_tag(stem).ok_or_else(|| {
-        format!("{name}: the file is named after its locale, such as pt-BR.yaml; `{stem}` is not a tag")
+        format!(
+            "{name}: the file is named after its locale, such as pt-BR.yaml; `{stem}` is not a tag"
+        )
     })
 }
 
@@ -402,7 +410,11 @@ impl Sources {
         self.overlay
             .iter()
             .chain(self.app.iter())
-            .chain(self.modules.iter().filter_map(|module| module.disk.as_ref()))
+            .chain(
+                self.modules
+                    .iter()
+                    .filter_map(|module| module.disk.as_ref()),
+            )
             .filter(|dir| dir.is_dir())
             .cloned()
             .collect()
@@ -543,7 +555,13 @@ struct Builder {
 }
 
 impl Builder {
-    fn add(&mut self, tier: usize, module: Option<&str>, file: RawFile, problems: &mut Vec<String>) {
+    fn add(
+        &mut self,
+        tier: usize,
+        module: Option<&str>,
+        file: RawFile,
+        problems: &mut Vec<String>,
+    ) {
         let raws = match yaml::parse(&file.name, &file.source) {
             Ok(raws) => raws,
             Err(found) => {
@@ -587,8 +605,9 @@ fn message_of(raw: &Raw, file: &Arc<str>) -> Result<Message, String> {
         RawValue::Plural(forms) => {
             let mut parsed = BTreeMap::new();
             for (category, text, line) in forms {
-                let template = Template::parse(text)
-                    .map_err(|e| format!("`{}` ({}), line {line}: {e}", raw.path, category.name()))?;
+                let template = Template::parse(text).map_err(|e| {
+                    format!("`{}` ({}), line {line}: {e}", raw.path, category.name())
+                })?;
                 parsed.insert(*category, template);
             }
             Body::Plural(parsed)
@@ -839,7 +858,9 @@ impl Catalog {
 
     /// What the catalogs say about `key` for `tag`, looking in the same order as a lookup.
     pub(crate) fn describe(&self, tag: &str, key: &str) -> Option<KeyInfo> {
-        self.data().find(tag, key).map(|(message, _)| message.info())
+        self.data()
+            .find(tag, key)
+            .map(|(message, _)| message.info())
     }
 
     /// Every key of the catalogs of exactly `tag`, the layer that wins for each.
@@ -1021,7 +1042,10 @@ mod tests {
                 app.push((format!("{locale}.yaml"), source.to_string()));
             } else if let Some(name) = layer.strip_prefix("module:") {
                 let file: &'static str = Box::leak(format!("{locale}.yaml").into_boxed_str());
-                modules.entry(name.to_string()).or_default().push((file, source));
+                modules
+                    .entry(name.to_string())
+                    .or_default()
+                    .push((file, source));
             } else {
                 sources.framework.push(RawFile {
                     locale: (*locale).to_string(),
@@ -1049,7 +1073,8 @@ mod tests {
             ));
         }
         for (name, files) in modules {
-            let embedded: &'static [(&'static str, &'static str)] = Box::leak(files.into_boxed_slice());
+            let embedded: &'static [(&'static str, &'static str)] =
+                Box::leak(files.into_boxed_slice());
             sources.modules.push(ModuleSource {
                 name,
                 disk: None,
@@ -1097,7 +1122,11 @@ mod tests {
                 ("framework", "pt", "rwfw:\n  y: framework pt\n"),
                 ("app", "en", "k:\n  a: app en\n  b: app en b\n"),
                 ("module:mod", "en", "mod:\n  x: module en\n"),
-                ("framework", "en", "rwfw:\n  x: framework en\n  y: framework en y\n  z: framework en z\n"),
+                (
+                    "framework",
+                    "en",
+                    "rwfw:\n  x: framework en\n  y: framework en y\n  z: framework en z\n",
+                ),
             ],
             Mode::Test,
         )
@@ -1109,7 +1138,10 @@ mod tests {
         assert_eq!(text(&catalog, "pt-BR", "rwfw.y"), "framework pt");
         // Only `en` has these two: a fallback.
         let b = catalog.raw("pt-BR", "k.b", Count::None, &[]);
-        assert_eq!((b.text.as_str(), b.issue), ("app en b", Some(Issue::Fallback)));
+        assert_eq!(
+            (b.text.as_str(), b.issue),
+            ("app en b", Some(Issue::Fallback))
+        );
         assert_eq!(text(&catalog, "pt-BR", "rwfw.z"), "framework en z");
         // In `en` the app wins.
         assert_eq!(text(&catalog, "en", "k.a"), "app en");
@@ -1157,13 +1189,20 @@ mod tests {
     #[test]
     fn a_locale_without_any_catalog_takes_the_english_without_a_fallback() {
         let catalog = catalog_with(
-            &[("framework", "en", "rwfw:\n  hi: Hi\n"), ("app", "pt-BR", "x: y\n")],
+            &[
+                ("framework", "en", "rwfw:\n  hi: Hi\n"),
+                ("app", "pt-BR", "x: y\n"),
+            ],
             Mode::Test,
         )
         .unwrap();
         let found = catalog.raw("fr", "rwfw.hi", Count::None, &[]);
         assert_eq!((found.text.as_str(), found.issue), ("Hi", None));
-        assert!(!catalog.has_catalog("fr") && catalog.has_catalog("pt-BR") && catalog.has_catalog("en-GB"));
+        assert!(
+            !catalog.has_catalog("fr")
+                && catalog.has_catalog("pt-BR")
+                && catalog.has_catalog("en-GB")
+        );
         // The base language: `pt` has none, `pt-BR` does, so asking for `pt` is not covered.
         assert!(!catalog.has_catalog("pt"));
     }
@@ -1203,7 +1242,13 @@ mod tests {
         assert!(text.contains("`auth.login`"), "{text}");
         assert!(catalog_with(&[("module:blog", "en", "blog:\n  ok: x\n")], Mode::Test).is_ok());
         // The app may override anything.
-        assert!(catalog_with(&[("app", "en", "blog:\n  ok: x\nauth:\n  login: y\n")], Mode::Test).is_ok());
+        assert!(
+            catalog_with(
+                &[("app", "en", "blog:\n  ok: x\nauth:\n  login: y\n")],
+                Mode::Test
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -1214,21 +1259,24 @@ mod tests {
             || vec![Cow::Borrowed("português!.yaml")],
         ));
         let error = Catalog::load(sources, Policy::default()).unwrap_err();
-        assert!(error.to_string().contains("named after its locale"), "{error}");
+        assert!(
+            error.to_string().contains("named after its locale"),
+            "{error}"
+        );
     }
 
     #[test]
     fn a_text_with_a_bad_placeholder_is_refused() {
         let text = problems(&[("app", "en", "a: \"Hello {name\"\nb: \"{ x }\"\n")]);
-        assert!(text.contains("embedded:en.yaml:1") && text.contains("embedded:en.yaml:2"), "{text}");
+        assert!(
+            text.contains("embedded:en.yaml:1") && text.contains("embedded:en.yaml:2"),
+            "{text}"
+        );
     }
 
     #[test]
     fn every_problem_of_every_file_comes_together() {
-        let text = problems(&[
-            ("app", "en", "a: 1\n"),
-            ("framework", "pt-BR", "b: ~\n"),
-        ]);
+        let text = problems(&[("app", "en", "a: 1\n"), ("framework", "pt-BR", "b: ~\n")]);
         assert_eq!(text.lines().count(), 2, "{text}");
     }
 
@@ -1257,7 +1305,11 @@ mod tests {
 
     #[test]
     fn a_double_brace_writes_a_brace() {
-        let catalog = catalog_with(&[("app", "en", "a: \"{{name}} and {x}\"\nb: \"1 } 2\"\n")], Mode::Test).unwrap();
+        let catalog = catalog_with(
+            &[("app", "en", "a: \"{{name}} and {x}\"\nb: \"1 } 2\"\n")],
+            Mode::Test,
+        )
+        .unwrap();
         let found = catalog.raw("en", "a", Count::None, &[arg("x", "X")]);
         assert_eq!(found.text, "{name} and X");
         assert_eq!(text(&catalog, "en", "b"), "1 } 2");
@@ -1284,7 +1336,10 @@ mod tests {
             text: Cow::Borrowed("<i>x</i>"),
             safe: true,
         }];
-        assert_eq!(catalog.lookup("en", "a", Count::None, &safe, true).text, "Don't <b><i>x</i></b> & co");
+        assert_eq!(
+            catalog.lookup("en", "a", Count::None, &safe, true).text,
+            "Don't <b><i>x</i></b> & co"
+        );
     }
 
     // The plural.
@@ -1332,28 +1387,46 @@ mod tests {
     #[test]
     fn a_plural_without_a_count_is_an_issue() {
         let catalog = catalog_with(&[("app", "en", INVITES_EN)], Mode::Test).unwrap();
-        assert_eq!(catalog.raw("en", "n", Count::None, &[]).issue, Some(Issue::Count));
-        assert_eq!(catalog.raw("en", "n", Count::Bad, &[]).issue, Some(Issue::Count));
+        assert_eq!(
+            catalog.raw("en", "n", Count::None, &[]).issue,
+            Some(Issue::Count)
+        );
+        assert_eq!(
+            catalog.raw("en", "n", Count::Bad, &[]).issue,
+            Some(Issue::Count)
+        );
     }
 
     #[test]
     fn a_count_fills_a_text_that_is_not_plural_too() {
-        let catalog = catalog_with(&[("app", "en", "left: \"{count} left\"\n")], Mode::Test).unwrap();
+        let catalog =
+            catalog_with(&[("app", "en", "left: \"{count} left\"\n")], Mode::Test).unwrap();
         assert_eq!(catalog.raw("en", "left", Count::Int(3), &[]).text, "3 left");
     }
 
     #[test]
     fn a_form_a_language_does_not_have_falls_to_other() {
-        let catalog = catalog_with(&[("app", "es", "n:\n  one: uno\n  other: otros\n")], Mode::Test).unwrap();
-        assert_eq!(catalog.raw("es", "n", Count::Int(1_000_000), &[]).text, "otros");
+        let catalog = catalog_with(
+            &[("app", "es", "n:\n  one: uno\n  other: otros\n")],
+            Mode::Test,
+        )
+        .unwrap();
+        assert_eq!(
+            catalog.raw("es", "n", Count::Int(1_000_000), &[]).text,
+            "otros"
+        );
     }
 
     #[test]
     fn a_map_without_other_is_a_group_not_a_plural() {
-        let catalog = catalog_with(&[("app", "en", "n:\n  one: uno\n  two: dos\n")], Mode::Test).unwrap();
+        let catalog =
+            catalog_with(&[("app", "en", "n:\n  one: uno\n  two: dos\n")], Mode::Test).unwrap();
         assert!(!catalog.contains("n"));
         assert_eq!(text(&catalog, "en", "n.one"), "uno");
-        assert_eq!(catalog.raw("en", "n", Count::Int(1), &[]).issue, Some(Issue::Missing));
+        assert_eq!(
+            catalog.raw("en", "n", Count::Int(1), &[]).issue,
+            Some(Issue::Missing)
+        );
     }
 
     // The reaction.
@@ -1379,8 +1452,16 @@ mod tests {
     fn in_a_test_a_missing_key_and_a_fallback_are_errors() {
         let catalog = fallback_catalog(Mode::Test, true);
         assert_eq!(react(&catalog, "pt-BR", "a").unwrap(), "Sim");
-        assert!(react(&catalog, "pt-BR", "no.such").unwrap_err().contains("no catalog"));
-        assert!(react(&catalog, "pt-BR", "only_en").unwrap_err().contains("falls back to en"));
+        assert!(
+            react(&catalog, "pt-BR", "no.such")
+                .unwrap_err()
+                .contains("no catalog")
+        );
+        assert!(
+            react(&catalog, "pt-BR", "only_en")
+                .unwrap_err()
+                .contains("falls back to en")
+        );
     }
 
     #[test]
@@ -1406,20 +1487,36 @@ mod tests {
 
     #[test]
     fn with_en_as_the_locale_there_is_no_fallback() {
-        let catalog = catalog_for(&[("framework", "en", "a: Yes\n")], Mode::Test, "en", true).unwrap();
+        let catalog =
+            catalog_for(&[("framework", "en", "a: Yes\n")], Mode::Test, "en", true).unwrap();
         assert_eq!(react(&catalog, "en", "a").unwrap(), "Yes");
         assert_eq!(react(&catalog, "en-GB", "a").unwrap(), "Yes");
     }
 
     #[test]
     fn a_bad_argument_or_count_follows_the_missing_key_policy() {
-        let files = [("app", "en", "hi: \"Hi {name}\"\n"), ("app", "en", INVITES_EN)];
-        for (mode, expected) in [(Mode::Dev, Some("⟦hi⟧")), (Mode::Prod, Some("hi")), (Mode::Test, None)] {
+        let files = [
+            ("app", "en", "hi: \"Hi {name}\"\n"),
+            ("app", "en", INVITES_EN),
+        ];
+        for (mode, expected) in [
+            (Mode::Dev, Some("⟦hi⟧")),
+            (Mode::Prod, Some("hi")),
+            (Mode::Test, None),
+        ] {
             let catalog = catalog_with(&files[..1], mode).unwrap();
-            assert_eq!(react(&catalog, "en", "hi").ok().as_deref(), expected, "{mode:?}");
+            assert_eq!(
+                react(&catalog, "en", "hi").ok().as_deref(),
+                expected,
+                "{mode:?}"
+            );
         }
         let plural = catalog_with(&files[1..], Mode::Test).unwrap();
-        assert!(react(&plural, "en", "n").unwrap_err().contains("integer `count`"));
+        assert!(
+            react(&plural, "en", "n")
+                .unwrap_err()
+                .contains("integer `count`")
+        );
     }
 
     #[test]
@@ -1429,7 +1526,10 @@ mod tests {
         assert!(!catalog.first_time("k", "pt-BR", "missing"));
         assert!(catalog.first_time("k", "en", "missing"));
         let clone = catalog.clone();
-        assert!(!clone.first_time("k", "pt-BR", "missing"), "a clone shares the record");
+        assert!(
+            !clone.first_time("k", "pt-BR", "missing"),
+            "a clone shares the record"
+        );
     }
 
     #[test]

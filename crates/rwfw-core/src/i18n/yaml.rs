@@ -83,10 +83,9 @@ impl Builder {
         match self.stack.last_mut() {
             Some(Frame::Map { key, entries, .. }) => match key.take() {
                 Some((name, key_line)) => entries.push((name, key_line, node)),
-                None => self.problems.push((
-                    line,
-                    "a key must be text, not a map or a list".to_string(),
-                )),
+                None => self
+                    .problems
+                    .push((line, "a key must be text, not a map or a list".to_string())),
             },
             Some(Frame::Seq { .. }) => {}
             None => self.root = Some(node),
@@ -186,10 +185,7 @@ fn plain_not_text(value: &str) -> Option<&'static str> {
         _ => {}
     }
     let digits = value.trim_start_matches(['+', '-']);
-    if matches!(
-        digits,
-        ".inf" | ".Inf" | ".INF" | ".nan" | ".NaN" | ".NAN"
-    ) {
+    if matches!(digits, ".inf" | ".Inf" | ".INF" | ".nan" | ".NaN" | ".NAN") {
         return Some("a number");
     }
     let starts_like_a_number = digits.starts_with(|c: char| c.is_ascii_digit())
@@ -213,9 +209,9 @@ fn plain_not_text(value: &str) -> Option<&'static str> {
 /// A key is one or more segments joined by `.`, each of them not empty and without spaces.
 fn valid_key(key: &str) -> bool {
     !key.is_empty()
-        && key
-            .split('.')
-            .all(|segment| !segment.is_empty() && !segment.chars().any(|c| c.is_whitespace() || c.is_control()))
+        && key.split('.').all(|segment| {
+            !segment.is_empty() && !segment.chars().any(|c| c.is_whitespace() || c.is_control())
+        })
 }
 
 fn join(prefix: &str, key: &str) -> String {
@@ -462,7 +458,10 @@ mod tests {
         assert!(text.contains("test.yaml:"), "{text}");
         assert!(text.contains("needs quotes"), "{text}");
         let alone = refused("invites:\n  one: {count}\n");
-        assert!(alone.contains("test.yaml:") && alone.contains("needs them"), "{alone}");
+        assert!(
+            alone.contains("test.yaml:") && alone.contains("needs them"),
+            "{alone}"
+        );
     }
 
     #[test]
@@ -487,7 +486,10 @@ mod tests {
     #[test]
     fn every_problem_of_a_file_is_listed() {
         let text = refused("a: 1\nb: true\nc: ok\n");
-        assert!(text.contains("test.yaml:1:") && text.contains("test.yaml:2:"), "{text}");
+        assert!(
+            text.contains("test.yaml:1:") && text.contains("test.yaml:2:"),
+            "{text}"
+        );
         assert!(!text.contains("test.yaml:3:"), "{text}");
     }
 }

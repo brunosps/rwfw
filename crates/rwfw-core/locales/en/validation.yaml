@@ -1,0 +1,19 @@
+# The validation messages. One key for each `validator` code; `{field}` is the field's label
+# (the app's `fields.<field>`) or its name. In English they all read the same, as before.
+rwfw:
+  validation:
+    invalid: "Invalid value for {field}"
+    invalid_value: "Invalid value for {field}"
+    missing_field: "The {field} field is required."
+    required: "Invalid value for {field}"
+    email: "Invalid value for {field}"
+    length: "Invalid value for {field}"
+    range: "Invalid value for {field}"
+    url: "Invalid value for {field}"
+    must_match: "Invalid value for {field}"
+    regex: "Invalid value for {field}"
+    contains: "Invalid value for {field}"
+    does_not_contain: "Invalid value for {field}"
+    credit_card: "Invalid value for {field}"
+    non_control_character: "Invalid value for {field}"
+    not_blank: "Invalid value for {field}"

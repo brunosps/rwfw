@@ -3,12 +3,15 @@
 //! - **First phase** ([`first_phase`]), just outside the CSRF check: it runs the resolver's
 //!   `from_request` (a cookie, a header), puts the [`Locale`] extension on the request and runs
 //!   the rest of the request inside [`current`](super::current). The CSRF 403 and every layer
-//!   inside see it. `/assets`, `/vendor`, `/__rwfw` and `/health` skip it.
+//!   inside see it. `/assets`, `/vendor` and `/health` skip it, and so does `/__rwfw`, but the
+//!   routes of it that show text to the user ([`FRAMEWORK_ROUTES`]).
 //! - **Second phase** ([`second_phase`]), just inside the shared props, which load the
 //!   `CurrentUser`: it runs the resolver's `for_user` when there is a user, replaces the
 //!   extension and the scope with what it chose, and puts the `locale` prop on the
 //!   [`SharedProps`] from the extension. It is always there: the prop comes from it, with or
 //!   without a hook.
+//! - **The framework's routes** skip the shared props, so the second phase sees no user in
+//!   them: the bell and the reactive actions load their user and call [`refine`] themselves.
 //!
 //! What a hook returns goes through [`locale_tag`]; a tag that is not one, or a locale no
 //! catalog has, is `app.locale`. A hook that panics is `None`, with an `error!`.
@@ -21,7 +24,7 @@ use std::panic::AssertUnwindSafe;
 
 use axum::extract::{Request, State};
 use axum::http::header::{CONTENT_LANGUAGE, CONTENT_TYPE};
-use axum::http::{HeaderValue, request::Parts};
+use axum::http::{Extensions, HeaderMap, HeaderValue, request::Parts};
 use axum::middleware::Next;
 use axum::response::Response;
 use futures_util::FutureExt;
@@ -36,12 +39,53 @@ use crate::view::shared::SharedProps;
 #[derive(Clone)]
 struct Chosen(Option<String>);
 
-/// The paths the layers leave alone, as the CSRF and the shared props do.
+/// The framework's routes under `/__rwfw` that show text to the user, and so take a locale.
+/// What is not listed here has none: a new route of the framework stays out until it is.
+const FRAMEWORK_ROUTES: [&str; 3] = [
+    "/__rwfw/notifications/",
+    "/__rwfw/reactive/",
+    "/__rwfw/storage/",
+];
+
+/// The paths the first phase leaves alone.
 fn skipped(path: &str) -> bool {
-    path.starts_with("/assets/")
-        || path.starts_with("/vendor/")
-        || path.starts_with("/__rwfw/")
-        || path == "/health"
+    if path.starts_with("/__rwfw/") {
+        return !FRAMEWORK_ROUTES
+            .iter()
+            .any(|prefix| path.starts_with(prefix));
+    }
+    path.starts_with("/assets/") || path.starts_with("/vendor/") || path == "/health"
+}
+
+/// What the first phase chose for this request, canonical: the `chosen` of [`refine`].
+pub(crate) fn chosen(extensions: &Extensions) -> Option<String> {
+    extensions
+        .get::<Chosen>()
+        .and_then(|chosen| chosen.0.clone())
+}
+
+/// The locale of a signed-in `user`: what the resolver's `for_user` chooses, or `current`.
+/// Without that hook it is `current`, and nothing is cloned.
+pub(crate) async fn refine(
+    state: &AppState,
+    user: &CurrentUser,
+    headers: &HeaderMap,
+    current: Locale,
+    chosen: Option<String>,
+) -> Locale {
+    let Some(hook) = &state.i18n.resolver.for_user else {
+        return current;
+    };
+    let input = ForUser {
+        user: user.clone(),
+        chosen,
+        headers: headers.clone(),
+        state: state.clone(),
+    };
+    match for_user(hook, input).await {
+        Some(tag) => state.i18n.locale_for(locale_tag(&tag).as_deref()),
+        None => current,
+    }
 }
 
 fn from_request(hook: &FromRequestFn, parts: &Parts) -> Option<String> {
@@ -80,13 +124,19 @@ async fn for_user(hook: &ForUserFn, user: ForUser) -> Option<String> {
     }
 }
 
-/// `Content-Language` on an HTML response, and the locale on an error, for the error pages.
-fn finish(response: &mut Response, locale: &Locale) {
+/// `Content-Language` on an HTML response that has none, and the locale on an error, for the
+/// error pages. What is already there stays, so the innermost to say it wins.
+pub(crate) fn finish(response: &mut Response, locale: &Locale) {
     let html = response
         .headers()
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.trim_start().to_ascii_lowercase().starts_with("text/html"));
+        .is_some_and(|value| {
+            value
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("text/html")
+        });
     if html
         && !response.headers().contains_key(CONTENT_LANGUAGE)
         && let Ok(value) = HeaderValue::from_str(locale.tag())
@@ -133,23 +183,13 @@ pub(crate) async fn second_phase(
     let Some(mut locale) = request.extensions().get::<Locale>().cloned() else {
         return next.run(request).await;
     };
-    if let Some(hook) = &state.i18n.resolver.for_user
+    if state.i18n.resolver.for_user.is_some()
         && let Some(user) = request.extensions().get::<CurrentUser>().cloned()
     {
-        let chosen = request
-            .extensions()
-            .get::<Chosen>()
-            .and_then(|chosen| chosen.0.clone());
-        let input = ForUser {
-            user,
-            chosen,
-            headers: request.headers().clone(),
-            state: state.clone(),
-        };
-        if let Some(tag) = for_user(hook, input).await {
-            locale = state.i18n.locale_for(locale_tag(&tag).as_deref());
-            request.extensions_mut().insert(locale.clone());
-        }
+        let first = chosen(request.extensions());
+        let headers = request.headers().clone();
+        locale = refine(&state, &user, &headers, locale, first).await;
+        request.extensions_mut().insert(locale.clone());
     }
     if let Some(props) = request.extensions_mut().get_mut::<SharedProps>()
         && let Some(object) = props.0.as_object_mut()
@@ -186,11 +226,7 @@ pub(crate) fn warn_if_prop_differs(extensions: &axum::http::Extensions) {
 /// The prop and the locale tag, when they differ.
 fn prop_differs(extensions: &axum::http::Extensions) -> Option<(String, String)> {
     let locale = extensions.get::<Locale>()?;
-    let prop = extensions
-        .get::<SharedProps>()?
-        .0
-        .get("locale")?
-        .as_str()?;
+    let prop = extensions.get::<SharedProps>()?.0.get("locale")?.as_str()?;
     (prop != locale.tag()).then(|| (prop.to_string(), locale.tag().to_string()))
 }
 
@@ -217,10 +253,27 @@ mod tests {
 
     #[test]
     fn the_static_and_internal_paths_are_skipped() {
-        for path in ["/assets/app.css", "/vendor/x.js", "/__rwfw/mail", "/health"] {
+        for path in [
+            "/assets/app.css",
+            "/vendor/x.js",
+            "/__rwfw/mail",
+            "/__rwfw/assets/bell.js",
+            "/__rwfw/livereload",
+            "/__rwfw/stream",
+            "/__rwfw/a_route_to_come",
+            "/health",
+        ] {
             assert!(skipped(path), "{path}");
         }
-        for path in ["/", "/assets", "/healthz", "/blog/assets/x"] {
+        for path in [
+            "/__rwfw/notifications/bell",
+            "/__rwfw/reactive/actions",
+            "/__rwfw/storage/media/a/b.png",
+            "/",
+            "/assets",
+            "/healthz",
+            "/blog/assets/x",
+        ] {
             assert!(!skipped(path), "{path}");
         }
     }
@@ -261,9 +314,15 @@ mod tests {
     fn an_error_carries_the_locale_for_the_error_pages() {
         let mut response = html(StatusCode::FORBIDDEN, "text/plain");
         finish(&mut response, &Locale::fixed("pt-BR"));
-        assert_eq!(response.extensions().get::<Locale>().unwrap().tag(), "pt-BR");
+        assert_eq!(
+            response.extensions().get::<Locale>().unwrap().tag(),
+            "pt-BR"
+        );
         // The first to say it wins: the second phase's is the refined one.
         finish(&mut response, &Locale::fixed("en"));
-        assert_eq!(response.extensions().get::<Locale>().unwrap().tag(), "pt-BR");
+        assert_eq!(
+            response.extensions().get::<Locale>().unwrap().tag(),
+            "pt-BR"
+        );
     }
 }

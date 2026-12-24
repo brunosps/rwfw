@@ -17,6 +17,7 @@ use percent_encoding::percent_decode_str;
 
 use super::direct::put_mac;
 use super::driver::Write;
+use super::error::field_text;
 use super::pending::Table;
 use super::read::ByteStream;
 use super::{StorageError, TARGET, key, put, types};
@@ -59,6 +60,18 @@ fn parse_query(query: &str) -> Option<Signed> {
             .into_owned(),
         signature: URL_SAFE_NO_PAD.decode(signature?).ok()?,
     })
+}
+
+/// [`GONE`] in the request's language.
+fn gone() -> String {
+    field_text(crate::i18n::key!("rwfw.storage.link_expired"), GONE)
+}
+
+fn ticket_mismatch() -> String {
+    field_text(
+        crate::i18n::key!("rwfw.storage.ticket_mismatch"),
+        "the file does not match its upload ticket",
+    )
 }
 
 /// An error the `<x-upload>` shows on its field.
@@ -142,7 +155,7 @@ pub(crate) async fn route(
         return not_found();
     }
     if shared.table.clock().now().timestamp() >= signed.expires {
-        return field_error(StatusCode::GONE, GONE);
+        return field_error(StatusCode::GONE, &gone());
     }
     let headers = request.headers();
     let Some(length) = headers
@@ -159,14 +172,11 @@ pub(crate) async fn route(
     if length != signed.length
         || sent_type.as_deref() != types::normalize(&signed.content_type).as_deref()
     {
-        return field_error(
-            StatusCode::BAD_REQUEST,
-            "the file does not match its upload ticket",
-        );
+        return field_error(StatusCode::BAD_REQUEST, &ticket_mismatch());
     }
     match shared.table.live_ticket(&disk, &key).await {
         Ok(true) => {}
-        Ok(false) => return field_error(StatusCode::GONE, GONE),
+        Ok(false) => return field_error(StatusCode::GONE, &gone()),
         Err(error) => {
             tracing::warn!(target: TARGET, disk = %disk, "an upload was refused: {error}");
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -190,13 +200,16 @@ pub(crate) async fn route(
     match driver.create(&key, body, &write).await {
         Ok(()) => StatusCode::CREATED.into_response(),
         Err(StorageError::Exists(_) | StorageError::KeyConflict(_)) => {
-            field_error(StatusCode::CONFLICT, "this upload was already sent")
+            let message = field_text(
+                crate::i18n::key!("rwfw.storage.already_sent"),
+                "this upload was already sent",
+            );
+            field_error(StatusCode::CONFLICT, &message)
         }
-        Err(StorageError::NotPending) => field_error(StatusCode::GONE, GONE),
-        Err(StorageError::TooLarge { .. } | StorageError::UploadMismatch) => field_error(
-            StatusCode::BAD_REQUEST,
-            "the file does not match its upload ticket",
-        ),
+        Err(StorageError::NotPending) => field_error(StatusCode::GONE, &gone()),
+        Err(StorageError::TooLarge { .. } | StorageError::UploadMismatch) => {
+            field_error(StatusCode::BAD_REQUEST, &ticket_mismatch())
+        }
         Err(StorageError::Io(error)) if error.kind() == std::io::ErrorKind::TimedOut => {
             StatusCode::REQUEST_TIMEOUT.into_response()
         }
