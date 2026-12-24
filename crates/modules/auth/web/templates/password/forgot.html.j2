@@ -1,22 +1,22 @@
 {% extends "layouts/auth.html.j2" %}
-{% block title %}Forgot your password?{% endblock %}
+{% block title %}{{ t("auth.password.forgot.title") }}{% endblock %}
 {% block content %}
 {#- POST answers the same with and without an account; the worker mails the link. #}
 <div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
   <div class="space-y-1 text-center">
-    <h2 class="font-serif text-3xl font-semibold text-slate-900">Forgot your password?</h2>
-    <p class="text-sm text-slate-500">Type your account's email and we will send you a link to choose a new one.</p>
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.password.forgot.title") }}</h2>
+    <p class="text-sm text-slate-500">{{ t("auth.password.forgot.intro") }}</p>
   </div>
   <form method="post" action="{{ route('/auth/password/forgot') }}" data-turbo="false" class="space-y-6">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     <div>
-      <label for="email" class="block text-sm font-medium text-slate-700">Email</label>
+      <label for="email" class="block text-sm font-medium text-slate-700">{{ t("auth.password.forgot.email") }}</label>
       <input id="email" name="email" type="email" autocomplete="email" value="{{ old.email | default(email | default('')) }}"
              class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 shadow-sm transition placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20" required>
       {% if errors.email %}<p class="mt-1.5 text-sm text-red-600">{{ errors.email }}</p>{% endif %}
     </div>
-    <button type="submit" data-turbo-submits-with="Sending..." class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">Send me a link</button>
+    <button type="submit" data-turbo-submits-with="{{ t('auth.password.forgot.submitting') }}" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.password.forgot.submit") }}</button>
   </form>
-  <p class="text-center text-sm text-slate-600"><a href="{{ route('/auth/login') }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">Back to sign in</a></p>
+  <p class="text-center text-sm text-slate-600"><a href="{{ route('/auth/login') }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">{{ t("auth.password.forgot.back") }}</a></p>
 </div>
 {% endblock %}

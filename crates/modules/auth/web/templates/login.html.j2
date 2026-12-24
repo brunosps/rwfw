@@ -1,12 +1,12 @@
 {% extends "layouts/auth.html.j2" %}
-{% block title %}Sign In{% endblock %}
+{% block title %}{{ t("auth.login.title") }}{% endblock %}
 {% block content %}
 {#- `passwordLogin`, `passwordReset`, `registration` and `ssoProviders` follow the `auth:` config. #}
 {% set password_login = passwordLogin | default(true) %}
 <div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
   <div class="space-y-1 text-center">
-    <h2 class="font-serif text-3xl font-semibold text-slate-900">Sign In</h2>
-    <p class="text-sm text-slate-500">Enter your details to access your account.</p>
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.login.title") }}</h2>
+    <p class="text-sm text-slate-500">{{ t("auth.login.intro") }}</p>
   </div>
 
   {% if ssoProviders | length > 0 %}
@@ -14,12 +14,12 @@
     {% for p in ssoProviders %}
       {#- data-turbo="false": the link ends at the IdP, another site, which
           Turbo cannot follow; it also keeps Turbo from prefetching it. #}
-      <a href="{{ p.loginUrl }}" data-turbo="false" class="block w-full rounded-lg border border-slate-300 px-4 py-2.5 text-center text-sm font-semibold text-slate-800 transition hover:bg-slate-50">Continue with {{ p.displayName }}</a>
+      <a href="{{ p.loginUrl }}" data-turbo="false" class="block w-full rounded-lg border border-slate-300 px-4 py-2.5 text-center text-sm font-semibold text-slate-800 transition hover:bg-slate-50">{{ t("auth.login.continue_with", provider=p.displayName) }}</a>
     {% endfor %}
     {% if password_login %}
     <div class="relative py-1">
       <div class="absolute inset-0 flex items-center"><div class="w-full border-t border-slate-200"></div></div>
-      <div class="relative flex justify-center text-xs uppercase tracking-wide"><span class="bg-white px-3 text-slate-400">or sign in locally</span></div>
+      <div class="relative flex justify-center text-xs uppercase tracking-wide"><span class="bg-white px-3 text-slate-400">{{ t("auth.login.or_local") }}</span></div>
     </div>
     {% endif %}
   </div>
@@ -33,7 +33,7 @@
     {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
 
     <div>
-      <label for="email" class="block text-sm font-medium text-slate-700">Email</label>
+      <label for="email" class="block text-sm font-medium text-slate-700">{{ t("auth.login.email") }}</label>
       <input id="email" name="email" type="email" value="{{ old.email | default('') }}"
              class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 shadow-sm transition placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20" required>
       {% if errors.email %}<p class="mt-1.5 text-sm text-red-600">{{ errors.email }}</p>{% endif %}
@@ -41,24 +41,24 @@
 
     <div>
       <div class="flex items-center justify-between">
-        <label for="password" class="block text-sm font-medium text-slate-700">Password</label>
-        {% if passwordReset %}<a href="{{ route('/auth/password/forgot') }}" class="text-sm font-medium text-slate-600 underline-offset-4 hover:underline">Forgot your password?</a>{% endif %}
+        <label for="password" class="block text-sm font-medium text-slate-700">{{ t("auth.login.password") }}</label>
+        {% if passwordReset %}<a href="{{ route('/auth/password/forgot') }}" class="text-sm font-medium text-slate-600 underline-offset-4 hover:underline">{{ t("auth.login.forgot") }}</a>{% endif %}
       </div>
       <input id="password" name="password" type="password"
              class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 shadow-sm transition placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20" required>
       {% if errors.password %}<p class="mt-1.5 text-sm text-red-600">{{ errors.password }}</p>{% endif %}
     </div>
 
-    <button type="submit" data-turbo-submits-with="Signing in..."
-            class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">Sign In</button>
+    <button type="submit" data-turbo-submits-with="{{ t('auth.login.submitting') }}"
+            class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.login.submit") }}</button>
   </form>
   {% elif ssoProviders | length == 0 %}
-  <p class="text-center text-sm text-slate-600">Sign-in is not available here.</p>
+  <p class="text-center text-sm text-slate-600">{{ t("auth.login.unavailable") }}</p>
   {% endif %}
 
   {% if registration | default(true) %}
   <p class="text-center text-sm text-slate-600">
-    Don't have an account? <a href="{{ route('/auth/register', return_to=return_to) }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">Register</a>
+    {{ t("auth.login.no_account") }} <a href="{{ route('/auth/register', return_to=return_to) }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">{{ t("auth.login.register") }}</a>
   </p>
   {% endif %}
 </div>
