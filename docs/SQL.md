@@ -239,7 +239,7 @@ database:
 
 - **Keep it under the wait for a connection.** The pools give up waiting for a connection after 8 s
   (8000 ms). With a limit at or above that, the other requests fail waiting before the slow statement is cut, and
-  the limit no longer protects them.
+  the limit no longer protects them. The boot logs a warning for such a value.
 - **JIT (observed, not confirmed).** In an app with `statement_timeout = 5000`, a slow query still took 14.6 s
   to be cancelled; with `jit = off` it was cancelled on time. The likely reason is that a JIT compilation is not
   interrupted. An app that sets a short limit may want `jit = off` too: `ALTER ROLE ... SET jit = off`, or

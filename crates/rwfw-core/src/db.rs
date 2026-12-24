@@ -12,6 +12,9 @@ pub async fn connect(config: &AppConfig) -> anyhow::Result<DatabaseConnection> {
     connect_url_with(&database.url, database.max_connections).await
 }
 
+/// How long a pool of [`connect_pool`] waits for a free connection.
+const ACQUIRE_MS: u64 = 8000;
+
 /// The app's pool, as `database.runtime_role` when the config names one: each connection starts
 /// as the role (Postgres's `role` option), so the policies of row-level security apply to it.
 /// The migrations and the commands keep [`connect`], the login that owns the tables.
@@ -21,6 +24,14 @@ pub async fn connect_runtime(config: &AppConfig) -> anyhow::Result<DatabaseConne
         tracing::warn!(
             target: "rwfw::db",
             "database.statement_timeout_ms is set, but the database is SQLite: it is ignored"
+        );
+    }
+    if let Some(ms) = database.statement_timeout_ms.filter(|ms| *ms >= ACQUIRE_MS) {
+        tracing::warn!(
+            target: "rwfw::db",
+            "database.statement_timeout_ms is {ms}: at or above the {ACQUIRE_MS} ms a request waits \
+             for a connection, so the other requests give up before a slow statement is cut \
+             (docs/SQL.md)"
         );
     }
     connect_runtime_with(config, database.max_connections).await
@@ -107,7 +118,7 @@ async fn connect_pool(
         max_connections.unwrap_or(16).max(1)
     };
     opts.max_connections(max_connections)
-        .acquire_timeout(Duration::from_secs(8))
+        .acquire_timeout(Duration::from_millis(ACQUIRE_MS))
         .sqlx_logging(false);
     #[cfg(feature = "postgres")]
     if let Some(ms) = statement_timeout_ms.filter(|_| !is_sqlite(&url)) {
