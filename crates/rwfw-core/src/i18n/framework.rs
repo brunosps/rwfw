@@ -12,9 +12,69 @@ const FILES: &[(&str, &str, &str)] = &[
         include_str!("../../locales/en/i18n.yaml"),
     ),
     (
+        "en",
+        "en/validation.yaml",
+        include_str!("../../locales/en/validation.yaml"),
+    ),
+    (
+        "en",
+        "en/errors.yaml",
+        include_str!("../../locales/en/errors.yaml"),
+    ),
+    (
+        "en",
+        "en/storage.yaml",
+        include_str!("../../locales/en/storage.yaml"),
+    ),
+    (
+        "en",
+        "en/bell.yaml",
+        include_str!("../../locales/en/bell.yaml"),
+    ),
+    (
+        "en",
+        "en/upload.yaml",
+        include_str!("../../locales/en/upload.yaml"),
+    ),
+    (
+        "en",
+        "en/mail.yaml",
+        include_str!("../../locales/en/mail.yaml"),
+    ),
+    (
         "pt-BR",
         "pt-BR/i18n.yaml",
         include_str!("../../locales/pt-BR/i18n.yaml"),
+    ),
+    (
+        "pt-BR",
+        "pt-BR/validation.yaml",
+        include_str!("../../locales/pt-BR/validation.yaml"),
+    ),
+    (
+        "pt-BR",
+        "pt-BR/errors.yaml",
+        include_str!("../../locales/pt-BR/errors.yaml"),
+    ),
+    (
+        "pt-BR",
+        "pt-BR/storage.yaml",
+        include_str!("../../locales/pt-BR/storage.yaml"),
+    ),
+    (
+        "pt-BR",
+        "pt-BR/bell.yaml",
+        include_str!("../../locales/pt-BR/bell.yaml"),
+    ),
+    (
+        "pt-BR",
+        "pt-BR/upload.yaml",
+        include_str!("../../locales/pt-BR/upload.yaml"),
+    ),
+    (
+        "pt-BR",
+        "pt-BR/mail.yaml",
+        include_str!("../../locales/pt-BR/mail.yaml"),
     ),
 ];
 
@@ -37,7 +97,8 @@ mod tests {
     fn the_files_are_named_after_their_locale() {
         for file in files() {
             assert!(
-                file.name.starts_with(&format!("rwfw:locales/{}/", file.locale)),
+                file.name
+                    .starts_with(&format!("rwfw:locales/{}/", file.locale)),
                 "{}",
                 file.name
             );

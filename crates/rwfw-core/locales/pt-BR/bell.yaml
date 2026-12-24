@@ -1,0 +1,9 @@
+# O sino das notificações.
+rwfw:
+  bell:
+    label: "Notificações"
+    label_new:
+      one: "Notificações: {badge} nova"
+      other: "Notificações: {badge} novas"
+    mark_all_read: "Marcar todas como lidas"
+    empty: "Nenhuma notificação."

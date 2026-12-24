@@ -1,0 +1,11 @@
+# The storage errors a form shows on its field: the sentences of `StorageError`.
+rwfw:
+  storage:
+    too_large: "the file is larger than {max} bytes"
+    type_not_allowed: "files of type {type} are not accepted"
+    type_mismatch: "the file is not {type}"
+    empty: "the file is empty"
+    not_pending: "the upload is no longer pending: send it again"
+    invalid_ticket: "the upload ticket is invalid"
+    upload_missing: "the file was not uploaded"
+    upload_mismatch: "the uploaded file does not match what was declared"

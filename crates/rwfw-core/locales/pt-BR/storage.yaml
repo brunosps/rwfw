@@ -1,0 +1,11 @@
+# Os erros do storage que aparecem no campo do formulário.
+rwfw:
+  storage:
+    too_large: "O arquivo passa do limite de {max} bytes."
+    type_not_allowed: "Arquivos do tipo {type} não são aceitos."
+    type_mismatch: "O arquivo não é do tipo {type}."
+    empty: "O arquivo está vazio."
+    not_pending: "Este envio expirou. Envie o arquivo de novo."
+    invalid_ticket: "Não deu para validar este envio. Envie o arquivo de novo."
+    upload_missing: "O arquivo não foi enviado."
+    upload_mismatch: "O arquivo enviado não é o mesmo que foi escolhido."
