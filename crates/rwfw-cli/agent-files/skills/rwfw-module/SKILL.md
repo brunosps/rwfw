@@ -31,7 +31,7 @@ description: "Create or change an RWFW module: its routes (src/routes), migratio
      `i18n::key!("..")` in Rust. A module's keys start with its name (`shop.orders.title`), in
      `web/locales/en.yaml` (and each other language), which `fn locales()` returns with
      `rwfw_macros::embed_locales!("web/locales")`; the `build.rs` prints
-     `cargo:rerun-if-changed=web/locales`;
+     `cargo:rerun-if-changed=web/locales` (`rwfw docs i18n`);
    - declare permissions in `permissions()`; a form checks one with `#[rwfw_macros::input(authorize =
      can(..))]` on its input, another route with `user.can(..)`;
    - the module's templates go in its binary: `fn templates()` returns

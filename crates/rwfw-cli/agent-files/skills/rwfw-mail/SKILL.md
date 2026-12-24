@@ -22,7 +22,7 @@ description: "Send transactional mail from an RWFW app: a receipt, an invite, a 
    - the texts go in the catalog, with `t()` in the templates and in `<mail>.subject.txt.j2`, or `Locale` in
      Rust, never a literal in one language. A mail takes `Mailable::locale()`, then the language of the request
      that sent it, then `app.locale`; one to the owner of an address that someone else triggered is sent
-     inside `state.default_locale().scope(..)`;
+     inside `state.default_locale().scope(..)` (`rwfw docs i18n`, "Outside a request");
    - the data are `sensitive` by default: leave it, unless the mail carries nothing personal and must be
      retried by hand (`sensitive = false`);
    - `on_uncertain = "skip"` for a mail that must not arrive twice (a one-time code); a short `expire` for a
