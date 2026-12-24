@@ -1,6 +1,6 @@
 ---
 name: rwfw-auth
-description: "Work on sign-in, registration, sessions, users, roles and permissions, or SSO/OIDC in an RWFW app. Use before touching anything about who the user is or what they may do."
+description: "Work on sign-in, registration, sessions, users, roles and permissions, authorization by resource (a role on a project, vault or organization), or SSO/OIDC in an RWFW app. Use before touching anything about who the user is or what they may do."
 ---
 <!-- rwfw:generated -->
 
@@ -14,6 +14,14 @@ description: "Work on sign-in, registration, sessions, users, roles and permissi
      authenticated | can("<permission>") | path::to::rule)]` (section "Who may send a form" of the auth
      guide); a rule that needs the database about the values, such as "email already taken", goes in
      `check = path::to::fn` on the same attribute;
+   - a role on a resource (a project, a vault, an organization) is `rwfw_core::authz`, never a query and an
+     `if` in the handler (section "Authorization by resource" of the auth guide): declare `Resource`,
+     `Policy` and `Load`, register the memberships with `RwfwApp::resource`, check with
+     `authz.find::<T>(&db, id, action)` or `#[input(authorize = can_on(..))]`, list with `authz.filter`
+     and draw buttons from `authz.access`. Check the resource being written, not the parent in the URL.
+     Put `.verify_authorized()` on the group of routes, give each `refine` its `refine_sql`, and test the
+     two with `assert_filter_matches`. After writing the app's own membership table, call
+     `authz.changed(..)`;
    - OIDC client ids and secrets come from the environment variables the provider names
      (`client_id_env`, `client_secret_env`), never from the YAML files;
    - to drop password login, registration or SSO, switch it off in the `auth:` section of

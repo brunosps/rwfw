@@ -4,6 +4,22 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## Unreleased
+
+### Added
+
+- Authorization by resource (`rwfw_core::authz`, `rwfw docs auth`, "Authorization by resource"): roles and
+  actions declared as enums, the matrix and the cuts in `Policy`, the memberships in the app's table (with
+  groups, active and expiry columns, and one level of inheritance), on the root of a child type, or in the
+  framework's `rwfw_memberships`. `Authz` checks (`find`, `require`, `can`, `access`), filters a list in SQL
+  and grants.
+- `#[input(authorize = can_on(..))]`, `rules::can_on` for channels, `listen.authz()`, `call.authz()`,
+  `ctx.authz()` (a refusal is a permanent failure of the job), and `member::<R>()` for the tenant resolver.
+- `.verify_authorized()` on a group of routes, and `authz.verify: enforce`.
+- `TestApp::grant`, `authz::testing::matrix` and `assert_filter_matches`.
+- `rwfw authz roles|grant|revoke`.
+- The demo's `/demo/projects`.
+
 ## 0.1.0-alpha.31 (2026-12-24)
 
 ### Changed

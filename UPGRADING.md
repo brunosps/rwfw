@@ -3,6 +3,26 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## Unreleased
+
+Authorization by resource is additive: the migration of `rwfw_memberships` is a core one, and no app has to
+change.
+
+1. **Run `migrate`** (`202612240001_create_rwfw_memberships`).
+2. **`rwfw agents sync`** updates the skill `rwfw-auth`.
+
+For an app that adopts it ("Authorization by resource" in `rwfw docs auth`):
+
+- **clia studio.** Moves the role on a project (with the groups), the inheritance from the organization (owner
+  and administrator), the cuts of state and of membership (to `refine` and `refine_sql`) and the 404 of the
+  children. The hand-written `filtro_*` become `filter`, and their comparison becomes
+  `assert_filter_matches`. The token, the reach of a restricted token and the request link stay in the app
+  until R35 and R34.
+- **Coffrebox.** It is on alpha.7 and upgrades first. Declare `vault_members` with
+  `.active("status", &["active"])`. Its `admin` role is a role of the vault, not the global `admin`. The check
+  does not lock the row: where `travar_cofre_na_versao` serializes, lock first and check with `fresh()` inside
+  the transaction.
+
 ## 0.1.0-alpha.30 → 0.1.0-alpha.31
 
 1. **`App::router()` returns `Router`**, owned, as it serves, instead of `&Router`. Code that called
