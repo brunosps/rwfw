@@ -203,9 +203,10 @@ async fn password_reset(
         return Ok(());
     };
     if sso_only && !config.password_reset_for_sso {
+        // To whoever owns the address: the app's locale, never the one of who asked.
         state
-            .mail
-            .send_in(&txn, mail::SsoOnly { to, providers })
+            .default_locale()
+            .scope(state.mail.send_in(&txn, mail::SsoOnly { to, providers }))
             .await?;
     } else {
         send_reset(state, &txn, &account, to).await?;
@@ -279,7 +280,11 @@ async fn signup(
             has_password: account.has_password(),
             providers,
         };
-        state.mail.send_in(&txn, exists).await?;
+        // To the owner of the address: the app's locale, never the one of who signed up.
+        state
+            .default_locale()
+            .scope(state.mail.send_in(&txn, exists))
+            .await?;
         txn.commit().await?;
         return Ok(());
     }
@@ -424,7 +429,11 @@ async fn email_change(
                     has_password: owner.has_password(),
                     providers,
                 };
-                state.mail.send_in(&txn, exists).await?;
+                // To the owner of the address: the app's locale, never the one of who asked.
+                state
+                    .default_locale()
+                    .scope(state.mail.send_in(&txn, exists))
+                    .await?;
             }
             None => {
                 let ttl = config.ttl(Purpose::EmailChange);

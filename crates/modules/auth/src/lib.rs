@@ -19,7 +19,13 @@ pub mod use_cases;
 use axum::Router;
 use rwfw_core::app::AppState;
 use rwfw_core::auth::Permission;
+use rwfw_core::i18n::{self, Locale};
 use rwfw_core::module::{Module, ModuleRegistration};
+
+/// The locale of the running request (or job), and `app.locale` where there is none.
+pub(crate) fn locale_of(state: &AppState) -> Locale {
+    i18n::current().unwrap_or_else(|| state.default_locale())
+}
 
 #[rwfw_macros::rwfw_routes("src/routes")]
 pub struct AuthRoutes;

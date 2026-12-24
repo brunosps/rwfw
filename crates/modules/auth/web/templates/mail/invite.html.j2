@@ -1,8 +1,8 @@
 {% extends "rwfw/mail/layout.html.j2" %}
-{% block preheader %}The link works for {{ works_for }}{% endblock %}
+{% block preheader %}{{ t("auth.mail.link_works_for", works_for=works_for) }}{% endblock %}
 {% block content %}
-<h1>Set your password</h1>
-<p>Hello, {{ name }}. An account on {{ app_title }} was made for you. To start, choose your password. The link works for {{ works_for }}.</p>
-<p><a class="button" href="{{ absolute_url(link) }}">Set your password</a></p>
-<p>If you were not expecting this, ignore this email.</p>
+<h1>{{ t("auth.mail.invite.title") }}</h1>
+<p>{{ t("auth.mail.invite.body", name=name, app_title=app_title, works_for=works_for) }}</p>
+<p><a class="button" href="{{ absolute_url(link) }}">{{ t("auth.mail.invite.button") }}</a></p>
+<p>{{ t("auth.mail.invite.ignore") }}</p>
 {% endblock %}

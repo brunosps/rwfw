@@ -1,14 +1,14 @@
 {% extends "rwfw/mail/layout.txt.j2" %}
-{% block content %}{% if signup %}Finish signing up
+{% block content %}{% if signup %}{{ t("auth.mail.email_confirmation.signup.title") }}
 
-Someone signed up on {{ app_title }} with this email. To create the account, open this link and type the password chosen at the sign-up. It works for {{ works_for }}:
-
-{{ absolute_url(link) }}
-
-If you did not sign up, ignore this email: no account is made.{% else %}Confirm your email
-
-To confirm that this email is yours, open this link. It works for {{ works_for }}:
+{{ t("auth.mail.email_confirmation.signup.body_text", app_title=app_title, works_for=works_for) }}
 
 {{ absolute_url(link) }}
 
-If you do not know this account, ignore this email.{% endif %}{% endblock %}
+{{ t("auth.mail.email_confirmation.signup.ignore") }}{% else %}{{ t("auth.mail.email_confirmation.confirm.title") }}
+
+{{ t("auth.mail.email_confirmation.confirm.body_text", works_for=works_for) }}
+
+{{ absolute_url(link) }}
+
+{{ t("auth.mail.email_confirmation.confirm.ignore") }}{% endif %}{% endblock %}

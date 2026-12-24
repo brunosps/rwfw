@@ -1,8 +1,8 @@
 {% extends "rwfw/mail/layout.html.j2" %}
-{% block preheader %}The link works for {{ works_for }}{% endblock %}
+{% block preheader %}{{ t("auth.mail.link_works_for", works_for=works_for) }}{% endblock %}
 {% block content %}
-<h1>Confirm your new email</h1>
-<p>Someone asked to use this email for an account on {{ app_title }}. The change happens when you open this link, signed in to that account. It works for {{ works_for }}.</p>
-<p><a class="button" href="{{ absolute_url(link) }}">Use this email</a></p>
-<p>If you did not ask for this, ignore this email: nothing changes.</p>
+<h1>{{ t("auth.mail.email_change.title") }}</h1>
+<p>{{ t("auth.mail.email_change.body", app_title=app_title, works_for=works_for) }}</p>
+<p><a class="button" href="{{ absolute_url(link) }}">{{ t("auth.mail.email_change.button") }}</a></p>
+<p>{{ t("auth.mail.email_change.ignore") }}</p>
 {% endblock %}

@@ -1,6 +1,6 @@
 {% extends "rwfw/mail/layout.txt.j2" %}
-{% block content %}A change of your email was asked
+{% block content %}{{ t("auth.mail.email_change_requested.title") }}
 
-Someone signed in to your account asked to change its email to {{ new_email }}. It changes only when the link sent to that address is opened.
+{{ t("auth.mail.email_change_requested.body", new_email=new_email) }}
 
-If it was not you, {% if reset %}reset your password: it cancels the change. {{ route('/auth/password/forgot') }}{% else %}sign in and change your password, or contact the app's administrator.{% endif %}{% endblock %}
+{% if reset %}{{ t("auth.mail.email_change_requested.reset_text", url=route('/auth/password/forgot')) }}{% else %}{{ t("auth.mail.email_change_requested.contact") }}{% endif %}{% endblock %}

@@ -1,6 +1,6 @@
 {% extends "rwfw/mail/layout.html.j2" %}
 {% block content %}
-<h1>A change of your email was asked</h1>
-<p>Someone signed in to your account asked to change its email to {{ new_email }}. It changes only when the link sent to that address is opened.</p>
-<p>If it was not you, {% if reset %}<a href="{{ route('/auth/password/forgot') }}">reset your password</a>: it cancels the change.{% else %}sign in and change your password, or contact the app's administrator.{% endif %}</p>
+<h1>{{ t("auth.mail.email_change_requested.title") }}</h1>
+<p>{{ t("auth.mail.email_change_requested.body", new_email=new_email) }}</p>
+<p>{% if reset %}{{ t("auth.mail.email_change_requested.reset_html", url=route('/auth/password/forgot')) }}{% else %}{{ t("auth.mail.email_change_requested.contact") }}{% endif %}</p>
 {% endblock %}

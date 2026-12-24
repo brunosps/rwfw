@@ -1,8 +1,8 @@
 {% extends "rwfw/mail/layout.txt.j2" %}
-{% block content %}How you sign in
+{% block content %}{{ t("auth.mail.sso_only.title") }}
 
-Someone asked to reset the password of the account with this email. The account has no password: you sign in with {{ providers }}.
+{{ t("auth.mail.sso_only.body", providers=providers) }}
 
-Sign in at {{ route('/auth/login') }}
+{{ t("auth.mail.sso_only.sign_in_at", url=route('/auth/login')) }}
 
-If you did not ask for this, ignore this email.{% endblock %}
+{{ t("auth.mail.sso_only.ignore") }}{% endblock %}
