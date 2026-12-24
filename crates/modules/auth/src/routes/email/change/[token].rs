@@ -9,6 +9,7 @@ use axum::response::{Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::error::AppError;
+use rwfw_core::i18n::{self, Locale};
 use rwfw_core::mail::Address;
 use rwfw_core::view::{RedirectExt, View};
 use sea_orm::TransactionTrait;
@@ -51,12 +52,19 @@ fn who(token: &Token, session: &Session) -> Who {
 }
 
 /// The answer to a session that is not the owner's, `None` for the owner.
-fn not_the_owner(who: Who, v: View, asked: &Asked, post: bool) -> Option<Response> {
+fn not_the_owner(
+    who: Who,
+    v: View,
+    asked: &Asked,
+    locale: &Locale,
+    post: bool,
+) -> Option<Response> {
     match who {
         Who::Owner => None,
         Who::Nobody if asked.json => Some(pages::error(StatusCode::UNAUTHORIZED, "sign_in_first")),
         Who::Nobody if post => Some(
-            Redirect::to(&asked.path).with_info("Sign in, then open the link again."),
+            Redirect::to(&asked.path)
+                .with_info(locale.t(i18n::key!("auth.flash.sign_in_then_open"))),
         ),
         Who::Nobody => Some(v.render("auth/email/change_link", json!({ "shown": "sign_in" }))),
         Who::Other(_) if asked.json => Some(pages::error(StatusCode::FORBIDDEN, "other_session")),
@@ -100,11 +108,12 @@ async fn get(
     session: Session,
     asked: Asked,
     v: View,
+    locale: Locale,
 ) -> Result<Response, AppError> {
     let Some(token) = usable(&state, &raw).await? else {
         return Ok(pages::invalid_link(&state, v, asked.json, Again::Nothing));
     };
-    if let Some(refused) = not_the_owner(who(&token, &session), v.clone(), &asked, false) {
+    if let Some(refused) = not_the_owner(who(&token, &session), v.clone(), &asked, &locale, false) {
         return Ok(refused);
     }
     let new_email = accounts::masked(token.data_str("new_email").unwrap_or_default());
@@ -124,11 +133,12 @@ async fn post(
     session: Session,
     asked: Asked,
     v: View,
+    locale: Locale,
 ) -> Result<Response, AppError> {
     let Some(token) = usable(&state, &raw).await? else {
         return Ok(pages::invalid_link(&state, v, asked.json, Again::Nothing));
     };
-    if let Some(refused) = not_the_owner(who(&token, &session), v.clone(), &asked, true) {
+    if let Some(refused) = not_the_owner(who(&token, &session), v.clone(), &asked, &locale, true) {
         return Ok(refused);
     }
     let user_id = token.user_id.expect("a usable token has its account");
@@ -222,5 +232,8 @@ async fn post(
             json!({ "status": "changed", "email": new_email }),
         ));
     }
-    Ok(Redirect::to(HOME).with_success(format!("Your email is now {new_email}.")))
+    Ok(Redirect::to(HOME).with_success(locale.t_with(
+        i18n::key!("auth.flash.email_is_now"),
+        &[("email", &new_email)],
+    )))
 }

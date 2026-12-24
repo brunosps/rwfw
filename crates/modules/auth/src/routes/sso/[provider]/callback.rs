@@ -9,6 +9,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::client_ip::ClientIp;
+use rwfw_core::i18n::{self, Locale};
 use rwfw_core::view::RedirectExt;
 use serde::Deserialize;
 use rwfw_macros::route;
@@ -32,9 +33,10 @@ async fn get(
     headers: HeaderMap,
     ip: ClientIp,
     session: Session,
+    locale: Locale,
     Query(query): Query<CallbackQuery>,
 ) -> Response {
-    let mut response = callback(state, provider, headers, ip, session, query).await;
+    let mut response = callback(state, provider, headers, ip, session, locale, query).await;
     rwfw_core::auth::append_set_cookie(&mut response, sso::expired_state_cookie());
     response
 }
@@ -45,6 +47,7 @@ async fn callback(
     headers: HeaderMap,
     ip: ClientIp,
     session: Session,
+    locale: Locale,
     query: CallbackQuery,
 ) -> Response {
     let config = AuthConfig::from_state(&state);
@@ -58,24 +61,24 @@ async fn callback(
             description = ?query.error_description,
             "OIDC provider returned an error"
         );
-        return Redirect::to(&route!("/auth/login")).with_error("SSO login was cancelled or denied");
+        return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.sso_cancelled")));
     }
 
     let Some(code) = query.code else {
-        return Redirect::to(&route!("/auth/login")).with_error("Missing SSO authorization code");
+        return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.sso_missing_code")));
     };
     let Some(returned_state) = query.state else {
-        return Redirect::to(&route!("/auth/login")).with_error("Missing SSO state");
+        return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.sso_missing_state")));
     };
 
     let Some(provider_config) = config.oidc.providers.get(&provider) else {
-        return Redirect::to(&route!("/auth/login")).with_error("Unknown SSO provider");
+        return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.unknown_provider")));
     };
 
     // The browser that started the sign-in finishes it.
     if !sso::state_matches(&headers, &returned_state) {
         let _ = state.limits.rate(crate::limits::SSO_IP).hit_ip(&ip).await;
-        return Redirect::to(&route!("/auth/login")).with_error("Expired or invalid SSO login state");
+        return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.sso_expired_state")));
     }
 
     let repo = OauthRepository::new(state.db.clone());
@@ -83,13 +86,13 @@ async fn callback(
         Ok(saved_state) => saved_state,
         Err(error) => {
             tracing::warn!(error = %error, provider = %provider, "Failed to load OIDC state");
-            return Redirect::to(&route!("/auth/login")).with_error("Invalid SSO login state");
+            return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.sso_invalid_state")));
         }
     }) else {
         // Not limited before: the IdP's code is single use and would be lost. A state that is not
         // ours counts in the start's limit.
         let _ = state.limits.rate(crate::limits::SSO_IP).hit_ip(&ip).await;
-        return Redirect::to(&route!("/auth/login")).with_error("Expired or invalid SSO login state");
+        return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.sso_expired_state")));
     };
 
     let redirect_url = callback_url(config.oidc.redirect_base_url.as_deref(), &provider);
@@ -107,7 +110,7 @@ async fn callback(
         Ok(pair) => pair,
         Err(error) => {
             tracing::warn!(error = %error, provider = %provider, "OIDC callback failed");
-            return Redirect::to(&route!("/auth/login")).with_error("SSO login failed");
+            return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.sso_failed")));
         }
     };
 
@@ -116,7 +119,7 @@ async fn callback(
         Ok(sso::Outcome::SignIn(user_id)) => user_id,
         Ok(sso::Outcome::Refused(refusal)) => {
             tracing::info!(provider = %provider, ?refusal, "SSO sign-in refused");
-            let message = refusal.message(&provider_config.display_name(&provider));
+            let message = refusal.translated(&locale, &provider_config.display_name(&provider));
             let to = match refusal {
                 sso::Refusal::PasswordFirst => {
                     sso::login_then(&route!("/auth/sso/{provider}/start", provider = provider))
@@ -127,7 +130,7 @@ async fn callback(
         }
         Err(error) => {
             tracing::warn!(error = %error, provider = %provider, "Failed to resolve OIDC user");
-            return Redirect::to(&route!("/auth/login")).with_error("SSO user is not allowed");
+            return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.sso_not_allowed")));
         }
     };
 
@@ -144,12 +147,12 @@ async fn callback(
         Ok(token) => token,
         Err(error) => {
             tracing::warn!(error = %error, provider = %provider, "Failed to create RWFW session");
-            return Redirect::to(&route!("/auth/login")).with_error("Failed to create session");
+            return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.session_failed")));
         }
     };
 
     let target = saved_state.return_to.as_deref().unwrap_or("/home");
-    let mut response = Redirect::to(target).with_success("Signed in with SSO");
+    let mut response = Redirect::to(target).with_success(locale.t(i18n::key!("auth.flash.signed_in_sso")));
     rwfw_core::auth::append_set_cookie(
         &mut response,
         rwfw_core::auth::session_cookie(&token, ttl, sso::secure_cookie(&state, &headers)),

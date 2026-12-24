@@ -7,6 +7,7 @@
 use axum::http::HeaderMap;
 use rwfw_core::app::AppState;
 use rwfw_core::auth::email_key;
+use rwfw_core::i18n::{self, Locale};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set, TransactionTrait,
 };
@@ -101,6 +102,20 @@ pub enum Refusal {
 }
 
 impl Refusal {
+    /// [`message`](Self::message) in `locale`, from the catalogs: what the callback flashes.
+    pub(crate) fn translated(self, locale: &Locale, provider: &str) -> String {
+        match self {
+            Refusal::NotVerified => locale.t(i18n::key!("auth.flash.sso_not_allowed")),
+            Refusal::UsualMethod => locale.t(i18n::key!("auth.flash.sso_usual_method")),
+            Refusal::PasswordFirst => locale.t_with(
+                i18n::key!("auth.flash.sso_password_first"),
+                &[("provider", &provider)],
+            ),
+            Refusal::AskAdmin => locale.t(i18n::key!("auth.flash.sso_ask_admin")),
+        }
+    }
+
+    /// The refusal in English.
     pub fn message(self, provider: &str) -> String {
         match self {
             Refusal::NotVerified => "SSO user is not allowed".to_string(),

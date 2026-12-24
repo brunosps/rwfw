@@ -9,6 +9,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::error::AppError;
+use rwfw_core::i18n::{self, Locale};
 use rwfw_core::view::{RedirectExt, View};
 use rwfw_macros::route;
 use serde_json::json;
@@ -117,6 +118,7 @@ async fn post(
     State(state): State<AppState>,
     session: Session,
     asked: Asked,
+    locale: Locale,
     input: ChangeEmailInput,
 ) -> Result<Response, AppError> {
     let Some(account) = account_of(&state, &session).await? else {
@@ -173,5 +175,5 @@ async fn post(
         ));
     }
     Ok(Redirect::to(&route!("/auth/email/change"))
-        .with_success("We sent a link to the new address. The change happens when you open it."))
+        .with_success(locale.t(i18n::key!("auth.flash.change_link_sent"))))
 }
