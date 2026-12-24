@@ -8,6 +8,7 @@ pub mod mail;
 pub mod migrations;
 pub mod notifications;
 pub mod preferences;
+pub mod projects;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -118,6 +119,7 @@ impl Module for DemoModule {
                 axum::routing::post(files::delete),
             )
             .merge(devices::page_routes())
+            .merge(projects::page_routes())
     }
 
     /// The fake device's socket: `GET /api/demo/devices/socket`.
@@ -178,6 +180,11 @@ impl Module for DemoModule {
             NavItem {
                 label: "Files".to_string(),
                 href: route!("/demo/files"),
+                icon: None,
+            },
+            NavItem {
+                label: "Projects".to_string(),
+                href: route!("/demo/projects"),
                 icon: None,
             },
         ]

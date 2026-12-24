@@ -37,6 +37,10 @@ pub async fn build_app(config: AppConfig) -> anyhow::Result<rwfw_core::app::App>
         app_builder = app_builder.module(module);
     }
 
+    // Who has a role on a project of the demo (`/demo/projects`, `docs/AUTH.md`). The boot
+    // checks the declaration against the tables, so `migrate` comes first.
+    app_builder = mod_demo::projects::resources(app_builder);
+
     // Run by the worker (the `worker` and `all` roles), once an hour across every instance.
     app_builder = app_builder.schedule(|s| {
         s.job(jobs::PruneSessions).every(1.hours());

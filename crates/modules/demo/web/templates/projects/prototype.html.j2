@@ -1,0 +1,25 @@
+{% extends "layouts/app.html.j2" %}
+
+{% block title %}{{ prototype.title }}{% endblock %}
+
+{% block content %}
+<section class="mx-auto flex max-w-2xl flex-col gap-6 px-4 py-12">
+  <div>
+    <a href="{{ route('/demo/projects/{id}', id=prototype.project_id) }}" class="text-sm text-indigo-700">The project</a>
+    <h1 class="mt-2 text-2xl font-semibold text-slate-900">{{ prototype.title }}</h1>
+    <p class="mt-2 text-sm text-slate-600">
+      Your roles: <span id="roles">{{ access.roles | join(", ") }}</span> · revision:
+      <span id="revision">{{ prototype.revision }}</span>
+    </p>
+  </div>
+
+  {% if access.can.edit %}
+  <form method="post" action="{{ route('/demo/prototypes/{id}/revise', id=prototype.id) }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <button id="revise" type="submit" class="rounded-lg bg-indigo-600 px-3 py-1 text-sm font-semibold text-white">Revise</button>
+  </form>
+  {% else %}
+  <p id="revise-why" class="text-sm text-slate-500">Revise: {{ access.why.edit }}</p>
+  {% endif %}
+</section>
+{% endblock %}
