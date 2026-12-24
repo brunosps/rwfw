@@ -172,6 +172,12 @@ Avisos enviados:
 | 23/12/2026 | alpha.29 | `brunosps-coffrebox` | alpha.29 no ar; app na alpha.7, passos do meio antes; `migrate`; passos 1 e 6; o cofre fica no Postgres e os pacotes da extensão na imagem |
 | 23/12/2026 | alpha.29 | `brunosps-neodrive` | alpha.29 no ar; `server/` na alpha.7, passos do meio antes; `migrate`; passos 1 e 6; o servidor não guarda bytes |
 | 23/12/2026 | alpha.29 | `brunosps-vizzita` | alpha.29 no ar; api-broker numa rev, passos do meio antes; `migrate`; o `presign` à mão do instalador do Connect vira um disco `s3` com `Serve::attachment(..).minutes(5)`; o NestJS fica |
+| 23/12/2026 | alpha.30 | `brunosps-clia-wks` | alpha.30 pela main; os pedidos do studio: `host`/`app_host`, CSRF só em `/auth/sso/`, erro de template só em dev, `security()` com `Result` e `<x-nome>` de módulo; `migrate`; o `flash` se sobrescreve `components/stream`; o tenant guard do `enqueue_many_in`; a prop que tapa a variável vem na alpha.31 |
+| 23/12/2026 | alpha.30 | `brunosps-lettrebox` | alpha.30 no ar; app na alpha.3, passos do meio antes; `migrate`; parar os workers da alpha.29 antes do primeiro `chain_in`/`batch_in`; `security()` com `?`; tenant guard do `enqueue_many_in`; retry do admin segue até o R30 |
+| 23/12/2026 | alpha.30 | `brunosps-coffrebox` | alpha.30 no ar; app na alpha.7, passos do meio antes; `migrate`; `security()` com `?` e o boot que para; CSRF só em `/auth/sso/`; tenant guard do `enqueue_many_in`; erro de template em produção vira 500 simples |
+| 23/12/2026 | alpha.30 | `brunosps-neodrive` | alpha.30 no ar; `server/` na alpha.7, passos do meio antes; `migrate`; `security()` com `?`; tenant guard do `enqueue_many_in` |
+| 23/12/2026 | alpha.30 | `brunosps-vizzita` | alpha.30 no ar; api-broker numa rev, passos do meio antes; `migrate` no container temporário; `security()` com `?`; tenant guard do `enqueue_many_in`; o NestJS fica |
+| 23/12/2026 | alpha.30 | TripHost (sessão) | alpha.30 no ar com os quatro pedidos: assunto por template, cores e celular do sino, `no-store` em `/auth/email/change`; os passos do UPGRADING; procurar `:prop` com o nome de uma prop até a alpha.31 |
 
 ## Ordem
 
