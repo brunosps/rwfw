@@ -259,7 +259,8 @@ RwfwApp::new(config).locale(
   - **sempre:**
     - `status`, `code`, `locale`, `app_title` e `retry_after` (segundos);
     - `title` e `text`, de `errors.<code>` do app e depois de `rwfw.errors.<code>`;
-    - `back`, que é o `Referer` só quando é do mesmo site;
+    - `back`, que é o `Referer` só quando é do mesmo site e, num GET ou HEAD, não é a própria URL que falhou (caminho e
+      query iguais);
   - **quando o erro é do app:** a `message` e os `details` do `AppError::public`. As variantes `AppError::X(String)` de
     hoje não mostram a string delas, para esconder `invalid_password` e `Missing permission:`;
   - **quando o erro passou pelas props compartilhadas:** `auth`, que elas anexam à resposta de erro;
