@@ -116,8 +116,10 @@ fn lazy_without_an_error_slot_has_a_default_and_takes_eager_and_classes() {
     assert!(frame.contains(r#"loading="eager""#), "{frame}");
     assert!(frame.contains(r#"class="block p-4""#), "{frame}");
     assert!(frame.contains(r#"data-kind="card""#), "{frame}");
+    // The text is a key of the app's catalog (R38), which a renderer without a boot does not
+    // load; `demo_i18n.rs` reads it in the app.
     assert!(
-        html.contains("Could not load this section."),
+        html.contains("app.components.lazy.error"),
         "default error text: {html}"
     );
 }

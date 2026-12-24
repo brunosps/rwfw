@@ -9,13 +9,13 @@
         </span>
         <span class="leading-tight">
           <span class="block text-base font-semibold text-white tracking-tight">{{ app_title | default("RWFW") }}</span>
-          <span class="block text-[11px] font-medium text-slate-400">Modular workspace</span>
+          <span class="block text-[11px] font-medium text-slate-400">{{ t("app.layout.tagline") }}</span>
         </span>
       </a>
     </div>
 
     <nav class="flex-1 overflow-y-auto px-3 py-2">
-      <p class="px-3 pb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">Navigation</p>
+      <p class="px-3 pb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">{{ t("app.layout.navigation") }}</p>
       <div class="space-y-0.5">
         {% for mod in modules %}
           {% for item in mod.nav_items %}
@@ -51,7 +51,7 @@
             Turbo's snapshot and prefetch caches. #}
         <form method="post" action="/auth/logout" data-turbo="false">
           <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-          <button type="submit" title="Sign out"
+          <button type="submit" title="{{ t('app.layout.sign_out') }}"
                   class="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-white/10 hover:text-white">
             <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
               <path fill-rule="evenodd" d="M3 3a1 1 0 011-1h6a1 1 0 011 1v1a1 1 0 11-2 0V4H5v12h4v-1a1 1 0 112 0v1a1 1 0 01-1 1H4a1 1 0 01-1-1V3z" clip-rule="evenodd" />
@@ -68,7 +68,7 @@
         <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
           <path fill-rule="evenodd" d="M10 9a3 3 0 100-6 3 3 0 000 6zm-7 9a7 7 0 1114 0H3z" clip-rule="evenodd" />
         </svg>
-        Sign in
+        {{ t("app.layout.sign_in") }}
       </a>
     </div>
     {% endif %}
