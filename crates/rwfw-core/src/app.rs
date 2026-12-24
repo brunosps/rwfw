@@ -68,6 +68,8 @@ pub struct AppState {
     pub storage: crate::storage::Storage,
     /// Each dispatch, for `app.events()`: on only when the test harness builds the app.
     pub(crate) events: crate::events::Recorder,
+    /// The catalogs, `app.locale` and the app's resolver (`docs/I18N.md`).
+    pub(crate) i18n: Arc<crate::i18n::I18n>,
 }
 
 /// A hook of [`RwfwApp::on_worker`].
@@ -88,6 +90,17 @@ pub struct ModuleNav {
 }
 
 impl AppState {
+    /// The locale of `app.locale`: what a request gets when the app chooses none, and what a
+    /// job, a command or a mail without a locale of its own translates with.
+    pub fn default_locale(&self) -> crate::i18n::Locale {
+        self.i18n.default.clone()
+    }
+
+    /// The app's catalogs: the framework's, the modules' and the app's.
+    pub fn catalog(&self) -> &crate::i18n::Catalog {
+        &self.i18n.catalog
+    }
+
     pub fn modules_nav(&self) -> &[ModuleNav] {
         &self.modules_nav
     }
@@ -148,6 +161,8 @@ pub struct RwfwApp {
     notification_channels: Vec<crate::notifications::channel::Registered>,
     hosts: Vec<(String, Router<AppState>)>,
     app_hosts: Vec<String>,
+    locale_resolver: crate::i18n::LocaleResolver,
+    locale_embed: Option<crate::view::TemplateEmbed>,
 }
 
 type ScheduleHook = Box<dyn FnOnce(&mut crate::schedule::Schedule) + Send>;
@@ -174,7 +189,24 @@ impl RwfwApp {
             notification_channels: Vec::new(),
             hosts: Vec::new(),
             app_hosts: Vec::new(),
+            locale_resolver: crate::i18n::LocaleResolver::default(),
+            locale_embed: None,
         }
+    }
+
+    /// How a request chooses its locale (`docs/I18N.md`). Without it, every request has
+    /// `app.locale`.
+    pub fn locale(mut self, resolver: crate::i18n::LocaleResolver) -> Self {
+        self.locale_resolver = resolver;
+        self
+    }
+
+    /// The app's catalogs compiled into the binary (`web/locales/<locale>.yaml`), keyed by the
+    /// file name: the packaged fallback when `web/locales` is not on disk, as
+    /// [`template_embed`](Self::template_embed) is for the templates.
+    pub fn locale_embed(mut self, embed: crate::view::TemplateEmbed) -> Self {
+        self.locale_embed = Some(embed);
+        self
     }
 
     /// A channel of the app for its notifications (`docs/NOTIFICATIONS.md`): push, the team's
@@ -429,6 +461,9 @@ impl RwfwApp {
         // and the boot refuses what would switch the policies off for them.
         crate::scope::role::prepare(&self.config).await?;
         let role = self.config.role()?;
+        // The locale: `app.locale` is a tag, checked before anything connects.
+        let app_locale = self.config.locale()?;
+        let i18n_strict = self.config.i18n_strict();
         // Mail: the transports and the app's URL, checked before anything connects.
         let mailables = crate::mail::job::registered(&self.config);
         let mail_config = crate::mail::boot::setup(&self.config, &mailables, role)?;
@@ -847,6 +882,13 @@ impl RwfwApp {
             notify,
             storage,
             events: crate::events::Recorder::new(under_test()),
+            // R38 stage A builds the catalog from the layers, before the route check.
+            i18n: Arc::new(crate::i18n::I18n::new(
+                crate::i18n::Catalog::empty(),
+                &app_locale,
+                std::mem::take(&mut self.locale_resolver),
+                i18n_strict,
+            )),
         };
 
         // Dev-only: watch the app + module `web/` dirs and push reload signals to

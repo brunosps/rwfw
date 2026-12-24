@@ -459,6 +459,21 @@ impl IntoResponse for AppError {
     }
 }
 
+/// Response extension on an error answer the error pages may render (`docs/I18N.md`): the
+/// answer of an `AppError`, of the CSRF check and of the body limits. The layer of the error
+/// pages takes it out when it renders the page.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ErrorInfo {
+    pub status: StatusCode,
+    pub code: Cow<'static, str>,
+    /// The app's sentence ([`AppError::message`]); `None` for the framework's own errors, whose
+    /// strings never reach the page.
+    pub message: Option<String>,
+    pub details: Option<serde_json::Value>,
+    pub retry_after: Option<Duration>,
+}
+
 /// Response extension on the answer of [`AppError::Validation`]. For a form posted from a page,
 /// the shared-props layer turns that answer into a redirect back, with `errors` and `old`
 /// stored for the page ([`crate::flash`]); every other request keeps the 422 JSON.

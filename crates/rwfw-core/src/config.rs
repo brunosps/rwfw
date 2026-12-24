@@ -856,6 +856,29 @@ impl AppConfig {
         Ok(self.inner.get::<LoggingConfig>("logging")?)
     }
 
+    /// `app.locale`, canonical: the locale of a request when the app chooses none. `en` when
+    /// absent; a value that is not a BCP 47 tag stops the boot.
+    pub fn locale(&self) -> anyhow::Result<String> {
+        let Ok(tag) = self.inner.get::<String>("app.locale") else {
+            return Ok("en".to_string());
+        };
+        crate::i18n::locale_tag(&tag).ok_or_else(|| {
+            anyhow::anyhow!("app.locale is {tag:?}: give a BCP 47 tag, such as en or pt-BR")
+        })
+    }
+
+    /// `app.error_pages`: whether an error for a browser answers an HTML page. On when absent;
+    /// `false` keeps the JSON and the plain text of before (`docs/I18N.md`).
+    pub fn error_pages(&self) -> bool {
+        self.inner.get::<bool>("app.error_pages").unwrap_or(true)
+    }
+
+    /// `i18n.strict`: whether a text that falls back to `en` fails a test, as a missing key does.
+    /// On when absent.
+    pub fn i18n_strict(&self) -> bool {
+        self.inner.get::<bool>("i18n.strict").unwrap_or(true)
+    }
+
     pub fn app_title(&self) -> String {
         self.inner
             .get::<String>("app.title")

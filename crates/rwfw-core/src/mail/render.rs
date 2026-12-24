@@ -51,36 +51,8 @@ impl Templates {
     }
 }
 
-/// A BCP 47 tag, normalized: `pt-br` → `pt-BR`, `zh-hant-tw` → `zh-Hant-TW`. `None` for one
-/// out of the simple form `[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*`.
-pub(crate) fn locale_tag(tag: &str) -> Option<String> {
-    let tag = tag.trim().replace('_', "-");
-    let mut subtags = tag.split('-');
-    let language = subtags.next()?;
-    if !(2..=3).contains(&language.len()) || !language.chars().all(|c| c.is_ascii_alphabetic()) {
-        return None;
-    }
-    let mut out = language.to_ascii_lowercase();
-    for subtag in subtags {
-        if !(2..=8).contains(&subtag.len()) || !subtag.chars().all(|c| c.is_ascii_alphanumeric()) {
-            return None;
-        }
-        out.push('-');
-        let alphabetic = subtag.chars().all(|c| c.is_ascii_alphabetic());
-        if (subtag.len() == 2 && alphabetic)
-            || (subtag.len() == 3 && subtag.chars().all(|c| c.is_ascii_digit()))
-        {
-            out.push_str(&subtag.to_ascii_uppercase());
-        } else if subtag.len() == 4 && alphabetic {
-            let lower = subtag.to_ascii_lowercase();
-            out.push_str(&lower[..1].to_ascii_uppercase());
-            out.push_str(&lower[1..]);
-        } else {
-            out.push_str(&subtag.to_ascii_lowercase());
-        }
-    }
-    Some(out)
-}
+/// A BCP 47 tag, normalized: `pt-br` → `pt-BR`, `zh-hant-tw` → `zh-Hant-TW` ([`crate::i18n::locale_tag`]).
+pub(crate) use crate::i18n::locale_tag;
 
 /// The names tried for one part, the most specific first: `billing/mail/receipt.pt-BR.html.j2`,
 /// `billing/mail/receipt.pt.html.j2`, `billing/mail/receipt.html.j2`.
