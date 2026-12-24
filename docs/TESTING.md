@@ -201,6 +201,23 @@ server would, and gives a `TestResponse`.
   `.roles(..)`, `.permissions(..)` and `.verified(false)`. `CurrentUser` is `#[non_exhaustive]` since
   0.1.0-alpha.24, so a struct literal of it no longer compiles.
 
+### Roles on a resource
+
+```rust
+app.sign_in(ana.id).await;
+app.grant(ana.id, &vault, VaultRole::Admin).await;
+app.get("/vaults/7").await.assert_ok();
+```
+
+- `app.grant(user, &resource, role).await` writes in the framework's table (`Memberships::framework()`), with
+  the resource's tenant. A type with its memberships in a table of the app fails the test: insert the row there.
+- `assert_filter_matches::<Project>(&app, &[ana.id, ben.id], ProjectAction::Publish).await`
+  (`rwfw_core::authz::testing`) fails when the list of `Authz::filter` and the check of `Authz::find` disagree
+  on a row, which is what a `refine` without its `refine_sql` does. `assert_filter_matches_in::<Vault>(&app,
+  tenant, ..)` is for a type whose resources have a tenant.
+
+`rwfw docs auth` has the policies themselves.
+
 ## Asserts
 
 The asserts of a `TestResponse` take it and give it back, to chain. A failure names the line of the

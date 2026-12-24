@@ -133,6 +133,21 @@ rwfw auth sso add keycloak \
 
 `auth sso add` writes OIDC provider config into the generated app, keeps secrets in env vars, and supports `oidc`, `keycloak`, and `azure-b2c` provider presets.
 
+## Roles on a Resource
+
+```bash
+rwfw authz roles project 7                              # who has which role, and from where
+rwfw authz grant vault 7 ana@example.com admin
+rwfw authz revoke vault 7 ana@example.com admin --tenant acme
+```
+
+They run inside the app's binary (`__rwfw authz:roles` and the others), which builds the app, because only
+`build_app` declares the resource types. The first argument is the type's `KIND`, and the second the id in its
+table. `grant` and `revoke` write only `rwfw_memberships`: they refuse a type that keeps its memberships in a
+table of the app, an unknown role, and an email without a user; `grant` also refuses an id without a row. Each
+says the tenant it wrote in, since a role in another tenant counts for nothing, and exits zero when there was
+nothing to change. `rwfw docs auth` explains them.
+
 ## Field Syntax
 
 - Required field: `name:string`.
