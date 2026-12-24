@@ -14,7 +14,7 @@ use std::sync::atomic::AtomicBool;
 use sea_orm::ConnectionTrait;
 use uuid::Uuid;
 
-use super::{AuthzId, Load, Named, Policy, Principal, Registration};
+use super::{AuthzId, Load, Named, Policy, Principal, Registration, Resource, Who};
 use crate::app::AppState;
 use crate::error::AppError;
 use crate::sql::Sql;
@@ -183,24 +183,53 @@ impl Authz {
         todo!("R33 stage A")
     }
 
-    /// The roles and every action, with the `refine`, for the page. It does not mark the request.
+    /// The roles and every action, with the `refine`, for the page. It does not mark the request:
+    /// the template decides what to show, the barrier is the handler's `find`.
+    ///
+    /// `why` has a sentence for each action that is not allowed: the `Denied`'s own text when the
+    /// `refine` cut it, [`NO_PERMISSION`] when the role does not allow it.
     pub async fn access<P: Policy>(
         &self,
         db: &impl ConnectionTrait,
         resource: &P,
     ) -> Result<Access, AppError> {
-        let _ = (db, resource);
-        todo!("R33 stage B")
+        let roles = self.roles(db, resource).await?;
+        Ok(access_of(&self.principal, resource, roles))
     }
 
-    /// [`access`](Self::access) of each row, in one query: the buttons of a table.
+    /// [`access`](Self::access) of each row, in one query for every action: the buttons of a
+    /// table. It asks [`can_many`](Self::can_many) once per action, whatever the number of rows,
+    /// and runs each row's `refine`. It does not mark the request.
+    ///
+    /// `roles` of each `Access` is empty, and the `refine` sees a [`Who`] without roles: the
+    /// roles of a row are not read, which would be a query for each. A `refine` that depends on
+    /// the roles takes them from [`access`](Self::access) of the row.
     pub async fn access_many<P: Policy>(
         &self,
         db: &impl ConnectionTrait,
         resources: &[P],
     ) -> Result<HashMap<P::Id, Access>, AppError> {
-        let _ = (db, resources);
-        todo!("R33 stage B")
+        let ids: Vec<P::Id> = resources.iter().map(Resource::id).collect();
+        let mut allowed: Vec<(P::Action, HashSet<P::Id>)> = Vec::new();
+        if !ids.is_empty() {
+            for action in <P::Action as Named>::ALL {
+                allowed.push((*action, self.can_many::<P>(db, &ids, *action).await?));
+            }
+        }
+        Ok(resources
+            .iter()
+            .map(|resource| {
+                let by_role = |action: P::Action| {
+                    allowed
+                        .iter()
+                        .any(|(of, ids)| *of == action && ids.contains(&resource.id()))
+                };
+                (
+                    resource.id(),
+                    access_with::<P>(&self.principal, resource, Vec::new(), by_role),
+                )
+            })
+            .collect())
     }
 
     /// The condition of a list, in parentheses: `alias.id IN (SELECT ..)`, with the groups, the
@@ -266,7 +295,142 @@ impl Authz {
     }
 }
 
+/// What `access.why` says of an action the role does not allow, when no `Denied` says better.
+pub const NO_PERMISSION: &str = "You do not have permission for this.";
+
+/// The `Access` of a resource for the principal with these `roles`: the role of each action (or
+/// the admin, where the type lets it pass) and then the `refine`.
+fn access_of<P: Policy>(principal: &Principal, resource: &P, roles: Vec<P::Role>) -> Access {
+    let allowed = |action: P::Action| {
+        roles.iter().any(|role| P::allows(*role, action))
+            || (principal.is_admin() && P::admin_passes(action))
+    };
+    let by_role: HashSet<&'static str> = <P::Action as Named>::ALL
+        .iter()
+        .filter(|action| allowed(**action))
+        .map(|action| action.name())
+        .collect();
+    access_with::<P>(principal, resource, roles, |action| {
+        by_role.contains(action.name())
+    })
+}
+
+/// [`access_of`] with the role's answer given: `role_allows` says whether the roles allow an
+/// action, and the `refine` of the resource says whether anything else cuts it.
+fn access_with<P: Policy>(
+    principal: &Principal,
+    resource: &P,
+    roles: Vec<P::Role>,
+    role_allows: impl Fn(P::Action) -> bool,
+) -> Access {
+    let who = Who::new(principal.clone(), roles);
+    let mut access = Access {
+        roles: who.roles().iter().map(|role| role.name()).collect(),
+        ..Access::default()
+    };
+    for action in <P::Action as Named>::ALL {
+        let name = action.name();
+        let refusal = if role_allows(*action) {
+            match resource.refine(&who, *action) {
+                Ok(()) => None,
+                Err(denied) => Some(denied.text().map(str::to_string)),
+            }
+        } else {
+            Some(None)
+        };
+        match refusal {
+            None => {
+                access.can.insert(name, true);
+            }
+            Some(text) => {
+                access.can.insert(name, false);
+                access
+                    .why
+                    .insert(name, text.unwrap_or_else(|| NO_PERMISSION.to_string()));
+            }
+        }
+    }
+    access
+}
+
 /// The name of each action, in order.
 pub(crate) fn action_names<A: Named>() -> impl Iterator<Item = &'static str> {
     A::ALL.iter().map(|action| action.name())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::points::fixture::{Doc, DocAction, DocRole};
+    use super::*;
+
+    const ANA: Uuid = Uuid::from_u128(1);
+
+    fn user(admin: bool) -> Principal {
+        Principal::User { id: ANA, admin }
+    }
+
+    fn doc(archived: bool) -> Doc {
+        Doc { id: 1, archived }
+    }
+
+    #[test]
+    fn the_roles_decide_each_action_and_the_text_says_why_not() {
+        let access = access_of(&user(false), &doc(false), vec![DocRole::Reader]);
+        assert_eq!(access.roles, ["reader"]);
+        assert_eq!(access.can["view"], true);
+        assert_eq!(access.can["edit"], false);
+        assert!(!access.why.contains_key("view"));
+        assert_eq!(access.why["edit"], NO_PERMISSION);
+        assert_eq!(NO_PERMISSION, "You do not have permission for this.");
+
+        let access = access_of(&user(false), &doc(false), vec![DocRole::Reader, DocRole::Owner]);
+        assert_eq!(access.roles, ["reader", "owner"]);
+        assert!(access.can.values().all(|can| *can));
+        assert!(access.why.is_empty());
+    }
+
+    #[test]
+    fn the_refine_cuts_what_the_role_allowed_with_its_own_sentence() {
+        let access = access_of(&user(false), &doc(true), vec![DocRole::Owner]);
+        assert_eq!(access.can["view"], true);
+        assert_eq!(access.can["edit"], false);
+        assert_eq!(access.why["edit"], "The document is archived.");
+    }
+
+    #[test]
+    fn nobody_can_do_anything_and_the_admin_only_where_the_type_says() {
+        let access = access_of(&Principal::Anonymous, &doc(false), vec![]);
+        assert!(access.can.values().all(|can| !*can));
+        assert_eq!(access.why.len(), 2);
+
+        let access = access_of(&user(true), &doc(false), vec![]);
+        assert_eq!(access.can["view"], true, "admin_passes(View)");
+        assert_eq!(access.can["edit"], false, "an admin without a role does not edit");
+        assert!(access.roles.is_empty());
+    }
+
+    #[test]
+    fn the_access_serializes_for_the_template() {
+        let access = access_of(&user(false), &doc(true), vec![DocRole::Owner]);
+        assert_eq!(
+            serde_json::to_value(&access).unwrap(),
+            serde_json::json!({
+                "roles": ["owner"],
+                "can": { "edit": false, "view": true },
+                "why": { "edit": "The document is archived." },
+            })
+        );
+    }
+
+    #[test]
+    fn a_row_answers_by_what_the_query_gave() {
+        // `access_many`: the role's answer comes from `can_many`, the refine from the row.
+        let view_only = |action: DocAction| action == DocAction::View;
+        let access = access_with::<Doc>(&user(false), &doc(false), vec![], view_only);
+        assert_eq!(access.can["view"], true);
+        assert_eq!(access.can["edit"], false);
+        assert!(access.roles.is_empty());
+        let access = access_with::<Doc>(&user(false), &doc(true), vec![], |_| true);
+        assert_eq!(access.why["edit"], "The document is archived.");
+    }
 }
