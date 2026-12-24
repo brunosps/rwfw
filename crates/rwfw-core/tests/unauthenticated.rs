@@ -22,6 +22,7 @@ impl Module for Pages {
         Router::new()
             .route("/nobody", get(nobody))
             .route("/pending", get(pending))
+            .route("/worded", get(worded))
     }
 }
 
@@ -31,6 +32,12 @@ async fn nobody() -> Result<(), AppError> {
 
 async fn pending() -> Result<(), AppError> {
     Err(AppError::Unauthenticated { pending: true })
+}
+
+async fn worded() -> Result<(), AppError> {
+    Err(AppError::Unauthenticated { pending: false }
+        .message("Ask a manager for access.")
+        .details(serde_json::json!({ "team": "design" })))
 }
 
 async fn build_router(config: AppConfig) -> anyhow::Result<Router> {
@@ -71,6 +78,16 @@ async fn nobody_gets_the_login_page_in_a_browser(app: TestApp) {
     assert_eq!(
         response.header("location"),
         Some("/auth/login?return_to=%2Fpages%2Fhere")
+    );
+}
+
+#[rwfw_macros::test(app = app)]
+async fn a_sentence_of_the_app_does_not_take_the_login_page_away(app: TestApp) {
+    let response = app.get("/pages/worded").send().await;
+    assert_eq!(response.status().as_u16(), 303);
+    assert_eq!(
+        response.header("location"),
+        Some("/auth/login?return_to=%2Fpages%2Fworded")
     );
 }
 

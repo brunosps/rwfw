@@ -2,7 +2,7 @@
 //!
 //! The methods are thin: `engine` writes what they do (the answers, the cache, the writes) and
 //! `query` the SQL. Every check marks the request as authorized ([`Authz::mark`]), for
-//! `verify_authorized`. `access` and `access_many` are stage B's.
+//! `verify_authorized`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -55,14 +55,16 @@ impl Registry {
     }
 }
 
+/// `(user, root KIND, root id as text, tenant)`.
+type RolesKey = (Option<Uuid>, &'static str, String, String);
+
 /// The cache of a request: the roles of `(principal, KIND, root id)` and the climb from a
 /// child to its root. Every `Authz` of the request shares it; nothing stays between requests.
 /// The groups of the principal are read inside the roles' query, so they have no entry.
 #[derive(Default)]
 pub(crate) struct Cache {
-    /// The names of the roles, by `(user, root KIND, root id as text, tenant)`.
-    pub(crate) roles:
-        Mutex<HashMap<(Option<Uuid>, &'static str, String, String), Vec<&'static str>>>,
+    /// The names of the roles.
+    pub(crate) roles: Mutex<HashMap<RolesKey, Vec<&'static str>>>,
     /// The root of a child, by `(KIND, id as text)`; `None` for a row that is not there.
     pub(crate) roots: Mutex<HashMap<(&'static str, String), Option<RootId>>>,
 }
@@ -96,6 +98,8 @@ pub struct Authz {
     pub(crate) tenant: Option<String>,
     pub(crate) state: AppState,
     pub(crate) cache: Option<Arc<Cache>>,
+    /// Of [`fresh`](Self::fresh): the checks do not use the cache, and the writes still clear it.
+    pub(crate) fresh: bool,
     /// The marker of `verify_authorized`, when the route is inside it.
     pub(crate) marker: Option<Arc<AtomicBool>>,
     /// A user who still has to confirm the email: refused as `pending_refusal` does.
@@ -155,6 +159,7 @@ impl Authz {
             tenant,
             state: state.clone(),
             cache: Some(Arc::new(Cache::default())),
+            fresh: false,
             marker: None,
             pending: false,
             reads: Arc::default(),
@@ -179,10 +184,11 @@ impl Authz {
     }
 
     /// The same checks without the cache: to read again inside the transaction that already
-    /// locked the row.
+    /// locked the row. A `grant`, `revoke`, `forget` or `changed` made with it still clears the
+    /// cache of the request.
     pub fn fresh(&self) -> Authz {
         Authz {
-            cache: None,
+            fresh: true,
             ..self.clone()
         }
     }

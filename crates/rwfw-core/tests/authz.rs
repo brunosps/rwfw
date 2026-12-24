@@ -434,6 +434,8 @@ impl Module for Ac {
             .route("/many/{kind}/{action}", get(many))
             .route("/cache", get(cache))
             .route("/cache-child", get(cache_child))
+            .route("/cache-fresh", post(cache_fresh))
+            .route("/group-changed", post(group_changed))
             .route("/txn/{id}", get(in_a_transaction))
             .route(
                 "/vault/{tenant}/{id}/grant/{user}/{role}",
@@ -743,8 +745,9 @@ async fn roles_many_child(authz: Authz, db: ScopedDb) -> Result<Json<Value>, App
     let mut screens = Vec::new();
     screens.extend(Screen::load(&db, S1).await?);
     let screen = authz.roles_many(&db, &screens).await?;
+    let of_prototypes = [PT1, PT2, id(0x2f)].map(|id| names(&of[&id]));
     Ok(Json(json!({
-        "prototypes": [PT1, PT2, id(0x2f)].map(|id| names(&of[&id])),
+        "prototypes": of_prototypes,
         "screen": names(&screen[&S1]),
         "first": first,
         "again": again,
@@ -869,6 +872,24 @@ async fn cache(authz: Authz, db: ScopedDb) -> Result<Json<Value>, AppError> {
     let _ = authz.can(&db, &project, ProjectAction::Publish).await;
     reads.push(authz.queries());
     Ok(Json(json!(reads)))
+}
+
+/// A role taken away with `fresh()` inside the request, and what the request says after it.
+async fn cache_fresh(authz: Authz, db: ScopedDb) -> Result<Json<Value>, AppError> {
+    let vault = vault(&T1.to_string(), 5);
+    authz.grant(&db, ANA, &vault, VaultRole::Admin).await?;
+    let before = authz.can(&db, &vault, VaultAction::Manage).await;
+    authz
+        .fresh()
+        .revoke(&db, ANA, &vault, VaultRole::Admin)
+        .await?;
+    let after = authz.can(&db, &vault, VaultAction::Manage).await;
+    Ok(Json(json!([before, after])))
+}
+
+async fn group_changed(authz: Authz, db: ScopedDb) -> Result<Json<Value>, AppError> {
+    authz.changed(&db, Change::group(G1)).await?;
+    Ok(Json(json!(true)))
 }
 
 /// Three children and a grandchild of one root: one read of the roles, a climb for each.
@@ -1305,7 +1326,6 @@ async fn post_json(app: &TestApp, path: &str) -> (StatusCode, Value) {
         .post(path)
         .accept_json()
         .header("x-test-user", &ANA.to_string())
-        .without_csrf()
         .send()
         .await;
     (response.status(), response.json_value())
@@ -1403,6 +1423,68 @@ async fn the_roles_of_a_root_are_read_once_per_request(app: TestApp) {
     let (_, reads) = get_as(&app, "/ac/cache-child", Some(ANA)).await;
     assert_eq!(reads["roles"], 1, "{reads}");
     assert_eq!(reads["climbs"], 3, "{reads}");
+}
+
+#[rwfw_macros::test(app = app)]
+async fn a_write_with_fresh_clears_the_cache_of_the_request(app: TestApp) {
+    let (_, can) = post_json(&app, "/ac/cache-fresh").await;
+    assert_eq!(can, json!([true, false]));
+}
+
+#[rwfw_macros::test(app = app)]
+async fn a_change_of_a_group_tells_its_members_and_no_one_else(app: TestApp) {
+    let bus = app.bus().await;
+    let (status, _) = post_json(&app, "/ac/group-changed").await;
+    assert_eq!(status, 200);
+    bus.settle().await;
+    let mut told: Vec<String> = bus
+        .delivered()
+        .iter()
+        .filter(|message| message.channel() == rwfw_core::streams::RECHECK)
+        .map(|message| message.id().to_string())
+        .collect();
+    told.sort();
+    assert_eq!(told, [DAN.to_string(), IAN.to_string()]);
+}
+
+#[rwfw_macros::test(app = app)]
+async fn an_integer_id_is_read_from_a_column_of_any_width(app: TestApp) {
+    let row = sql!(
+        "SELECT CAST(7 AS SMALLINT) AS small, CAST(7 AS INTEGER) AS medium, \
+         CAST(7 AS BIGINT) AS large, CAST(NULL AS INTEGER) AS nothing, \
+         CAST(5000000000 AS BIGINT) AS huge"
+    )
+    .optional(app.db())
+    .await
+    .unwrap()
+    .unwrap();
+    for column in ["small", "medium", "large"] {
+        assert_eq!(<i64 as AuthzId>::read(&row, column).unwrap(), 7, "{column}");
+        assert_eq!(<i32 as AuthzId>::read(&row, column).unwrap(), 7, "{column}");
+    }
+    assert_eq!(<i64 as AuthzId>::read_opt(&row, "nothing").unwrap(), None);
+    assert!(<i64 as AuthzId>::read(&row, "nothing").is_err());
+    let error = <i32 as AuthzId>::read(&row, "huge").unwrap_err();
+    assert!(error.to_string().contains("not an i32"), "{error}");
+}
+
+#[rwfw_macros::test(app = app)]
+async fn the_command_lists_people_groups_and_what_is_inherited(app: TestApp) {
+    let p1 = P1.to_string();
+    let line = ["authz:roles", "project", p1.as_str()];
+    let out = rwfw_core::authz::run_for_test(app.state(), &line)
+        .await
+        .unwrap();
+    // The group's id as text, whatever the column holds it in.
+    assert!(out.contains(&format!("group {}", G1.simple())), "{out}");
+    assert!(out.contains(&BEN.to_string()), "{out}");
+    assert!(
+        out.contains(&format!("org {} (owner)", O1.simple())),
+        "{out}"
+    );
+    // Removed and expired rows do not count.
+    assert!(!out.contains(&FOX.to_string()), "{out}");
+    assert!(!out.contains(&GIL.to_string()), "{out}");
 }
 
 #[rwfw_macros::test(app = app)]

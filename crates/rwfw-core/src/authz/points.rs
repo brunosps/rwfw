@@ -45,6 +45,7 @@ impl Authz {
             tenant: crate::scope::resolved_tenant(parts),
             state: state.clone(),
             cache: Some(cache),
+            fresh: false,
             marker: parts
                 .extensions
                 .get::<Marker>()

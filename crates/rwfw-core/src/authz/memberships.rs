@@ -227,6 +227,8 @@ pub(crate) struct Registration {
     pub(crate) memberships: Memberships,
     /// `(role, action)` where the role allows the action but not `VIEW`: the boot refuses.
     pub(crate) view_gaps: Vec<(&'static str, &'static str)>,
+    /// The actions the global admin passes, when it does not pass `VIEW`: the boot refuses.
+    pub(crate) admin_gaps: Vec<&'static str>,
 }
 
 impl Registration {
@@ -251,6 +253,11 @@ impl Registration {
                             .then(|| (role.name(), action.name()))
                     })
                 })
+                .collect(),
+            admin_gaps: P::Action::ALL
+                .iter()
+                .filter(|action| P::admin_passes(**action) && !P::admin_passes(P::VIEW))
+                .map(|action| action.name())
                 .collect(),
         }
     }

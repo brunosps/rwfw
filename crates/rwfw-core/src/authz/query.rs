@@ -297,7 +297,17 @@ impl<'a> Builder<'a> {
                     .iter()
                     .find(|known| known.table == members.table && known.group == members.group)
                     .map_or(IdKind::Int, |known| known.kind);
-                self.canonical(kind, aref(alias, column))
+                let column = aref(alias, column);
+                match (kind, self.backend) {
+                    // The boot takes SQLite's untyped or text column as text, and it may hold
+                    // the 16 bytes of a uuid or a number, which do not read as text.
+                    (IdKind::Text, DatabaseBackend::Sqlite) => sql!(
+                        "CASE typeof({column}) WHEN 'blob' THEN lower(hex({column})) \
+                         ELSE CAST({column} AS TEXT) END"
+                    ),
+                    (IdKind::Text, _) => text(column),
+                    (kind, _) => self.canonical(kind, column),
+                }
             }
         };
         let mut conditions = vec![{
@@ -314,7 +324,8 @@ impl<'a> Builder<'a> {
     }
 
     /// The climb from a row of `registration` to the id of its root: nested subqueries, one per
-    /// level, in `SELECT .. AS rwfw_root`. The id is `NULL` when a row on the way is missing.
+    /// level, in `SELECT .. AS rwfw_root`. The id is `NULL` when the row, or one between it and
+    /// the root, is missing. The root's own row is not read.
     pub(crate) fn root_id(
         &mut self,
         registration: &Registration,

@@ -2,12 +2,13 @@
 //! table. The SQL is `query`'s.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use sea_orm::{ConnectionTrait, Value};
 use uuid::Uuid;
 
-use super::check::{Authz, Change};
+use super::check::{Authz, Cache, Change};
 use super::memberships::Source;
 use super::query::{Builder, RootId, warn_unknown_role};
 use super::{AuthzId, IdKind, Load, Named, Policy, Principal, Registration, Resource, Who};
@@ -19,6 +20,9 @@ pub(crate) const RECHECK_ALL_ABOVE: usize = 500;
 
 /// How many ids [`Authz::can_many`] sends in one query.
 pub(crate) const BATCH: usize = 500;
+
+/// `(tenant, root id as text)`.
+type RootKey = (String, String);
 
 /// The name of the role a row gives: a role of the type for a direct row, the mapped one for a
 /// row of the type above. A name the code does not know gives nothing, with a warning.
@@ -113,14 +117,20 @@ impl Authz {
         Builder::new(&self.state.authz, backend)
     }
 
+    /// The cache the checks read and fill: none after [`fresh`](Authz::fresh).
+    fn cached(&self) -> Option<&Arc<Cache>> {
+        self.cache.as_ref().filter(|_| !self.fresh)
+    }
+
+    /// Clear the cache of the request, after a write by any of its `Authz`, `fresh` included.
     fn clear_cache(&self) {
-        if let Some(cache) = &self.cache {
+        if let Some(cache) = self.cache.as_ref() {
             cache.clear();
         }
     }
 
-    /// The id of the root `id` climbs to, with the climb cached: `None` when a row on the way
-    /// is missing.
+    /// The id of the root `id` climbs to, with the climb cached: `None` when the row, or one
+    /// between it and the root, is missing. The root's own row is not read.
     async fn root_id<P: Policy>(
         &self,
         db: &impl ConnectionTrait,
@@ -131,7 +141,7 @@ impl Authz {
             return Ok(Some(RootId::of(id)));
         }
         let key = (P::KIND, id.canonical());
-        if let Some(cache) = &self.cache {
+        if let Some(cache) = self.cached() {
             let hit = cache
                 .roots
                 .lock()
@@ -151,7 +161,7 @@ impl Authz {
                 .map(|id| RootId::of(&id)),
             None => None,
         };
-        if let Some(cache) = &self.cache
+        if let Some(cache) = self.cached()
             && let Ok(mut roots) = cache.roots.lock()
         {
             roots.insert(key, root.clone());
@@ -179,7 +189,7 @@ impl Authz {
                 out.insert(canonical, Some(RootId::of(&id)));
                 continue;
             }
-            let cached = self.cache.as_ref().and_then(|cache| {
+            let cached = self.cached().and_then(|cache| {
                 let roots = cache.roots.lock().ok()?;
                 roots.get(&(P::KIND, canonical.clone())).cloned()
             });
@@ -206,7 +216,7 @@ impl Authz {
                     .map(|id| RootId::of(&id));
                 out.insert(id.canonical(), root);
             }
-            if let Some(cache) = &self.cache
+            if let Some(cache) = self.cached()
                 && let Ok(mut roots) = cache.roots.lock()
             {
                 for id in batch {
@@ -246,7 +256,7 @@ impl Authz {
             root_id.canonical.clone(),
             tenant.to_string(),
         );
-        let cached = self.cache.as_ref().and_then(|cache| {
+        let cached = self.cached().and_then(|cache| {
             cache
                 .roles
                 .lock()
@@ -279,7 +289,7 @@ impl Authz {
                         names.push(name);
                     }
                 }
-                if let Some(cache) = &self.cache
+                if let Some(cache) = self.cached()
                     && let Ok(mut roles) = cache.roles.lock()
                 {
                     roles.insert(key, names.clone());
@@ -322,9 +332,9 @@ impl Authz {
         };
         let climbed = self.root_ids::<P>(db, registration, resources).await?;
         // Each resource's root, and the names known for it; the rest is read by tenant.
-        let mut of_root: HashMap<(String, String), Vec<&'static str>> = HashMap::new();
+        let mut of_root: HashMap<RootKey, Vec<&'static str>> = HashMap::new();
         let mut missing: HashMap<String, Vec<RootId>> = HashMap::new();
-        let mut keys: Vec<(P::Id, Option<(String, String)>)> = Vec::new();
+        let mut keys: Vec<(P::Id, Option<RootKey>)> = Vec::new();
         for resource in resources {
             let tenant = resource.tenant().unwrap_or_default();
             let id = resource.id();
@@ -334,7 +344,7 @@ impl Authz {
             };
             let key = (tenant.clone(), root_id.canonical.clone());
             if !of_root.contains_key(&key) {
-                let cached = self.cache.as_ref().and_then(|cache| {
+                let cached = self.cached().and_then(|cache| {
                     cache.roles.lock().ok().and_then(|roles| {
                         roles
                             .get(&(Some(user), root.kind, key.1.clone(), tenant.clone()))
@@ -380,7 +390,7 @@ impl Authz {
                 }
                 for root_id in batch {
                     let names = found.remove(&root_id.canonical).unwrap_or_default();
-                    if let Some(cache) = &self.cache
+                    if let Some(cache) = self.cached()
                         && let Ok(mut roles) = cache.roles.lock()
                     {
                         roles.insert(
@@ -687,12 +697,15 @@ impl Authz {
                     Value::String(_) => Some(IdKind::Text),
                     _ => None,
                 };
+                // Postgres does not compare values of two types. SQLite does, it is just false,
+                // and there the boot cannot tell what a text or untyped column holds.
+                let any = db.get_database_backend() == sea_orm::DatabaseBackend::Sqlite;
                 let tables: Vec<_> = self
                     .state
                     .authz
                     .group_tables
                     .iter()
-                    .filter(|table| Some(table.kind) == kind)
+                    .filter(|table| any || Some(table.kind) == kind)
                     .collect();
                 // Without a table that can hold the group we cannot say whose it is.
                 if tables.is_empty() {

@@ -170,6 +170,15 @@ pub(crate) async fn decide(
                             error: format!("{error:#}"),
                         };
                     }
+                    Err(_) if call.rule.fails_closed() => {
+                        tracing::warn!(
+                            target: "rwfw::authz",
+                            pattern = %call.pattern,
+                            "the rules of the channel took over {}s, so `can_on` denies it",
+                            RULES_DEADLINE.as_secs()
+                        );
+                        false
+                    }
                     Err(_) => {
                         return Decision::Unknown {
                             pattern: call.pattern.clone(),

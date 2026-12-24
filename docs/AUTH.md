@@ -793,8 +793,10 @@ The answers:
 - who has the role and was stopped by `refine` gets its `Denied`, with its status, code and sentence;
 - nobody signed in gets the login page (with `return_to` on a `GET`) or 401 from an API.
 
+Where the global admin passes an action (`Policy::admin_passes`), it passes `VIEW` too, or the boot refuses.
+
 The roles are read once per root in a request. `authz.fresh()` reads without that cache: lock the row first,
-then `authz.fresh().require(&tx, ..)`.
+then `authz.fresh().require(&tx, ..)`. A write made with it still clears the cache of the request.
 
 **Check the resource you act on.** A route such as `/projects/{project}/prototypes/{prototype}` that checks
 `{project}` and then writes `{prototype}` lets anyone with a project act on the prototype of another one
@@ -848,6 +850,13 @@ write the row and tell the open pages, and say whether anything changed. The row
 (`Resource::tenant`), never the request's. `authz.forget(&db, &vault)` removes the rows of a deleted
 resource. On SQLite the notice is not atomic with the write.
 
+- **Give the tenant on every type of the chain.** A check reads the memberships of the tenant the checked
+  resource gives. A child whose root is in the framework's table, or a type that inherits from one that is,
+  returns the same tenant in its own `Resource::tenant`; without it the checks find no role and answer 404.
+- **Delete the memberships with the resource.** The children of a deleted resource keep its roles while its
+  memberships are there: use `forget` for the framework's table, and a foreign key or a `DELETE` for the
+  app's.
+
 ### Forgetting to check
 
 `.verify_authorized()` on a `Router<AppState>` (`use rwfw_core::authz::VerifyAuthorized`) covers the routes
@@ -869,9 +878,9 @@ authz:
   verify: enforce
 ```
 
-A refusal (status 400 and above, the login redirect), a 101, a 304, a `HEAD`, an `OPTIONS` and the
-framework's own routes are not a forgetting. A public route inside the group says why:
-`authz.skip("the public page")`.
+A refusal (status 400 and above, the login redirect), a 101, a 304, a `HEAD`, an `OPTIONS`, the answer of a
+live validation and the framework's own routes are not a forgetting. A public route inside the group says
+why: `authz.skip("the public page")`. It holds on a router of `RwfwApp::host` too.
 
 ### Testing
 
@@ -884,7 +893,8 @@ app.grant(ana.id, &vault, VaultRole::Admin).await;
 // The filter lists exactly what `find` lets through, row by row: it catches a `refine`
 // without its `refine_sql`.
 assert_filter_matches::<Project>(&app, &[ana.id, ben.id], ProjectAction::Publish).await;
-// With a tenant: for a type with `Resource::tenant`, or to compare what that scope sees.
+// With a tenant: for a type with `Resource::tenant`, for a child of one, or to compare what that
+// scope sees.
 assert_filter_matches_in::<Vault>(&app, tenant, &[ana.id], VaultAction::Edit).await;
 ```
 

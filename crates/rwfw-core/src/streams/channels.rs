@@ -363,6 +363,12 @@ impl Rule {
         matches!(self.0, RuleKind::Custom(_))
     }
 
+    /// Whether the rule denies when it runs out of time, as it does when its query fails: a
+    /// `can_on` that did not read the role does not keep the stream open.
+    pub(crate) fn fails_closed(&self) -> bool {
+        matches!(self.0, RuleKind::Authz(_))
+    }
+
     /// Run the rule.
     pub(crate) async fn decide(&self, listen: Listen) -> Verdict {
         match &self.0 {

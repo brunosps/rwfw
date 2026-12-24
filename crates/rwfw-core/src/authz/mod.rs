@@ -9,9 +9,6 @@
 //! - **One way to ask**, the same in the handler, the `#[input]`, the channel, the socket, the
 //!   job and the template: [`Authz`]. From the declaration the framework writes the check and
 //!   the SQL filter of a list, and `testing::assert_filter_matches` compares the two.
-//!
-//! **Stage 0 of R33:** the types and the signatures. Stage A writes the queries, the cache and
-//! the boot's checks; stage B the checking points; stage C the harness and the CLI.
 
 pub(crate) mod admin;
 pub(crate) mod boot;
@@ -34,6 +31,8 @@ use uuid::Uuid;
 use crate::error::AppError;
 use crate::sql::Sql;
 
+#[doc(hidden)]
+pub use admin::run_for_test;
 #[doc(hidden)]
 pub use boot::index_warnings;
 pub use check::{Access, Authz, Change};
@@ -129,6 +128,26 @@ impl AuthzId for Uuid {
     }
 }
 
+/// An integer id from a column of any width: Postgres decodes only the exact one, and the
+/// column of a foreign key may be narrower than the key.
+fn read_int(row: &sea_orm::QueryResult, column: &str) -> Result<Option<i64>, sea_orm::DbErr> {
+    let first = match row.try_get::<Option<i64>>("", column) {
+        Ok(id) => return Ok(id),
+        Err(error) => error,
+    };
+    if let Ok(id) = row.try_get::<Option<i32>>("", column) {
+        return Ok(id.map(i64::from));
+    }
+    if let Ok(id) = row.try_get::<Option<i16>>("", column) {
+        return Ok(id.map(i64::from));
+    }
+    Err(first)
+}
+
+fn null_id(column: &str) -> sea_orm::DbErr {
+    sea_orm::DbErr::Type(format!("the id `{column}` is NULL"))
+}
+
 impl AuthzId for i32 {
     const KIND: IdKind = IdKind::Int;
     fn value(&self) -> sea_orm::Value {
@@ -138,10 +157,16 @@ impl AuthzId for i32 {
         self.to_string()
     }
     fn read(row: &sea_orm::QueryResult, column: &str) -> Result<Self, sea_orm::DbErr> {
-        row.try_get("", column)
+        Self::read_opt(row, column)?.ok_or_else(|| null_id(column))
     }
     fn read_opt(row: &sea_orm::QueryResult, column: &str) -> Result<Option<Self>, sea_orm::DbErr> {
-        row.try_get("", column)
+        read_int(row, column)?
+            .map(|id| {
+                i32::try_from(id).map_err(|_| {
+                    sea_orm::DbErr::Type(format!("the id `{column}` is {id}, not an i32"))
+                })
+            })
+            .transpose()
     }
 }
 
@@ -154,10 +179,10 @@ impl AuthzId for i64 {
         self.to_string()
     }
     fn read(row: &sea_orm::QueryResult, column: &str) -> Result<Self, sea_orm::DbErr> {
-        row.try_get("", column)
+        Self::read_opt(row, column)?.ok_or_else(|| null_id(column))
     }
     fn read_opt(row: &sea_orm::QueryResult, column: &str) -> Result<Option<Self>, sea_orm::DbErr> {
-        row.try_get("", column)
+        read_int(row, column)
     }
 }
 
@@ -188,8 +213,11 @@ pub trait Resource: Send + Sync + Sized + 'static {
 
     fn id(&self) -> Self::Id;
 
-    /// The tenant of the row, which the framework's table keeps with the membership
-    /// ([`Memberships::framework`]). Unused by the app's own table.
+    /// The tenant of the row. The framework's table keeps it with the membership
+    /// ([`Memberships::framework`]), and a check reads the memberships of the tenant the
+    /// checked resource gives. So a type whose root ([`Memberships::root`]) or whose type above
+    /// (`.inherit`) is in the framework's table gives the same tenant as that row, or its checks
+    /// find no role. Unused when every table of the chain is the app's.
     fn tenant(&self) -> Option<String> {
         None
     }
@@ -222,7 +250,9 @@ pub trait Policy: Resource {
 
     fn allows(role: Self::Role, action: Self::Action) -> bool;
 
-    /// Whether the global `admin` passes `action` on this type without a role.
+    /// Whether the global `admin` passes `action` on this type without a role. Whoever may do
+    /// something sees the resource: the boot refuses an action the admin passes without
+    /// [`VIEW`](Policy::VIEW).
     fn admin_passes(action: Self::Action) -> bool {
         let _ = action;
         false

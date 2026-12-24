@@ -128,7 +128,8 @@ RwfwApp::new(config)
   request with no host. A pattern repeated between `app_host` and `host` stops `build_app`.
 - A host router gets the app's `AppState`, the framework's `ClientIp` and the app's clock (the `TestApp`'s, with
   `travel`, in a test: `rwfw_core::clock`), the same infrastructure every request of the app runs in. It is served
-  by the same server, so it shares the graceful shutdown. It gets nothing else: no session, CSRF, flash or shared props, no security
+  by the same server, so it shares the graceful shutdown. A `.verify_authorized()` on it answers as in the app's
+  router. It gets nothing else: no session, CSRF, flash or shared props, no security
   headers or CSP, no method override, no body limit or timeout of the app, no `/health`, no framework routes or
   assets, and no fallback of the app. The app adds its own tower layers to that router.
 - The dispatch sits outside the app's router, so the app's layers never see a request for another host. That holds

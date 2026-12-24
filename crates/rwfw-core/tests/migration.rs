@@ -304,6 +304,7 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
         "CREATE TABLE rwfw_flash (id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL, \
          expires_at TEXT NOT NULL)"
             .to_string(),
+        "DROP TABLE rwfw_memberships".to_string(),
         "DROP TABLE rwfw_job_batches".to_string(),
         "DROP TABLE rwfw_storage_disks".to_string(),
         "DROP TABLE rwfw_storage_pending".to_string(),
@@ -432,7 +433,7 @@ async fn status_only_reads(app: TestApp) {
             .iter()
             .all(|status| status.state == MigrationState::Pending)
     );
-    assert_eq!(statuses.len(), 14);
+    assert_eq!(statuses.len(), 15);
     assert!(
         statuses
             .iter()

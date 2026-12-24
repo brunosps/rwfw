@@ -5,6 +5,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::routing::{get, post};
 use rwfw_core::app::{AppState, RwfwApp};
+use rwfw_core::authz::VerifyAuthorized;
 use rwfw_core::client_ip::ClientIp;
 use rwfw_core::config::AppConfig;
 use rwfw_core::migration::{MigrationReport, run_pending_migrations};
@@ -148,6 +149,26 @@ async fn the_other_host_has_none_of_the_apps_layers() {
         .send()
         .await
         .assert_not_found();
+}
+
+#[tokio::test]
+async fn verify_authorized_holds_on_the_other_host() {
+    let app = builder()
+        .boot(
+            async |config| {
+                let router = Router::new()
+                    .route("/forgets", get(|| async { "content" }))
+                    .verify_authorized();
+                base(config).host("api.example.com", router).build().await
+            },
+            migrate,
+        )
+        .await;
+    app.get("/forgets")
+        .header("host", "api.example.com")
+        .send()
+        .await
+        .assert_status(500);
 }
 
 #[tokio::test]

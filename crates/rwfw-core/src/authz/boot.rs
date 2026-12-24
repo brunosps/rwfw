@@ -82,6 +82,13 @@ pub(crate) fn check_declarations(registry: &Registry) -> Result<(), String> {
                  sees the resource, so `allows(role, VIEW)` must hold wherever another action does"
             ));
         }
+        if let Some(action) = registration.admin_gaps.first() {
+            return Err(format!(
+                "{this}: the global admin passes `{action}` but not VIEW; whoever may do \
+                 something sees the resource, so `admin_passes(VIEW)` must hold wherever another \
+                 action does"
+            ));
+        }
         // The chain of parents ends at the root.
         let mut seen = vec![registration.kind];
         let mut parent = registration.parent;

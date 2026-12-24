@@ -8,8 +8,9 @@
 //! `authz.verify: enforce`), an `error!` of target `rwfw::authz` elsewhere.
 //!
 //! Not a forgetting: an answer of status 400 or above, or with [`Refused`] (the `AppError` 4xx,
-//! the login redirect, the pending user's refusal), a 101 or a 304, a HEAD or an OPTIONS, and
-//! the framework's own routes (`/__rwfw`, `/assets`, `/vendor`, `/health`).
+//! the login redirect, the pending user's refusal), a 101 or a 304, a HEAD or an OPTIONS, the
+//! answer of a live validation (`docs/FRONTEND.md`), which comes before the handler, and the
+//! framework's own routes (`/__rwfw`, `/assets`, `/vendor`, `/health`).
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -169,6 +170,13 @@ fn forgot(method: &Method, route: &str, response: &Response) -> bool {
     if response.extensions().get::<Refused>().is_some() {
         return false;
     }
+    // Live validation answers before the handler runs, so the check in it did not run either.
+    if response
+        .headers()
+        .contains_key(crate::precognition::PRECOGNITION)
+    {
+        return false;
+    }
     !EXEMPT.iter().any(|exempt| {
         route == *exempt
             || route
@@ -207,6 +215,15 @@ mod tests {
         let mut redirect = response(303);
         redirect.extensions_mut().insert(Refused);
         assert!(!forgot(&Method::GET, "/p", &redirect));
+    }
+
+    #[test]
+    fn a_live_validation_is_not() {
+        let mut valid = response(204);
+        valid
+            .headers_mut()
+            .insert(crate::precognition::PRECOGNITION, "true".parse().unwrap());
+        assert!(!forgot(&Method::POST, "/p", &valid));
     }
 
     #[test]

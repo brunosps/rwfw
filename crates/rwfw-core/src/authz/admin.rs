@@ -91,7 +91,7 @@ fn id_of(registration: &Registration, text: &str) -> anyhow::Result<RootId> {
     })
 }
 
-/// An id read from `column`, whatever the width of an integer one.
+/// An id read from `column`.
 fn read_id(
     row: &sea_orm::QueryResult,
     column: &str,
@@ -99,12 +99,20 @@ fn read_id(
 ) -> Result<Option<RootId>, sea_orm::DbErr> {
     Ok(match kind {
         IdKind::Uuid => Uuid::read_opt(row, column)?.map(|id| RootId::of(&id)),
-        IdKind::Int => match i64::read_opt(row, column) {
-            Ok(id) => id.map(|id| RootId::of(&id)),
-            Err(_) => i32::read_opt(row, column)?.map(|id| RootId::of(&id)),
-        },
+        IdKind::Int => i64::read_opt(row, column)?.map(|id| RootId::of(&id)),
         IdKind::Text => String::read_opt(row, column)?.map(|id| RootId::of(&id)),
     })
+}
+
+/// A command of the app of `state`, with what it printed: for a test, which has no process to
+/// run it in.
+#[doc(hidden)]
+pub async fn run_for_test(state: &AppState, line: &[&str]) -> anyhow::Result<String> {
+    let (command, args) = line.split_first().expect("a command");
+    let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    let mut out = Vec::new();
+    run(command, &args, state, &mut out).await?;
+    Ok(String::from_utf8(out)?)
 }
 
 /// Whether the resource's row is there.

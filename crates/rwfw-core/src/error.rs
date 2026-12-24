@@ -137,8 +137,12 @@ impl AppError {
     /// The sentence the user reads, on the page and in the JSON's `error`. On a variant other
     /// than [`Public`](Self::Public) the error becomes a public one first, with the same status,
     /// code and `Retry-After`; a validation error's field errors are lost, so give those
-    /// sentences in the map instead.
+    /// sentences in the map instead. [`Unauthenticated`](Self::Unauthenticated) stays as it is:
+    /// its answer in a browser is the login page.
     pub fn message(self, text: impl Into<String>) -> Self {
+        if matches!(self, AppError::Unauthenticated { .. }) {
+            return self;
+        }
         let mut public = self.into_public();
         public.message = Some(text.into());
         AppError::Public(public)
@@ -146,6 +150,9 @@ impl AppError {
 
     /// More for the page and the JSON (`details`), as [`message`](Self::message) does.
     pub fn details(self, details: serde_json::Value) -> Self {
+        if matches!(self, AppError::Unauthenticated { .. }) {
+            return self;
+        }
         let mut public = self.into_public();
         public.details = Some(details);
         AppError::Public(public)
@@ -154,6 +161,12 @@ impl AppError {
     fn into_public(self) -> Box<PublicError> {
         if let AppError::Public(public) = self {
             return public;
+        }
+        // The cause does not go in the public error, so it goes to the log here.
+        match &self {
+            AppError::Internal(error) => tracing::error!(error = %error, "Internal server error"),
+            AppError::BadGateway(error) => tracing::error!(error = %error, "Bad gateway"),
+            _ => {}
         }
         let (status, _, retry_after) = self.parts();
         Box::new(PublicError {

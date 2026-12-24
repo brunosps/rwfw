@@ -61,6 +61,7 @@ resource!(Prototype, "prototype", "prototypes");
 resource!(Screen, "screen", "screens");
 resource!(Loose, "loose", "loose");
 resource!(Gappy, "gappy", "gappy");
+resource!(Blind, "blind", "blind");
 resource!(Odd, "odd", "odd-name");
 resource!(Stray, "stray", "strays");
 resource!(CycleA, "cycle_a", "cycle_a");
@@ -127,6 +128,22 @@ impl Policy for Gappy {
 
     fn allows(role: ProjectRole, action: ProjectAction) -> bool {
         action == ProjectAction::Edit && role == ProjectRole::Manager
+    }
+}
+
+/// The global admin may `Edit` but not `View`.
+impl Policy for Blind {
+    type Root = Blind;
+    type Role = ProjectRole;
+    type Action = ProjectAction;
+    const VIEW: ProjectAction = ProjectAction::View;
+
+    fn allows(_: ProjectRole, _: ProjectAction) -> bool {
+        true
+    }
+
+    fn admin_passes(action: ProjectAction) -> bool {
+        action == ProjectAction::Edit
     }
 }
 
@@ -354,6 +371,7 @@ fn the_boot_refuses_a_loop_in_the_chain() {
 #[test]
 fn the_boot_refuses_a_chain_that_does_not_end_at_its_root() {
     let problem = refusal(vec![
+        Registration::of::<Org>(org_memberships()),
         Registration::of::<Project>(project_table().into()),
         Registration::of::<Loose>(Memberships::framework()),
         Registration::of::<Stray>(Memberships::root()),
@@ -364,6 +382,7 @@ fn the_boot_refuses_a_chain_that_does_not_end_at_its_root() {
 #[test]
 fn the_boot_refuses_a_child_with_memberships_of_its_own_and_a_root_without() {
     let problem = refusal(vec![
+        Registration::of::<Org>(org_memberships()),
         Registration::of::<Project>(project_table().into()),
         Registration::of::<Prototype>(Memberships::framework()),
     ]);
@@ -393,6 +412,15 @@ fn the_boot_refuses_a_role_that_acts_without_viewing() {
     let problem = refusal(vec![Registration::of::<Gappy>(Memberships::framework())]);
     assert!(
         problem.contains("`manager` may `edit` but not VIEW"),
+        "{problem}"
+    );
+}
+
+#[test]
+fn the_boot_refuses_an_admin_that_acts_without_viewing() {
+    let problem = refusal(vec![Registration::of::<Blind>(Memberships::framework())]);
+    assert!(
+        problem.contains("the global admin passes `edit` but not VIEW"),
         "{problem}"
     );
 }

@@ -968,10 +968,12 @@ impl RwfwApp {
             let hosts = hosts
                 .into_iter()
                 .map(|(pattern, router)| {
-                    // The infrastructure of every request, as the app's router has it: the
-                    // client's address, and outermost the app's clock.
+                    // The infrastructure of every request, as the app's router has it: how
+                    // `verify_authorized` answers, the client's address, and outermost the app's
+                    // clock.
                     let router = router
                         .with_state(state.clone())
+                        .layer(axum::Extension(crate::authz::VerifyMode::of(&state.config)))
                         .layer(middleware::from_fn_with_state(
                             state.client_ip.clone(),
                             crate::client_ip::middleware,

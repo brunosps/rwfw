@@ -29,7 +29,7 @@ use rwfw_core::sql::sql;
 use rwfw_core::streams::{Channels, rules};
 use rwfw_core::testing::{TestApp, UserFactory};
 use rwfw_macros::input;
-use sea_orm::{ConnectionTrait, DatabaseBackend};
+use sea_orm::ConnectionTrait;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use validator::Validate;
@@ -352,10 +352,6 @@ async fn app() -> TestApp {
 
 // --- the data ----------------------------------------------------------------------------------
 
-fn postgres(app: &TestApp) -> bool {
-    app.db().get_database_backend() == DatabaseBackend::Postgres
-}
-
 async fn add_doc(app: &TestApp, id: i32, archived: bool) {
     sql!("INSERT INTO az_docs (id, archived) VALUES ({id}, {archived})")
         .execute(app.db())
@@ -435,6 +431,17 @@ async fn authenticated_alone_does_not_mark_the_request(app: TestApp) {
         response.text(),
         "rwfw: POST /az/authed answered without authorizing (verify_authorized)"
     );
+}
+
+#[rwfw_macros::test(app = app)]
+async fn a_live_validation_did_not_forget(app: TestApp) {
+    // It answers before the handler, where the check may be.
+    app.post("/az/authed")
+        .header("x-test-user", &who(ANA))
+        .header("precognition", "true")
+        .form(&[("title", "x")])
+        .await
+        .assert_status(204);
 }
 
 #[rwfw_macros::test(app = app)]
