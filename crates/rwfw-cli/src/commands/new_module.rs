@@ -708,3 +708,33 @@ fn to_title(value: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_module_has_its_page_in_both_catalogs() {
+        let page = index_page_template("shop-admin");
+        assert!(
+            page.contains(r#"{{ t("shop-admin.index.title") }}"#),
+            "{page}"
+        );
+        for catalog in [
+            locale_en("shop-admin", "Shop Admin"),
+            locale_pt_br("shop-admin", "Shop Admin"),
+        ] {
+            let value: serde_yaml::Value = serde_yaml::from_str(&catalog).unwrap();
+            assert_eq!(
+                value["shop-admin.index.title"].as_str(),
+                Some("Shop Admin"),
+                "{catalog}"
+            );
+        }
+        let lib = lib_rs("shop-admin", "ShopAdmin", "Shop Admin");
+        assert!(
+            lib.contains(r#"rwfw_macros::embed_locales!("web/locales")"#),
+            "{lib}"
+        );
+    }
+}

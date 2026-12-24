@@ -2258,4 +2258,44 @@ mod tests {
         assert!(!shop_pg.contains("CREATE SCHEMA"));
         assert!(!shop_pg.contains("shop.categories"));
     }
+
+    /// The boot refuses a `t()` whose key no catalog has: the layouts, the components and the
+    /// home page of a generated app find theirs in the files written beside them.
+    #[test]
+    fn a_generated_app_has_every_key_its_templates_ask_for() {
+        let keys_of = |catalog: &str| {
+            let value: serde_yaml::Value = serde_yaml::from_str(catalog).unwrap();
+            let mut keys = std::collections::HashSet::new();
+            crate::commands::generate::catalog_keys(&value, "", &mut keys);
+            keys
+        };
+        let templates = [
+            BASE_LAYOUT_TEMPLATE,
+            APP_LAYOUT_TEMPLATE,
+            AUTH_LAYOUT_TEMPLATE,
+            READING_LAYOUT_TEMPLATE,
+            FLASH_COMPONENT_TEMPLATE,
+            FIELD_COMPONENT_TEMPLATE,
+            LAZY_COMPONENT_TEMPLATE,
+            POLL_COMPONENT_TEMPLATE,
+            home_index_page_template(),
+        ];
+        for catalogs in [
+            [APP_LOCALE_EN, home_locale_en()],
+            [APP_LOCALE_PT_BR, home_locale_pt_br()],
+        ] {
+            let keys: std::collections::HashSet<String> =
+                catalogs.into_iter().flat_map(keys_of).collect();
+            let mut asked = 0;
+            for template in templates {
+                for rest in template.split(" t(").skip(1) {
+                    let quote = rest.chars().next().expect("a quote");
+                    let key = rest[1..].split(quote).next().expect("a key");
+                    assert!(keys.contains(key), "no catalog has {key}");
+                    asked += 1;
+                }
+            }
+            assert!(asked > 10, "the templates ask for {asked} keys only");
+        }
+    }
 }

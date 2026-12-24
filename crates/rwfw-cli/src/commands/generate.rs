@@ -833,7 +833,7 @@ fn upsert_scaffold_locales(context: &ResourceContext, fields: &[Field]) -> anyho
 }
 
 /// Every key of a catalog, nested or dotted, the groups included.
-fn catalog_keys(value: &serde_yaml::Value, prefix: &str, keys: &mut HashSet<String>) {
+pub(crate) fn catalog_keys(value: &serde_yaml::Value, prefix: &str, keys: &mut HashSet<String>) {
     let Some(map) = value.as_mapping() else {
         return;
     };
@@ -2720,6 +2720,116 @@ mod tests {
         assert!(!writes_down_migration(&dir));
         fs::write(dir.join("migration.down.sql.tera"), "DROP TABLE x;").unwrap();
         assert!(writes_down_migration(&dir));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The keys of the `t()` calls of a generated page.
+    fn t_keys(page: &str) -> Vec<String> {
+        page.split("t(")
+            .skip(1)
+            .filter_map(|rest| {
+                let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+                rest[1..].split(quote).next().map(str::to_string)
+            })
+            .filter(|key| key.starts_with("shop-admin."))
+            .collect()
+    }
+
+    /// The leaf keys of a catalog, nested and dotted alike, a key written twice listed twice.
+    fn leaves(value: &serde_yaml::Value, prefix: &str, out: &mut Vec<String>) {
+        for (name, value) in value.as_mapping().expect("a map") {
+            let key = format!("{prefix}{}", name.as_str().expect("a text key"));
+            if value.is_mapping() {
+                leaves(value, &format!("{key}."), out);
+            } else {
+                out.push(key);
+            }
+        }
+    }
+
+    fn catalog(module_dir: &Path, file: &str) -> Vec<String> {
+        let source = fs::read_to_string(module_dir.join("web/locales").join(file)).unwrap();
+        let mut keys = Vec::new();
+        leaves(&serde_yaml::from_str(&source).unwrap(), "", &mut keys);
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn two_scaffolds_in_a_module_write_each_key_once() {
+        let dir = std::env::temp_dir().join(format!("rwfw-locales-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("web/locales")).unwrap();
+        // What the module had: a nested group, a dotted key of the first scaffold, and no
+        // newline at the end.
+        fs::write(
+            dir.join("web/locales/en.yaml"),
+            "shop-admin:\n  index:\n    title: \"Shop\"\n  products.index.search: \"Find\"",
+        )
+        .unwrap();
+
+        let (mut products, fields) = product();
+        products.module_dir = dir.clone();
+        let (mut orders, _) = product();
+        orders.module_dir = dir.clone();
+        orders.pascal = "Order".into();
+        orders.table = "orders".into();
+        upsert_scaffold_locales(&products, &fields).unwrap();
+        upsert_scaffold_locales(&orders, &fields).unwrap();
+        let written = fs::read_to_string(dir.join("web/locales/en.yaml")).unwrap();
+        upsert_scaffold_locales(&products, &fields).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("web/locales/en.yaml")).unwrap(),
+            written
+        );
+
+        let en = catalog(&dir, "en.yaml");
+        let mut unique = en.clone();
+        unique.dedup();
+        assert_eq!(en, unique, "{written}");
+        assert!(written.contains("products.index.search: \"Find\""));
+        assert!(!written.contains("products.index.search: \"Search"));
+        assert!(written.contains("shop-admin.orders.index.search: \"Search\""));
+
+        let pt = fs::read_to_string(dir.join("web/locales/pt-BR.yaml")).unwrap();
+        assert!(pt.contains("# The labels of the fields are not translated yet."));
+        assert!(pt.contains("shop-admin.products.create.title: \"Novo registro\""));
+
+        // Every key the pages ask for is in both files.
+        let pages = [
+            BUILTIN_PAGE_INDEX_TEMPLATE,
+            BUILTIN_FORM_TEMPLATE,
+            BUILTIN_PAGE_CREATE_TEMPLATE,
+            BUILTIN_PAGE_EDIT_TEMPLATE,
+            BUILTIN_PAGE_SHOW_TEMPLATE,
+        ];
+        let pt = catalog(&dir, "pt-BR.yaml");
+        for page in pages {
+            let keys = t_keys(&render(page));
+            assert!(!keys.is_empty(), "{page}");
+            for key in keys {
+                assert!(en.contains(&key), "en.yaml lacks {key}");
+                assert!(pt.contains(&key), "pt-BR.yaml lacks {key}");
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_module_without_locales_is_told_what_to_add() {
+        let dir = std::env::temp_dir().join(format!("rwfw-old-module-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/lib.rs"), "impl Module for Old {}\n").unwrap();
+        let warning = missing_locales_warning(&dir).expect("a warning");
+        assert!(warning.contains("fn locales(&self)"), "{warning}");
+        assert!(
+            warning.contains("cargo:rerun-if-changed=web/locales"),
+            "{warning}"
+        );
+
+        fs::write(dir.join("src/lib.rs"), "fn locales(&self) {}\n").unwrap();
+        assert_eq!(missing_locales_warning(&dir), None);
         let _ = fs::remove_dir_all(&dir);
     }
 }
