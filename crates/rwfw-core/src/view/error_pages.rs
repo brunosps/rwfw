@@ -88,7 +88,7 @@ impl Asked {
         if !wants_page(path, headers) {
             return None;
         }
-        let text = |name| {
+        let text = |name: axum::http::HeaderName| {
             headers
                 .get(name)
                 .and_then(|value| value.to_str().ok())
