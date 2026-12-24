@@ -101,8 +101,16 @@ macro_rules! project_policy {
 project_policy!(Project, Project);
 project_policy!(Twin, Twin);
 project_policy!(Loose, Loose);
-project_policy!(Prototype, Project, parent = Parent::of::<Project>("project_id"));
-project_policy!(Screen, Project, parent = Parent::of::<Prototype>("prototype_id"));
+project_policy!(
+    Prototype,
+    Project,
+    parent = Parent::of::<Project>("project_id")
+);
+project_policy!(
+    Screen,
+    Project,
+    parent = Parent::of::<Prototype>("prototype_id")
+);
 project_policy!(Odd, Odd);
 // A chain that ends at the wrong root: the parent is the project, the Root another type.
 project_policy!(Stray, Loose, parent = Parent::of::<Project>("project_id"));
@@ -176,17 +184,25 @@ fn the_filter_of_a_child_climbs_with_groups_and_inheritance() {
     assert!(text.contains("FROM \"project_roles\" AS rwfw_m0"), "{text}");
     // The groups are a subquery, never a list.
     assert!(
-        text.contains("rwfw_m0.\"group_id\" IN (SELECT rwfw_m1.\"group_id\" FROM \"group_members\" AS rwfw_m1"),
+        text.contains(
+            "rwfw_m0.\"group_id\" IN (SELECT rwfw_m1.\"group_id\" FROM \"group_members\" AS rwfw_m1"
+        ),
         "{text}"
     );
     // The row counts when it is active and not past its end.
-    assert!(text.contains("CAST(rwfw_m0.\"status\" AS TEXT) IN ("), "{text}");
+    assert!(
+        text.contains("CAST(rwfw_m0.\"status\" AS TEXT) IN ("),
+        "{text}"
+    );
     assert!(
         text.contains("rwfw_m0.\"expires_at\" IS NULL OR rwfw_m0.\"expires_at\" >"),
         "{text}"
     );
     // The role is compared as text.
-    assert!(text.contains("CAST(rwfw_m0.\"role\" AS TEXT) IN ("), "{text}");
+    assert!(
+        text.contains("CAST(rwfw_m0.\"role\" AS TEXT) IN ("),
+        "{text}"
+    );
     // The organization's owner is a manager of the project: a second branch, on the same level.
     assert!(text.contains(" UNION SELECT "), "{text}");
     assert!(text.contains("FROM \"org_roles\""), "{text}");
@@ -218,9 +234,7 @@ fn no_role_that_can_means_no_condition() {
     let mut builder = Builder::new(&registry, DatabaseBackend::Sqlite);
     let project = &registry.types["project"];
     // The inheritance gives only `manager`: for `viewer` nothing above helps, but the table does.
-    let condition = builder
-        .visible(project, "p", Uuid::nil(), "", &[])
-        .unwrap();
+    let condition = builder.visible(project, "p", Uuid::nil(), "", &[]).unwrap();
     assert!(condition.is_none());
 }
 
@@ -239,7 +253,9 @@ fn the_framework_table_compares_the_id_as_text_on_both_backends() {
         DatabaseBackend::Postgres,
     );
     assert!(
-        text.starts_with("replace(CAST(l.\"id\" AS TEXT), '-', '') IN (SELECT rwfw_m0.\"resource_id\""),
+        text.starts_with(
+            "replace(CAST(l.\"id\" AS TEXT), '-', '') IN (SELECT rwfw_m0.\"resource_id\""
+        ),
         "{text}"
     );
     assert!(text.contains("rwfw_m0.\"tenant_id\" = $"), "{text}");
@@ -252,7 +268,10 @@ fn the_framework_table_compares_the_id_as_text_on_both_backends() {
             .unwrap(),
         DatabaseBackend::Sqlite,
     );
-    assert!(text.starts_with("lower(hex(l.\"id\")) IN (SELECT"), "{text}");
+    assert!(
+        text.starts_with("lower(hex(l.\"id\")) IN (SELECT"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -273,9 +292,7 @@ fn a_child_climbs_to_its_root_in_one_statement() {
     let registry = registry();
     let mut builder = Builder::new(&registry, DatabaseBackend::Postgres);
     let screen = &registry.types["screen"];
-    let query = builder
-        .root_id(screen, Uuid::from_u128(1).into())
-        .unwrap();
+    let query = builder.root_id(screen, Uuid::from_u128(1).into()).unwrap();
     let text = render(&query, DatabaseBackend::Postgres);
     assert!(text.starts_with("SELECT (SELECT"), "{text}");
     assert!(text.contains("FROM \"prototypes\""), "{text}");
@@ -335,10 +352,7 @@ fn the_boot_refuses_a_child_with_memberships_of_its_own_and_a_root_without() {
     assert!(problem.contains("declare Memberships::root()"), "{problem}");
 
     let problem = refusal(vec![Registration::of::<Project>(Memberships::root())]);
-    assert!(
-        problem.contains("not Memberships::root()"),
-        "{problem}"
-    );
+    assert!(problem.contains("not Memberships::root()"), "{problem}");
 }
 
 #[test]
@@ -359,7 +373,10 @@ fn the_boot_refuses_the_wrong_role_type_in_inherit() {
 #[test]
 fn the_boot_refuses_a_role_that_acts_without_viewing() {
     let problem = refusal(vec![Registration::of::<Gappy>(Memberships::framework())]);
-    assert!(problem.contains("`manager` may `edit` but not VIEW"), "{problem}");
+    assert!(
+        problem.contains("`manager` may `edit` but not VIEW"),
+        "{problem}"
+    );
 }
 
 #[test]

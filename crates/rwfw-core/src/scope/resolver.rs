@@ -202,7 +202,9 @@ where
     let scope = Scope::new().user(user.id).tenant(&tenant);
     let tx = scope.begin(&check.state.db).await?;
     let authz = Authz::new(&check.state, Principal::user(user), Some(tenant));
-    let answer = authz.require_id::<R>(&tx, check.tenant.clone(), R::VIEW).await;
+    let answer = authz
+        .require_id::<R>(&tx, check.tenant.clone(), R::VIEW)
+        .await;
     // Only reads: nothing to keep.
     let _ = tx.rollback().await;
     membership(answer)
@@ -366,7 +368,10 @@ mod tests {
 
     #[test]
     fn a_denial_of_the_refine_and_a_failed_query_go_out_as_they_are() {
-        let archived = AppError::from(Denied::conflict("org_closed", "The organization is closed."));
+        let archived = AppError::from(Denied::conflict(
+            "org_closed",
+            "The organization is closed.",
+        ));
         assert!(matches!(
             membership(Err(archived)),
             Err(AppError::Public(_))

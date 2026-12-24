@@ -161,11 +161,7 @@ impl Policy for Project {
         Ok(())
     }
 
-    fn refine_sql(
-        _: &Who<ProjectRole>,
-        action: ProjectAction,
-        alias: &'static str,
-    ) -> Option<Sql> {
+    fn refine_sql(_: &Who<ProjectRole>, action: ProjectAction, alias: &'static str) -> Option<Sql> {
         (action != ProjectAction::View).then(|| sql!("NOT {alias:raw}.archived"))
     }
 }
@@ -438,8 +434,14 @@ impl Module for Ac {
             .route("/cache", get(cache))
             .route("/cache-child", get(cache_child))
             .route("/txn/{id}", get(in_a_transaction))
-            .route("/vault/{tenant}/{id}/grant/{user}/{role}", post(vault_grant))
-            .route("/vault/{tenant}/{id}/revoke/{user}/{role}", post(vault_revoke))
+            .route(
+                "/vault/{tenant}/{id}/grant/{user}/{role}",
+                post(vault_grant),
+            )
+            .route(
+                "/vault/{tenant}/{id}/revoke/{user}/{role}",
+                post(vault_revoke),
+            )
             .route("/vault/{tenant}/{id}/forget", post(vault_forget))
             .route("/vault/{tenant}/{id}/{action}", get(vault_require))
             .layer(axum::middleware::from_fn(test_user))
@@ -565,7 +567,14 @@ async fn project(app: &TestApp, id: Uuid, tenant: Uuid, org: Option<Uuid>, archi
     .await;
 }
 
-async fn role(app: &TestApp, project: Uuid, user: Option<Uuid>, group: Option<Uuid>, role: &str, status: &str) {
+async fn role(
+    app: &TestApp,
+    project: Uuid,
+    user: Option<Uuid>,
+    group: Option<Uuid>,
+    role: &str,
+    status: &str,
+) {
     run(
         app,
         sql!(
@@ -604,7 +613,11 @@ async fn seed(app: &TestApp) {
     role(app, P1, None, Some(G1), "author", "active").await;
     role(app, P1, Some(FOX), None, "manager", "removed").await;
     role(app, P1, Some(GIL), None, "manager", "active").await;
-    let past = Sql::time(chrono::DateTime::parse_from_rfc3339("2000-01-01T00:00:00Z").unwrap().into());
+    let past = Sql::time(
+        chrono::DateTime::parse_from_rfc3339("2000-01-01T00:00:00Z")
+            .unwrap()
+            .into(),
+    );
     run(
         app,
         sql!("UPDATE ac_project_roles SET expires_at = {past} WHERE user_id = {GIL}"),
@@ -726,7 +739,11 @@ async fn all_ids<P: Resource>(db: &ScopedDb) -> Result<Vec<P::Id>, AppError> {
     Ok(ids)
 }
 
-async fn list_of<P: Policy>(authz: &Authz, db: &ScopedDb, action: &str) -> Result<Json<Value>, AppError> {
+async fn list_of<P: Policy>(
+    authz: &Authz,
+    db: &ScopedDb,
+    action: &str,
+) -> Result<Json<Value>, AppError> {
     let condition = authz.filter::<P>("t", action_of(action)?);
     let (table, column) = (Sql::ident(P::TABLE), Sql::ident(P::ID_COLUMN));
     let mut ids = Vec::new();
@@ -739,7 +756,11 @@ async fn list_of<P: Policy>(authz: &Authz, db: &ScopedDb, action: &str) -> Resul
     Ok(Json(json!(canonical(ids))))
 }
 
-async fn agree_on<P: Load>(authz: &Authz, db: &ScopedDb, action: &str) -> Result<Json<Value>, AppError> {
+async fn agree_on<P: Load>(
+    authz: &Authz,
+    db: &ScopedDb,
+    action: &str,
+) -> Result<Json<Value>, AppError> {
     let differences = filter_vs_find::<P>(authz, db, action_of(action)?).await?;
     Ok(Json(json!(
         differences
@@ -749,7 +770,11 @@ async fn agree_on<P: Load>(authz: &Authz, db: &ScopedDb, action: &str) -> Result
     )))
 }
 
-async fn many_of<P: Policy>(authz: &Authz, db: &ScopedDb, action: &str) -> Result<Json<Value>, AppError> {
+async fn many_of<P: Policy>(
+    authz: &Authz,
+    db: &ScopedDb,
+    action: &str,
+) -> Result<Json<Value>, AppError> {
     let ids = all_ids::<P>(db).await?;
     let allowed = authz.can_many::<P>(db, &ids, action_of(action)?).await?;
     Ok(Json(json!(canonical(allowed))))
@@ -804,7 +829,10 @@ async fn cache(authz: Authz, db: ScopedDb) -> Result<Json<Value>, AppError> {
     let _ = authz.can(&db, &project, ProjectAction::Comment).await;
     reads.push(authz.queries());
     // `fresh` reads again.
-    let _ = authz.fresh().can(&db, &project, ProjectAction::Publish).await;
+    let _ = authz
+        .fresh()
+        .can(&db, &project, ProjectAction::Publish)
+        .await;
     reads.push(authz.queries());
     let _ = authz.can(&db, &project, ProjectAction::Publish).await;
     reads.push(authz.queries());
@@ -817,11 +845,17 @@ async fn cache(authz: Authz, db: ScopedDb) -> Result<Json<Value>, AppError> {
 
 /// Three children and a grandchild of one root: one read of the roles, a climb for each.
 async fn cache_child(authz: Authz, db: ScopedDb) -> Result<Json<Value>, AppError> {
-    authz.find::<Prototype>(&db, PT1, PrototypeAction::View).await?;
-    authz.find::<Prototype>(&db, PT2, PrototypeAction::View).await?;
+    authz
+        .find::<Prototype>(&db, PT1, PrototypeAction::View)
+        .await?;
+    authz
+        .find::<Prototype>(&db, PT2, PrototypeAction::View)
+        .await?;
     authz.find::<Screen>(&db, S1, PrototypeAction::View).await?;
     authz.find::<Project>(&db, P1, ProjectAction::View).await?;
-    Ok(Json(json!({ "roles": authz.queries(), "climbs": authz.chain_queries() })))
+    Ok(Json(
+        json!({ "roles": authz.queries(), "climbs": authz.chain_queries() }),
+    ))
 }
 
 /// The check inside a transaction the handler opened: it must use it, and not wait for the pool.
@@ -834,7 +868,16 @@ async fn in_a_transaction(
     sql!("UPDATE ac_project_roles SET role = role WHERE project_id = {id}")
         .execute(&tx)
         .await?;
-    let can = authz.can(&tx, &Project { id, archived: false }, ProjectAction::Manage).await;
+    let can = authz
+        .can(
+            &tx,
+            &Project {
+                id,
+                archived: false,
+            },
+            ProjectAction::Manage,
+        )
+        .await;
     tx.commit().await?;
     Ok(Json(json!({ "can": can })))
 }
@@ -852,7 +895,9 @@ async fn vault_grant(
     Path((tenant, id, user, role)): Path<(String, i64, Uuid, String)>,
 ) -> Result<Json<Value>, AppError> {
     let role = action_of::<VaultRole>(&role)?;
-    Ok(Json(json!(authz.grant(&db, user, &vault(&tenant, id), role).await?)))
+    Ok(Json(json!(
+        authz.grant(&db, user, &vault(&tenant, id), role).await?
+    )))
 }
 
 async fn vault_revoke(
@@ -861,7 +906,9 @@ async fn vault_revoke(
     Path((tenant, id, user, role)): Path<(String, i64, Uuid, String)>,
 ) -> Result<Json<Value>, AppError> {
     let role = action_of::<VaultRole>(&role)?;
-    Ok(Json(json!(authz.revoke(&db, user, &vault(&tenant, id), role).await?)))
+    Ok(Json(json!(
+        authz.revoke(&db, user, &vault(&tenant, id), role).await?
+    )))
 }
 
 async fn vault_forget(
@@ -877,7 +924,9 @@ async fn vault_require(
     db: ScopedDb,
     Path((tenant, id, action)): Path<(String, i64, String)>,
 ) -> Result<Json<Value>, AppError> {
-    authz.require(&db, &vault(&tenant, id), action_of(&action)?).await?;
+    authz
+        .require(&db, &vault(&tenant, id), action_of(&action)?)
+        .await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -885,7 +934,10 @@ async fn vault_require(
 
 /// A GET as `user` (none for the anonymous), in the tenant T1.
 async fn get_as(app: &TestApp, path: &str, user: Option<Uuid>) -> (StatusCode, Value) {
-    let mut request = app.get(path).accept_json().header("x-tenant", &T1.to_string());
+    let mut request = app
+        .get(path)
+        .accept_json()
+        .header("x-tenant", &T1.to_string());
     if let Some(user) = user {
         request = request.header("x-test-user", &user.to_string());
     }
@@ -922,8 +974,14 @@ async fn each_user_gets_the_answer_of_their_roles(app: TestApp) {
     // The organization's owner is a manager by inheritance, here and on a project of the same
     // organization that has no role of its own.
     assert_eq!(status_of(&app, &p1("manage"), EVA).await, 200);
-    assert_eq!(status_of(&app, &find_path("project", P3, "manage"), EVA).await, 200);
-    assert_eq!(status_of(&app, &find_path("project", P3, "view"), ANA).await, 404);
+    assert_eq!(
+        status_of(&app, &find_path("project", P3, "manage"), EVA).await,
+        200
+    );
+    assert_eq!(
+        status_of(&app, &find_path("project", P3, "view"), ANA).await,
+        404
+    );
     // The union: the viewer by himself and the author by the group.
     assert_eq!(status_of(&app, &p1("publish"), IAN).await, 200);
     // Removed, expired and a role the code does not know give nothing; nor does a stranger.
@@ -981,7 +1039,10 @@ async fn the_admin_passes_only_where_the_type_says(app: TestApp) {
     // The prototype's type says nothing: no role, no prototype.
     assert_eq!(as_admin(find_path("prototype", PT1, "view")).await, 404);
     // Without the admin role the same user sees nothing.
-    assert_eq!(status_of(&app, &find_path("project", P1, "view"), ADM).await, 404);
+    assert_eq!(
+        status_of(&app, &find_path("project", P1, "view"), ADM).await,
+        404
+    );
 }
 
 #[rwfw_macros::test(app = app)]
@@ -1040,10 +1101,19 @@ async fn the_refine_denies_after_the_role_allowed(app: TestApp) {
     assert_eq!(body["code"], "project_archived");
     assert_eq!(body["error"], "The project is archived.");
     // Whoever may not publish is refused by the role first: 403, not 409.
-    assert_eq!(status_of(&app, &find_path("project", P2, "publish"), BEN).await, 404);
-    assert_eq!(status_of(&app, &find_path("project", P2, "view"), ANA).await, 200);
+    assert_eq!(
+        status_of(&app, &find_path("project", P2, "publish"), BEN).await,
+        404
+    );
+    assert_eq!(
+        status_of(&app, &find_path("project", P2, "view"), ANA).await,
+        200
+    );
     let (status, body) = get_as(&app, &find_path("prototype", PT2, "edit"), Some(ANA)).await;
-    assert_eq!((status.as_u16(), body["code"].clone()), (409, json!("prototype_locked")));
+    assert_eq!(
+        (status.as_u16(), body["code"].clone()),
+        (409, json!("prototype_locked"))
+    );
 }
 
 // --- the children -----------------------------------------------------------------------------------------------------------------
@@ -1051,22 +1121,58 @@ async fn the_refine_denies_after_the_role_allowed(app: TestApp) {
 #[rwfw_macros::test(app = app)]
 async fn a_child_has_a_policy_of_its_own_and_the_roles_of_its_root(app: TestApp) {
     // The developer sees the project and not the prototype nor its screen.
-    assert_eq!(status_of(&app, &find_path("project", P1, "view"), CAL).await, 200);
-    assert_eq!(status_of(&app, &find_path("prototype", PT1, "view"), CAL).await, 404);
-    assert_eq!(status_of(&app, &find_path("screen", S1, "view"), CAL).await, 404);
+    assert_eq!(
+        status_of(&app, &find_path("project", P1, "view"), CAL).await,
+        200
+    );
+    assert_eq!(
+        status_of(&app, &find_path("prototype", PT1, "view"), CAL).await,
+        404
+    );
+    assert_eq!(
+        status_of(&app, &find_path("screen", S1, "view"), CAL).await,
+        404
+    );
     // The viewer sees them and edits neither.
-    assert_eq!(status_of(&app, &find_path("prototype", PT1, "view"), BEN).await, 200);
-    assert_eq!(status_of(&app, &find_path("prototype", PT1, "edit"), BEN).await, 403);
-    assert_eq!(status_of(&app, &find_path("screen", S1, "edit"), BEN).await, 403);
+    assert_eq!(
+        status_of(&app, &find_path("prototype", PT1, "view"), BEN).await,
+        200
+    );
+    assert_eq!(
+        status_of(&app, &find_path("prototype", PT1, "edit"), BEN).await,
+        403
+    );
+    assert_eq!(
+        status_of(&app, &find_path("screen", S1, "edit"), BEN).await,
+        403
+    );
     // The manager does; the organization's owner too, by inheritance, three levels down.
-    assert_eq!(status_of(&app, &find_path("prototype", PT1, "edit"), ANA).await, 200);
-    assert_eq!(status_of(&app, &find_path("screen", S1, "edit"), ANA).await, 200);
-    assert_eq!(status_of(&app, &find_path("screen", S1, "edit"), EVA).await, 200);
+    assert_eq!(
+        status_of(&app, &find_path("prototype", PT1, "edit"), ANA).await,
+        200
+    );
+    assert_eq!(
+        status_of(&app, &find_path("screen", S1, "edit"), ANA).await,
+        200
+    );
+    assert_eq!(
+        status_of(&app, &find_path("screen", S1, "edit"), EVA).await,
+        200
+    );
     // The author edits the prototype, and not the screen: the policy is the child's.
-    assert_eq!(status_of(&app, &find_path("prototype", PT1, "edit"), DAN).await, 200);
-    assert_eq!(status_of(&app, &find_path("screen", S1, "edit"), DAN).await, 403);
+    assert_eq!(
+        status_of(&app, &find_path("prototype", PT1, "edit"), DAN).await,
+        200
+    );
+    assert_eq!(
+        status_of(&app, &find_path("screen", S1, "edit"), DAN).await,
+        403
+    );
     // Nobody with no role on the root sees a child.
-    assert_eq!(status_of(&app, &find_path("screen", S1, "view"), NOB).await, 404);
+    assert_eq!(
+        status_of(&app, &find_path("screen", S1, "view"), NOB).await,
+        404
+    );
 }
 
 #[rwfw_macros::test(app = app)]
@@ -1104,7 +1210,12 @@ async fn the_lists_have_what_each_user_may_see(app: TestApp) {
         .await
         .json_value();
     for project in [P1, P2, P3] {
-        assert!(admin.as_array().unwrap().contains(&json!(project.simple().to_string())));
+        assert!(
+            admin
+                .as_array()
+                .unwrap()
+                .contains(&json!(project.simple().to_string()))
+        );
     }
 }
 
@@ -1194,8 +1305,16 @@ async fn the_framework_table_isolates_the_same_id_in_two_tenants(app: TestApp) {
         }
     };
     assert_eq!(has(a.clone(), "manage").await, 200);
-    assert_eq!(has(b.clone(), "manage").await, 404, "another tenant has nothing");
-    assert_eq!(has("-".into(), "manage").await, 404, "nor the absence of one");
+    assert_eq!(
+        has(b.clone(), "manage").await,
+        404,
+        "another tenant has nothing"
+    );
+    assert_eq!(
+        has("-".into(), "manage").await,
+        404,
+        "nor the absence of one"
+    );
 
     // A role in the other tenant is the other tenant's.
     post_json(&app, &format!("/ac/vault/{b}/7/grant/{ANA}/member")).await;
@@ -1208,7 +1327,11 @@ async fn the_framework_table_isolates_the_same_id_in_two_tenants(app: TestApp) {
     let (_, revoked) = post_json(&app, &format!("/ac/vault/{a}/7/revoke/{ANA}/admin")).await;
     assert_eq!(revoked, json!(false));
     assert_eq!(has(a.clone(), "manage").await, 404);
-    assert_eq!(has(b.clone(), "edit").await, 200, "the other tenant keeps its own");
+    assert_eq!(
+        has(b.clone(), "edit").await,
+        200,
+        "the other tenant keeps its own"
+    );
 }
 
 #[rwfw_macros::test(app = app)]
@@ -1272,7 +1395,10 @@ async fn the_policies_of_the_apps_table_hold_under_the_filter(app: TestApp) {
         return;
     }
     // P4 is T2's: with the tenant T1 the row is not there, whoever has a role on it.
-    assert_eq!(status_of(&app, &find_path("project", P4, "view"), ZED).await, 404);
+    assert_eq!(
+        status_of(&app, &find_path("project", P4, "view"), ZED).await,
+        404
+    );
     let (_, list) = get_as(&app, "/ac/list/project/view", Some(ZED)).await;
     assert_eq!(list, json!([]));
     // And the filter agrees with the check under the policy.
@@ -1286,8 +1412,18 @@ async fn the_index_check_warns_of_a_table_without_one(app: TestApp) {
         return;
     }
     let warnings = rwfw_core::authz::index_warnings(app.state()).await.unwrap();
-    assert!(warnings.iter().any(|warning| warning.contains("ac_loose_roles")), "{warnings:?}");
-    assert!(!warnings.iter().any(|warning| warning.contains("ac_project_roles")), "{warnings:?}");
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("ac_loose_roles")),
+        "{warnings:?}"
+    );
+    assert!(
+        !warnings
+            .iter()
+            .any(|warning| warning.contains("ac_project_roles")),
+        "{warnings:?}"
+    );
 }
 
 // --- SQLite: the transaction of the handler ------------------------------------------------------------------------------------------------------------
@@ -1343,26 +1479,45 @@ async fn refusal(memberships: rwfw_core::authz::TableMemberships) -> String {
 
 #[rwfw_macros::test]
 async fn the_boot_refuses_a_table_that_is_not_there() {
-    let problem = refusal(Memberships::table("ac_nothing").resource("project_id").user("user_id").role("role")).await;
-    assert!(problem.contains("ac_nothing") && problem.contains("does not exist"), "{problem}");
+    let problem = refusal(
+        Memberships::table("ac_nothing")
+            .resource("project_id")
+            .user("user_id")
+            .role("role"),
+    )
+    .await;
+    assert!(
+        problem.contains("ac_nothing") && problem.contains("does not exist"),
+        "{problem}"
+    );
     assert!(problem.contains("Project"), "{problem}");
 }
 
 #[rwfw_macros::test]
 async fn the_boot_refuses_a_column_that_is_not_there() {
     let problem = refusal(base().role("papel")).await;
-    assert!(problem.contains("ac_project_roles") && problem.contains("papel"), "{problem}");
+    assert!(
+        problem.contains("ac_project_roles") && problem.contains("papel"),
+        "{problem}"
+    );
 }
 
 #[rwfw_macros::test]
 async fn the_boot_refuses_a_column_of_the_wrong_type() {
     // `seq` is an integer: the user is a uuid.
     let problem = refusal(base().user("seq")).await;
-    assert!(problem.contains("seq") && problem.contains(".user"), "{problem}");
+    assert!(
+        problem.contains("seq") && problem.contains(".user"),
+        "{problem}"
+    );
 }
 
 #[rwfw_macros::test]
 async fn the_boot_refuses_a_group_table_that_is_not_there() {
-    let problem = refusal(base().groups("group_id", Memberships::groups("ac_nobody", "group_id", "user_id"))).await;
+    let problem = refusal(base().groups(
+        "group_id",
+        Memberships::groups("ac_nobody", "group_id", "user_id"),
+    ))
+    .await;
     assert!(problem.contains("ac_nobody"), "{problem}");
 }

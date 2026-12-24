@@ -311,9 +311,8 @@ impl<'a> Builder<'a> {
         let mut conditions = vec![sql!("{resource} = {target}")];
         conditions.extend(rows.conditions);
         let (from, role, conditions_sql) = (rows.from, rows.role, and(conditions));
-        let direct = sql!(
-            "SELECT 'd' AS rwfw_src, {role} AS rwfw_role FROM {from} WHERE {conditions_sql}"
-        );
+        let direct =
+            sql!("SELECT 'd' AS rwfw_src, {role} AS rwfw_role FROM {from} WHERE {conditions_sql}");
         let Source::Table(table) = &root.memberships.source else {
             return Ok(direct);
         };
@@ -327,9 +326,8 @@ impl<'a> Builder<'a> {
         let above = aref(root_alias, inherit.column);
         let root_id = aref(root_alias, root.id_column);
         let own = id.value.clone();
-        let above = sql!(
-            "(SELECT {above} FROM {root_table} AS {root_alias:raw} WHERE {root_id} = {own})"
-        );
+        let above =
+            sql!("(SELECT {above} FROM {root_table} AS {root_alias:raw} WHERE {root_id} = {own})");
         let above = match up.memberships.source {
             Source::Framework => self.canonical(up.id_kind, above),
             _ => above,
@@ -426,7 +424,8 @@ impl<'a> Builder<'a> {
             if !above_names.is_empty() {
                 let up = self.get(inherit.kind)?;
                 let up_rows = self.rows(up, user, tenant)?;
-                let (up_resource, up_role, up_from) = (up_rows.resource, up_rows.role, up_rows.from);
+                let (up_resource, up_role, up_from) =
+                    (up_rows.resource, up_rows.role, up_rows.from);
                 let up_conditions = and(up_rows.conditions);
                 let alias = self.alias();
                 let root_table = Sql::ident(root.table);
@@ -493,15 +492,19 @@ impl<'a> Builder<'a> {
             }
             let id_column = aref(from_alias, hop.from_id_column);
             let table = Sql::ident(hop.from_table);
-            ids = sql!(
-                "SELECT {id_column} FROM {table} AS {from_alias:raw} WHERE {condition}"
-            );
+            ids = sql!("SELECT {id_column} FROM {table} AS {from_alias:raw} WHERE {condition}");
         }
         unreachable!("the loop returns at level 0")
     }
 
     /// `INSERT .. ON CONFLICT DO NOTHING` of a membership of the framework's table.
-    pub(crate) fn grant(tenant: &str, kind: &'static str, resource: &str, user: Uuid, role: &str) -> Sql {
+    pub(crate) fn grant(
+        tenant: &str,
+        kind: &'static str,
+        resource: &str,
+        user: Uuid,
+        role: &str,
+    ) -> Sql {
         let (tenant, resource, role) = (tenant.to_string(), resource.to_string(), role.to_string());
         let now = Sql::now();
         sql!(
@@ -511,7 +514,13 @@ impl<'a> Builder<'a> {
         )
     }
 
-    pub(crate) fn revoke(tenant: &str, kind: &'static str, resource: &str, user: Uuid, role: &str) -> Sql {
+    pub(crate) fn revoke(
+        tenant: &str,
+        kind: &'static str,
+        resource: &str,
+        user: Uuid,
+        role: &str,
+    ) -> Sql {
         let (tenant, resource, role) = (tenant.to_string(), resource.to_string(), role.to_string());
         sql!(
             "DELETE FROM rwfw_memberships WHERE tenant_id = {tenant} AND resource_kind = {kind} \
@@ -600,19 +609,31 @@ mod tests {
         let sqlite = Builder::new(&registry, DatabaseBackend::Sqlite);
         let render = |sql: Sql, backend| sql.statement(backend).unwrap().sql;
         assert_eq!(
-            render(postgres.canonical(IdKind::Uuid, aref("p", "id")), DatabaseBackend::Postgres),
+            render(
+                postgres.canonical(IdKind::Uuid, aref("p", "id")),
+                DatabaseBackend::Postgres
+            ),
             "replace(CAST(p.\"id\" AS TEXT), '-', '')"
         );
         assert_eq!(
-            render(sqlite.canonical(IdKind::Uuid, aref("p", "id")), DatabaseBackend::Sqlite),
+            render(
+                sqlite.canonical(IdKind::Uuid, aref("p", "id")),
+                DatabaseBackend::Sqlite
+            ),
             "lower(hex(p.\"id\"))"
         );
         assert_eq!(
-            render(postgres.canonical(IdKind::Int, aref("p", "id")), DatabaseBackend::Postgres),
+            render(
+                postgres.canonical(IdKind::Int, aref("p", "id")),
+                DatabaseBackend::Postgres
+            ),
             "CAST(p.\"id\" AS TEXT)"
         );
         assert_eq!(
-            render(postgres.canonical(IdKind::Text, aref("p", "id")), DatabaseBackend::Postgres),
+            render(
+                postgres.canonical(IdKind::Text, aref("p", "id")),
+                DatabaseBackend::Postgres
+            ),
             "p.\"id\""
         );
     }

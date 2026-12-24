@@ -222,7 +222,10 @@ impl Module for Az {
             .route("/permitted", post(|_: Permitted| async { "ok" }))
             .route("/authed", post(|_: Authed| async { "ok" }))
             .route("/docs/{id}", put(|_: EditDoc| async { "edited" }))
-            .route("/docs/{id}/nowhere", post(|_: EditNowhere| async { "edited" }))
+            .route(
+                "/docs/{id}/nowhere",
+                post(|_: EditNowhere| async { "edited" }),
+            )
             .route("/skips", get(skips))
             .route("/finds/{id}", get(finds))
             .route("/reads-access/{id}", get(reads_access))
@@ -232,15 +235,14 @@ impl Module for Az {
             .route("/docs/{id}/access", get(access_of))
             .route("/docs/access", get(access_of_all))
             .route("/t/{doc}/ping", get(ping));
-        verified.merge(open).layer(axum::middleware::from_fn(test_user))
+        verified
+            .merge(open)
+            .layer(axum::middleware::from_fn(test_user))
     }
 
     fn channels(&self, c: &mut Channels) {
         c.channel("az.docs.{id}", rules::can_on::<Doc>(DocAction::View, "id"));
-        c.channel(
-            "az.edit.{id}",
-            rules::can_on::<Doc>(DocAction::Edit, "id"),
-        );
+        c.channel("az.edit.{id}", rules::can_on::<Doc>(DocAction::Edit, "id"));
     }
 }
 
@@ -314,9 +316,9 @@ async fn test_user(mut request: Request, next: Next) -> Response {
         let (id, permissions) = header.split_once(';').unwrap_or((&header, ""));
         if let Ok(id) = id.parse::<Uuid>() {
             let permissions = permissions.split(',').filter(|name| !name.is_empty());
-            request.extensions_mut().insert(
-                CurrentUser::new(id, "Test", "test@example.test").permissions(permissions),
-            );
+            request
+                .extensions_mut()
+                .insert(CurrentUser::new(id, "Test", "test@example.test").permissions(permissions));
         }
     }
     next.run(request).await
@@ -459,9 +461,7 @@ async fn a_4xx_is_not_a_forgetting(app: TestApp) {
 
 #[rwfw_macros::test(app = app)]
 async fn head_is_not_a_forgetting(app: TestApp) {
-    app.request(Method::HEAD, "/az/forgets")
-        .await
-        .assert_ok();
+    app.request(Method::HEAD, "/az/forgets").await.assert_ok();
 }
 
 #[rwfw_macros::test(app = app)]
@@ -746,7 +746,9 @@ struct EditsDoc {
 impl Job for EditsDoc {
     async fn run(self, ctx: JobContext) -> Result<(), JobError> {
         let authz = ctx.authz().await?;
-        authz.require_id::<Doc>(ctx.db(), self.doc, DocAction::Edit).await?;
+        authz
+            .require_id::<Doc>(ctx.db(), self.doc, DocAction::Edit)
+            .await?;
         Ok(())
     }
 }
@@ -921,5 +923,8 @@ async fn access_many_answers_each_row(app: TestApp) {
     assert_eq!(body["2"]["can"]["edit"], false);
     assert_eq!(body["2"]["why"]["edit"], "The document is archived.");
     assert_eq!(body["3"]["can"]["edit"], false);
-    assert_eq!(body["3"]["why"]["edit"], "You do not have permission for this.");
+    assert_eq!(
+        body["3"]["why"]["edit"],
+        "You do not have permission for this."
+    );
 }

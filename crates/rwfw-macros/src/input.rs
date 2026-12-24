@@ -156,9 +156,9 @@ fn rule_call(rule: &Expr) -> syn::Result<proc_macro2::TokenStream> {
                         lit: Lit::Str(param),
                         ..
                     }),
-                ] if !param.value().trim().is_empty() => Ok(
-                    quote!(#rules::can_on::<#resource>(auth, #action, #param)),
-                ),
+                ] if !param.value().trim().is_empty() => {
+                    Ok(quote!(#rules::can_on::<#resource>(auth, #action, #param)))
+                }
                 _ => Err(syn::Error::new_spanned(rule, CAN_ON)),
             }
         }
@@ -210,7 +210,10 @@ mod tests {
             r#"can_on(Action::View, "Project", "id")"#,
         ] {
             let error = call(bad).unwrap_err().to_string();
-            assert!(error.contains("`can_on` takes the action"), "{bad}: {error}");
+            assert!(
+                error.contains("`can_on` takes the action"),
+                "{bad}: {error}"
+            );
         }
     }
 
@@ -229,6 +232,11 @@ mod tests {
             r#"::rwfw_core::input::rules::can(auth,"blog.posts.create")"#
         );
         assert_eq!(call("owns_post").unwrap(), "owns_post(auth)");
-        assert!(call("1 + 1").unwrap_err().to_string().contains("unknown `authorize` rule"));
+        assert!(
+            call("1 + 1")
+                .unwrap_err()
+                .to_string()
+                .contains("unknown `authorize` rule")
+        );
     }
 }

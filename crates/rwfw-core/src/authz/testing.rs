@@ -45,14 +45,16 @@ pub async fn filter_vs_find<P: Load>(
     let table = Sql::ident(P::TABLE);
     let column = Sql::ident(P::ID_COLUMN);
     let mut rows = Vec::new();
-    for row in sql!("SELECT {column} AS rwfw_id FROM {table}").all(db).await? {
+    for row in sql!("SELECT {column} AS rwfw_id FROM {table}")
+        .all(db)
+        .await?
+    {
         rows.push(<P::Id as super::AuthzId>::read(&row, "rwfw_id")?);
     }
     let condition = authz.filter::<P>("rwfw_cmp", action);
     let mut listed = std::collections::HashSet::new();
-    let query = sql!(
-        "SELECT rwfw_cmp.{column} AS rwfw_id FROM {table} AS rwfw_cmp WHERE {condition}"
-    );
+    let query =
+        sql!("SELECT rwfw_cmp.{column} AS rwfw_id FROM {table} AS rwfw_cmp WHERE {condition}");
     for row in query.all(db).await? {
         listed.insert(<P::Id as super::AuthzId>::read(&row, "rwfw_id")?);
     }

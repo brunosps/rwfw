@@ -48,7 +48,11 @@ fn named(registration: &Registration, what: &str, name: &str, dotted: bool) -> R
         Err(format!(
             "{}: {what} `{name}` is not a name: use [A-Za-z_][A-Za-z0-9_]*{}",
             who(registration),
-            if dotted { ", with an optional `schema.`" } else { "" }
+            if dotted {
+                ", with an optional `schema.`"
+            } else {
+                ""
+            }
         ))
     }
 }
@@ -228,9 +232,7 @@ impl Family {
                 "uuid" => Family::Uuid,
                 "smallint" | "integer" | "bigint" => Family::Int,
                 "text" | "character varying" | "character" | "USER-DEFINED" => Family::Text,
-                "timestamp with time zone" | "timestamp without time zone" | "date" => {
-                    Family::Time
-                }
+                "timestamp with time zone" | "timestamp without time zone" | "date" => Family::Time,
                 _ => Family::Other,
             },
             _ => {
@@ -407,7 +409,13 @@ async fn check_tables(
     for registration in &registry.all {
         let id = Family::of_id(registration.id_kind);
         tables
-            .column(registration, registration.table, registration.id_column, id, "the id")
+            .column(
+                registration,
+                registration.table,
+                registration.id_column,
+                id,
+                "the id",
+            )
             .await?;
         if let Some(parent) = registration.parent {
             let mut hop_table = registration.table;
@@ -416,7 +424,13 @@ async fn check_tables(
                 let to = registry.types.get(parent.kind).map(|to| to.id_kind);
                 let expected = Family::of_id(to.unwrap_or(IdKind::Text));
                 tables
-                    .column(registration, hop_table, parent.column, expected, "the parent's id")
+                    .column(
+                        registration,
+                        hop_table,
+                        parent.column,
+                        expected,
+                        "the parent's id",
+                    )
                     .await?;
                 hop_table = parent.table;
                 up = (parent.up)();
@@ -439,7 +453,9 @@ async fn check_tables(
                     continue;
                 };
                 let name = table.table;
-                tables.column(registration, name, resource, id, ".resource(..)").await?;
+                tables
+                    .column(registration, name, resource, id, ".resource(..)")
+                    .await?;
                 tables
                     .column(registration, name, user, Family::Uuid, ".user(..)")
                     .await?;
@@ -451,10 +467,22 @@ async fn check_tables(
                         .column(registration, name, column, Family::Other, ".groups(..)")
                         .await?;
                     tables
-                        .column(registration, members.table, members.group, group, "the groups' column")
+                        .column(
+                            registration,
+                            members.table,
+                            members.group,
+                            group,
+                            "the groups' column",
+                        )
                         .await?;
                     tables
-                        .column(registration, members.table, members.user, Family::Uuid, "the groups' user")
+                        .column(
+                            registration,
+                            members.table,
+                            members.user,
+                            Family::Uuid,
+                            "the groups' user",
+                        )
                         .await?;
                     let kind = match group {
                         Family::Uuid => IdKind::Uuid,
@@ -490,7 +518,13 @@ async fn check_tables(
                     let up = registry.types.get(inherit.kind).map(|up| up.id_kind);
                     let expected = Family::of_id(up.unwrap_or(IdKind::Text));
                     tables
-                        .column(registration, registration.table, inherit.column, expected, ".inherit(..)")
+                        .column(
+                            registration,
+                            registration.table,
+                            inherit.column,
+                            expected,
+                            ".inherit(..)",
+                        )
                         .await?;
                 }
             }
@@ -521,7 +555,12 @@ pub(crate) async fn index_warnings_in(
         wanted.push((who(registration), table.table, user, "the user's"));
         wanted.push((who(registration), table.table, resource, "the resource's"));
         if let Some((_, members)) = &table.groups {
-            wanted.push((who(registration), members.table, members.user, "the groups' user"));
+            wanted.push((
+                who(registration),
+                members.table,
+                members.user,
+                "the groups' user",
+            ));
         }
     }
     let mut seen = Vec::new();

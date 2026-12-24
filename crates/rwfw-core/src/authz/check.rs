@@ -61,7 +61,8 @@ impl Registry {
 #[derive(Default)]
 pub(crate) struct Cache {
     /// The names of the roles, by `(user, root KIND, root id as text, tenant)`.
-    pub(crate) roles: Mutex<HashMap<(Option<Uuid>, &'static str, String, String), Vec<&'static str>>>,
+    pub(crate) roles:
+        Mutex<HashMap<(Option<Uuid>, &'static str, String, String), Vec<&'static str>>>,
     /// The root of a child, by `(KIND, id as text)`; `None` for a row that is not there.
     pub(crate) roots: Mutex<HashMap<(&'static str, String), Option<RootId>>>,
 }
@@ -434,7 +435,11 @@ mod tests {
         assert_eq!(access.why["edit"], NO_PERMISSION);
         assert_eq!(NO_PERMISSION, "You do not have permission for this.");
 
-        let access = access_of(&user(false), &doc(false), vec![DocRole::Reader, DocRole::Owner]);
+        let access = access_of(
+            &user(false),
+            &doc(false),
+            vec![DocRole::Reader, DocRole::Owner],
+        );
         assert_eq!(access.roles, ["reader", "owner"]);
         assert!(access.can.values().all(|can| *can));
         assert!(access.why.is_empty());
@@ -495,7 +500,10 @@ mod tests {
 
         let access = access_of(&user(true), &doc(false), vec![]);
         assert_eq!(access.can["view"], true, "admin_passes(View)");
-        assert_eq!(access.can["edit"], false, "an admin without a role does not edit");
+        assert_eq!(
+            access.can["edit"], false,
+            "an admin without a role does not edit"
+        );
         assert!(access.roles.is_empty());
     }
 

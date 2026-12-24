@@ -45,7 +45,10 @@ impl Authz {
             tenant: crate::scope::resolved_tenant(parts),
             state: state.clone(),
             cache: Some(cache),
-            marker: parts.extensions.get::<Marker>().map(|marker| marker.0.clone()),
+            marker: parts
+                .extensions
+                .get::<Marker>()
+                .map(|marker| marker.0.clone()),
             pending: principal_is_pending,
             reads: Arc::default(),
         }
@@ -267,7 +270,10 @@ pub(crate) mod fixture {
         /// An archived document is read-only, whatever the role, with the sentence.
         fn refine(&self, _: &Who<DocRole>, action: DocAction) -> Result<(), Denied> {
             if self.archived && action != DocAction::View {
-                return Err(Denied::conflict("doc_archived", "The document is archived."));
+                return Err(Denied::conflict(
+                    "doc_archived",
+                    "The document is archived.",
+                ));
             }
             Ok(())
         }

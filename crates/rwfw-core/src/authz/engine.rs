@@ -132,7 +132,11 @@ impl Authz {
         }
         let key = (P::KIND, id.canonical());
         if let Some(cache) = &self.cache {
-            let hit = cache.roots.lock().ok().and_then(|roots| roots.get(&key).cloned());
+            let hit = cache
+                .roots
+                .lock()
+                .ok()
+                .and_then(|roots| roots.get(&key).cloned());
             if let Some(hit) = hit {
                 return Ok(hit);
             }
@@ -176,11 +180,19 @@ impl Authz {
             .builder(db.get_database_backend())
             .root_of(registration)
             .map_err(internal)?;
-        let key = (Some(user), root.kind, root_id.canonical.clone(), tenant.to_string());
-        let cached = self
-            .cache
-            .as_ref()
-            .and_then(|cache| cache.roles.lock().ok().and_then(|roles| roles.get(&key).cloned()));
+        let key = (
+            Some(user),
+            root.kind,
+            root_id.canonical.clone(),
+            tenant.to_string(),
+        );
+        let cached = self.cache.as_ref().and_then(|cache| {
+            cache
+                .roles
+                .lock()
+                .ok()
+                .and_then(|roles| roles.get(&key).cloned())
+        });
         let names = match cached {
             Some(names) => names,
             None => {
@@ -310,7 +322,12 @@ impl Authz {
                         && let Ok(mut roles) = cache.roles.lock()
                     {
                         roles.insert(
-                            (Some(user), root.kind, root_id.canonical.clone(), tenant.clone()),
+                            (
+                                Some(user),
+                                root.kind,
+                                root_id.canonical.clone(),
+                                tenant.clone(),
+                            ),
                             names.clone(),
                         );
                     }
@@ -319,7 +336,10 @@ impl Authz {
             }
         }
         for (id, key) in keys {
-            let names = key.and_then(|key| of_root.get(&key)).cloned().unwrap_or_default();
+            let names = key
+                .and_then(|key| of_root.get(&key))
+                .cloned()
+                .unwrap_or_default();
             let roles = <P::Role as Named>::ALL
                 .iter()
                 .copied()
@@ -503,7 +523,10 @@ impl Authz {
                 P::KIND
             )));
         }
-        Ok((resource.tenant().unwrap_or_default(), resource.id().canonical()))
+        Ok((
+            resource.tenant().unwrap_or_default(),
+            resource.id().canonical(),
+        ))
     }
 
     /// Tell the open channels of `users` to check again: one notice each, or one for everyone
@@ -564,7 +587,10 @@ impl Authz {
     ) -> Result<u64, AppError> {
         let (tenant, canonical) = self.framework_target(resource)?;
         let mut users = Vec::new();
-        for row in Builder::members(&tenant, P::KIND, &canonical).all(db).await? {
+        for row in Builder::members(&tenant, P::KIND, &canonical)
+            .all(db)
+            .await?
+        {
             users.push(row.try_get::<Uuid>("", "user_id")?);
         }
         let removed = Builder::forget(&tenant, P::KIND, &canonical)

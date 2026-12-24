@@ -13,8 +13,8 @@ use crate::error::ValidationFailed;
 use crate::flash::{self, Carried, FLASH_COOKIE, PendingFlash};
 use axum::body::{Body, Bytes, HttpBody as _};
 use axum::extract::{OriginalUri, Request, State};
-use axum::http::{HeaderMap, Method};
 use axum::http::header::{COOKIE, SET_COOKIE};
+use axum::http::{HeaderMap, Method};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::{Deserialize, Serialize};
@@ -224,13 +224,18 @@ pub async fn shared_props_middleware(
     if precognitive {
         return response;
     }
-    if let Some(required) = response.extensions().get::<crate::auth::SignInRequired>().copied()
+    if let Some(required) = response
+        .extensions()
+        .get::<crate::auth::SignInRequired>()
+        .copied()
         && !wants_json
     {
         return match asked_page {
             _ if required.pending => crate::auth::pending_refusal(&path, &request_headers, false),
             Some(page) => crate::auth::login_redirect_to(&page),
-            None => crate::auth::login_redirect(&request_headers, state.config.app_url().as_deref()),
+            None => {
+                crate::auth::login_redirect(&request_headers, state.config.app_url().as_deref())
+            }
         };
     }
 

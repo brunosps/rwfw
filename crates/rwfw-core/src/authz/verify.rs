@@ -98,7 +98,10 @@ struct Logged(Mutex<HashSet<String>>);
 impl Logged {
     /// Whether `route` was not logged yet (and there is room for it).
     fn first(&self, route: &str) -> bool {
-        let mut seen = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut seen = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         seen.len() < MAX_ROUTES_LOGGED && seen.insert(route.to_string())
     }
 }

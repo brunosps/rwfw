@@ -19,10 +19,10 @@ mod engine;
 mod memberships;
 pub(crate) mod points;
 mod query;
-mod verify;
-pub mod testing;
 #[cfg(test)]
 mod sql_tests;
+pub mod testing;
+mod verify;
 
 use std::borrow::Cow;
 use std::fmt::Debug;
@@ -38,8 +38,8 @@ pub use boot::index_warnings;
 pub use check::{Access, Authz, Change};
 pub use memberships::{Groups, Memberships, TableMemberships};
 pub use rwfw_macros::{AuthzAction as Action, AuthzRole as Role};
-pub use verify::{Refused, VerifyAuthorized};
 pub(crate) use verify::{Marker, VerifyMode};
+pub use verify::{Refused, VerifyAuthorized};
 
 pub(crate) use check::Registry;
 pub(crate) use memberships::Registration;
@@ -51,7 +51,10 @@ pub enum Principal {
     Anonymous,
     /// A user; `admin` is the global `admin` role of `auth`, which passes a check by resource
     /// only where the type says so ([`Policy::admin_passes`]).
-    User { id: Uuid, admin: bool },
+    User {
+        id: Uuid,
+        admin: bool,
+    },
 }
 
 impl Principal {

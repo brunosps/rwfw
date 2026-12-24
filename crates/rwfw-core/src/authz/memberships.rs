@@ -129,7 +129,10 @@ impl std::fmt::Debug for TableMemberships {
             .field("active", &self.active)
             .field("until", &self.until)
             .field("kind", &self.kind)
-            .field("inherit", &self.inherit.as_ref().map(|inherit| inherit.kind))
+            .field(
+                "inherit",
+                &self.inherit.as_ref().map(|inherit| inherit.kind),
+            )
             .finish()
     }
 }

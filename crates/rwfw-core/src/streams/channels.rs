@@ -781,7 +781,10 @@ mod tests {
         assert!(!rules::anyone.is_cacheable());
         assert!(!rules::can("x").is_cacheable());
         let can_on = rules::can_on::<Doc>(DocAction::View, "id").into_rule();
-        assert!(!can_on.is_cacheable(), "a revoke must count at the next opening");
+        assert!(
+            !can_on.is_cacheable(),
+            "a revoke must count at the next opening"
+        );
         assert!(!can_on.is_nobody());
         assert_eq!(format!("{can_on:?}"), "can_on");
     }
@@ -803,10 +806,15 @@ mod tests {
         assert!(denied(Err(AppError::Forbidden("x".into()))));
         assert!(denied(Err(AppError::BadRequest("x".into()))));
         // The `refine`'s refusal is an answer too.
-        assert!(denied(Err(crate::authz::Denied::conflict("archived", "No.").into())));
+        assert!(denied(Err(crate::authz::Denied::conflict(
+            "archived", "No."
+        )
+        .into())));
         // A query that fails is a no, where the module's own rule would be "not known now".
         assert!(denied(Err(AppError::Internal(anyhow::anyhow!("db down")))));
-        assert!(denied(Err(AppError::from(sea_orm::DbErr::Custom("boom".into())))));
+        assert!(denied(Err(AppError::from(sea_orm::DbErr::Custom(
+            "boom".into()
+        )))));
         assert!(matches!(
             Verdict::of(Err(AppError::Internal(anyhow::anyhow!("db down")))),
             Verdict::Unknown(_)

@@ -40,7 +40,10 @@ fn expand(input: &DeriveInput, what: &str) -> syn::Result<TokenStream2> {
         if !matches!(variant.fields, Fields::Unit) {
             return Err(syn::Error::new_spanned(
                 variant,
-                format!("authz::{what} derives only on unit variants: `{}` has data", variant.ident),
+                format!(
+                    "authz::{what} derives only on unit variants: `{}` has data",
+                    variant.ident
+                ),
             ));
         }
         let mut name = snake_case(&variant.ident.to_string());
@@ -99,7 +102,8 @@ fn snake_case(ident: &str) -> String {
     let mut out = String::new();
     for (index, c) in chars.iter().enumerate() {
         if c.is_uppercase() {
-            let after_lower = index > 0 && (chars[index - 1].is_lowercase() || chars[index - 1].is_ascii_digit());
+            let after_lower =
+                index > 0 && (chars[index - 1].is_lowercase() || chars[index - 1].is_ascii_digit());
             let before_lower = index > 0
                 && chars[index - 1].is_uppercase()
                 && chars.get(index + 1).is_some_and(|next| next.is_lowercase());
