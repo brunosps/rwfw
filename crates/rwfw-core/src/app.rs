@@ -452,6 +452,9 @@ impl RwfwApp {
         let db = crate::db::connect_runtime(&self.config).await?;
         crate::scope::check::check(&db).await?;
         crate::auth::check_columns(&db).await?;
+        // The resource types of `resource`, checked against the database (`docs/AUTH.md`).
+        let mut authz = crate::authz::Registry::new(std::mem::take(&mut self.resources));
+        crate::authz::boot::check(&db, &mut authz).await?;
         // A worker answers no request, so it has no pool for the requests' transactions.
         let scope_pool = match db.get_database_backend() {
             sea_orm::DatabaseBackend::Postgres if role.serves_http() => {
@@ -863,13 +866,7 @@ impl RwfwApp {
             notify,
             storage,
             events: crate::events::Recorder::new(under_test()),
-            // R33 stage A checks the declarations against the database, after the migrations.
-            authz: Arc::new(crate::authz::Registry {
-                types: std::mem::take(&mut self.resources)
-                    .into_iter()
-                    .map(|registration| (registration.kind, registration))
-                    .collect(),
-            }),
+            authz: Arc::new(authz),
         };
 
         // Dev-only: watch the app + module `web/` dirs and push reload signals to

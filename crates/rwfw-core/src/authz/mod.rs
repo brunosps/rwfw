@@ -13,8 +13,12 @@
 //! **Stage 0 of R33:** the types and the signatures. Stage A writes the queries, the cache and
 //! the boot's checks; stage B the checking points; stage C the harness and the CLI.
 
+pub(crate) mod boot;
 mod check;
+mod engine;
+mod extract;
 mod memberships;
+mod query;
 mod verify;
 pub mod testing;
 
@@ -74,10 +78,21 @@ mod sealed {
     impl Sealed for String {}
 }
 
+/// What an id is in the database, for the queries that compare it with text.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdKind {
+    Uuid,
+    Int,
+    Text,
+}
+
 /// The type of a resource's id: `Uuid`, `i32`, `i64` or `String`.
 pub trait AuthzId:
     sealed::Sealed + Clone + Eq + std::hash::Hash + Debug + Send + Sync + 'static
 {
+    #[doc(hidden)]
+    const KIND: IdKind;
     /// The id as a bind parameter.
     fn value(&self) -> sea_orm::Value;
     /// The id as `rwfw_memberships.resource_id` keeps it: a `Uuid` without hyphens and in lower
@@ -85,9 +100,12 @@ pub trait AuthzId:
     fn canonical(&self) -> String;
     /// The id read back from a row.
     fn read(row: &sea_orm::QueryResult, column: &str) -> Result<Self, sea_orm::DbErr>;
+    /// The id read back from a row, `None` when the column is `NULL`.
+    fn read_opt(row: &sea_orm::QueryResult, column: &str) -> Result<Option<Self>, sea_orm::DbErr>;
 }
 
 impl AuthzId for Uuid {
+    const KIND: IdKind = IdKind::Uuid;
     fn value(&self) -> sea_orm::Value {
         (*self).into()
     }
@@ -97,9 +115,13 @@ impl AuthzId for Uuid {
     fn read(row: &sea_orm::QueryResult, column: &str) -> Result<Self, sea_orm::DbErr> {
         row.try_get("", column)
     }
+    fn read_opt(row: &sea_orm::QueryResult, column: &str) -> Result<Option<Self>, sea_orm::DbErr> {
+        row.try_get("", column)
+    }
 }
 
 impl AuthzId for i32 {
+    const KIND: IdKind = IdKind::Int;
     fn value(&self) -> sea_orm::Value {
         (*self).into()
     }
@@ -107,11 +129,15 @@ impl AuthzId for i32 {
         self.to_string()
     }
     fn read(row: &sea_orm::QueryResult, column: &str) -> Result<Self, sea_orm::DbErr> {
+        row.try_get("", column)
+    }
+    fn read_opt(row: &sea_orm::QueryResult, column: &str) -> Result<Option<Self>, sea_orm::DbErr> {
         row.try_get("", column)
     }
 }
 
 impl AuthzId for i64 {
+    const KIND: IdKind = IdKind::Int;
     fn value(&self) -> sea_orm::Value {
         (*self).into()
     }
@@ -121,9 +147,13 @@ impl AuthzId for i64 {
     fn read(row: &sea_orm::QueryResult, column: &str) -> Result<Self, sea_orm::DbErr> {
         row.try_get("", column)
     }
+    fn read_opt(row: &sea_orm::QueryResult, column: &str) -> Result<Option<Self>, sea_orm::DbErr> {
+        row.try_get("", column)
+    }
 }
 
 impl AuthzId for String {
+    const KIND: IdKind = IdKind::Text;
     fn value(&self) -> sea_orm::Value {
         self.clone().into()
     }
@@ -131,6 +161,9 @@ impl AuthzId for String {
         self.clone()
     }
     fn read(row: &sea_orm::QueryResult, column: &str) -> Result<Self, sea_orm::DbErr> {
+        row.try_get("", column)
+    }
+    fn read_opt(row: &sea_orm::QueryResult, column: &str) -> Result<Option<Self>, sea_orm::DbErr> {
         row.try_get("", column)
     }
 }

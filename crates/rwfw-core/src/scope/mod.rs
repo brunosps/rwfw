@@ -32,7 +32,7 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, TransactionTrait};
 use crate::sql::{Sql, sql};
 
 pub use request::{Rollback, ScopedDb};
-pub(crate) use request::{Scoping, scope_middleware, scoped_db};
+pub(crate) use request::{Scoping, resolve, scope_middleware, scoped_db};
 pub use resolver::{
     Checked, FromHeader, FromPath, FromUser, ScopeResolver, TenantCheck, UserLookup, from_header,
     from_path, from_user,

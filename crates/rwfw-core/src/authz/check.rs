@@ -1,20 +1,18 @@
 //! [`Authz`]: the checks, the filter of a list and the writes of memberships.
 //!
-//! **Stage 0 of R33:** the signatures, with `todo!()`. Stage A writes the queries (the union of
-//! the person's, the groups' and the inherited roles, the chain of parents, the active
-//! memberships, the types), the request's cache, the answers (404 for whoever may not `VIEW`,
-//! 403, the `Denied` of `refine`, the anonymous's and the pending's), the admin, and `grant`,
-//! `revoke`, `changed` and `forget`. Every check marks the request as authorized
-//! ([`Authz::mark`]), for `verify_authorized`.
+//! The methods are thin: `engine` writes what they do (the answers, the cache, the writes) and
+//! `query` the SQL. Every check marks the request as authorized ([`Authz::mark`]), for
+//! `verify_authorized`. `access` and `access_many` are stage B's.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::{Arc, Mutex};
 
 use sea_orm::ConnectionTrait;
 use uuid::Uuid;
 
-use super::{AuthzId, Load, Named, Policy, Principal, Registration};
+use super::query::RootId;
+use super::{AuthzId, IdKind, Load, Named, Policy, Principal, Registration};
 use crate::app::AppState;
 use crate::error::AppError;
 use crate::sql::Sql;
@@ -23,13 +21,61 @@ use crate::sql::Sql;
 /// the boot.
 #[derive(Default)]
 pub(crate) struct Registry {
+    /// By `KIND`. With a `KIND` given twice the first stays, and the boot refuses the app.
     pub(crate) types: HashMap<&'static str, Registration>,
+    /// Every registration, in the order the app gave them.
+    pub(crate) all: Vec<Registration>,
+    /// The tables of the groups' members of every type, with the id's form, for
+    /// [`Authz::changed`]: filled by the boot.
+    pub(crate) group_tables: Vec<GroupTable>,
 }
 
-/// The cache of a request: the roles of `(principal, KIND, root id)`, the chain up and the
-/// principal's groups. Every `Authz` of the request shares it; nothing stays between requests.
+/// A table of the members of a group (`Memberships::groups`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GroupTable {
+    pub(crate) table: &'static str,
+    pub(crate) group: &'static str,
+    pub(crate) user: &'static str,
+    pub(crate) kind: IdKind,
+}
+
+impl Registry {
+    pub(crate) fn new(all: Vec<Registration>) -> Self {
+        let mut types = HashMap::new();
+        for registration in &all {
+            types
+                .entry(registration.kind)
+                .or_insert_with(|| registration.clone());
+        }
+        Registry {
+            types,
+            all,
+            group_tables: Vec::new(),
+        }
+    }
+}
+
+/// The cache of a request: the roles of `(principal, KIND, root id)` and the climb from a
+/// child to its root. Every `Authz` of the request shares it; nothing stays between requests.
+/// The groups of the principal are read inside the roles' query, so they have no entry.
 #[derive(Default)]
-pub(crate) struct Cache {}
+pub(crate) struct Cache {
+    /// The names of the roles, by `(user, root KIND, root id as text, tenant)`.
+    pub(crate) roles: Mutex<HashMap<(Option<Uuid>, &'static str, String, String), Vec<&'static str>>>,
+    /// The root of a child, by `(KIND, id as text)`; `None` for a row that is not there.
+    pub(crate) roots: Mutex<HashMap<(&'static str, String), Option<RootId>>>,
+}
+
+impl Cache {
+    pub(crate) fn clear(&self) {
+        if let Ok(mut roles) = self.roles.lock() {
+            roles.clear();
+        }
+        if let Ok(mut roots) = self.roots.lock() {
+            roots.clear();
+        }
+    }
+}
 
 /// The checks of whoever asks. In a handler it is an extractor; elsewhere `auth.authz()` in an
 /// `#[input]`'s rule, `listen.authz()` in a channel's, `call.authz()` in a socket's route and
@@ -51,6 +97,18 @@ pub struct Authz {
     pub(crate) cache: Option<Arc<Cache>>,
     /// The marker of `verify_authorized`, when the route is inside it.
     pub(crate) marker: Option<Arc<AtomicBool>>,
+    /// A user who still has to confirm the email: refused as `pending_refusal` does.
+    pub(crate) pending: bool,
+    /// How many times the roles were read from the database, for the tests of "one query per
+    /// root". Shared by the clones, `fresh()` included.
+    pub(crate) reads: Arc<Reads>,
+}
+
+/// The reads of the database a check made.
+#[derive(Default)]
+pub(crate) struct Reads {
+    pub(crate) roles: AtomicUsize,
+    pub(crate) roots: AtomicUsize,
 }
 
 impl std::fmt::Debug for Authz {
@@ -97,7 +155,22 @@ impl Authz {
             state: state.clone(),
             cache: Some(Arc::new(Cache::default())),
             marker: None,
+            pending: false,
+            reads: Arc::default(),
         }
+    }
+
+    /// How many times the roles of a root were read from the database by this `Authz` and its
+    /// clones: one per root per request, whatever the number of checks.
+    #[doc(hidden)]
+    pub fn queries(&self) -> usize {
+        self.reads.roles.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// How many times a child's root was looked up: one per child per request.
+    #[doc(hidden)]
+    pub fn chain_queries(&self) -> usize {
+        self.reads.roots.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn principal(&self) -> &Principal {
@@ -134,8 +207,7 @@ impl Authz {
         id: P::Id,
         action: P::Action,
     ) -> Result<P, AppError> {
-        let _ = (db, id, action);
-        todo!("R33 stage A")
+        self.find_impl(db, id, action).await
     }
 
     /// Check `action` on a resource already loaded.
@@ -145,8 +217,8 @@ impl Authz {
         resource: &P,
         action: P::Action,
     ) -> Result<(), AppError> {
-        let _ = (db, resource, action);
-        todo!("R33 stage A")
+        self.mark();
+        self.check_impl(db, resource, action).await
     }
 
     /// [`find`](Self::find) without the resource.
@@ -156,8 +228,7 @@ impl Authz {
         id: P::Id,
         action: P::Action,
     ) -> Result<(), AppError> {
-        let _ = (db, id, action);
-        todo!("R33 stage A")
+        self.find_impl(db, id, action).await.map(|_| ())
     }
 
     /// Whether `action` passes, with the `refine`. A failed query is `false`, with the error in
@@ -169,8 +240,7 @@ impl Authz {
         resource: &P,
         action: P::Action,
     ) -> bool {
-        let _ = (db, resource, action);
-        todo!("R33 stage A")
+        self.can_impl(db, resource, action).await
     }
 
     /// The union of the roles on `resource`.
@@ -179,8 +249,7 @@ impl Authz {
         db: &impl ConnectionTrait,
         resource: &P,
     ) -> Result<Vec<P::Role>, AppError> {
-        let _ = (db, resource);
-        todo!("R33 stage A")
+        self.roles_impl(db, resource).await
     }
 
     /// The roles and every action, with the `refine`, for the page. It does not mark the request.
@@ -207,8 +276,7 @@ impl Authz {
     /// inheritance, the active memberships, the chain of parents and the `refine_sql`. `1=0` for
     /// the anonymous, `1=1` for the admin where [`Policy::admin_passes`].
     pub fn filter<P: Policy>(&self, alias: &'static str, action: P::Action) -> Sql {
-        let _ = (alias, action);
-        todo!("R33 stage A")
+        self.filter_impl::<P>(alias, action, true)
     }
 
     /// Which of `ids` pass `action`, in batches of 500. It does not run the `refine`, which
@@ -219,8 +287,7 @@ impl Authz {
         ids: &[P::Id],
         action: P::Action,
     ) -> Result<HashSet<P::Id>, AppError> {
-        let _ = (db, ids, action);
-        todo!("R33 stage A")
+        self.can_many_impl(db, ids, action).await
     }
 
     /// Give `user` the role `role` on `resource`, in the framework's table, with the resource's
@@ -232,8 +299,7 @@ impl Authz {
         resource: &P,
         role: P::Role,
     ) -> Result<bool, AppError> {
-        let _ = (db, user, resource, role);
-        todo!("R33 stage A")
+        self.grant_impl(db, user, resource, role).await
     }
 
     /// Take the role back, in the framework's table. Whether it changed.
@@ -244,15 +310,13 @@ impl Authz {
         resource: &P,
         role: P::Role,
     ) -> Result<bool, AppError> {
-        let _ = (db, user, resource, role);
-        todo!("R33 stage A")
+        self.revoke_impl(db, user, resource, role).await
     }
 
     /// The app wrote its own table: clear the cache and tell the open channels of whoever it
     /// touches (with the commit, on Postgres).
     pub async fn changed(&self, db: &impl ConnectionTrait, change: Change) -> Result<(), AppError> {
-        let _ = (db, change);
-        todo!("R33 stage A")
+        self.changed_impl(db, change).await
     }
 
     /// The memberships of a resource that was deleted, in the framework's table. How many.
@@ -261,8 +325,7 @@ impl Authz {
         db: &impl ConnectionTrait,
         resource: &P,
     ) -> Result<u64, AppError> {
-        let _ = (db, resource);
-        todo!("R33 stage A")
+        self.forget_impl(db, resource).await
     }
 }
 

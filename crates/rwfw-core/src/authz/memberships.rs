@@ -1,12 +1,11 @@
 //! Where the memberships of a type are: the app's table, the root's, or the framework's.
 //!
-//! **Stage 0 of R33:** the declaration and its storage. Stage A writes the boot's checks
-//! (tables, columns, types, the index warning) and the queries that read them.
+//! The declaration and its storage. `query` writes the SQL that reads them and `boot` checks
+//! them against the database.
 
 use std::any::TypeId;
-use std::sync::Arc;
 
-use super::{Named, Policy};
+use super::{AuthzId, IdKind, Named, Policy};
 
 /// The memberships of a resource type, declared at the boot with `RwfwApp::resource`.
 ///
@@ -112,8 +111,11 @@ pub(crate) struct Inherit {
     /// The `Role` type the map gives, which `RwfwApp::resource` checks is the resource's.
     pub(crate) role_type: TypeId,
     pub(crate) role_type_name: &'static str,
-    /// The role above, by name, to the role here, by name.
-    pub(crate) map: Arc<dyn Fn(&str) -> Option<&'static str> + Send + Sync>,
+    /// Every role above, by name.
+    pub(crate) up_roles: Vec<&'static str>,
+    /// The role above that gives a role here: `(above, here)`, by name, computed over the
+    /// roles above when the type is declared.
+    pub(crate) pairs: Vec<(&'static str, &'static str)>,
 }
 
 impl std::fmt::Debug for TableMemberships {
@@ -179,14 +181,18 @@ impl TableMemberships {
     pub fn inherit<Up: Policy, R: Named>(
         mut self,
         column: &'static str,
-        map: impl Fn(Up::Role) -> Option<R> + Send + Sync + 'static,
+        map: impl Fn(Up::Role) -> Option<R>,
     ) -> Self {
         self.inherit = Some(Inherit {
             column,
             kind: Up::KIND,
             role_type: TypeId::of::<R>(),
             role_type_name: std::any::type_name::<R>(),
-            map: Arc::new(move |name: &str| Up::Role::from_name(name).and_then(&map).map(R::name)),
+            up_roles: Up::Role::ALL.iter().map(|role| role.name()).collect(),
+            pairs: Up::Role::ALL
+                .iter()
+                .filter_map(|role| map(*role).map(|here| (role.name(), here.name())))
+                .collect(),
         });
         self
     }
@@ -208,10 +214,14 @@ pub(crate) struct Registration {
     pub(crate) type_name: &'static str,
     pub(crate) table: &'static str,
     pub(crate) id_column: &'static str,
+    pub(crate) id_kind: IdKind,
     pub(crate) role_type: TypeId,
+    pub(crate) role_type_name: &'static str,
     pub(crate) parent: Option<super::Parent>,
     pub(crate) root_kind: &'static str,
     pub(crate) memberships: Memberships,
+    /// `(role, action)` where the role allows the action but not `VIEW`: the boot refuses.
+    pub(crate) view_gaps: Vec<(&'static str, &'static str)>,
 }
 
 impl Registration {
@@ -221,10 +231,21 @@ impl Registration {
             type_name: std::any::type_name::<P>(),
             table: P::TABLE,
             id_column: P::ID_COLUMN,
+            id_kind: <P::Id as AuthzId>::KIND,
             role_type: TypeId::of::<P::Role>(),
+            role_type_name: std::any::type_name::<P::Role>(),
             parent: P::PARENT,
             root_kind: <P::Root as super::Resource>::KIND,
             memberships,
+            view_gaps: P::Role::ALL
+                .iter()
+                .flat_map(|role| {
+                    P::Action::ALL.iter().filter_map(move |action| {
+                        (P::allows(*role, *action) && !P::allows(*role, P::VIEW))
+                            .then(|| (role.name(), action.name()))
+                    })
+                })
+                .collect(),
         }
     }
 }
