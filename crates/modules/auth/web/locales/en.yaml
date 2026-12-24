@@ -1,0 +1,327 @@
+# The texts of mod-auth in English: without `app.locale` they are what the module has always
+# written, byte for byte. The text is markup in the HTML templates, so a literal `<` or `&` is an
+# entity. A key of this file is overridden in the app's `web/locales/<locale>.yaml`.
+auth:
+
+  login:
+    title: "Sign In"
+    intro: "Enter your details to access your account."
+    continue_with: "Continue with {provider}"
+    or_local: "or sign in locally"
+    email: "Email"
+    password: "Password"
+    forgot: "Forgot your password?"
+    submitting: "Signing in..."
+    submit: "Sign In"
+    unavailable: "Sign-in is not available here."
+    no_account: "Don't have an account?"
+    register: "Register"
+
+  register:
+    title: "Create Account"
+    intro: "Just a few details to get you started."
+    name: "Name"
+    email: "Email"
+    password: "Password"
+    password_confirmation: "Confirm Password"
+    submitting: "Creating..."
+    submit: "Create Account"
+    have_account: "Already have an account?"
+    sign_in: "Sign In"
+    closed: "Registration is closed."
+
+  link:
+    invalid:
+      title: "Invalid link"
+      text: "This link is invalid or has expired. If you just used it, sign in."
+      sign_in: "Sign in"
+      again: "Ask for another link"
+
+  password:
+    forgot:
+      title: "Forgot your password?"
+      intro: "Type your account's email and we will send you a link to choose a new one."
+      email: "Email"
+      submitting: "Sending..."
+      submit: "Send me a link"
+      back: "Back to sign in"
+    reset:
+      set:
+        title: "Set your password"
+        submit: "Set my password"
+      change:
+        title: "Reset your password"
+        submit: "Change my password"
+      intro: "Choose a password of at least 8 characters."
+      email: "Email"
+      new_password: "New password"
+      password_confirmation: "Confirm the password"
+      submitting: "Saving..."
+
+  email:
+    change:
+      title: "Change your email"
+      confirm_first:
+        title: "Confirm your email first"
+        text: "The email can change once {email} is confirmed."
+        button: "Confirm my email"
+      sso: "Your account signs in with SSO; its email comes from the provider."
+      password_first:
+        title: "Set your password first"
+        text: "The email can change once the account has a password."
+        button: "Set my password"
+      intro: "Now {email}. We send a link to the new address; the change happens when you open it."
+      new_email: "New email"
+      current_password: "Current password"
+      submitting: "Sending..."
+      submit: "Send the link"
+      back: "Back"
+    change_link:
+      title: "Change your email"
+      other_session:
+        title: "Another account is signed in"
+        sign_out: "Sign out"
+      sign_in:
+        title: "Sign in first"
+        text: "Sign in, then open the link again."
+        button: "Sign in"
+      taken:
+        title: "This email is already in use"
+        text: "Another account uses it, so yours keeps its email."
+        button: "Continue"
+      confirm:
+        text: "Your account will sign in with {email}."
+        submitting: "Changing..."
+        submit: "Use {email}"
+    confirm:
+      title: "Confirm your email"
+      email: "Email"
+      password_label: "Password"
+      submitting: "Confirming..."
+      other_session:
+        title: "Another account is signed in"
+        sign_out: "Sign out"
+      confirmed:
+        title: "Your email is already confirmed"
+        text: "Sign in to use the app."
+        button: "Sign in"
+      sign_in:
+        title: "Sign in first"
+        text: "Sign in, then open the link again."
+        button: "Sign in"
+      signup:
+        title: "Create your account"
+        text: "Type the password you chose when you signed up."
+        submit: "Create my account"
+      password:
+        text: "Type your password to confirm this email and sign in."
+        submit: "Confirm and sign in"
+      owner:
+        text: "Confirm that this email is yours."
+        submit: "Confirm my email"
+    pending:
+      title: "Confirm your email"
+      confirmed:
+        title: "Your email is confirmed"
+        text: "You can use the app."
+        button: "Continue"
+      link_sent: "We sent a link to {email}. Open it to confirm your email."
+      no_link: "To use the app, confirm that {email} is your email."
+      submitting: "Sending..."
+      send_another: "Send me another link"
+      send: "Send me a link"
+      sign_out: "Sign out"
+    revert:
+      title: "Undo the change of email"
+      taken:
+        title: "This email is already in use"
+        text: "Another account uses the old address. Ask an administrator."
+      text: "Undo the change of your account's email to {email}? This signs out every device and asks for a new password."
+      submitting: "Undoing..."
+      submit: "Undo the change"
+    sent:
+      title: "Check your email"
+      text: "Open the link we sent to continue. It may take a minute to arrive."
+      again: "Didn't get it? Send it again to"
+      submitting: "Sending..."
+      submit: "Send me a link"
+      back: "Back to sign in"
+
+  mail:
+    link_works_for: "The link works for {works_for}"
+    providers_or: " or "
+    password_reset:
+      set:
+        subject: "Set your password"
+        title: "Set your password"
+        body: "Someone asked to set a password for the account with this email. To choose a new password, open this link. It works for {works_for}."
+        body_text: "Someone asked to set a password for the account with this email. To choose a new password, open this link. It works for {works_for}:"
+        button: "Set your password"
+      change:
+        subject: "Reset your password"
+        title: "Reset your password"
+        body: "Someone asked to reset the password of the account with this email. To choose a new password, open this link. It works for {works_for}."
+        body_text: "Someone asked to reset the password of the account with this email. To choose a new password, open this link. It works for {works_for}:"
+        button: "Reset your password"
+      ignore: "If you did not ask for this, ignore this email: your password stays as it is."
+    sso_only:
+      subject: "How you sign in"
+      title: "How you sign in"
+      body: "Someone asked to reset the password of the account with this email. The account has no password: you sign in with {providers}."
+      button: "Sign in"
+      sign_in_at: "Sign in at {url}"
+      ignore: "If you did not ask for this, ignore this email."
+    password_changed:
+      subject: "Your password was changed"
+      title: "Your password was changed"
+      body: "The password of your account was changed on {at}, and every device was signed out."
+      reset_html: "If you did not change it, reset your password now: <a href=\"{url}\">{url}</a>."
+      reset_text: "If you did not change it, reset your password now: {url}"
+      contact: "If you did not change it, contact the app's administrator now."
+    invite:
+      subject: "Set your password"
+      title: "Set your password"
+      body: "Hello, {name}. An account on {app_title} was made for you. To start, choose your password. The link works for {works_for}."
+      body_text: "Hello, {name}. An account on {app_title} was made for you. To start, choose your password. The link works for {works_for}:"
+      button: "Set your password"
+      ignore: "If you were not expecting this, ignore this email."
+    email_confirmation:
+      signup:
+        subject: "Finish signing up"
+        title: "Finish signing up"
+        body: "Someone signed up on {app_title} with this email. To create the account, open this link and type the password chosen at the sign-up. It works for {works_for}."
+        body_text: "Someone signed up on {app_title} with this email. To create the account, open this link and type the password chosen at the sign-up. It works for {works_for}:"
+        button: "Create my account"
+        ignore: "If you did not sign up, ignore this email: no account is made."
+      confirm:
+        subject: "Confirm your email"
+        title: "Confirm your email"
+        body: "To confirm that this email is yours, open this link. It works for {works_for}."
+        body_text: "To confirm that this email is yours, open this link. It works for {works_for}:"
+        button: "Confirm my email"
+        ignore: "If you do not know this account, ignore this email."
+    account_exists:
+      subject: "You already have an account"
+      title: "You already have an account"
+      signup: "Someone tried to sign up on {app_title} with this email. This email already has an account, so nothing changed."
+      email_change: "Someone asked to change the email of another account on {app_title} to this one. This email already has an account, so nothing changed."
+      providers: "Your account signs in with {providers}."
+      button: "Sign in"
+      sign_in_at: "Sign in at {url}"
+      reset_html: "Forgot your password? <a href=\"{url}\">Reset it</a>."
+      reset_text: "Forgot your password? Reset it at {url}"
+      ignore: "If it was not you, ignore this email."
+    email_change:
+      subject: "Confirm your new email"
+      title: "Confirm your new email"
+      body: "Someone asked to use this email for an account on {app_title}. The change happens when you open this link, signed in to that account. It works for {works_for}."
+      body_text: "Someone asked to use this email for an account on {app_title}. The change happens when you open this link, signed in to that account. It works for {works_for}:"
+      button: "Use this email"
+      ignore: "If you did not ask for this, ignore this email: nothing changes."
+    email_change_requested:
+      subject: "A change of your email was asked"
+      title: "A change of your email was asked"
+      body: "Someone signed in to your account asked to change its email to {new_email}. It changes only when the link sent to that address is opened."
+      reset_html: "If it was not you, <a href=\"{url}\">reset your password</a>: it cancels the change."
+      reset_text: "If it was not you, reset your password: it cancels the change. {url}"
+      contact: "If it was not you, sign in and change your password, or contact the app's administrator."
+    email_changed:
+      subject: "Your email was changed"
+      title: "Your email was changed"
+      body: "The email of your account on {app_title} is now {new_email}. This address no longer signs in to it."
+      undo: "If you did not make this change, undo it. The link works for {works_for}: it gives the account back to this address, signs out every device and asks for a new password."
+      button: "Undo the change"
+      first_link: "If you did not make this change, use the undo link of the first email about it."
+
+  duration:
+    second:
+      one: "{count} second"
+      other: "{count} seconds"
+    minute:
+      one: "{count} minute"
+      other: "{count} minutes"
+    hour:
+      one: "{count} hour"
+      other: "{count} hours"
+    day:
+      one: "{count} day"
+      other: "{count} days"
+
+  flash:
+    check_email: "Check your email: we sent a link to {email} to continue."
+    confirmation_resent: "If this email needs confirming, we sent a new link."
+    reset_sent: "If an account uses this email, we sent a link to reset its password. The link works for {works_for}."
+    password_changed: "Your password was changed. Sign in with the new one."
+    password_set: "Your password is set. Sign in with it."
+    sign_in_then_open: "Sign in, then open the link again."
+    email_is_now: "Your email is now {email}."
+    change_link_sent: "We sent a link to the new address. The change happens when you open it."
+    change_undone: "The change is undone. Set a new password to sign in."
+    already_confirmed: "Your email is already confirmed."
+    account_exists: "This email already has an account. Sign in."
+    account_ready: "Your account is ready."
+    email_confirmed: "Your email is confirmed."
+    unknown_provider: "Unknown SSO provider"
+    sso_start_failed: "Failed to start SSO login"
+    sso_cancelled: "SSO login was cancelled or denied"
+    sso_missing_code: "Missing SSO authorization code"
+    sso_missing_state: "Missing SSO state"
+    sso_expired_state: "Expired or invalid SSO login state"
+    sso_invalid_state: "Invalid SSO login state"
+    sso_failed: "SSO login failed"
+    sso_not_allowed: "SSO user is not allowed"
+    sso_usual_method: "An account already uses this email. Sign in with your usual method."
+    sso_password_first: "An account already uses this email. Sign in with its password, then use {provider} again."
+    sso_ask_admin: "An account already uses this email. Ask an administrator."
+    session_failed: "Failed to create session"
+    signed_in_sso: "Signed in with SSO"
+
+  limits:
+    sign_in:
+      wait: "Too many sign-in attempts. Try again in {wait}."
+      no_wait: "Too many sign-in attempts."
+      unavailable: "Sign-in is temporarily unavailable. Try again in a moment."
+    sign_up:
+      wait: "Too many sign-up attempts. Try again in {wait}."
+      no_wait: "Too many sign-up attempts."
+      unavailable: "Sign-up is temporarily unavailable. Try again in a moment."
+    reset:
+      wait: "Too many reset requests. Try again in {wait}."
+      no_wait: "Too many reset requests."
+      unavailable: "Password reset is temporarily unavailable. Try again in a moment."
+    new_password:
+      wait: "Too many password attempts. Try again in {wait}."
+      no_wait: "Too many password attempts."
+      unavailable: "Password reset is temporarily unavailable. Try again in a moment."
+    confirm:
+      wait: "Too many confirmation attempts. Try again in {wait}."
+      no_wait: "Too many confirmation attempts."
+      unavailable: "Email confirmation is temporarily unavailable. Try again in a moment."
+    resend:
+      wait: "Too many link requests. Try again in {wait}."
+      no_wait: "Too many link requests."
+      unavailable: "Sending links is temporarily unavailable. Try again in a moment."
+    change:
+      wait: "Too many email change requests. Try again in {wait}."
+      no_wait: "Too many email change requests."
+      unavailable: "Changing the email is temporarily unavailable. Try again in a moment."
+    revert:
+      wait: "Too many undo attempts. Try again in {wait}."
+      no_wait: "Too many undo attempts."
+      unavailable: "Undoing the change is temporarily unavailable. Try again in a moment."
+
+  errors:
+    invalid_email: "Invalid email address"
+    password_required: "Password is required"
+    name_required: "Name is required"
+    password_too_short: "Password must be at least 8 characters"
+    passwords_mismatch: "Passwords do not match"
+    email_taken: "Email already taken"
+    invalid_credentials: "Invalid email or password"
+    email_required: "Email is required"
+    invalid_password: "Invalid password"
+    same_email: "This is already your email"
+    other_session:
+      change: "You are signed in as {email}. Sign out to change the other account's email."
+      create: "You are signed in as {email}. Sign out to create another account."
+      confirm: "You are signed in as {email}. Sign out to confirm the other account."

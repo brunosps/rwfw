@@ -96,6 +96,12 @@ impl Module for AuthModule {
     fn templates(&self) -> &'static [(&'static str, &'static str)] {
         rwfw_macros::embed_templates!("web/templates")
     }
+
+    /// The texts of the pages, the mails, the flashes and the errors, in `en` and `pt-BR`: an app
+    /// overrides any `auth.*` key in its `web/locales/<locale>.yaml`.
+    fn locales(&self) -> &'static [(&'static str, &'static str)] {
+        rwfw_macros::embed_locales!("web/locales")
+    }
 }
 
 inventory::submit! {
