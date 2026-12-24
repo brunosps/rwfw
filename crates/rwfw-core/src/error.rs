@@ -333,7 +333,7 @@ impl AppError {
     /// reply both come from here. An internal error's body says only `Internal server error`;
     /// the error itself goes to the log, which this does not write.
     pub fn parts(&self) -> (StatusCode, serde_json::Value, Option<Duration>) {
-        match self {
+        let (status, mut body, retry_after) = match self {
             AppError::NotFound(msg) => (
                 StatusCode::NOT_FOUND,
                 serde_json::json!({ "error": msg }),
@@ -421,7 +421,10 @@ impl AppError {
                 }
                 (public.status, body, public.retry_after)
             }
-        }
+        };
+        // The stable code, next to the `error` that stays as it was.
+        body["code"] = serde_json::Value::String(self.code().to_string());
+        (status, body, retry_after)
     }
 }
 
@@ -446,6 +449,20 @@ impl IntoResponse for AppError {
         }
         // The request's transaction rolls back (`crate::scope`).
         response.extensions_mut().insert(crate::scope::Rollback);
+        // What the error page may show. Only the app's own error brings its sentence and
+        // details: the string of another variant (`invalid_password`, `Missing permission: ..`)
+        // is for the JSON, not for the page.
+        let (message, details) = match &self {
+            AppError::Public(public) => (public.message.clone(), public.details.clone()),
+            _ => (None, None),
+        };
+        response.extensions_mut().insert(ErrorInfo {
+            status,
+            code: Cow::Owned(self.code().to_string()),
+            message,
+            details,
+            retry_after,
+        });
         match self {
             AppError::Validation(errors) => {
                 response.extensions_mut().insert(ValidationFailed(errors));
@@ -472,6 +489,26 @@ pub struct ErrorInfo {
     pub message: Option<String>,
     pub details: Option<serde_json::Value>,
     pub retry_after: Option<Duration>,
+}
+
+impl ErrorInfo {
+    /// The mark of an error the framework answers itself (the CSRF check, the body limits): its
+    /// own code, and no sentence, since the page says the catalog's.
+    pub(crate) fn framework(status: StatusCode, code: &'static str) -> Self {
+        ErrorInfo {
+            status,
+            code: Cow::Borrowed(code),
+            message: None,
+            details: None,
+            retry_after: None,
+        }
+    }
+
+    /// `response` with this mark, for the error pages to render ([`crate::view::error_pages`]).
+    pub(crate) fn mark(self, mut response: Response) -> Response {
+        response.extensions_mut().insert(self);
+        response
+    }
 }
 
 /// Response extension on the answer of [`AppError::Validation`]. For a form posted from a page,
@@ -628,6 +665,65 @@ mod tests {
         for (error, code) in codes {
             assert_eq!(error.code(), code, "{error:?}");
         }
+    }
+
+    /// The JSON's `error` is a contract with whoever reads it: the `code` is added beside it
+    /// and the text stays what it was before the codes.
+    #[test]
+    fn the_error_text_of_every_variant_is_the_one_from_before_the_codes() {
+        let wait = Some(Duration::from_millis(1500));
+        let cases = [
+            (AppError::NotFound("gone".into()), "gone", "not_found"),
+            (AppError::Unauthorized("who".into()), "who", "unauthorized"),
+            (AppError::Forbidden("no".into()), "no", "forbidden"),
+            (AppError::BadRequest("bad".into()), "bad", "bad_request"),
+            (AppError::Conflict("busy".into()), "busy", "conflict"),
+            (AppError::BadGateway("secret".into()), "Bad gateway", "bad_gateway"),
+            (AppError::PayloadTooLarge("big".into()), "big", "too_large"),
+            (
+                AppError::Internal(anyhow::anyhow!("secret")),
+                "Internal server error",
+                "internal",
+            ),
+            (
+                AppError::too_many_requests(wait),
+                "Too many requests. Try again in 2 s.",
+                "rate_limited",
+            ),
+            (
+                AppError::too_many_requests(None),
+                "Too many requests.",
+                "rate_limited",
+            ),
+            (
+                AppError::Unavailable { retry_after: wait },
+                "The service is busy. Try again in 2 s.",
+                "unavailable",
+            ),
+            (
+                AppError::Unavailable { retry_after: None },
+                "The service is busy. Try again later.",
+                "unavailable",
+            ),
+        ];
+        for (error, text, code) in cases {
+            let (_, body, _) = error.parts();
+            assert_eq!(body, serde_json::json!({ "error": text, "code": code }), "{error:?}");
+        }
+        let errors = HashMap::from([("name".to_string(), vec!["required".to_string()])]);
+        let (_, body, _) = AppError::Validation(errors.clone()).parts();
+        assert_eq!(
+            body,
+            serde_json::json!({ "errors": { "name": ["required"] }, "code": "validation" })
+        );
+        let (_, body, _) = AppError::TooManyRequests {
+            retry_after: None,
+            errors,
+        }
+        .parts();
+        assert_eq!(body["error"], "Too many requests.");
+        assert_eq!(body["errors"]["name"][0], "required");
+        assert_eq!(body["code"], "rate_limited");
     }
 
     #[test]
