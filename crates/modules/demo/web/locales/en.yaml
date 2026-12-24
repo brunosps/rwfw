@@ -26,6 +26,10 @@ demo:
     no_callback: "no callback yet"
     counters: "The core's counters: <code>rwfw jobs batch {batch}</code>"
 
+  bell:
+    export_ready: "Export #{id} is ready"
+    export_rows: "{rows} rows"
+
   counter:
     title: "Reactive Counter"
     intro: "Server-rendered state, patched by Turbo Streams."

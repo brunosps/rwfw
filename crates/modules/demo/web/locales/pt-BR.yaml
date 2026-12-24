@@ -20,6 +20,10 @@ demo:
     no_callback: "nenhum callback ainda"
     counters: "Os contadores do core: <code>rwfw jobs batch {batch}</code>"
 
+  bell:
+    export_ready: "A exportação nº {id} está pronta"
+    export_rows: "{rows} linhas"
+
   counter:
     title: "Contador reativo"
     intro: "Estado renderizado no servidor e atualizado por Turbo Streams."

@@ -4,6 +4,7 @@
 //!
 //! SQLite by default; Postgres with `RWFW_TEST_DATABASE_URL`.
 
+use mod_demo::export::ExportDemo;
 use rwfw_core::i18n::testing::assert_catalog_complete;
 use rwfw_core::testing::{TestApp, UserFactory};
 
@@ -124,4 +125,39 @@ async fn the_mail_of_an_export_is_in_portuguese(app: TestApp) {
         subject.starts_with("A exportação nº ") && subject.ends_with(" está pronta"),
         "{subject}"
     );
+    app.notifications()
+        .assert_stored(user.id, |row| row.title == subject)
+        .await;
+}
+
+/// The job keeps the language of who asked: an app in English tells a reader of Portuguese in
+/// Portuguese, in the bell and by mail.
+#[rwfw_macros::test]
+async fn an_export_ends_in_the_language_of_who_asked(app: TestApp) {
+    let user = UserFactory::new().create(&app).await;
+    let id = app
+        .jobs()
+        .handle()
+        .enqueue(ExportDemo {
+            rows: 4,
+            user: Some(user.id),
+            notify: None,
+            locale: Some("pt-BR".into()),
+        })
+        .await
+        .unwrap()
+        .id()
+        .unwrap()
+        .get();
+    app.jobs().drain().await.assert_all_completed();
+
+    let ready = format!("A exportação nº {id} está pronta");
+    app.notifications()
+        .assert_stored(user.id, |row| {
+            row.title == ready && row.body.as_deref() == Some("4 linhas")
+        })
+        .await;
+    let mail = app.mail().last_to(&user.email);
+    assert_eq!(mail.subject(), ready);
+    assert!(mail.text().contains("4 linhas"), "{}", mail.text());
 }

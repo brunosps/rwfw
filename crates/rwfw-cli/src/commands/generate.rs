@@ -723,7 +723,7 @@ fn generate_scaffold_pages(context: &ResourceContext, fields: &[Field]) -> anyho
 /// `<module>.<table>.`, `PASCAL` and `TABLE` are the resource's names. The labels of the fields,
 /// `fields.<name>`, come on top of these.
 const SCAFFOLD_MESSAGES: [(&str, &str, &str); 26] = [
-    ("index.title", "PASCAL", "Registros"),
+    ("index.title", "PASCAL", "PASCAL"),
     ("index.new", "New PASCAL", "Novo registro"),
     ("index.search_placeholder", "Search TABLE...", "Buscar..."),
     ("index.search", "Search", "Buscar"),
@@ -752,7 +752,7 @@ const SCAFFOLD_MESSAGES: [(&str, &str, &str); 26] = [
     ("create.submit", "Create PASCAL", "Salvar"),
     ("edit.title", "Edit PASCAL", "Editar registro"),
     ("edit.submit", "Save PASCAL", "Salvar"),
-    ("show.title", "PASCAL #{id}", "Registro #{id}"),
+    ("show.title", "PASCAL #{id}", "PASCAL #{id}"),
     ("show.back", "Back", "Voltar"),
     ("show.edit", "Edit", "Editar"),
     ("show.delete", "Delete PASCAL", "Excluir"),
@@ -824,7 +824,7 @@ fn upsert_scaffold_locales(context: &ResourceContext, fields: &[Field]) -> anyho
             context.pascal
         ));
         if portuguese && !labels.is_empty() {
-            content.push_str("# The labels of the fields are not translated yet.\n");
+            content.push_str("# The labels of the fields are not translated yet, nor the resource's name above.\n");
         }
         content.push_str(&labels);
         fs::write(&path, content).with_context(|| format!("writing {}", path.display()))?;
@@ -2792,7 +2792,7 @@ mod tests {
         assert!(written.contains("shop-admin.orders.index.search: \"Search\""));
 
         let pt = fs::read_to_string(dir.join("web/locales/pt-BR.yaml")).unwrap();
-        assert!(pt.contains("# The labels of the fields are not translated yet."));
+        assert!(pt.contains("# The labels of the fields are not translated yet"));
         assert!(pt.contains("shop-admin.products.create.title: \"Novo registro\""));
 
         // Every key the pages ask for is in both files.

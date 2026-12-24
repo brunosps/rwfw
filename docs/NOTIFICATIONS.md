@@ -131,8 +131,10 @@ Recipient::email(address).locale("pt-BR")
   as it is, without checking the confirmation.
 - **An address** (`mail::Address`) is someone without an account. A `via` with `database` skips the bell for it,
   without an error.
-- **The language** comes from the sender, since the core has no language per user. It reaches `to_database`,
-  `to_mail` and `MailTo::locale()`.
+- **The language** of a notification is the recipient's `locale(..)`, else the sender's (its request, or its
+  `Locale::scope`), else `app.locale`. The core keeps none per user. `to_database`, `should_send`, `to_mail` and the
+  app's channels run in it, and the mail takes it, so `i18n::current()` is the locale to translate with
+  ([I18N.md](I18N.md)). `Recipient::language()` and `MailTo::locale()` have only what `locale(..)` set.
 - `send_in` takes one recipient or an iterator of them, up to `notifications.max_recipients` (1000). Past that,
   send in batches from a job of the app. The same user twice gets it once; two addresses equal in lower case get
   it once.

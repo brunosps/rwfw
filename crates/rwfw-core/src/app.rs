@@ -902,6 +902,12 @@ impl RwfwApp {
             }
             self.services.insert(fake.type_id, fake.value);
         }
+        let i18n = Arc::new(crate::i18n::I18n::new(
+            catalog,
+            &app_locale,
+            std::mem::take(&mut self.locale_resolver),
+        ));
+        notify.set_i18n(i18n.clone());
         let state = AppState {
             config: Arc::new(self.config),
             db,
@@ -931,11 +937,7 @@ impl RwfwApp {
             notify,
             storage,
             events: crate::events::Recorder::new(under_test()),
-            i18n: Arc::new(crate::i18n::I18n::new(
-                catalog,
-                &app_locale,
-                std::mem::take(&mut self.locale_resolver),
-            )),
+            i18n,
         };
 
         // Dev-only: watch the app + module `web/` dirs and push reload signals to

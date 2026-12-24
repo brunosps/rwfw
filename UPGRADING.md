@@ -32,7 +32,10 @@ Messages by locale and error pages (R38, [docs/I18N.md](docs/I18N.md)).
    `<html lang="{{ locale }}">`); an app that replaced rwfw's English sentences by matching them deletes that and
    overrides keys in `web/locales/pt-BR.yaml`. A generated app and `rwfw generate scaffold` now come with `en`
    and `pt-BR` catalogs.
-10. **`rwfw agents sync`** updates the skills `rwfw-frontend`, `rwfw-mail` and `rwfw-module`.
+10. **A `Mailable` sent by a notification** (`MailOut::mailable`) without a `locale()` of its own now goes in the
+    language of `Recipient::locale(..)`, which only reached `MailTo::locale()` before: with `pt-BR` it looks for
+    `<base>.pt-BR.html.j2` first and gets `Content-Language`.
+11. **`rwfw agents sync`** updates the skills `rwfw-frontend`, `rwfw-mail` and `rwfw-module`.
 
 ## 0.1.0-alpha.30 → 0.1.0-alpha.31
 

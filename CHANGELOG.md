@@ -21,6 +21,8 @@ Messages by locale and error pages (R38). See [docs/I18N.md](docs/I18N.md) and [
   limit messages, the storage and upload messages, the bell. An app overrides one key at a time. (R38)
 - A mail takes `Mailable::locale()`, then the locale of the request that enqueued it, then `app.locale`; a
   `.subject.txt.j2` may use `t()`, and the other parts read the final subject as `subject`. (R38)
+- A notification speaks the language of `Recipient::locale(..)`, then of who sends it, then `app.locale`:
+  `to_database`, `to_mail` and the app's channels run in it, and its mail takes it. (R38)
 - HTML error pages for a browser, from the app's `errors/<status>.html.j2` or `errors/default.html.j2`, else rwfw's;
   `app.error_pages: false` turns them off. `AppError::public(status, code)` with `message` and `details` for an
   error of the app, and `AppError::code()`. (R38)
