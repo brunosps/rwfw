@@ -216,8 +216,9 @@ pub trait Resource: Send + Sync + Sized + 'static {
     /// The tenant of the row. The framework's table keeps it with the membership
     /// ([`Memberships::framework`]), and a check reads the memberships of the tenant the
     /// checked resource gives. So a type whose root ([`Memberships::root`]) or whose type above
-    /// (`.inherit`) is in the framework's table gives the same tenant as that row, or its checks
-    /// find no role. Unused when every table of the chain is the app's.
+    /// (`.inherit`) is in the framework's table gives the same tenant as that row. Without it the
+    /// checks of the first find no role, and the second loses the inherited roles. Unused when
+    /// every table of the chain is the app's.
     fn tenant(&self) -> Option<String> {
         None
     }

@@ -75,6 +75,7 @@ over 100 bytes once encoded, is an error.
 | `rules::anyone` | everyone, with or without a session, a pending user included |
 | `rules::authenticated` | an admitted session (not a pending user) |
 | `rules::can("shop.orders.view")` | whoever has the permission (the role `admin` has them all) |
+| `rules::can_on::<Project>(ProjectAction::View, "id")` | whoever may do that to the resource the parameter `id` names ([AUTH.md](AUTH.md#the-points-that-check)) |
 | `rules::nobody` | no page: a channel only [data streams](#outside-the-browser-streamsdata) listen to |
 | `async fn(Listen) -> Result<bool, AppError>` | what it says |
 
@@ -83,8 +84,9 @@ one included), `l.can(permission)`, `l.param::<T>(name)`, `l.channel()` and `l.s
 answers `Ok(true)` or `Ok(false)`; a 4xx error (`NotFound`, `Forbidden`, `Unauthorized`,
 `BadRequest`, `Validation`) counts as no. Any other error means "cannot say now": at the opening
 the page tries again a few seconds later, and at a check the stream stays and checks again in
-30 s. The rules of one opening have 5 s together. A custom rule's answer is cached for 30 s per
-session and channel, so the pages of one tab do not ask the database once each.
+30 s. `rules::can_on` is the exception: it denies when it cannot say. The rules of one opening have
+5 s together. A custom rule's answer is cached for 30 s per session and channel, so the pages of one
+tab do not ask the database once each.
 
 **The name is not authorization.** The rule is. A weak rule leaks less than a weak route, since
 the refresh GETs the page through its own handler, which checks access as always; but it still
@@ -475,8 +477,9 @@ A check that says no sends the refresh and then `signed_out` or `denied`.
   `renew`, and the page opens again through the whole endpoint.
 
 A check that cannot decide (the database is down, a rule's error) keeps the stream and tries again
-in 30 s. A pending user listens where the rule lets them: `rules::anyone` and a rule that reads
-`l.signed_in()` do, `rules::authenticated` does not.
+in 30 s; `rules::can_on` denies instead, and the page opens again when the person navigates. A
+pending user listens where the rule lets them: `rules::anyone` and a rule that reads `l.signed_in()`
+do, `rules::authenticated` does not.
 
 ## Outside the browser: `streams::Data`
 

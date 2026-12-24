@@ -436,6 +436,7 @@ impl Module for Ac {
             .route("/cache-child", get(cache_child))
             .route("/cache-fresh", post(cache_fresh))
             .route("/group-changed", post(group_changed))
+            .route("/group-text-changed", post(group_text_changed))
             .route("/txn/{id}", get(in_a_transaction))
             .route(
                 "/vault/{tenant}/{id}/grant/{user}/{role}",
@@ -889,6 +890,12 @@ async fn cache_fresh(authz: Authz, db: ScopedDb) -> Result<Json<Value>, AppError
 
 async fn group_changed(authz: Authz, db: ScopedDb) -> Result<Json<Value>, AppError> {
     authz.changed(&db, Change::group(G1)).await?;
+    Ok(Json(json!(true)))
+}
+
+/// The same group in the form its column does not hold.
+async fn group_text_changed(authz: Authz, db: ScopedDb) -> Result<Json<Value>, AppError> {
+    authz.changed(&db, Change::group(G1.to_string())).await?;
     Ok(Json(json!(true)))
 }
 
@@ -1431,10 +1438,10 @@ async fn a_write_with_fresh_clears_the_cache_of_the_request(app: TestApp) {
     assert_eq!(can, json!([true, false]));
 }
 
-#[rwfw_macros::test(app = app)]
-async fn a_change_of_a_group_tells_its_members_and_no_one_else(app: TestApp) {
+/// Who the `POST` of `path` told to check again.
+async fn told_by(app: &TestApp, path: &str) -> Vec<String> {
     let bus = app.bus().await;
-    let (status, _) = post_json(&app, "/ac/group-changed").await;
+    let (status, _) = post_json(app, path).await;
     assert_eq!(status, 200);
     bus.settle().await;
     let mut told: Vec<String> = bus
@@ -1444,14 +1451,26 @@ async fn a_change_of_a_group_tells_its_members_and_no_one_else(app: TestApp) {
         .map(|message| message.id().to_string())
         .collect();
     told.sort();
+    told
+}
+
+#[rwfw_macros::test(app = app)]
+async fn a_change_of_a_group_tells_its_members_and_no_one_else(app: TestApp) {
+    let told = told_by(&app, "/ac/group-changed").await;
     assert_eq!(told, [DAN.to_string(), IAN.to_string()]);
+}
+
+/// The group's id as text, in a column that keeps UUIDs: no one matches, so everyone checks.
+#[rwfw_macros::test(app = app)]
+async fn a_change_of_a_group_no_table_can_find_tells_everyone(app: TestApp) {
+    assert_eq!(told_by(&app, "/ac/group-text-changed").await, ["*"]);
 }
 
 #[rwfw_macros::test(app = app)]
 async fn an_integer_id_is_read_from_a_column_of_any_width(app: TestApp) {
     let row = sql!(
         "SELECT CAST(7 AS SMALLINT) AS small, CAST(7 AS INTEGER) AS medium, \
-         CAST(7 AS BIGINT) AS large, CAST(NULL AS INTEGER) AS nothing, \
+         CAST(7 AS BIGINT) AS large, CAST(NULL AS INTEGER) AS absent, \
          CAST(5000000000 AS BIGINT) AS huge"
     )
     .optional(app.db())
@@ -1462,8 +1481,8 @@ async fn an_integer_id_is_read_from_a_column_of_any_width(app: TestApp) {
         assert_eq!(<i64 as AuthzId>::read(&row, column).unwrap(), 7, "{column}");
         assert_eq!(<i32 as AuthzId>::read(&row, column).unwrap(), 7, "{column}");
     }
-    assert_eq!(<i64 as AuthzId>::read_opt(&row, "nothing").unwrap(), None);
-    assert!(<i64 as AuthzId>::read(&row, "nothing").is_err());
+    assert_eq!(<i64 as AuthzId>::read_opt(&row, "absent").unwrap(), None);
+    assert!(<i64 as AuthzId>::read(&row, "absent").is_err());
     let error = <i32 as AuthzId>::read(&row, "huge").unwrap_err();
     assert!(error.to_string().contains("not an i32"), "{error}");
 }

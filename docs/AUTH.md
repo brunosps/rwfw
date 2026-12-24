@@ -810,7 +810,8 @@ then `authz.fresh().require(&tx, ..)`. A write made with it still clears the cac
 - **Channel:** `channels.channel("projects.{id}", rules::can_on::<Project>(ProjectAction::View, "id"))`.
   `.tenant("param")` gives the check the tenant a channel parameter names; without it a table with
   row-level security shows no row, and the channel denies. It is not cached, so a revoke counts at the next
-  opening.
+  opening. It never says "cannot say now": a query that fails, or the page's rules past their 5 s, denies
+  ([STREAMS.md](STREAMS.md#channels-and-rules)).
 - **Socket:** `call.authz().await?`, at each call.
 - **Job:** `ctx.authz().await?` checks with the roles of the moment. A refusal is a permanent failure.
 - **Tenant:** `scope::from_path::<Uuid>("org_id").member::<Org>()` (or `from_header`) asks for a role that
@@ -852,7 +853,9 @@ resource. On SQLite the notice is not atomic with the write.
 
 - **Give the tenant on every type of the chain.** A check reads the memberships of the tenant the checked
   resource gives. A child whose root is in the framework's table, or a type that inherits from one that is,
-  returns the same tenant in its own `Resource::tenant`; without it the checks find no role and answer 404.
+  returns the same tenant in its own `Resource::tenant`. Without it the checks of the child find no role and
+  answer 404, and the type that inherits loses only the inherited roles, while `filter` still lists those rows:
+  `assert_filter_matches_in`, with a user who has nothing but an inherited role, shows it.
 - **Delete the memberships with the resource.** The children of a deleted resource keep its roles while its
   memberships are there: use `forget` for the framework's table, and a foreign key or a `DELETE` for the
   app's.

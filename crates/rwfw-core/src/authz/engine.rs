@@ -697,8 +697,8 @@ impl Authz {
                     Value::String(_) => Some(IdKind::Text),
                     _ => None,
                 };
-                // Postgres does not compare values of two types. SQLite does, it is just false,
-                // and there the boot cannot tell what a text or untyped column holds.
+                // Postgres does not compare values of two types. SQLite does, and there the boot
+                // cannot tell what a text or untyped column holds.
                 let any = db.get_database_backend() == sea_orm::DatabaseBackend::Sqlite;
                 let tables: Vec<_> = self
                     .state
@@ -713,7 +713,7 @@ impl Authz {
                     return Ok(());
                 }
                 let mut members = HashSet::new();
-                for table in tables {
+                for table in &tables {
                     let query = super::query::members_of(
                         table.table,
                         table.group,
@@ -725,6 +725,12 @@ impl Authz {
                             members.insert(user);
                         }
                     }
+                }
+                // No one, and a column that may keep the id in another form (a UUID as text):
+                // not a proof that the group is empty.
+                if members.is_empty() && tables.iter().any(|table| Some(table.kind) != kind) {
+                    crate::streams::recheck_all(&self.state.bus, db).await?;
+                    return Ok(());
                 }
                 let members: Vec<Uuid> = members.into_iter().collect();
                 self.notify(db, &members).await
