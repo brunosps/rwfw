@@ -1,9 +1,6 @@
 //! The locale of a request: [`Locale`], the app's [`LocaleResolver`], and the task-local copy
-//! that code without the request reads ([`current`]).
-//!
-//! **Stage 0 of R38:** the types and the signatures. Stage A writes the layer that resolves the
-//! locale in two phases, the task-local scope around the request, the `Content-Language`, the
-//! prop and the reaction to a missing key in [`Locale::t_with`].
+//! that code without the request reads ([`current`]). The layers that resolve it for a request
+//! are in [`super::layer`].
 
 use std::convert::Infallible;
 use std::fmt::Display;
@@ -15,7 +12,7 @@ use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 
-use super::catalog::Catalog;
+use super::catalog::{Arg, Catalog, Count};
 use crate::app::AppState;
 use crate::auth::CurrentUser;
 
@@ -86,15 +83,32 @@ impl Locale {
     }
 
     /// The text of `key`, with `args` filling its `{name}`s: plain text, never escaped here.
+    ///
+    /// A key that is in no catalog, a `{name}` without its argument, and a text that falls back
+    /// to `en` are incidents: a panic in a test (a fallback only with `i18n.strict`, which is
+    /// the default), `⟦key⟧` and a `warn!` in dev, and the key and an `error!` in production
+    /// (`docs/I18N.md`).
+    #[track_caller]
     pub fn t_with(&self, key: &str, args: &[(&str, &dyn Display)]) -> String {
-        let _ = (key, args);
-        todo!("R38 stage A: the text and the reaction to a missing key")
+        self.say(key, Count::None, args)
     }
 
-    /// The text of `key` in the plural form of `count`, which also fills `{count}`.
+    /// The text of `key` in the plural form of `count`, which also fills `{count}`. A negative
+    /// `count` chooses the form of its absolute value.
+    #[track_caller]
     pub fn t_n(&self, key: &str, count: i64, args: &[(&str, &dyn Display)]) -> String {
-        let _ = (key, count, args);
-        todo!("R38 stage A: the plural")
+        self.say(key, Count::Int(count), args)
+    }
+
+    #[track_caller]
+    fn say(&self, key: &str, count: Count, args: &[(&str, &dyn Display)]) -> String {
+        let args: Vec<Arg<'_>> = args
+            .iter()
+            .map(|(name, value)| Arg::display(name, *value))
+            .collect();
+        self.catalog
+            .text(&self.tag, key, count, &args)
+            .unwrap_or_else(|problem| panic!("{problem}"))
     }
 }
 
@@ -110,8 +124,8 @@ impl FromRequestParts<AppState> for Locale {
     }
 }
 
-type FromRequestFn = Arc<dyn Fn(&Parts) -> Option<String> + Send + Sync>;
-type ForUserFn =
+pub(crate) type FromRequestFn = Arc<dyn Fn(&Parts) -> Option<String> + Send + Sync>;
+pub(crate) type ForUserFn =
     Arc<dyn Fn(ForUser) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync>;
 
 /// How the app chooses the locale of a request, in two phases: from the request alone (a
@@ -178,22 +192,31 @@ pub struct ForUser {
     pub state: AppState,
 }
 
-/// The app's locales: the catalog, `app.locale` and the resolver, built at the boot.
+/// The app's locales: the catalog, `app.locale` and the resolver, built at the boot. Whether a
+/// fallback to `en` fails a test (`i18n.strict`) is in the catalog's policy.
 pub(crate) struct I18n {
     pub(crate) catalog: Catalog,
     pub(crate) default: Locale,
     pub(crate) resolver: LocaleResolver,
-    /// `i18n.strict`: a fallback to `en` fails a test.
-    pub(crate) strict: bool,
 }
 
 impl I18n {
-    pub(crate) fn new(catalog: Catalog, tag: &str, resolver: LocaleResolver, strict: bool) -> Self {
+    pub(crate) fn new(catalog: Catalog, tag: &str, resolver: LocaleResolver) -> Self {
         Self {
             default: Locale::new(tag, catalog.clone()),
             catalog,
             resolver,
-            strict,
+        }
+    }
+
+    /// The locale for `tag`, canonical, when the catalogs have one for it (or for its language);
+    /// `app.locale` otherwise.
+    pub(crate) fn locale_for(&self, tag: Option<&str>) -> Locale {
+        match tag {
+            Some(tag) if self.catalog.has_catalog(tag) => {
+                Locale::new(tag, self.catalog.clone())
+            }
+            _ => self.default.clone(),
         }
     }
 }
