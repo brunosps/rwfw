@@ -493,11 +493,11 @@ Na mesma alpha também saíram:
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R33 | Autorização por recurso: papel por tenant ou por recurso (um projeto, por exemplo), além dos papéis globais; um "principal" (usuário ou token) que o `#[input]` e os canais checam | R17 | ⬜ | — |
+| R33 | Autorização por recurso: papel por tenant ou por recurso (um projeto, por exemplo), além dos papéis globais; um "principal" (usuário ou token) que o `#[input]` e os canais checam | R17 | 🟨 | [spec](specs/r33-autorizacao-por-recurso.md) |
 | R34 | Link mágico por e-mail: login sem senha, uso único, validade curta, só o hash guardado, limite por e-mail e por IP; serve ao convidado de fora | R21, R22 | ⬜ | — |
 | R35 | Tokens de API com escopo: Bearer por tenant e recurso, com papel ou permissões, nome, validade e último uso; mostrado uma vez, guardado como hash, revogável e rotacionável, limite por token, nunca no log | R17, R21, R33 | ⬜ | — |
 | R36 | SSO por tenant no banco: OIDC por organização (issuer, client id, secret cifrado), domínio de e-mail verificado que leva ao IdP certo, SSO obrigatório opcional | R17 | ⬜ | — |
-| R38 | Catálogo de mensagens por locale: os textos do framework e dos módulos em inglês por padrão, com override do app por locale; sem troca de idioma por usuário por ora | — | ⬜ | — |
+| R38 | Catálogo de mensagens por locale: os textos do framework e dos módulos em inglês por padrão, com override do app por locale; sem troca de idioma por usuário por ora; as páginas de erro em HTML com código estável | — | 🟨 | [spec](specs/r38-catalogo-de-mensagens.md) |
 | R39 | 2FA por TOTP no mod-auth: app autenticador com códigos de recuperação, obrigatório por papel, e reconfirmação antes de ação sensível | R17 | ⬜ | — |
 
 ## Decisões por tema
