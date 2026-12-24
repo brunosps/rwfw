@@ -173,7 +173,11 @@ mod tests {
 
     #[test]
     fn a_safe_argument_is_not_escaped_twice() {
-        let page = html("{{ t('k.hello', name=who|safe) }}", context! { who => "<i>x</i>" }).unwrap();
+        let page = html(
+            "{{ t('k.hello', name=who|safe) }}",
+            context! { who => "<i>x</i>" },
+        )
+        .unwrap();
         assert_eq!(page, "Hello, <i>x</i>!");
     }
 
@@ -191,11 +195,19 @@ mod tests {
 
     #[test]
     fn the_locale_of_the_context_comes_first() {
-        let page = html("{{ t('k.hello', name='A') }}", context! { locale => "pt_br" }).unwrap();
+        let page = html(
+            "{{ t('k.hello', name='A') }}",
+            context! { locale => "pt_br" },
+        )
+        .unwrap();
         assert_eq!(page, "Olá, A!");
         // A tag that is not one, or has no catalog, falls to the app's.
         for locale in ["fr", "../x", ""] {
-            let page = html("{{ t('k.hello', name='A') }}", context! { locale => locale }).unwrap();
+            let page = html(
+                "{{ t('k.hello', name='A') }}",
+                context! { locale => locale },
+            )
+            .unwrap();
             assert_eq!(page, "Hello, A!", "{locale:?}");
         }
         let default_pt = render(
@@ -216,7 +228,12 @@ mod tests {
             .build()
             .unwrap()
             .block_on(super::super::locale::scope(locale, async {
-                render(catalog, "page.html.j2", "{{ t('k.hello', name='A') }}", context! {})
+                render(
+                    catalog,
+                    "page.html.j2",
+                    "{{ t('k.hello', name='A') }}",
+                    context! {},
+                )
             }))
             .unwrap();
         assert_eq!(page, "Olá, A!");
@@ -232,7 +249,10 @@ mod tests {
         // An undefined argument is not given.
         assert!(html("{{ t('k.hello', name=nobody) }}", context! {}).is_err());
         // `none` is empty.
-        assert_eq!(html("{{ t('k.hello', name=none) }}", context! {}).unwrap(), "Hello, !");
+        assert_eq!(
+            html("{{ t('k.hello', name=none) }}", context! {}).unwrap(),
+            "Hello, !"
+        );
     }
 
     #[test]
@@ -252,11 +272,29 @@ mod tests {
     #[test]
     fn in_dev_a_missing_key_is_marked_and_in_production_it_is_the_key() {
         let source = "{{ t('k.' ~ 'a<b') }}";
-        let dev = render(catalog(Mode::Dev, "en"), "page.html.j2", source, context! {}).unwrap();
+        let dev = render(
+            catalog(Mode::Dev, "en"),
+            "page.html.j2",
+            source,
+            context! {},
+        )
+        .unwrap();
         assert_eq!(dev, "⟦k.a&lt;b⟧");
-        let prod = render(catalog(Mode::Prod, "en"), "page.html.j2", source, context! {}).unwrap();
+        let prod = render(
+            catalog(Mode::Prod, "en"),
+            "page.html.j2",
+            source,
+            context! {},
+        )
+        .unwrap();
         assert_eq!(prod, "k.a&lt;b");
-        let text = render(catalog(Mode::Prod, "en"), "page.txt.j2", source, context! {}).unwrap();
+        let text = render(
+            catalog(Mode::Prod, "en"),
+            "page.txt.j2",
+            source,
+            context! {},
+        )
+        .unwrap();
         assert_eq!(text, "k.a<b");
     }
 }

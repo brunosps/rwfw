@@ -192,7 +192,10 @@ impl ErrorPages {
             .get(RETRY_AFTER)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.trim().parse::<u64>().ok())
-            .or_else(|| info.retry_after.map(|wait| crate::limits::ceil_secs(wait).max(1)));
+            .or_else(|| {
+                info.retry_after
+                    .map(|wait| crate::limits::ceil_secs(wait).max(1))
+            });
 
         let (title, text) = crate::i18n::error_text(&locale, &info.code, status.as_u16());
         let (back_label, home_label) = labels(&locale);
@@ -289,7 +292,11 @@ impl ErrorPages {
     /// The app's `errors/<status>`, its `errors/default`, then the framework's.
     fn template_for(&self, status: StatusCode) -> String {
         let by_status = format!("errors/{}", status.as_u16());
-        if self.state.view.has_template(&format!("{by_status}.html.j2")) {
+        if self
+            .state
+            .view
+            .has_template(&format!("{by_status}.html.j2"))
+        {
             return by_status;
         }
         if self.state.view.has_template("errors/default.html.j2") {
@@ -375,13 +382,28 @@ mod tests {
             ("/projects", headers(&[("accept", "application/json")])),
             ("/projects", headers(&[("accept", "*/*")])),
             ("/projects", headers(&[])),
-            ("/projects", headers(&[("accept", "text/html"), ("turbo-frame", "x")])),
-            ("/projects", headers(&[("accept", "text/html"), ("x-rwfw-refresh", "1")])),
-            ("/projects", headers(&[("accept", "text/html"), ("x-rwfw-block", "a")])),
-            ("/projects", headers(&[("accept", "text/html"), ("precognition", "true")])),
             (
                 "/projects",
-                headers(&[("accept", "text/html"), ("content-type", "application/json")]),
+                headers(&[("accept", "text/html"), ("turbo-frame", "x")]),
+            ),
+            (
+                "/projects",
+                headers(&[("accept", "text/html"), ("x-rwfw-refresh", "1")]),
+            ),
+            (
+                "/projects",
+                headers(&[("accept", "text/html"), ("x-rwfw-block", "a")]),
+            ),
+            (
+                "/projects",
+                headers(&[("accept", "text/html"), ("precognition", "true")]),
+            ),
+            (
+                "/projects",
+                headers(&[
+                    ("accept", "text/html"),
+                    ("content-type", "application/json"),
+                ]),
             ),
         ] {
             assert!(!wants_page(path, &other), "{path} {other:?}");
@@ -430,6 +452,9 @@ mod tests {
     #[test]
     fn the_fixed_page_has_the_status() {
         let page = fixed_page(StatusCode::NOT_FOUND, "pt-BR");
-        assert!(page.contains("<html lang=\"pt-BR\">") && page.contains("404"), "{page}");
+        assert!(
+            page.contains("<html lang=\"pt-BR\">") && page.contains("404"),
+            "{page}"
+        );
     }
 }

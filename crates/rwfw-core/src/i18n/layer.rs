@@ -86,7 +86,12 @@ fn finish(response: &mut Response, locale: &Locale) {
         .headers()
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.trim_start().to_ascii_lowercase().starts_with("text/html"));
+        .is_some_and(|value| {
+            value
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("text/html")
+        });
     if html
         && !response.headers().contains_key(CONTENT_LANGUAGE)
         && let Ok(value) = HeaderValue::from_str(locale.tag())
@@ -186,11 +191,7 @@ pub(crate) fn warn_if_prop_differs(extensions: &axum::http::Extensions) {
 /// The prop and the locale tag, when they differ.
 fn prop_differs(extensions: &axum::http::Extensions) -> Option<(String, String)> {
     let locale = extensions.get::<Locale>()?;
-    let prop = extensions
-        .get::<SharedProps>()?
-        .0
-        .get("locale")?
-        .as_str()?;
+    let prop = extensions.get::<SharedProps>()?.0.get("locale")?.as_str()?;
     (prop != locale.tag()).then(|| (prop.to_string(), locale.tag().to_string()))
 }
 
@@ -261,9 +262,15 @@ mod tests {
     fn an_error_carries_the_locale_for_the_error_pages() {
         let mut response = html(StatusCode::FORBIDDEN, "text/plain");
         finish(&mut response, &Locale::fixed("pt-BR"));
-        assert_eq!(response.extensions().get::<Locale>().unwrap().tag(), "pt-BR");
+        assert_eq!(
+            response.extensions().get::<Locale>().unwrap().tag(),
+            "pt-BR"
+        );
         // The first to say it wins: the second phase's is the refined one.
         finish(&mut response, &Locale::fixed("en"));
-        assert_eq!(response.extensions().get::<Locale>().unwrap().tag(), "pt-BR");
+        assert_eq!(
+            response.extensions().get::<Locale>().unwrap().tag(),
+            "pt-BR"
+        );
     }
 }

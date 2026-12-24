@@ -32,7 +32,8 @@ fn incomplete(catalog: &Catalog, locales: &[&str]) -> Vec<String> {
             locale_tag(locale).unwrap_or_else(|| panic!("{locale:?} is not a locale tag"))
         })
         .collect();
-    let keys: Vec<BTreeMap<String, KeyInfo>> = tags.iter().map(|tag| catalog.keys_of(tag)).collect();
+    let keys: Vec<BTreeMap<String, KeyInfo>> =
+        tags.iter().map(|tag| catalog.keys_of(tag)).collect();
     let all: std::collections::BTreeSet<&String> = keys.iter().flat_map(BTreeMap::keys).collect();
 
     let mut problems = Vec::new();
@@ -137,7 +138,9 @@ mod tests {
         let catalog = catalog(&[("en", EN), ("pt-BR", only_other)]);
         let problems = incomplete(&catalog, &["en", "pt-BR"]);
         assert!(
-            problems.iter().any(|p| p.contains("lacks the plural form `one`")),
+            problems
+                .iter()
+                .any(|p| p.contains("lacks the plural form `one`")),
             "{problems:?}"
         );
     }
@@ -147,7 +150,10 @@ mod tests {
         let plain = "rwfw:\n  hello: \"Olá, {name}\"\n  n: \"itens\"\n";
         let catalog = catalog(&[("en", EN), ("pt-BR", plain)]);
         let problems = incomplete(&catalog, &["en", "pt-BR"]);
-        assert!(problems.iter().any(|p| p.contains("plural text in one")), "{problems:?}");
+        assert!(
+            problems.iter().any(|p| p.contains("plural text in one")),
+            "{problems:?}"
+        );
     }
 
     #[test]

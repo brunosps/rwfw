@@ -60,7 +60,11 @@ pub(crate) fn check<'a>(
     let missing = |key: &str| {
         format!(
             "no catalog has this key for {locale}{}",
-            if locale == "en" { "" } else { ", its language or en" }
+            if locale == "en" {
+                ""
+            } else {
+                ", its language or en"
+            }
         ) + &suggestion(catalog, locale, key)
     };
 
@@ -124,7 +128,11 @@ pub(crate) fn check<'a>(
 /// `; did you mean "x"?` when a key of the locale differs from `key` by one edit.
 fn suggestion(catalog: &Catalog, locale: &str, key: &str) -> String {
     let mut best: Option<(usize, String)> = None;
-    for candidate in catalog.keys_of(locale).into_keys().chain(catalog.keys_of("en").into_keys()) {
+    for candidate in catalog
+        .keys_of(locale)
+        .into_keys()
+        .chain(catalog.keys_of("en").into_keys())
+    {
         let distance = edit_distance(key, &candidate);
         if distance <= 2 && best.as_ref().is_none_or(|(d, _)| distance < *d) {
             best = Some((distance, candidate));
@@ -144,7 +152,11 @@ fn edit_distance(a: &str, b: &str) -> usize {
         let mut row = vec![i + 1];
         for (j, cb) in b.iter().enumerate() {
             let cost = usize::from(ca != cb);
-            row.push((previous[j] + cost).min(previous[j + 1] + 1).min(row[j] + 1));
+            row.push(
+                (previous[j] + cost)
+                    .min(previous[j + 1] + 1)
+                    .min(row[j] + 1),
+            );
         }
         previous = row;
     }
@@ -195,7 +207,10 @@ mod tests {
     fn an_app_only_in_pt_br_boots() {
         // No `en` anywhere: the key is in the chain of `pt-BR`.
         let catalog = catalog("pt-BR", PT);
-        assert_eq!(run(&catalog, "pt-BR", "{{ t('app.hello', name=x) }}", &[]), "");
+        assert_eq!(
+            run(&catalog, "pt-BR", "{{ t('app.hello', name=x) }}", &[]),
+            ""
+        );
         // The language's own catalog counts for `pt-BR` too.
         let pt = self::catalog("pt", PT);
         assert_eq!(run(&pt, "pt-BR", "{{ t('app.hello', name=x) }}", &[]), "");
@@ -204,7 +219,12 @@ mod tests {
     #[test]
     fn a_key_that_is_nowhere_stops_the_boot_with_its_line() {
         let catalog = catalog("pt-BR", PT);
-        let text = run(&catalog, "pt-BR", "<p>a</p>\n{{ t('app.helo', name=x) }}", &[]);
+        let text = run(
+            &catalog,
+            "pt-BR",
+            "<p>a</p>\n{{ t('app.helo', name=x) }}",
+            &[],
+        );
         assert!(text.contains("page.html.j2:2"), "{text}");
         assert!(text.contains("t(\"app.helo\")"), "{text}");
         assert!(text.contains("did you mean \"app.hello\""), "{text}");
@@ -222,7 +242,10 @@ mod tests {
     #[test]
     fn a_call_the_scan_cannot_read_is_checked_for_its_key_only() {
         let catalog = catalog("pt-BR", PT);
-        assert_eq!(run(&catalog, "pt-BR", "{{ t('app.hello', name) }}", &[]), "");
+        assert_eq!(
+            run(&catalog, "pt-BR", "{{ t('app.hello', name) }}", &[]),
+            ""
+        );
         assert!(run(&catalog, "pt-BR", "{{ t('nope', name) }}", &[]).contains("nope"));
     }
 
@@ -247,6 +270,9 @@ mod tests {
         };
         assert_eq!(run(&catalog, "pt-BR", "", &[good]), "");
         let text = run(&catalog, "pt-BR", "", &[bad]);
-        assert!(text.contains("src/b.rs:9") && text.contains("i18n::key!(\"app.nope\")"), "{text}");
+        assert!(
+            text.contains("src/b.rs:9") && text.contains("i18n::key!(\"app.nope\")"),
+            "{text}"
+        );
     }
 }

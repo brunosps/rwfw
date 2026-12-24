@@ -214,9 +214,7 @@ impl I18n {
     /// `app.locale` otherwise.
     pub(crate) fn locale_for(&self, tag: Option<&str>) -> Locale {
         match tag {
-            Some(tag) if self.catalog.has_catalog(tag) => {
-                Locale::new(tag, self.catalog.clone())
-            }
+            Some(tag) if self.catalog.has_catalog(tag) => Locale::new(tag, self.catalog.clone()),
             _ => self.default.clone(),
         }
     }
@@ -235,8 +233,14 @@ mod tests {
         };
         let sources = Sources {
             framework: vec![
-                file("en", "k:\n  hi: \"Hi, {name}\"\n  n:\n    one: \"{count} thing\"\n    other: \"{count} things\"\n"),
-                file("pt-BR", "k:\n  n:\n    one: \"{count} coisa\"\n    other: \"{count} coisas\"\n"),
+                file(
+                    "en",
+                    "k:\n  hi: \"Hi, {name}\"\n  n:\n    one: \"{count} thing\"\n    other: \"{count} things\"\n",
+                ),
+                file(
+                    "pt-BR",
+                    "k:\n  n:\n    one: \"{count} coisa\"\n    other: \"{count} coisas\"\n",
+                ),
             ],
             ..Sources::default()
         };

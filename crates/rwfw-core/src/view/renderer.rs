@@ -340,10 +340,7 @@ impl ViewRenderer {
 
             // The catalogs of `t()` reload with the templates: the same watcher, and the files of
             // the app, the modules and the overlay that hold them.
-            let loaded = catalogs
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
+            let loaded = catalogs.read().unwrap_or_else(|e| e.into_inner()).clone();
             if let Some(loaded) = loaded {
                 for dir in loaded.watch_dirs() {
                     notifier.watch_path(&dir, true);

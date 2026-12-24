@@ -678,7 +678,11 @@ mod tests {
             (AppError::Forbidden("no".into()), "no", "forbidden"),
             (AppError::BadRequest("bad".into()), "bad", "bad_request"),
             (AppError::Conflict("busy".into()), "busy", "conflict"),
-            (AppError::BadGateway("secret".into()), "Bad gateway", "bad_gateway"),
+            (
+                AppError::BadGateway("secret".into()),
+                "Bad gateway",
+                "bad_gateway",
+            ),
             (AppError::PayloadTooLarge("big".into()), "big", "too_large"),
             (
                 AppError::Internal(anyhow::anyhow!("secret")),
@@ -708,7 +712,11 @@ mod tests {
         ];
         for (error, text, code) in cases {
             let (_, body, _) = error.parts();
-            assert_eq!(body, serde_json::json!({ "error": text, "code": code }), "{error:?}");
+            assert_eq!(
+                body,
+                serde_json::json!({ "error": text, "code": code }),
+                "{error:?}"
+            );
         }
         let errors = HashMap::from([("name".to_string(), vec!["required".to_string()])]);
         let (_, body, _) = AppError::Validation(errors.clone()).parts();

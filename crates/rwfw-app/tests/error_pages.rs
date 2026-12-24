@@ -57,7 +57,10 @@ async fn a_handler_error_for_a_signed_in_user_has_auth_and_never_the_csrf_token(
     // The JSON keeps its text and gets the code.
     let json = app.get("/blog/posts/1").accept_json().send().await;
     assert_eq!(json.status().as_u16(), 403);
-    assert_eq!(json.json_value()["error"], "Missing permission: blog.posts.view");
+    assert_eq!(
+        json.json_value()["error"],
+        "Missing permission: blog.posts.view"
+    );
     assert_eq!(json.json_value()["code"], "forbidden");
 
     // Nobody signed in: `auth` is empty.
