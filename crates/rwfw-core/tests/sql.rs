@@ -225,17 +225,9 @@ async fn lists_of_any_length(app: TestApp) {
         .await,
         ["a", "c"]
     );
-    let error = sql!("SELECT label FROM sq_values WHERE amount NOT IN ({none:list})")
-        .all(db)
-        .await
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("the list after NOT IN is empty"),
-        "{error}"
-    );
-
+    // On Postgres a `Vec` is an array, for `= ANY(..)`. Without the feature it is not a value.
+    #[cfg(feature = "postgres")]
     if db.get_database_backend() == DatabaseBackend::Postgres {
-        // On Postgres a `Vec` is an array, for `= ANY(..)`.
         let names = vec!["a".to_string(), "c".to_string()];
         assert_eq!(
             by(sql!(
@@ -245,6 +237,14 @@ async fn lists_of_any_length(app: TestApp) {
             ["a", "c"]
         );
     }
+    let error = sql!("SELECT label FROM sq_values WHERE amount NOT IN ({none:list})")
+        .all(db)
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("the list after NOT IN is empty"),
+        "{error}"
+    );
 }
 
 #[rwfw_macros::test(app = app)]
