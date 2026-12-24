@@ -394,3 +394,48 @@ O gancho por Host (`RwfwApp::host`, pedido do clia studio) segue numa worktree �
   sobem ao vivo pelo canal da página.
 - O e2e do R37 passa sem a espera de 2,1 s.
 - O CHANGELOG, o UPGRADING e o guia estão escritos.
+
+## O que a implementação mudou
+
+- **`ctx.batch_id() -> Option<&str>`** no lugar de um `BatchRef`. É só o id que o membro ainda deve ao batch, para o
+  log.
+- **Erros novos no `QueueError`:**
+  - `ChainSteps { steps }`, para uma chain vazia ou com mais de 100 passos;
+  - `BatchName`, para um nome fora de 1 a 100 caracteres de `a-z`, `0-9`, `_`, `.`, `:` e `-`;
+  - `BatchTooLarge`, para callbacks que juntos passam do `jobs.max_args_bytes`;
+  - `TooFar`, para um `delay` ou `expire_after` de mais de 100 anos num job de grupo. O enqueue simples não tinha
+    limite, e o avanço da chain não pode falhar por dado.
+- **`unique`:** o `"pending"` é recusado só no primeiro passo e nos membros. Os passos seguintes, o `catch` e os
+  callbacks não têm chave, então a regra `unique` do tipo não vale para eles.
+- **`NotInGroup { job: "chain" }`** para uma chain com `.scope(..)` própria dentro de um batch: ela herda o escopo do
+  batch.
+- **Cancelar** (resolução 15, depois da revisão do código):
+  1. grava o `cancelled_at` sozinho e já tira o `then` dos callbacks;
+  2. pede o cancelamento aos membros que rodam;
+  3. numa transação curta, cancela os que esperam, pede o cancelamento de novo e conta o batch uma vez, por último.
+
+  No Postgres o cancelamento roda na conexão do framework, então o batch precisa estar commitado. O avanço da chain lê
+  o `cancelled_at` sem lock.
+- **Locks na manutenção.** O reaper e o expire acumulam o que cada linha deve ao batch e contam no fim da transação da
+  rodada, em ordem de id do batch, depois de todas as linhas de membro. O `turned_off` e o `orphans` vão linha a
+  linha, e um erro numa linha vai para o log e não para a rodada.
+- **Erro de lock na conclusão.** Com `ctx.db()`, um 55P03, 40P01 ou 40001 vindo da conclusão em grupo devolve o job
+  com a tentativa devolvida, até `jobs.max_releases`. As transições em grupo usam o pool de jobs, não o `control`.
+- **Tenant guard.** O `chain_in`, o `batch_in` e o `enqueue_many_in` de jobs simples comparam o tenant da sessão com
+  o de todo job que não é `guard_free`, uma vez, antes de qualquer insert. O `enqueue_many_in` não tinha guard
+  nenhum desde antes do R28; isso saiu como Fixed.
+- **`sensitive`.**
+  - O `dead` com hook já tira a `chain` sensível na morte, sem esperar o `on_dead`.
+  - Os callbacks perdem o `catch` e o `then` na primeira morte, e o `then` no cancelamento.
+  - O `count_batch` só devolve os callbacks quando algo dispara.
+  - Os tipos que guardam args têm `Debug` à mão, que não mostra os args.
+- **`jobs:retry`** de um membro que terminou sem contagem (cancelado esperando, antes da varredura) o conta antes,
+  na transação do retry, e ele roda fora do batch, como no retry depois da varredura.
+  - O aviso da CLI "o resto da chain sensível se foi" não existe: sem a coluna, um passo assim é igual a um job que
+    nunca teve chain. O guia diz isso.
+- **Reconcile.** A listagem já filtra os batches sem membro devendo, para que um batch preso não fique atrás de 100
+  batches saudáveis.
+- **SQLite.** O `enqueue_many_in` com mais de um job abre transação, porque lá cada job é um statement.
+- **Chain ilegível** na conclusão conta `failed`.
+- **Demo.** A página `/demo/batch` conta pelo log do próprio demo, que commita antes da mensagem do canal, e mostra
+  o `rwfw jobs batch <id>` para os números do core.
