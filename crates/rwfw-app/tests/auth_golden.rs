@@ -30,7 +30,9 @@
 //!   is drawn for each app;
 //! - the CSP nonces and hashes (`{nonce}`, `{hash}`), when the page has them: they change on
 //!   each request;
-//! - the version of the assets (`{version}`), when the URL has one.
+//! - the version of the assets (`{version}`), when the URL has one;
+//! - the `lang` of the page (`{lang}`): the base layout had `pt-br` fixed over English texts, and
+//!   now says the locale. The texts are what must not change.
 //!
 //! The mails and the JSON need no normalization: the clock is frozen and the IDs of the mail
 //! are not in the text.
@@ -503,6 +505,7 @@ fn normalize(html: &str, secrets: &[&str]) -> String {
     out = mask_between(&out, "'sha256-", "'", "{hash}");
     out = mask_between(&out, "'sha384-", "'", "{hash}");
     out = mask_between(&out, "?v=", "\"", "{version}");
+    out = mask_between(&out, r#"<html lang=""#, "\"", "{lang}");
     out
 }
 
