@@ -6,6 +6,13 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
 ## Unreleased
 
+### Added
+
+- `database.statement_timeout_ms`: Postgres's `statement_timeout`, set when each connection opens, on `state.db`, the
+  requests' transactions, the services' pool and the job's `ctx.db()`. A cancelled statement (SQLSTATE 57014)
+  answers 503 and logs one `error!` line on `rwfw::db`. Migrations, the CLI and the queue's own pools keep no limit.
+  Absent, no limit; `0` is refused (`docs/SQL.md`).
+
 ### Fixed
 
 - `TestApp`: a request for an absolute URL (`app.get("http://a.example.com/x")`) sends that URL's host as `Host`,

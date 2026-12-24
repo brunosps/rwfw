@@ -211,6 +211,40 @@ The values never show: `{:?}` of a `Sql` prints `Sql("SELECT .. WHERE id = $1 (1
 and the error of `.one` with no row says "sql! found no row for: SELECT .. WHERE id = $1
 (1 parameter)". A value may be a token or a password hash.
 
+## A time limit for statements
+
+`database.statement_timeout_ms` sets Postgres's `statement_timeout` on the pools where the app's code
+works, so a slow query is cancelled instead of holding a connection until the pool runs dry:
+
+```yaml
+database:
+  statement_timeout_ms: 5000
+```
+
+- **Covered:** `state.db`, the requests' transactions (`ScopedDb`), the pool of the cache, the rate limits and
+  the budgets, and the job's `ctx.db()`. The limit is a startup option of the connection, so it lasts the session.
+- **Not covered:** migrations and the CLI commands (`rwfw_core::db::connect`), the bus's connections, the
+  migration lock and the queue's own pools (claims, reaper, heartbeat). A long migration is never cut.
+- **Absent,** there is no limit. `0` is refused at boot: omit the key for no limit. SQLite ignores the key and
+  logs one warning at boot.
+- **The answer.** A statement cancelled by it (SQLSTATE 57014) answers `503 Service Unavailable`, with the
+  body `{"error": "The service is busy. Try again later."}`, and logs one `error!` line on the target `rwfw::db`
+  that names `database.statement_timeout_ms`. Any other database error answers as before.
+- **A heavy job** raises or lifts the limit for its own transaction, and the transaction's value beats the
+  session's:
+
+  ```rust
+  sql!("SET LOCAL statement_timeout = 0").execute(ctx.db()).await?;
+  ```
+
+- **Keep it under the wait for a connection.** The pools give up waiting for a connection after 8 s
+  (8000 ms). With a limit at or above that, the other requests fail waiting before the slow statement is cut, and
+  the limit no longer protects them.
+- **JIT (observed, not confirmed).** In an app with `statement_timeout = 5000`, a slow query still took 14.6 s
+  to be cancelled; with `jit = off` it was cancelled on time. The likely reason is that a JIT compilation is not
+  interrupted. An app that sets a short limit may want `jit = off` too: `ALTER ROLE ... SET jit = off`, or
+  `options=-c%20jit%3Doff` in the database URL.
+
 ## The guard test
 
 `rwfw new app` writes `crates/app/tests/sql_guard.rs`:

@@ -578,8 +578,12 @@ impl RwfwApp {
                 rate.name
             );
         }
-        let service_db =
-            crate::services::service_pool(&db, self.config.database()?.service_connections);
+        let database = self.config.database()?;
+        let service_db = crate::services::service_pool(
+            &db,
+            database.service_connections,
+            database.statement_timeout_ms,
+        );
         let cache = crate::cache::Cache::new(
             &self.config.cache()?,
             &service_db,
