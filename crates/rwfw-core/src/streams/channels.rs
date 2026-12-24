@@ -406,6 +406,7 @@ where
 pub mod rules {
     use super::{CanOn, Rule, RuleKind};
     use crate::authz::Load;
+    use std::marker::PhantomData;
 
     /// Anyone, with or without a session, a pending user included.
     pub const anyone: Rule = Rule(RuleKind::Anyone);

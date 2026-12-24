@@ -972,7 +972,7 @@ impl<I> Call<I> {
     /// [`user`](SocketStream::user), as they are at this call: the user is read again, so the
     /// roles are those of now, and the tenant is the call's scope's. A socket without a user, or
     /// whose user is gone, is the anonymous. Ask on every call that acts on a resource, and pass
-    /// it `call.db()`: the socket's own opening does not stand for the checks.
+    /// it `call.db()`.
     ///
     /// ```ignore
     /// let project = call.authz().await.find::<Project>(call.db(), id, ProjectAction::Comment).await?;

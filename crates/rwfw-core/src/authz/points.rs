@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use axum::extract::{FromRef, FromRequestParts};
 use axum::http::request::Parts;
 use uuid::Uuid;
 
@@ -91,6 +92,23 @@ impl Authz {
                 }
             },
         }
+    }
+}
+
+/// `authz: Authz` in a handler: the checks of the request, as `auth.authz()` gives them. The
+/// request's scope is resolved first, so the tenant is the scope's; a resolver that refuses
+/// refuses here as it would at the first `ScopedDb`.
+impl<S> FromRequestParts<S> for Authz
+where
+    AppState: FromRef<S>,
+    S: Send + Sync,
+{
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let state = AppState::from_ref(state);
+        crate::scope::resolve(parts, &state).await?;
+        Ok(Authz::of_parts(parts, &state))
     }
 }
 
