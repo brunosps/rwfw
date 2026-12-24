@@ -68,6 +68,8 @@ pub struct AppState {
     pub storage: crate::storage::Storage,
     /// Each dispatch, for `app.events()`: on only when the test harness builds the app.
     pub(crate) events: crate::events::Recorder,
+    /// The resource types of `RwfwApp::resource` (`docs/AUTH.md`).
+    pub(crate) authz: Arc<crate::authz::Registry>,
 }
 
 /// A hook of [`RwfwApp::on_worker`].
@@ -148,6 +150,7 @@ pub struct RwfwApp {
     notification_channels: Vec<crate::notifications::channel::Registered>,
     hosts: Vec<(String, Router<AppState>)>,
     app_hosts: Vec<String>,
+    resources: Vec<crate::authz::Registration>,
 }
 
 type ScheduleHook = Box<dyn FnOnce(&mut crate::schedule::Schedule) + Send>;
@@ -174,7 +177,20 @@ impl RwfwApp {
             notification_channels: Vec::new(),
             hosts: Vec::new(),
             app_hosts: Vec::new(),
+            resources: Vec::new(),
         }
+    }
+
+    /// A resource type and where its memberships are (`docs/AUTH.md`): the app's table, the
+    /// root's for a child type, or the framework's. The boot checks the declaration against the
+    /// database.
+    pub fn resource<P: crate::authz::Policy>(
+        mut self,
+        memberships: impl Into<crate::authz::Memberships>,
+    ) -> Self {
+        self.resources
+            .push(crate::authz::Registration::of::<P>(memberships.into()));
+        self
     }
 
     /// A channel of the app for its notifications (`docs/NOTIFICATIONS.md`): push, the team's
@@ -847,6 +863,13 @@ impl RwfwApp {
             notify,
             storage,
             events: crate::events::Recorder::new(under_test()),
+            // R33 stage A checks the declarations against the database, after the migrations.
+            authz: Arc::new(crate::authz::Registry {
+                types: std::mem::take(&mut self.resources)
+                    .into_iter()
+                    .map(|registration| (registration.kind, registration))
+                    .collect(),
+            }),
         };
 
         // Dev-only: watch the app + module `web/` dirs and push reload signals to

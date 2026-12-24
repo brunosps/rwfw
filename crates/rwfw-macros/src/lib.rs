@@ -1,5 +1,6 @@
 use proc_macro::TokenStream;
 
+mod authz;
 mod channel;
 mod embed_templates;
 mod event;
@@ -223,6 +224,18 @@ pub fn test(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// A test factory: the builder of rows with sample data. See `rwfw_core::testing::Factory`,
 /// which re-exports it next to the trait.
+/// `#[derive(authz::Role)]`: the roles of a resource type (`rwfw_core::authz`).
+#[proc_macro_derive(AuthzRole, attributes(authz))]
+pub fn derive_authz_role(item: TokenStream) -> TokenStream {
+    authz::derive(item, "Role")
+}
+
+/// `#[derive(authz::Action)]`: the actions of a resource type (`rwfw_core::authz`).
+#[proc_macro_derive(AuthzAction, attributes(authz))]
+pub fn derive_authz_action(item: TokenStream) -> TokenStream {
+    authz::derive(item, "Action")
+}
+
 #[proc_macro_derive(Factory, attributes(factory))]
 pub fn derive_factory(item: TokenStream) -> TokenStream {
     factory::derive_factory(item)
