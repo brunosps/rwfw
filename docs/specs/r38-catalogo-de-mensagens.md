@@ -1,6 +1,6 @@
 # R38 — Catálogo de mensagens por locale (com as páginas de erro)
 
-Status: reescrita em 24/12/2026 depois da revisão adversarial, e aguarda a aprovação do Bruno. Corre em paralelo ao
+Status: reescrita em 24/12/2026 depois da revisão adversarial, e aprovada pelo Bruno no mesmo dia, com as páginas de erro ligadas por padrão. Corre em paralelo ao
 R33, que usa o `AppError` público daqui para o `Denied`. A spec é curta, por escolha do Bruno.
 
 Os levantamentos estão em `~/trabalho/rwfw/r38/`: `pesquisa-codigo.md`, `levantamento-apps.md`,

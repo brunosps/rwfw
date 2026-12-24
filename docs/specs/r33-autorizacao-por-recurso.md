@@ -1,6 +1,6 @@
 # R33 — Autorização por recurso
 
-Status: reescrita em 24/12/2026 depois da revisão adversarial, e aguarda a aprovação do Bruno. Depende do R17 (RBAC
+Status: reescrita em 24/12/2026 depois da revisão adversarial, e aprovada pelo Bruno no mesmo dia. Depende do R17 (RBAC
 global e tenancy), que está pronto. A spec é curta, por escolha do Bruno: o detalhe fica no código e nos testes.
 
 Os levantamentos estão em `~/trabalho/rwfw/r33/`: `pesquisa-codigo.md`, `levantamento-apps.md`,
