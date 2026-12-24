@@ -279,6 +279,15 @@ pub fn run(
         &app_dir.join("crates/app/web/templates/components_catalog.html.j2"),
         COMPONENTS_CATALOG_TEMPLATE.to_string(),
     )?;
+    // The layouts and components read their texts with `t()`: without these the app does not boot.
+    write_file(
+        &app_dir.join("crates/app/web/locales/en.yaml"),
+        APP_LOCALE_EN.to_string(),
+    )?;
+    write_file(
+        &app_dir.join("crates/app/web/locales/pt-BR.yaml"),
+        APP_LOCALE_PT_BR.to_string(),
+    )?;
     write_file(
         &app_dir.join("crates/app/web/vendor.lock"),
         VENDOR_LOCK.to_string(),
@@ -342,6 +351,14 @@ pub fn run(
     write_file(
         &app_dir.join("crates/modules/home/web/templates/index.html.j2"),
         home_index_page_template().to_string(),
+    )?;
+    write_file(
+        &app_dir.join("crates/modules/home/web/locales/en.yaml"),
+        home_locale_en().to_string(),
+    )?;
+    write_file(
+        &app_dir.join("crates/modules/home/web/locales/pt-BR.yaml"),
+        home_locale_pt_br().to_string(),
     )?;
     match example {
         ExampleKind::Blog => write_blog_example(app_dir, &context)?,
@@ -710,6 +727,9 @@ const AUTH_LAYOUT_TEMPLATE: &str =
     include_str!("../../../template-assets/rwfw-app/web/templates/layouts/auth.html.j2");
 const READING_LAYOUT_TEMPLATE: &str =
     include_str!("../../../template-assets/rwfw-app/web/templates/layouts/reading.html.j2");
+const APP_LOCALE_EN: &str = include_str!("../../../template-assets/rwfw-app/web/locales/en.yaml");
+const APP_LOCALE_PT_BR: &str =
+    include_str!("../../../template-assets/rwfw-app/web/locales/pt-BR.yaml");
 const FLASH_COMPONENT_TEMPLATE: &str =
     include_str!("../../../template-assets/rwfw-app/web/templates/components/flash/index.html.j2");
 const FIELD_COMPONENT_TEMPLATE: &str =
