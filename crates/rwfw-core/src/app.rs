@@ -96,6 +96,13 @@ impl AppState {
         self.i18n.default.clone()
     }
 
+    /// The locale of `tag` (`pt-br` is `pt-BR`), for a job that kept the language of who asked:
+    /// `app.locale` for a tag that is not one or that no catalog has.
+    pub fn locale_for(&self, tag: &str) -> crate::i18n::Locale {
+        self.i18n
+            .locale_for(crate::i18n::locale_tag(tag).as_deref())
+    }
+
     /// The app's catalogs: the framework's, the modules' and the app's.
     pub fn catalog(&self) -> &crate::i18n::Catalog {
         &self.i18n.catalog

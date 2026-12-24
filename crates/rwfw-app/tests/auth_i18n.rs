@@ -4,6 +4,7 @@
 //!
 //! SQLite by default; Postgres with `RWFW_TEST_DATABASE_URL`.
 
+use mod_auth::jobs::{LinkRequest, Request};
 use mod_auth::mail::{
     AccountExists, EmailChange, EmailChangeRequested, EmailChanged, EmailConfirmation, Exists,
     Invite, PasswordChanged, PasswordReset, SsoOnly,
@@ -369,6 +370,71 @@ async fn a_flash_a_validation_error_and_a_limit_are_in_portuguese(app: TestApp) 
         .follow()
         .await
         .assert_see_text("Muitas tentativas de login. Tente de novo em 3 minutos.");
+}
+
+/// English, with the mails of a link on.
+async fn english_with_links() -> TestApp {
+    boot_with(
+        TestApp::builder()
+            .config("auth.password_reset", true)
+            .config("auth.email_confirmation", "optional"),
+    )
+    .await
+}
+
+/// Queue `request` as a request in Portuguese does, and run it.
+async fn asked_in_portuguese(app: &TestApp, request: Request) {
+    app.state()
+        .locale_for("pt-br")
+        .scope(async {
+            let job = LinkRequest::new(app.config(), request);
+            assert_eq!(job.locale.as_deref(), Some("pt-BR"));
+            app.jobs().handle().enqueue(job).await.unwrap();
+        })
+        .await;
+    app.jobs().drain().await.assert_all_completed();
+}
+
+#[rwfw_macros::test(app = english_with_links)]
+async fn a_mail_of_a_link_takes_the_language_of_who_asked(app: TestApp) {
+    ana(&app).await;
+    asked_in_portuguese(
+        &app,
+        Request::PasswordReset {
+            email: OLD.into(),
+            support: false,
+        },
+    )
+    .await;
+    assert_eq!(app.mail().last_to(OLD).subject(), "Redefina sua senha");
+    // This one tells the owner of the address of somebody else's sign-up: the app's language.
+    asked_in_portuguese(
+        &app,
+        Request::Signup {
+            email: OLD.into(),
+            name: "Bea".into(),
+            password_hash: "x".into(),
+        },
+    )
+    .await;
+    assert_eq!(
+        app.mail().last_to(OLD).subject(),
+        "You already have an account"
+    );
+}
+
+#[rwfw_macros::test(app = english_with_links)]
+async fn a_link_request_queued_before_the_locale_is_still_read(app: TestApp) {
+    let job: LinkRequest = serde_json::from_value(serde_json::json!({
+        "key": "k",
+        "request": { "purpose": "password_reset", "email": OLD },
+    }))
+    .unwrap();
+    assert_eq!(job.locale, None);
+    ana(&app).await;
+    app.jobs().handle().enqueue(job).await.unwrap();
+    app.jobs().drain().await.assert_all_completed();
+    assert_eq!(app.mail().last_to(OLD).subject(), "Reset your password");
 }
 
 /// The sentences of the limits in English, as mod-auth has always written them.

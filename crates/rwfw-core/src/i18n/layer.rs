@@ -154,9 +154,12 @@ pub(crate) async fn first_phase(
     request: Request,
     next: Next,
 ) -> Response {
-    if skipped(request.uri().path()) {
+    let path = request.uri().path();
+    if skipped(path) {
         return next.run(request).await;
     }
+    // A served file is the user's, in whatever language it is.
+    let is_file = path.starts_with(crate::storage::serve::ROUTE_PREFIX);
     let (mut parts, body) = request.into_parts();
     let chosen = state
         .i18n
@@ -170,7 +173,9 @@ pub(crate) async fn first_phase(
     parts.extensions.insert(locale.clone());
     let request = Request::from_parts(parts, body);
     let mut response = scope(locale.clone(), next.run(request)).await;
-    finish(&mut response, &locale);
+    if !is_file {
+        finish(&mut response, &locale);
+    }
     response
 }
 

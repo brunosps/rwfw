@@ -436,7 +436,7 @@ async fn route(
         return (
             StatusCode::GONE,
             [(header::CACHE_CONTROL, "no-store")],
-            EXPIRED,
+            super::error::field_text(crate::i18n::key!("rwfw.storage.url_expired"), EXPIRED),
         )
             .into_response();
     }
