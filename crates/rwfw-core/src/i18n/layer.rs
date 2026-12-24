@@ -164,10 +164,56 @@ pub(crate) async fn second_phase(
     response
 }
 
+/// An app middleware that changes only the `locale` prop, and not the [`Locale`], leaves the
+/// template and Rust speaking two languages: say so once for the process. Called where a view
+/// is made from the request.
+pub(crate) fn warn_if_prop_differs(extensions: &axum::http::Extensions) {
+    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if let Some((prop, locale)) = prop_differs(extensions)
+        && !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        tracing::warn!(
+            target: "rwfw::i18n",
+            prop,
+            locale,
+            "the `locale` prop differs from the request's Locale: a middleware changed only the \
+             prop, and `t()` in Rust still speaks the Locale. Choose the locale with \
+             RwfwApp::locale (docs/I18N.md)"
+        );
+    }
+}
+
+/// The prop and the locale tag, when they differ.
+fn prop_differs(extensions: &axum::http::Extensions) -> Option<(String, String)> {
+    let locale = extensions.get::<Locale>()?;
+    let prop = extensions
+        .get::<SharedProps>()?
+        .0
+        .get("locale")?
+        .as_str()?;
+    (prop != locale.tag()).then(|| (prop.to_string(), locale.tag().to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::http::StatusCode;
+
+    #[test]
+    fn a_prop_that_differs_from_the_locale_is_noticed() {
+        use crate::view::shared::SharedProps;
+        let mut extensions = axum::http::Extensions::new();
+        assert_eq!(prop_differs(&extensions), None);
+        extensions.insert(Locale::fixed("pt-BR"));
+        extensions.insert(SharedProps(serde_json::json!({ "locale": "en" })));
+        assert_eq!(
+            prop_differs(&extensions),
+            Some(("en".to_string(), "pt-BR".to_string()))
+        );
+        extensions.insert(SharedProps(serde_json::json!({ "locale": "pt-BR" })));
+        assert_eq!(prop_differs(&extensions), None);
+        warn_if_prop_differs(&extensions);
+    }
 
     #[test]
     fn the_static_and_internal_paths_are_skipped() {

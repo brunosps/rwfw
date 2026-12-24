@@ -215,7 +215,7 @@ mod tests {
         let page = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap()
-            .block_on(super::super::scope(locale, async {
+            .block_on(super::super::locale::scope(locale, async {
                 render(catalog, "page.html.j2", "{{ t('k.hello', name='A') }}", context! {})
             }))
             .unwrap();

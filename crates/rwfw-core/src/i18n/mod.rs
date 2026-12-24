@@ -34,8 +34,8 @@ pub use locale::{ForUser, Locale, LocaleResolver, current};
 pub(crate) use catalog::{ModuleSource, Policy, Sources};
 pub(crate) use check::check;
 pub(crate) use function::{CatalogCell, t_function};
-pub(crate) use layer::{first_phase, second_phase};
-pub(crate) use locale::{I18n, scope};
+pub(crate) use layer::{first_phase, second_phase, warn_if_prop_differs};
+pub(crate) use locale::I18n;
 
 /// The framework's own catalogs, for [`Sources`](catalog::Sources).
 pub(crate) fn framework_files() -> Vec<catalog::RawFile> {

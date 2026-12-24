@@ -63,6 +63,7 @@ impl Locale {
     }
 
     /// A locale with an empty catalog.
+    #[cfg(test)]
     pub(crate) fn fixed(tag: &str) -> Self {
         Self::new(tag, Catalog::empty())
     }
