@@ -300,6 +300,24 @@ fn a_child_climbs_to_its_root_in_one_statement() {
     assert!(text.ends_with("AS rwfw_root"), "{text}");
 }
 
+#[test]
+fn the_climb_of_many_rows_is_one_statement() {
+    let registry = registry();
+    let ids: Vec<sea_orm::Value> = (1..=3).map(|n| Uuid::from_u128(n).into()).collect();
+    let query = Builder::new(&registry, DatabaseBackend::Postgres)
+        .climbs(&registry.types["screen"], ids.clone())
+        .unwrap();
+    let text = render(&query, DatabaseBackend::Postgres);
+    assert!(text.contains("AS rwfw_id, (SELECT"), "{text}");
+    assert!(text.contains("FROM \"prototypes\""), "{text}");
+    assert!(text.contains("FROM \"screens\""), "{text}");
+    assert!(text.ends_with("IN ($1, $2, $3)"), "{text}");
+    let refused = Builder::new(&registry, DatabaseBackend::Postgres)
+        .climbs(&registry.types["project"], ids)
+        .unwrap_err();
+    assert_eq!(refused, "`project` is a root");
+}
+
 fn refusal(registrations: Vec<Registration>) -> String {
     check_declarations(&Registry::new(registrations)).expect_err("the boot refuses")
 }

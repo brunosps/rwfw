@@ -428,6 +428,7 @@ impl Module for Ac {
             .route("/page/{id}", get(page))
             .route("/roles/{id}", get(roles))
             .route("/roles-many", get(roles_many))
+            .route("/roles-many-child", get(roles_many_child))
             .route("/list/{kind}/{action}", get(list))
             .route("/agree/{kind}/{action}", get(agree))
             .route("/many/{kind}/{action}", get(many))
@@ -722,6 +723,33 @@ async fn roles_many(authz: Authz, db: ScopedDb) -> Result<Json<Value>, AppError>
             .map(|(id, roles)| (id.simple().to_string(), names(roles)))
             .collect::<std::collections::BTreeMap<_, _>>()
     )))
+}
+
+/// The roles of two prototypes, one that is not in the table and a screen, with how many reads
+/// each step had made.
+async fn roles_many_child(authz: Authz, db: ScopedDb) -> Result<Json<Value>, AppError> {
+    let mut prototypes = Vec::new();
+    for id in [PT1, PT2] {
+        prototypes.extend(Prototype::load(&db, id).await?);
+    }
+    prototypes.push(Prototype {
+        id: id(0x2f),
+        locked: false,
+    });
+    let of = authz.roles_many(&db, &prototypes).await?;
+    let first = json!([authz.chain_queries(), authz.queries()]);
+    let _ = authz.roles_many(&db, &prototypes).await?;
+    let again = json!([authz.chain_queries(), authz.queries()]);
+    let mut screens = Vec::new();
+    screens.extend(Screen::load(&db, S1).await?);
+    let screen = authz.roles_many(&db, &screens).await?;
+    Ok(Json(json!({
+        "prototypes": [PT1, PT2, id(0x2f)].map(|id| names(&of[&id])),
+        "screen": names(&screen[&S1]),
+        "first": first,
+        "again": again,
+        "screens": [authz.chain_queries(), authz.queries()],
+    })))
 }
 
 fn canonical(ids: impl IntoIterator<Item = impl AuthzId>) -> Vec<String> {
@@ -1375,6 +1403,20 @@ async fn the_roles_of_a_root_are_read_once_per_request(app: TestApp) {
     let (_, reads) = get_as(&app, "/ac/cache-child", Some(ANA)).await;
     assert_eq!(reads["roles"], 1, "{reads}");
     assert_eq!(reads["climbs"], 3, "{reads}");
+}
+
+#[rwfw_macros::test(app = app)]
+async fn the_roles_of_many_children_climb_in_one_query(app: TestApp) {
+    let (_, one) = get_as(&app, &format!("/ac/roles/{P1}"), Some(ANA)).await;
+    let (_, body) = get_as(&app, "/ac/roles-many-child", Some(ANA)).await;
+    // The prototypes and the screen have the roles of the project 1; the absent row has none.
+    assert_ne!(one, json!([]), "{one}");
+    assert_eq!(body["prototypes"], json!([one, one, []]), "{body}");
+    assert_eq!(body["screen"], one, "{body}");
+    // Climbs, then reads of roles: one of each, then the cache, then the climb of the screen.
+    assert_eq!(body["first"], json!([1, 1]), "{body}");
+    assert_eq!(body["again"], json!([1, 1]), "{body}");
+    assert_eq!(body["screens"], json!([2, 1]), "{body}");
 }
 
 #[rwfw_macros::test(app = app)]

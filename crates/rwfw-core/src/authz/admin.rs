@@ -304,7 +304,12 @@ async fn write(
         anyhow::bail!("no user has the email {email}");
     };
     let tenant = args.option("tenant").unwrap_or_default();
-    let shown = &id.canonical;
+    // The resource's tenant is in the app's code, which the command does not load: it says where
+    // it wrote, because a role in another tenant counts for nothing.
+    let shown = match args.option("tenant") {
+        Some(tenant) => format!("{} (tenant {tenant})", id.canonical),
+        None => format!("{} (no tenant)", id.canonical),
+    };
     let changed = if grant {
         // A mistyped id would give a role on nothing. A revoke takes it even without the row.
         let scope = match args.option("tenant") {

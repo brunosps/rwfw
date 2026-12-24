@@ -159,6 +159,66 @@ impl Authz {
         Ok(root)
     }
 
+    /// [`root_id`](Self::root_id) of many resources, by the canonical form of each id, in one
+    /// query for every 500 that the cache does not have.
+    async fn root_ids<P: Policy>(
+        &self,
+        db: &impl ConnectionTrait,
+        registration: &Registration,
+        resources: &[P],
+    ) -> Result<HashMap<String, Option<RootId>>, AppError> {
+        let mut out: HashMap<String, Option<RootId>> = HashMap::new();
+        let mut missing: Vec<P::Id> = Vec::new();
+        for resource in resources {
+            let id = resource.id();
+            let canonical = id.canonical();
+            if out.contains_key(&canonical) {
+                continue;
+            }
+            if registration.parent.is_none() {
+                out.insert(canonical, Some(RootId::of(&id)));
+                continue;
+            }
+            let cached = self.cache.as_ref().and_then(|cache| {
+                let roots = cache.roots.lock().ok()?;
+                roots.get(&(P::KIND, canonical.clone())).cloned()
+            });
+            match cached {
+                Some(root) => {
+                    out.insert(canonical, root);
+                }
+                None => {
+                    // A row the query does not give back is missing: no root, and no role.
+                    out.insert(canonical, None);
+                    missing.push(id);
+                }
+            }
+        }
+        for batch in missing.chunks(BATCH) {
+            let query = self
+                .builder(db.get_database_backend())
+                .climbs(registration, batch.iter().map(AuthzId::value).collect())
+                .map_err(internal)?;
+            self.reads.roots.fetch_add(1, Ordering::Relaxed);
+            for row in query.all(db).await? {
+                let id = <P::Id as AuthzId>::read(&row, "rwfw_id")?;
+                let root = <<P::Root as Resource>::Id as AuthzId>::read_opt(&row, "rwfw_root")?
+                    .map(|id| RootId::of(&id));
+                out.insert(id.canonical(), root);
+            }
+            if let Some(cache) = &self.cache
+                && let Ok(mut roots) = cache.roots.lock()
+            {
+                for id in batch {
+                    let canonical = id.canonical();
+                    let root = out.get(&canonical).cloned().flatten();
+                    roots.insert((P::KIND, canonical), root);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// The roles of the principal on the resource `id` of `P`, whose memberships `tenant` names
     /// when they are the framework's: the union of their own, their groups' and the inherited
     /// ones, one read per root per request.
@@ -235,8 +295,9 @@ impl Authz {
             .collect())
     }
 
-    /// The roles on each of `resources`, in one query for every 500 roots: what `access_many`
-    /// runs each row's `refine` with. The cache of the request serves what it has.
+    /// The roles on each of `resources`: what `access_many` runs each row's `refine` with. One
+    /// query for every 500 roots, and for a child type one more for every 500 rows, to climb to
+    /// them. The cache of the request serves what it has.
     pub(crate) async fn roles_many_impl<P: Policy>(
         &self,
         db: &impl ConnectionTrait,
@@ -259,6 +320,7 @@ impl Authz {
             Source::Table(table) => table.inherit.as_ref(),
             _ => None,
         };
+        let climbed = self.root_ids::<P>(db, registration, resources).await?;
         // Each resource's root, and the names known for it; the rest is read by tenant.
         let mut of_root: HashMap<(String, String), Vec<&'static str>> = HashMap::new();
         let mut missing: HashMap<String, Vec<RootId>> = HashMap::new();
@@ -266,7 +328,7 @@ impl Authz {
         for resource in resources {
             let tenant = resource.tenant().unwrap_or_default();
             let id = resource.id();
-            let Some(root_id) = self.root_id::<P>(db, registration, &id).await? else {
+            let Some(root_id) = climbed.get(&id.canonical()).cloned().flatten() else {
                 keys.push((id, None));
                 continue;
             };

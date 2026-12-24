@@ -337,6 +337,36 @@ impl<'a> Builder<'a> {
         Ok(sql!("SELECT {expression} AS rwfw_root"))
     }
 
+    /// [`root_id`](Self::root_id) of many rows in one statement: one row `(rwfw_id, rwfw_root)`
+    /// for each of `ids` that is in the type's table.
+    pub(crate) fn climbs(
+        &mut self,
+        registration: &Registration,
+        ids: Vec<Value>,
+    ) -> Result<Sql, String> {
+        let hops = hops(self.registry, registration)?;
+        let Some((first, rest)) = hops.split_first() else {
+            return Err(format!("`{}` is a root", registration.kind));
+        };
+        let row = self.alias();
+        let own = aref(row, first.from_id_column);
+        let mut expression = aref(row, first.column);
+        for hop in rest {
+            let alias = self.alias();
+            let column = aref(alias, hop.column);
+            let id_column = aref(alias, hop.from_id_column);
+            let table = Sql::ident(hop.from_table);
+            expression = sql!(
+                "(SELECT {column} FROM {table} AS {alias:raw} WHERE {id_column} = {expression})"
+            );
+        }
+        let table = Sql::ident(first.from_table);
+        Ok(sql!(
+            "SELECT {own} AS rwfw_id, {expression} AS rwfw_root FROM {table} AS {row:raw} \
+             WHERE {own} IN ({ids:list})"
+        ))
+    }
+
     /// The roles `user` has on the root `root` at `id`, one row `(rwfw_src, rwfw_role)` each:
     /// `'d'` for a role of its own or its groups', `'u'` for a role of the type above (to map
     /// through `Inherit::pairs`).

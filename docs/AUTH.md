@@ -821,7 +821,8 @@ then `authz.fresh().require(&tx, ..)`.
 {% if access.can.publish %}<button>Publish</button>{% else %}<span>{{ access.why.publish }}</span>{% endif %}
 ```
 
-For a child type, `access_many` and `roles_many` climb to the root with one query for each row.
+`access_many` and `roles_many` take one query for every 500 rows, and one more for a child type, to climb
+to the roots.
 
 ### Listing
 
