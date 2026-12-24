@@ -937,8 +937,10 @@ impl RwfwApp {
         // `_method` picks the handler, so it runs before routing, outside the
         // layers above: the returned router has the app as its fallback.
         let router = crate::method_override::around(router);
-        let router = if hosts.is_empty() && app_hosts.is_empty() {
-            router
+        // The routers of other hosts go in front of the app's when the router leaves the `App`,
+        // so what `map_router` adds stays on the app's hosts.
+        let hosts = if hosts.is_empty() && app_hosts.is_empty() {
+            None
         } else {
             let hosts = hosts
                 .into_iter()
@@ -958,9 +960,16 @@ impl RwfwApp {
                     (pattern, router)
                 })
                 .collect::<Vec<_>>();
-            by_host(router, hosts, app_hosts)
+            Some(Hosts {
+                hosts: Arc::new(hosts),
+                app_hosts: Arc::new(app_hosts),
+            })
         };
-        Ok(App { router, state })
+        Ok(App {
+            router,
+            state,
+            hosts,
+        })
     }
 }
 
@@ -1025,12 +1034,12 @@ fn always_the_app(host: &str) -> bool {
 /// `app` with the host routers in front of it: the first pattern that matches the request's
 /// host serves it, and none of the app's layers run. With `app_hosts`, a DNS host that matches
 /// none of the two lists gets a 421.
-fn by_host(app: Router, hosts: Vec<(HostPattern, Router)>, app_hosts: Vec<HostPattern>) -> Router {
+fn by_host(app: Router, split: &Hosts) -> Router {
     use axum::response::IntoResponse as _;
     use tower::Layer as _;
     use tower::ServiceExt as _;
-    let hosts = Arc::new(hosts);
-    let app_hosts = Arc::new(app_hosts);
+    let hosts = split.hosts.clone();
+    let app_hosts = split.app_hosts.clone();
     let dispatch = middleware::from_fn(
         move |request: axum::extract::Request, next: middleware::Next| {
             let hosts = hosts.clone();
@@ -1072,12 +1081,24 @@ fn by_host(app: Router, hosts: Vec<(HostPattern, Router)>, app_hosts: Vec<HostPa
 /// `main` of its own takes it apart with [`into_parts`](Self::into_parts) and starts the
 /// worker with the state.
 pub struct App {
+    /// The app's own router: what `map_router` changes.
     router: Router,
     state: AppState,
+    /// The routers of [`RwfwApp::host`] and the patterns of [`RwfwApp::app_host`], put in front
+    /// of `router` when it leaves the `App`.
+    hosts: Option<Hosts>,
+}
+
+/// The host split of an [`App`], kept apart from its router until the router leaves it.
+struct Hosts {
+    hosts: Arc<Vec<(HostPattern, Router)>>,
+    app_hosts: Arc<Vec<HostPattern>>,
 }
 
 impl App {
-    /// Change the router, as `build_router` adds the `/` redirect.
+    /// Change the app's router, as `build_router` adds the `/` redirect. It changes only the
+    /// app's hosts: the routers of [`RwfwApp::host`] stay in front of it, and get nothing of
+    /// what this adds, routes or layers.
     pub fn map_router(mut self, map: impl FnOnce(Router) -> Router) -> Self {
         self.router = map(self.router);
         self
@@ -1087,21 +1108,29 @@ impl App {
         &self.state
     }
 
-    pub fn router(&self) -> &Router {
-        &self.router
+    /// The router as it serves: the app's, with the routers of other hosts in front of it.
+    pub fn router(&self) -> Router {
+        self.assembled()
     }
 
     /// The router and the state. Whoever takes the state starts the worker
     /// (`jobs::Worker::start`) when the role runs jobs.
     pub fn into_parts(self) -> (Router, AppState) {
-        (self.router, self.state)
+        (self.assembled(), self.state)
     }
 
     /// The router alone. With jobs registered and a role other than `web`, it refuses outside
     /// the test harness: without the state, no worker can start.
     pub fn into_router(self) -> anyhow::Result<Router> {
         refuse_without_worker(&self.state)?;
-        Ok(self.router)
+        Ok(self.assembled())
+    }
+
+    fn assembled(&self) -> Router {
+        match &self.hosts {
+            Some(split) => by_host(self.router.clone(), split),
+            None => self.router.clone(),
+        }
     }
 }
 
