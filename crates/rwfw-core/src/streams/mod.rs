@@ -30,7 +30,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sea_orm::{ConnectionTrait, DbErr};
 
-pub use channels::{Channels, IntoRule, Listen, Rule, RuleFuture, rules};
+pub use channels::{CanOn, Channels, IntoRule, Listen, Rule, RuleFuture, rules};
 pub use data::{Data, RecheckMissing, RecheckSet};
 pub use socket::{Call, CallPresence, Fresh, Socket, SocketStream, Taken};
 pub use uses::{__channel, ChannelError, ChannelName, ChannelUse, channel_uses};
