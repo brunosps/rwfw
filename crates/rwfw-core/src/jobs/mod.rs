@@ -24,9 +24,11 @@
 //! migration `202612110001_create_rwfw_jobs`.
 
 pub(crate) mod admin;
+pub(crate) mod admin_groups;
 mod context;
 pub(crate) mod driver;
 mod enqueue;
+pub(crate) mod group;
 pub(crate) mod maintenance;
 pub(crate) mod registry;
 pub(crate) mod run;
@@ -46,6 +48,7 @@ pub use context::{CancelFlag, CancelReason, JobContext};
 pub(crate) use enqueue::Prepared;
 pub(crate) use enqueue::SchedulerHealth;
 pub use enqueue::{JobConnection, Jobs};
+pub use group::{Batch, BatchEnqueued, Chain, ChainInfo};
 #[doc(hidden)]
 pub use registry::JobRegistration;
 /// `#[job(name = "..", ..)]` on an `impl Job for T` block: see [`Job`].
@@ -402,6 +405,28 @@ impl<J> Enqueue<J> {
             scheduled_for: None,
             brake: true,
         }
+    }
+}
+
+impl<J> Enqueue<J> {
+    /// The job and its options apart, for a group that keeps the options and the args.
+    pub(crate) fn split(self) -> (J, Enqueue<()>) {
+        let options = Enqueue {
+            job: (),
+            delay: self.delay,
+            run_at: self.run_at,
+            priority: self.priority,
+            queue: self.queue,
+            attempts: self.attempts,
+            timeout: self.timeout,
+            key: self.key,
+            scope: self.scope,
+            expire_after: self.expire_after,
+            schedule: self.schedule,
+            scheduled_for: self.scheduled_for,
+            brake: self.brake,
+        };
+        (self.job, options)
     }
 }
 
@@ -936,6 +961,30 @@ pub enum QueueError {
     UnknownJob(String),
     #[error("job args do not serialize: {0}")]
     Encode(#[source] serde_json::Error),
+    #[error(
+        "the chain is {bytes} bytes; jobs.max_args_bytes is {max}: keep the data in a table and \
+         pass its id"
+    )]
+    ChainTooLarge { bytes: usize, max: usize },
+    #[error("a chain has 1 to 100 steps; this one has {steps}")]
+    ChainSteps { steps: usize },
+    #[error(
+        "the callbacks of the batch are {bytes} bytes; jobs.max_args_bytes is {max}: keep the \
+         data in a table and pass its id"
+    )]
+    BatchTooLarge { bytes: usize, max: usize },
+    #[error("{job}: {option} is more than 100 years, too far for a job of a chain or a batch")]
+    TooFar {
+        job: &'static str,
+        option: &'static str,
+    },
+    #[error("batch name `{0}` is not valid: 1 to 100 of a-z, 0-9, `_`, `.`, `:` and `-`")]
+    BatchName(String),
+    #[error("{job}: {option} does not apply inside a chain or a batch")]
+    NotInGroup {
+        job: &'static str,
+        option: &'static str,
+    },
     #[error(transparent)]
     Database(sea_orm::DbErr),
 }

@@ -28,6 +28,14 @@ description: "Add or change background work in an RWFW app: a job (#[job]), an e
      waits. Never `snooze`, sleep or retry by hand for a provider's limit (the `rwfw-limits` skill);
    - work on a timer is a schedule (the `rwfw-schedule` skill); a job that enqueues its own next run is
      only for an interval that depends on the data. Never a `tokio::spawn` loop in `build_app`;
+   - work that has an order or a count is a chain or a batch, not a job that enqueues the next by hand:
+     `state.jobs.chain_in(&db, Chain::new().then(a).then(b).catch(c))` when each step needs the one before
+     (the next is born when the one before ends well, in the transaction of its completion; a dead step
+     stops it and sends the `catch`), and `state.jobs.batch_in(&db, Batch::new("name").add_many(..).then(a)
+     .catch(b).finally(c))` when all run in parallel and something follows the count. There is no data
+     between steps: each writes to the app's table and the next reads it by id. Only `unique = "active"`,
+     no `.scope(..)`, `debounce` or `throttle` inside a group; a fan-out across tenants is one batch per
+     tenant. `rwfw jobs batches`, `batch <id>` and `cancel --batch <id>` look at them;
    - `main.rs` calls `rwfw_core::process::run`; the roles are `web`, `worker` and `all`;
    - a test uses `let jobs = app.jobs();` with `jobs.run_due()`, `jobs.perform(job)` and the
      `assert_enqueued*` asserts (`assert_waiting()` for a job a budget or a limit refused); a fake service

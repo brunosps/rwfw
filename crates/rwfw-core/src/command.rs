@@ -16,7 +16,7 @@
 //! - `migrate:rollback [--step N] [--force]` undoes the last batch, or the last N migrations.
 //!   With `env: production` it only lists them, unless `--force`.
 //! - `jobs:status`, `jobs:list`, `jobs:show`, `jobs:retry`, `jobs:cancel`, `jobs:pause`,
-//!   `jobs:resume` and `jobs:purge` look at and fix the job queue (`docs/JOBS.md`).
+//!   `jobs:resume`, `jobs:purge`, `jobs:batches` and `jobs:batch` look at and fix the job queue (`docs/JOBS.md`).
 //! - `schedule:list`, `schedule:show`, `schedule:run`, `schedule:pause`, `schedule:resume` and
 //!   `schedule:forget` look at and steer the schedules, from their rows (`docs/SCHEDULE.md`).
 //! - `cache:clear` and `cache:prune` empty the `database` driver's cache (`docs/CACHE.md`).

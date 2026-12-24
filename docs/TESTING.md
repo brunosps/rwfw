@@ -866,6 +866,26 @@ async fn a_failing_receipt_retries_then_dies(app: TestApp) {
   before the boot, so `state.get::<T>()` in a handler and `ctx.get::<T>()` in a job get the fake.
   `another_instance` gets the same fakes. A fake of a type the app never provided fails the boot: provide
   the exact type the app gets, such as `Arc<dyn MailBackend>`.
+- **Chains and batches** ([JOBS.md](JOBS.md#chains)). `drain()` runs a whole chain when its steps have no
+  `delay`; a step with a `delay` waits for its time, so `app.travel(..)` first. Past 1000 attempts `drain()`
+  fails, so for a batch of more than 1000 members check the rows of `rwfw_jobs`. The report's `names()` has the
+  order of the steps, and `cancelled()` counts the attempts that left a job cancelled. `jobs.batch(id)` returns
+  a `BatchInfo { name, total, pending, completed, failed, cancelled, caught, cancelled_at, finished }`, and
+  `assert_batch_finished(id)` and `assert_batch_open(id)` check the end. `assert_chained::<A, B>()` checks
+  that a job `A` has `B` as the next step of its chain.
+
+  ```rust
+  let made = state.jobs.batch_in(&db, Batch::new("import").add_many(rows).then(ImportDone { import })).await?;
+  jobs.drain().await.assert_all_completed();
+  jobs.assert_batch_finished(&made.id).await;
+  assert_eq!(jobs.batch(&made.id).await.completed, 50);
+  ```
+
+  What a failed parent leaves, in a chain or a batch, is atomic only on Postgres: a test of "the parent that
+  fails leaves no next step", of "two workers finish the last members together and the `then` runs once"
+  (`start_worker()` twice), of `cancel_batch_in` with members ending at the same time, and of the `DELETE` of
+  `completed_hours = 0` that still counts, runs only when `RWFW_TEST_DATABASE_URL` is set. On SQLite the
+  request's connection commits each command, so those cases do not exist there.
 - **The transaction**, as in the worker. On Postgres each job runs in its transaction: what it writes
   through `ctx.db()` commits with its completion and goes back when it fails, `ctx.db().commit()` ends it
   early, and the scope's settings are in it (`rwfw.tenant_id`, `rwfw.user_id`, the role of an unscoped

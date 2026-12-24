@@ -65,6 +65,11 @@ pub(crate) struct NewJob {
     /// The schedule that enqueued the job, and the time it was for (R20).
     pub schedule: Option<String>,
     pub scheduled_for: Option<DateTime<Utc>>,
+    /// The chain this job is a step of, as stored (R28).
+    pub chain: Option<serde_json::Value>,
+    /// The batch this job is a member of, and still owes a count to. A step that continues a
+    /// chain already counted is born without one: it runs on its own.
+    pub batch_id: Option<String>,
 }
 
 /// What an insert of the plain or unique form gave.
@@ -112,6 +117,19 @@ pub(crate) struct Claimed {
     pub attempted_at: DateTime<Utc>,
     pub schedule: Option<String>,
     pub scheduled_for: Option<DateTime<Utc>>,
+    /// The chain column as the claim read it: what `complete` clears and the next step carries.
+    pub chain: Option<serde_json::Value>,
+    /// The batch the job still owes a count to: `None` for a job outside a batch, and for a
+    /// member that was already counted (a retry of it runs on its own).
+    pub batch: Option<String>,
+}
+
+impl Claimed {
+    /// Whether the job's end has to go through the group's settle: it is a chain step or an
+    /// uncounted batch member.
+    pub(crate) fn grouped(&self) -> bool {
+        self.chain.is_some() || self.batch.is_some()
+    }
 }
 
 /// The fence of every transition after the claim: the run that owns the row. The reaper fences
@@ -184,6 +202,94 @@ pub(crate) struct DeadRow {
     pub runs: i32,
 }
 
+/// A waiting job that died without running (`expired`, `off`, `unknown_kind`): its hook row, and
+/// what the group needs.
+#[derive(Debug, Clone)]
+pub(crate) struct ColdDead {
+    pub row: DeadRow,
+    pub chain: Option<serde_json::Value>,
+    /// The batch it owed a count to, `None` once counted or outside a batch. The statement
+    /// that killed it marked it counted.
+    pub batch: Option<String>,
+}
+
+/// The row of a batch, as `batch_in` inserts it once its members are in.
+#[derive(Debug, Clone)]
+pub(crate) struct NewBatch {
+    pub id: String,
+    pub name: String,
+    pub tenant: String,
+    pub user: Option<String>,
+    pub values: Option<serde_json::Value>,
+    pub total: i64,
+    pub callbacks: Option<serde_json::Value>,
+    /// No member went in: the batch is finished the moment it exists.
+    pub finished: bool,
+}
+
+/// How many members of a batch ended, by how.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Tally {
+    pub completed: i64,
+    pub failed: i64,
+    pub cancelled: i64,
+}
+
+impl Tally {
+    pub(crate) fn total(&self) -> i64 {
+        self.completed + self.failed + self.cancelled
+    }
+}
+
+/// A batch after a count: what decides its callbacks.
+#[derive(Debug, Clone)]
+pub(crate) struct Counted {
+    pub pending: i64,
+    pub completed: i64,
+    pub total: i64,
+    pub cancelled_at: bool,
+    /// This count made the first failure: the `catch` fires.
+    pub fire_catch: bool,
+    pub callbacks: Option<serde_json::Value>,
+}
+
+/// A member that ended and was not counted: the sweep's find.
+#[derive(Debug, Clone)]
+pub(crate) struct Unsettled {
+    pub id: i64,
+    pub state: String,
+    /// A chain with steps still to run: a completion by a worker that did not advance it.
+    pub unfinished_chain: Option<String>,
+}
+
+/// A batch's row, for the test harness.
+#[derive(Debug, Clone)]
+pub(crate) struct BatchRow {
+    pub name: String,
+    pub total: i64,
+    pub pending: i64,
+    pub completed: i64,
+    pub failed: i64,
+    pub cancelled: i64,
+    pub caught: bool,
+    pub cancelled_at: Option<DateTime<Utc>>,
+    pub finished: bool,
+}
+
+pub(crate) fn batch_row_from(row: &QueryResult) -> Result<BatchRow, DbErr> {
+    Ok(BatchRow {
+        name: row.try_get("", "name")?,
+        total: get_int(row, "total")?,
+        pending: get_int(row, "pending")?,
+        completed: get_int(row, "completed")?,
+        failed: get_int(row, "failed")?,
+        cancelled: get_int(row, "cancelled")?,
+        caught: get_time(row, "caught_at")?.is_some(),
+        cancelled_at: get_time(row, "cancelled_at")?,
+        finished: get_time(row, "finished_at")?.is_some(),
+    })
+}
+
 /// A running job whose lease lapsed, for the reaper.
 #[derive(Debug, Clone)]
 pub(crate) struct Lapsed {
@@ -195,6 +301,15 @@ pub(crate) struct Lapsed {
     pub max_attempts: Option<i32>,
     pub worker_id: Option<String>,
     pub cancel_requested: bool,
+    pub chain: Option<serde_json::Value>,
+    /// As in [`Claimed::batch`].
+    pub batch: Option<String>,
+}
+
+impl Lapsed {
+    pub(crate) fn grouped(&self) -> bool {
+        self.chain.is_some() || self.batch.is_some()
+    }
 }
 
 /// A row of `rwfw_job_queues`.
@@ -280,6 +395,16 @@ pub(crate) fn sqlstate(error: &DbErr) -> Option<String> {
     }
 }
 
+/// SQLSTATEs of a lock that was not got: `lock_timeout` (55P03), a deadlock (40P01) and a
+/// serialization failure (40001). Nobody's fault but the moment's: the work is tried again.
+pub(crate) fn is_lock_code(code: &str) -> bool {
+    matches!(code, "55P03" | "40P01" | "40001")
+}
+
+pub(crate) fn is_lock_error(error: &DbErr) -> bool {
+    sqlstate(error).is_some_and(|code| is_lock_code(&code))
+}
+
 /// A unique index refused the row: 23505, or SQLite's constraint codes.
 pub(crate) fn is_unique_violation(error: &DbErr) -> bool {
     match sqlstate(error).as_deref() {
@@ -293,6 +418,7 @@ pub(crate) fn is_missing_table(text: &str) -> bool {
     let table = (text.contains("rwfw_jobs")
         || text.contains("rwfw_job_queues")
         || text.contains("rwfw_job_throttles")
+        || text.contains("rwfw_job_batches")
         || text.contains("rwfw_schedules"))
         && (text.contains("does not exist") || text.contains("no such table"));
     // The columns of R20 on a database migrated up to R19.
@@ -423,6 +549,8 @@ pub(crate) fn claimed_from(row: &QueryResult) -> Result<Claimed, DbErr> {
         attempted_at: get_time_required(row, "attempted_at")?,
         schedule: row.try_get("", "schedule")?,
         scheduled_for: get_time(row, "scheduled_for")?,
+        chain: get_json(row, "chain")?,
+        batch: row.try_get("", "batch_id")?,
     })
 }
 
@@ -473,6 +601,8 @@ pub(crate) fn lapsed_from(row: &QueryResult) -> Result<Lapsed, DbErr> {
         max_attempts: get_int_opt(row, "max_attempts")?.map(|v| v as i32),
         worker_id: row.try_get("", "worker_id")?,
         cancel_requested: get_bool(row, "cancel")?,
+        chain: get_json(row, "chain")?,
+        batch: row.try_get("", "batch_id")?,
     })
 }
 
@@ -485,6 +615,8 @@ pub(crate) struct HookTarget {
     pub last_error: Option<String>,
     pub attempt: i32,
     pub sensitive: bool,
+    /// The dead row's `chain` holds a sensitive step's args: it goes with them.
+    pub chain_sensitive: bool,
 }
 
 pub(crate) fn hook_target(row: &QueryResult) -> Result<HookTarget, DbErr> {
@@ -495,5 +627,6 @@ pub(crate) fn hook_target(row: &QueryResult) -> Result<HookTarget, DbErr> {
         last_error: row.try_get("", "last_error")?,
         attempt: get_int(row, "attempt")? as i32,
         sensitive: get_bool(row, "sensitive")?,
+        chain_sensitive: get_bool(row, "chain_sensitive")?,
     })
 }

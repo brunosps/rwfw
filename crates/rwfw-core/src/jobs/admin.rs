@@ -17,7 +17,7 @@ use crate::clock::Clock;
 use crate::config::AppConfig;
 
 /// The commands, for the help of `command.rs`.
-pub(crate) const COMMANDS: [&str; 8] = [
+pub(crate) const COMMANDS: [&str; 10] = [
     "jobs:status",
     "jobs:list",
     "jobs:show",
@@ -26,6 +26,8 @@ pub(crate) const COMMANDS: [&str; 8] = [
     "jobs:pause",
     "jobs:resume",
     "jobs:purge",
+    "jobs:batches",
+    "jobs:batch",
 ];
 
 /// The longest args `jobs:list` prints.
@@ -117,7 +119,11 @@ impl Admin {
                 self.retry(&flags, out).await
             }
             "jobs:cancel" => {
-                let flags = Flags::parse(command, args, &[("--name", true), ("--state", true)])?;
+                let flags = Flags::parse(
+                    command,
+                    args,
+                    &[("--name", true), ("--state", true), ("--batch", true)],
+                )?;
                 self.cancel(&flags, out).await
             }
             "jobs:pause" | "jobs:resume" => {
@@ -138,6 +144,18 @@ impl Admin {
                 )?;
                 flags.no_positional(command)?;
                 self.purge(&flags, out).await
+            }
+            "jobs:batches" => {
+                let flags = Flags::parse(command, args, &[("--open", false), ("--name", true)])?;
+                flags.no_positional(command)?;
+                self.batches(&flags, out).await
+            }
+            "jobs:batch" => {
+                let flags = Flags::parse(command, args, &[])?;
+                let [id] = &flags.positional[..] else {
+                    anyhow::bail!("`jobs:batch` takes one batch id");
+                };
+                self.batch(id, out).await
             }
             other => anyhow::bail!("Unknown RWFW app command: {other}"),
         }
@@ -276,6 +294,12 @@ impl Admin {
         let sensitive = columns
             .iter()
             .any(|(column, value)| *column == "sensitive" && is_true(value.as_deref()));
+        // The chain and the batch have a query of their own: no args, only names.
+        let mut columns = columns;
+        if let Some(grouped) = dispatch!(db, grouped(db, id))? {
+            columns.push(("chain", Some(grouped.chain_line())));
+            columns.push(("batch", Some(grouped.batch_line())));
+        }
         let width = columns
             .iter()
             .map(|(column, _)| column.len())
@@ -338,6 +362,16 @@ impl Admin {
             match self.retry_one(*id, no_expire).await? {
                 Ok(queue) => {
                     writeln!(out, "Retried job #{id}")?;
+                    // Read after the retry, which counts a member that ended without a count: it
+                    // runs on its own as well as one the batch counted before.
+                    let counted = dispatch!(db, grouped(db, *id))?
+                        .and_then(|grouped| grouped.counted.then_some(grouped.batch_id).flatten());
+                    if let Some(batch) = counted {
+                        writeln!(
+                            out,
+                            "warning: job #{id} is counted by batch {batch}; it runs on its own"
+                        )?;
+                    }
                     queues.insert(queue);
                 }
                 Err(why) => {
@@ -384,6 +418,7 @@ impl Admin {
         // ran the job before would find the row final and send nothing.
         let mail = target.name.starts_with(crate::jobs::registry::MAIL_PREFIX);
         let tx = db.begin().await?;
+        crate::jobs::group::count_before_retry(&self.jobs, &tx, id).await?;
         let retried = dispatch!(&tx, retry(&tx, id, no_expire, now));
         if mail && matches!(retried, Ok(true)) {
             let at = self.jobs.clock().now();
@@ -422,6 +457,41 @@ impl Admin {
         let db = &self.db;
         let now = self.jobs.now();
         let reason = "cancelled by jobs:cancel";
+        if let Some(batch) = flags.value("--batch") {
+            flags.no_positional("jobs:cancel --batch")?;
+            for flag in ["--name", "--state"] {
+                if flags.has(flag) {
+                    anyhow::bail!("`{flag}` does not go with jobs:cancel --batch");
+                }
+            }
+            // The core says only whether the batch was there: the counts are the members that
+            // waited or ran just before, so a member that ended in between is counted anyway.
+            let live = dispatch!(db, batch_live(db, batch))?;
+            // A raw connection sees only the batches of no tenant; the CLI sees every tenant's,
+            // as the other commands do, so it goes through an unscoped transaction.
+            let tx = crate::scope::Scope::unscoped("rwfw jobs cancel --batch")
+                .begin(db)
+                .await?;
+            let found = self.jobs.cancel_batch_in(&tx, batch).await?;
+            if !found {
+                tx.rollback().await?;
+                anyhow::bail!("batch {batch} does not exist");
+            }
+            tx.commit().await?;
+            writeln!(
+                out,
+                "Cancelled {} waiting jobs of batch {batch}.",
+                thousands(live.waiting as u64)
+            )?;
+            if live.running > 0 {
+                writeln!(
+                    out,
+                    "Asked {} running jobs of batch {batch} to cancel.",
+                    thousands(live.running as u64)
+                )?;
+            }
+            return Ok(());
+        }
         if let Some(name) = flags.value("--name") {
             flags.no_positional("jobs:cancel --name")?;
             let state = flags.value("--state");
@@ -451,7 +521,7 @@ impl Admin {
         }
         let ids = flags.ids("jobs:cancel")?;
         if ids.is_empty() {
-            anyhow::bail!("jobs:cancel takes job ids, or --name");
+            anyhow::bail!("jobs:cancel takes job ids, --name or --batch");
         }
         let all = Filter {
             all: true,
@@ -472,6 +542,103 @@ impl Admin {
             anyhow::bail!("{missed} of {} jobs were not cancelled", ids.len());
         }
         Ok(())
+    }
+
+    async fn batches(&self, flags: &Flags, out: &mut impl Write) -> anyhow::Result<()> {
+        let db = &self.db;
+        let limit = 50; // As `jobs:list`.
+        let rows = dispatch!(
+            db,
+            batches(db, flags.has("--open"), flags.value("--name"), limit)
+        )?;
+        if rows.is_empty() {
+            writeln!(out, "No batches.")?;
+            return Ok(());
+        }
+        let mut table = vec![[
+            "ID".to_string(),
+            "NAME".into(),
+            "TOTAL".into(),
+            "PENDING".into(),
+            "FAILED".into(),
+            "CANCELLED".into(),
+            "CREATED".into(),
+            "FINISHED".into(),
+        ]];
+        for batch in rows {
+            table.push([
+                batch.id,
+                batch.name,
+                thousands(batch.total.max(0) as u64),
+                thousands(batch.pending.max(0) as u64),
+                thousands(batch.failed.max(0) as u64),
+                thousands(batch.cancelled.max(0) as u64),
+                time(batch.created_at),
+                batch.finished_at.map(time).unwrap_or_else(|| "-".into()),
+            ]);
+        }
+        print_table(&table, out)
+    }
+
+    async fn batch(&self, id: &str, out: &mut impl Write) -> anyhow::Result<()> {
+        let db = &self.db;
+        let Some(batch) = dispatch!(db, batch_line(db, id))? else {
+            anyhow::bail!("batch {id} does not exist");
+        };
+        let at = |at: Option<DateTime<Utc>>| at.map(time).unwrap_or_else(|| "-".into());
+        let callbacks = batch.callback_names();
+        let callbacks = if callbacks.is_empty() {
+            "-".to_string()
+        } else {
+            callbacks
+                .iter()
+                .map(|(which, name)| format!("{which}: {name}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let lines = [
+            ("id", batch.id.clone()),
+            ("name", batch.name.clone()),
+            ("total", batch.total.to_string()),
+            ("pending", batch.pending.to_string()),
+            ("completed", batch.completed.to_string()),
+            ("failed", batch.failed.to_string()),
+            ("cancelled", batch.cancelled.to_string()),
+            ("created_at", time(batch.created_at)),
+            ("caught_at", at(batch.caught_at)),
+            ("cancelled_at", at(batch.cancelled_at)),
+            ("finished_at", at(batch.finished_at)),
+            ("callbacks", callbacks),
+        ];
+        let width = lines.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+        for (name, value) in lines {
+            writeln!(out, "{name:width$}  {value}")?;
+        }
+        let members = dispatch!(db, batch_members(db, id, super::admin_groups::MEMBERS))?;
+        if members.is_empty() {
+            return Ok(());
+        }
+        writeln!(out)?;
+        writeln!(
+            out,
+            "The first {} members that did not complete:",
+            members.len()
+        )?;
+        let mut table = vec![[
+            "ID".to_string(),
+            "NAME".into(),
+            "STATE".into(),
+            "DEAD REASON".into(),
+        ]];
+        for member in members {
+            table.push([
+                member.id.to_string(),
+                member.name,
+                member.state,
+                member.dead_reason.unwrap_or_else(|| "-".into()),
+            ]);
+        }
+        print_table(&table, out)
     }
 
     async fn pause_or_resume(

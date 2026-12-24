@@ -276,6 +276,180 @@ is found through a function that returns `anyhow::Result` and through `.context(
   before it fails only when a job waits: the error says the `rwfw_jobs` table is older than this rwfw and
   to run `migrate`, and the job retries as after an error.
 
+## Chains
+
+A chain is a few jobs one after the other: the next is born when the one before ends well. Provisioning is the
+usual case, where each step needs the one before.
+
+```rust
+use rwfw_core::jobs::{Batch, Chain, Enqueue};
+
+// One after the other: the next is born when the one before ends well.
+state.jobs.chain_in(&db, Chain::new()
+    .then(ProvisionDomain { account })
+    .then(Enqueue::new(CreateMailboxes { account }).queue("provision"))
+    .then(SendWelcome { account })
+    .catch(ProvisionFailed { account })).await?;
+```
+
+**How it works.** The first step is a job as any other. It keeps the rest of the chain in a column of its row
+(`rwfw_jobs.chain`), and when it completes, the framework enqueues the next step in the transaction of the
+completion: both happen, or neither, so a retry of the step never duplicates the next one. There is no new job
+state. A step that writes through `ctx.db()` commits that with its completion and with the next step's birth.
+
+**The API.**
+- `Chain::new()`, then `.then(job)` for each step, a `Job` or an `Enqueue<J>` with its queue, priority, attempts,
+  timeout, `expire_after`, `delay` and the rest. From 1 to 100 steps.
+- `.catch(job)`, optional, and `.scope(scope)`, for the whole chain.
+- `state.jobs.chain_in(&conn, chain)` returns the `Enqueued` of the first step.
+- `ctx.chain()` returns `Option<ChainInfo { id, step, remaining }>`, for the log.
+
+Every step and the `catch` are checked and decided when the chain is made: the name must be registered, the queue
+known, the sizes inside `jobs.max_args_bytes`. The chain itself, which rides in the row, is under that limit too:
+past it, `QueueError::ChainTooLarge` says to keep the data in a table and pass its id. **There is no data between
+steps.** Each step writes to the app's table and the next reads it by id.
+
+**What does not apply inside a chain** (nor in a batch). One error, `QueueError::NotInGroup { job, option }`:
+- `.scope(..)` on a step, because the scope is the chain's; a job type declared `unscoped` changes only itself;
+- `debounce` and `throttle` on any job of the group, the `catch` included;
+- `unique = "pending"` on the first step: a retry would `supersede` it. Only `unique = "active"` holds;
+- `key` and `run_at` on the steps after the first, and `key` on a callback, which would mean nothing later.
+
+A `Duplicate` or `HeldByDead` on the first step leaves no chain. The next steps and the `catch` are enqueued
+with no key, so the type's `unique` rule, `"pending"` included, does not apply to them.
+
+Other refusals when the chain is made: `QueueError::ChainSteps` for no step or more than 100, and
+`QueueError::TooFar` for a `delay` or an `expire_after` of more than 100 years on any job of a chain or a batch.
+
+**Failure, cancellation and retry.**
+- A step that dies, for any `dead_reason` (expired, `off` and `unknown_kind` too), stops the chain. The `catch`
+  is enqueued in the transaction of the death, and the type's `on_dead` runs as always. The `catch` goes out once
+  per chain, even after a retry and a second death.
+- A cancelled step stops the chain **without** the `catch`. So does a `supersede`, a step that answers `Ok` after
+  a cancel was asked of it, and a step of a cancelled batch.
+- `rwfw jobs retry` of a dead step keeps the chain: if the step ends well, the chain goes on from there. A
+  chain that has a `sensitive` step does not survive its row's death (see below), so the retried step runs by
+  itself, and the CLI cannot tell it from a job that never had a chain.
+- A step that completes but cannot get the lock of its batch's row in 5 s (or meets a deadlock) goes back with its
+  attempt given back, up to `jobs.max_releases`, and runs again: its `ctx.db()` work was undone with it.
+
+**`sensitive`.** The args of a sensitive step ride in the chain until the step is born. A job that is sensitive
+(a mail's is, by default) clears its args when it ends, and the chain goes where its args go: when a step, or
+the `catch`, that still waits is sensitive, the column is cleared with the row that dies or completes.
+`rwfw jobs show` prints only the names of the steps, never their args.
+
+**The scope.** The chain takes the scope of the connection that makes it, or the one of `.scope(..)`, and every
+step and the `catch` run with it, as in [Enqueueing](#enqueueing).
+
+**The CLI.** `rwfw jobs show <id>` has a `chain` line: the chain's id, the step, the names of the steps to come
+and of the `catch`.
+
+**In tests,** `drain()` runs a whole chain when the steps have no `delay`. A step with a `delay` waits for its
+time: `app.travel(..)` first. `drain()` stops at 1000 attempts, so a very long chain of loops fails there.
+
+## Batches
+
+A batch is many jobs at once, with a count and callbacks: an import of rows, a mail to each of a list.
+
+```rust
+// In parallel, with a count and callbacks.
+let batch = state.jobs.batch_in(&db, Batch::new("import")
+    .add_many(rows.iter().map(|row| ImportRow { import, row: row.id }))
+    .then(ImportDone { import })        // every member that went in completed
+    .catch(ImportHadErrors { import })  // the first one died for good
+    .finally(ImportClosed { import })).await?;  // every one ended, however
+```
+
+**How it works.** A batch is a row of `rwfw_job_batches` with counters (`total`, `pending`, `completed`,
+`failed`, `cancelled`), and its members are jobs that know their `batch_id`. Each member that ends counts
+once, in the transaction of its own transition, and the same transaction enqueues the callback the count
+calls for. The callbacks are jobs of the app; they go in once.
+
+**The API.**
+- `Batch::new(name)` (1 to 100 of `a-z`, `0-9`, `_`, `.`, `:` and `-`; else `QueueError::BatchName`) with
+  `.add(job)`, `.add_many(iter)` and `.add_chain(chain)`, which counts the chain as one member. The chain takes
+  the batch's scope and has no `.scope(..)` of its own.
+- `.then(job)`, `.catch(job)` and `.finally(job)`, all optional, and `.scope(scope)`.
+- `state.jobs.batch_in(&conn, batch)` returns `BatchEnqueued { id, added, duplicates }`. The batch's row and
+  its members go in one transaction; the inserts go 1000 at a time. A member that a `unique = "active"` job
+  already holds is not added and is not counted (`duplicates`).
+- `state.jobs.cancel_batch_in(&conn, id)` returns whether the caller's scope has such a batch.
+- `ctx.batch_id()` is the id of the batch a member still owes a count to, for the log.
+
+**The callbacks.**
+- `catch` goes out when `failed` goes from 0 to 1.
+- `then` goes out when every member has ended and all of them completed, and the batch was not cancelled.
+- `finally` goes out when every member has ended, whatever happened.
+
+There is **no order between `catch` and `finally`** when the last death calls for both. A member that answers
+`JobError::cancel(..)` counts as `cancelled`, not as a failure: the `then` does not run. A batch with no member
+(empty, or every member a duplicate) runs `then` and `finally` at once, in the transaction of `batch_in`.
+
+**A chain inside a batch.** `.add_chain(chain)` counts as one member. A step that hands over to the next does
+not touch the count; the last step, or the one that stops the chain, counts. A batch cancelled before a step
+completes stops the chain, which counts as `cancelled`. A batch inside a chain is not supported: the `then` of
+the batch goes on with the work.
+
+**What does not apply inside a batch.** The same as in a chain ([above](#chains)): `.scope(..)` on a member,
+`debounce` and `throttle` anywhere, `unique = "pending"` on a member, `key` on a callback. The callbacks have no
+key, so the type's `unique` rule does not apply to them.
+
+**Failure, cancellation and retry.**
+- A member that dies counts as `failed`, once. The other members keep running: `cancel_batch_in` is what
+  stops them.
+- `cancel_batch_in(&conn, id)` writes `cancelled_at`, asks the running members to stop, and cancels the waiting
+  ones and counts them. `then` does not run; `finally` runs when the last member ends. A caller sees only its
+  tenant's batches. On Postgres the cancel runs on the framework's connection, as `cancel_in` does, not in the
+  caller's transaction: a rollback of the caller does not undo it, and the batch must be committed already.
+- `rwfw jobs retry` of a member runs it by itself when the batch counted it already, and also when it ended
+  without a count yet (cancelled while waiting, before the maintenance saw it): the retry counts it first. The
+  batch's counters do not change after that, and the CLI says so. A finished batch is not reopened.
+
+**`sensitive` and the scope.** The members, the callbacks and the batch row take the batch's scope (the
+connection's, or `.scope(..)`). A sensitive member clears its args as always. The
+callbacks wait in the batch row: the `catch` and the `then` leave it at the first death, the `then` at a cancel,
+and the rest when the batch finishes. Together they fit in `jobs.max_args_bytes` (`QueueError::BatchTooLarge`).
+`rwfw jobs batch` prints names only.
+
+**A fan-out across tenants** is one batch per tenant, since a batch has one scope:
+
+```rust
+for tenant in tenants {
+    let scope = Scope::new().tenant(&tenant);
+    let tx = scope.begin(&state.db).await?;
+    state.jobs.batch_in(&tx, Batch::new("month-close")
+        .add_many(accounts_of(&tx).await?.into_iter().map(|account| CloseAccount { account }))
+        .finally(MonthClosed { tenant: tenant.clone() })).await?;
+    tx.commit().await?;
+}
+```
+
+**SQLite.** A batch holds the one connection while its members go in, so a big batch stalls the app's writes for
+that time: a few thousand members at most, and more in several batches. A `batch_in` made from inside a
+running job commits by itself there, so a retry of that job makes the batch twice.
+
+**Retention.** The maintenance deletes a finished batch's row after `jobs.batch_days` (7; with 0, on the next
+round), 1000 at a time. The members follow the retention of jobs ([Operating](#operating)). A member never
+counted is not purged. A worker older than alpha.30 that completes a chain's step stops that chain: the
+maintenance counts the step as `failed` and logs it, and closes a batch whose members it finds gone.
+
+**The CLI.**
+
+| Command | What it does |
+|---|---|
+| `rwfw jobs batches [--open] [--name n]` | ID, NAME, TOTAL, PENDING, FAILED, CANCELLED, CREATED and FINISHED; the newest first |
+| `rwfw jobs batch <id>` | the counters and times, the callbacks (names only) and the first 20 members that did not complete, with their `dead_reason` |
+| `rwfw jobs cancel --batch <id>` | `cancel_batch_in`: says how many waiting members were cancelled and how many running ones were asked to stop; no `--yes`, as `cancel` has none |
+| `rwfw jobs show <id>` | has a `batch` line: the batch's id and name, and whether the row was already counted |
+
+**In tests,** `app.jobs().batch(id)` returns the counters, `assert_batch_finished(id)` and
+`assert_batch_open(id)` check it, and `drain()` stops at 1000 attempts, so for more members check the rows
+([TESTING.md](TESTING.md#jobs)). A step of a chain with a `delay` needs `app.travel(..)`.
+
+The dogfood's `/demo/batch` (`crates/modules/demo/src/batch.rs`) runs a chain of three steps and a batch of 50
+jobs with `then`, `catch` and `finally`, and shows the counters live on the page, as
+[Progress on a live page](#progress-on-a-live-page) does.
+
 ## Roles, the process and the shutdown
 
 `main.rs` hands the process to `rwfw_core::process::run`:
@@ -392,9 +566,11 @@ Not a `tokio::spawn` loop in `build_app`: it would run in the `web` role and in 
 | `rwfw jobs cancel <id>..` or `--name n [--state available]` | cancel the waiting ones, ask the running ones to stop; also how orphan names go |
 | `rwfw jobs pause <queue> \| --all [--reason ..]`, `rwfw jobs resume ..` | drain without stopping: a queue drained when `status` shows `drained` |
 | `rwfw jobs purge --state dead [--name n] --before 7d [--yes]` | delete in batches |
+| `rwfw jobs batches`, `rwfw jobs batch <id>`, `rwfw jobs cancel --batch <id>` | the batches ([Batches](#batches)) |
 
 A retry is refused while another job holds the key, when a sensitive job's args are gone, and while the
-dead job's `on_dead` waits.
+dead job's `on_dead` waits. It warns, and still retries, a member that a batch counted already
+(`counted by batch <id>; it runs on its own`).
 
 **Retention.** The maintenance (every `maintenance_secs`) deletes completed and cancelled jobs after
 `retention.completed_hours` and `cancelled_hours` (24 h), and dead ones after `retention.dead_days` (14). It

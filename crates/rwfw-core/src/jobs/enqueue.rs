@@ -228,9 +228,9 @@ impl std::fmt::Debug for Jobs {
 
 /// An enqueue checked and ready for its SQL.
 pub(crate) struct Prepared {
-    name: &'static str,
-    dedupe: Dedupe,
-    job: NewJob,
+    pub(super) name: &'static str,
+    pub(super) dedupe: Dedupe,
+    pub(super) job: NewJob,
 }
 
 impl Prepared {
@@ -241,13 +241,16 @@ impl Prepared {
 }
 
 /// What one insert did, and the queue to wake when the job went in `available`.
-struct Outcome {
-    enqueued: Enqueued,
-    available: bool,
+pub(super) struct Outcome {
+    pub(super) enqueued: Enqueued,
+    pub(super) available: bool,
 }
 
 /// How many times an insert is tried again when the job that held its key ended in between.
 const KEY_TRIES: usize = 3;
+
+/// The most jobs of one `INSERT`: `enqueue_many_in` and a batch's members go in slices of this.
+pub(crate) const SLICE: usize = 1000;
 
 impl Jobs {
     pub(crate) fn new(
@@ -349,6 +352,29 @@ impl Jobs {
         Ok(outcome.enqueued)
     }
 
+    /// The session's tenant against the tenant of each job that inherits it: the guard of an
+    /// insert that has none of its own (a plain set in one statement, a chain's later steps, a
+    /// batch's members and callbacks). Postgres only; the first mismatch refuses them all.
+    pub(super) async fn guard_tenants<C: ConnectionTrait>(
+        &self,
+        conn: &C,
+        jobs: &[(String, &'static str)],
+    ) -> Result<(), QueueError> {
+        if jobs.is_empty() {
+            return Ok(());
+        }
+        let Some(session) = dispatch!(conn, session_tenant(conn))? else {
+            return Ok(());
+        };
+        match jobs.iter().find(|(tenant, _)| *tenant != session) {
+            Some((_, job)) => Err(QueueError::TenantMismatch {
+                tenant: session,
+                job,
+            }),
+            None => Ok(()),
+        }
+    }
+
     /// Insert prepared jobs without a key (`Dedupe::None`) in `connection`, 1000 to a statement,
     /// and wake their queues at the commit: their ids, in order.
     pub(crate) async fn enqueue_prepared_many<C: ConnectionTrait + TransactionTrait>(
@@ -357,9 +383,15 @@ impl Jobs {
         prepared: &[&Prepared],
     ) -> Result<Vec<i64>, QueueError> {
         let now = self.now();
+        let guarded: Vec<(String, &'static str)> = prepared
+            .iter()
+            .filter(|p| !p.job.guard_free)
+            .map(|p| (p.job.tenant.clone(), p.name))
+            .collect();
+        self.guard_tenants(connection, &guarded).await?;
         let mut out = Vec::with_capacity(prepared.len());
         let mut wake: Vec<String> = Vec::new();
-        for batch in prepared.chunks(1000) {
+        for batch in prepared.chunks(SLICE) {
             debug_assert!(batch.iter().all(|p| matches!(p.dedupe, Dedupe::None)));
             let rows: Vec<NewJob> = batch.iter().map(|p| p.job.clone()).collect();
             let ids = dispatch!(connection, insert_many(connection, &rows, now))?;
@@ -406,6 +438,10 @@ impl Jobs {
     /// `debounce`), and the keys go in order, so two of these at once do not deadlock. The
     /// results follow the order given, as calls one by one would: the first job of a key gets
     /// `New` (or what the key's state gives), the later ones `Duplicate` or `Merged`.
+    ///
+    /// On Postgres up to 1000 plain jobs go in one statement; on SQLite each goes in a statement of
+    /// its own. More than that, or jobs under a rule, go in several statements: they run in a
+    /// transaction (a savepoint inside one), so a failure leaves none of them.
     pub async fn enqueue_many_in<C: JobConnection, J: Job>(
         &self,
         conn: &C,
@@ -420,24 +456,65 @@ impl Jobs {
             return Ok(Vec::new());
         }
         let connection = conn.__connection();
+        // One statement a slice on Postgres, one a job on SQLite: more than one is a transaction.
+        let several = if matches!(prepared[0].dedupe, Dedupe::None) {
+            prepared.len() > SLICE
+                || (prepared.len() > 1
+                    && connection.get_database_backend() != sea_orm::DatabaseBackend::Postgres)
+        } else {
+            prepared.len() > 1
+        };
+        if !several {
+            return self.enqueue_set(connection, &prepared, J::NAME).await;
+        }
+        let tx = connection.begin().await?;
+        match self.enqueue_set(&tx, &prepared, J::NAME).await {
+            Ok(results) => {
+                tx.commit().await?;
+                Ok(results)
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// The statements of `enqueue_many_in`, on a connection that is already the transaction
+    /// they need.
+    async fn enqueue_set<C: ConnectionTrait + TransactionTrait>(
+        &self,
+        connection: &C,
+        prepared: &[Prepared],
+        name: &'static str,
+    ) -> Result<Vec<Enqueued>, QueueError> {
         let now = self.now();
         let mut results: Vec<Option<Enqueued>> = vec![None; prepared.len()];
         let mut wake: Vec<String> = Vec::new();
         let dedupe = prepared[0].dedupe;
         if matches!(dedupe, Dedupe::None) {
-            let rows: Vec<NewJob> = prepared.iter().map(|p| p.job.clone()).collect();
-            let ids = dispatch!(connection, insert_many(connection, &rows, now))?;
-            if ids.len() != rows.len() {
-                return Err(QueueError::Database(DbErr::Custom(format!(
-                    "enqueue_many_in: {} jobs went in of {}; a tenant guard refused the rest",
-                    ids.len(),
-                    rows.len()
-                ))));
-            }
-            for (index, (id, available)) in ids.into_iter().enumerate() {
-                results[index] = Some(Enqueued::New(JobId(id)));
-                if available {
-                    wake.push(prepared[index].job.queue.clone());
+            let guarded: Vec<(String, &'static str)> = prepared
+                .iter()
+                .filter(|p| !p.job.guard_free)
+                .map(|p| (p.job.tenant.clone(), p.name))
+                .collect();
+            self.guard_tenants(connection, &guarded).await?;
+            for (slice, batch) in prepared.chunks(SLICE).enumerate() {
+                let rows: Vec<NewJob> = batch.iter().map(|p| p.job.clone()).collect();
+                let ids = dispatch!(connection, insert_many(connection, &rows, now))?;
+                if ids.len() != rows.len() {
+                    return Err(QueueError::Database(DbErr::Custom(format!(
+                        "enqueue_many_in: {} jobs went in of {}; a tenant guard refused the rest",
+                        ids.len(),
+                        rows.len()
+                    ))));
+                }
+                for (index, (id, available)) in ids.into_iter().enumerate() {
+                    let index = slice * SLICE + index;
+                    results[index] = Some(Enqueued::New(JobId(id)));
+                    if available {
+                        wake.push(prepared[index].job.queue.clone());
+                    }
                 }
             }
         } else {
@@ -487,7 +564,7 @@ impl Jobs {
         tracing::debug!(
             target: TARGET,
             count = prepared.len(),
-            job.name = J::NAME,
+            job.name = name,
             "jobs enqueued"
         );
         self.wake(connection, wake.iter().map(String::as_str))
@@ -633,7 +710,7 @@ impl Jobs {
         self.prepare_value(source, registration.name, args, || key, enqueue)
     }
 
-    fn prepare_value<X>(
+    pub(super) fn prepare_value<X>(
         &self,
         source: Option<&Scope>,
         name: &'static str,
@@ -740,12 +817,19 @@ impl Jobs {
                 after_dead_secs: after_dead.map(|after| after.as_secs_f64()),
                 schedule: enqueue.schedule.clone(),
                 scheduled_for: enqueue.scheduled_for,
+                chain: None,
+                batch_id: None,
             },
         })
     }
 
     /// The brake: refuse when the watcher's last sample of `queue` is above `max_backlog`.
     fn check_backlog(&self, queue: &str) -> Result<(), QueueError> {
+        self.check_backlog_plus(queue, 0)
+    }
+
+    /// The brake for `extra` jobs that go in at once: the sample plus them, against the limit.
+    pub(super) fn check_backlog_plus(&self, queue: &str, extra: u64) -> Result<(), QueueError> {
         let limit = self.inner.config.max_backlog;
         if limit == 0 {
             return Ok(());
@@ -758,7 +842,7 @@ impl Jobs {
             .get(queue)
             .copied()
             .unwrap_or(0);
-        if waiting > limit {
+        if waiting.saturating_add(extra) > limit {
             return Err(QueueError::Backlog {
                 queue: queue.to_string(),
                 waiting: limit,
@@ -768,7 +852,7 @@ impl Jobs {
     }
 
     /// The SQL of one job, by its dedupe rule.
-    async fn insert<C: ConnectionTrait + TransactionTrait>(
+    pub(super) async fn insert<C: ConnectionTrait + TransactionTrait>(
         &self,
         conn: &C,
         prepared: &Prepared,
@@ -944,7 +1028,7 @@ fn hash_args(args: &serde_json::Value) -> String {
 
 /// The filter of a scoped connection: its scope's tenant, or every tenant when unscoped.
 /// `None` for a raw connection, which the driver reads from the session.
-async fn filter_of<C: JobConnection>(conn: &C) -> Result<Option<Filter>, QueueError> {
+pub(super) async fn filter_of<C: JobConnection>(conn: &C) -> Result<Option<Filter>, QueueError> {
     Ok(conn.__scope().map(|scope| Filter {
         all: scope.is_unscoped(),
         tenant: scope.tenant_id().unwrap_or_default().to_string(),

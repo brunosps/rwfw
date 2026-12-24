@@ -417,12 +417,12 @@ ganhou um device de mentira. O guia é `rwfw docs sockets`.
 |---|---|---|---|---|
 | R26 | Notificações: e-mail e banco (sininho ao vivo), opt-out e canal do app | R19, R22, R23, R24 | ✅ | [r26-notificacoes](specs/r26-notificacoes.md) |
 | R27 | Storage local/S3 com URLs assinadas e upload multipart | — | ✅ | [r27-storage](specs/r27-storage.md) |
-| R28 | Chains e batches de jobs | R19 | 🟨 | [r28-chains-batches](specs/r28-chains-batches.md) |
+| R28 | Chains e batches de jobs | R19 | ✅ | [r28-chains-batches](specs/r28-chains-batches.md) |
 | R29 | Workflows duráveis (`#[workflow]`, `run.step`, `run.sleep`) | R19, R20 | ⬜ | — |
 | R30 | Painel de filas em `/admin/queues` | R19, R28, R29 | ⬜ | — |
 | R31 | Feature flags no Postgres | R21 | ⬜ | — |
 | R32 | OpenTelemetry (requests, queries, jobs), com a contagem de queries por requisição nos testes e em dev | R19 | ⬜ | — |
-| R37 | O flash e os erros do formulário sobrevivem ao refresh de um stream: hoje somem quando o stream recarrega a página logo depois de um redirect (no boot, numa reconexão do bus, num gap) | R23 | 🟨 | [r28-chains-batches](specs/r28-chains-batches.md) |
+| R37 | O flash e os erros do formulário sobrevivem ao refresh de um stream: hoje somem quando o stream recarrega a página logo depois de um redirect (no boot, numa reconexão do bus, num gap) | R23 | ✅ | [r28-chains-batches](specs/r28-chains-batches.md) |
 
 O R26 ficou pronto e saiu na 0.1.0-alpha.28 em 21/12/2026. Uma notificação é uma struct com `#[notification]` no
 `notifications.rs` do módulo, que diz por quais canais sai (`via`): o banco, que é o sininho, o e-mail e os canais do
@@ -448,6 +448,35 @@ formulário que posta ao servidor usa o `storage::Form`, que grava em stream e t
 passou a ler o `_csrf` do corpo multipart. O `rwfw storage check` confere cada disco. O demo grava o CSV da
 exportação e tem `/demo/files`. O guia é `rwfw docs storage`.
 
+O R28 e o R37 ficaram prontos e saíram juntos na 0.1.0-alpha.30 em 23/12/2026.
+
+Chains e batches (R28):
+- `state.jobs.chain_in(&db, Chain::new().then(a).then(b).catch(c))` roda de 1 a 100 passos, um depois do outro. O
+  próximo passo nasce na transação da conclusão do anterior, por isso um retry não o duplica, e um passo morto para a
+  chain e manda o `catch` uma vez.
+- `state.jobs.batch_in(&db, Batch::new("import").add_many(..).then(..).catch(..).finally(..))` roda em paralelo, com
+  os contadores em `rwfw_job_batches`. Cada membro conta uma vez, na transação da sua última transição, e cada
+  callback sai uma vez.
+- `.add_chain(chain)` conta uma chain como um membro, e o `cancel_batch_in` para o resto.
+- A ordem dos locks é sempre a linha do membro e depois a do batch. A manutenção conta o que só ela vê, fecha um batch
+  cujos membros sumiram e apaga os batches terminados depois de `jobs.batch_days`.
+- A CLI ganhou `rwfw jobs batches`, `rwfw jobs batch <id>` e `rwfw jobs cancel --batch`. O demo tem `/demo/batch`.
+
+O flash no refresh (R37):
+- A página que mostra o flash o guarda 120 s sob uma chave, e o `<x-stream>` a manda de volta em `X-Rwfw-Flash`.
+- Assim, o refresh logo depois de um redirect reapresenta a mensagem e os erros, em vez de apagá-los.
+
+Na mesma alpha também saíram:
+- `RwfwApp::host(..)` e `RwfwApp::app_host(..)`, pedidos do clia studio;
+- os defeitos que o clia studio achou: o CSRF do SSO, o erro de template em produção, a `security:` que não lê e o
+  componente de módulo;
+- o assunto de e-mail por template e as cores e o celular do sino, pedidos do TripHost.
+
+**Ordem depois da alpha.30 (decisão de 23/12/2026):**
+- a onda 6 vem antes do resto da onda 5: R33, R34 e R35, e depois R29 a R32;
+- o R38 corre em paralelo ao R33;
+- o R39 vem depois do R35.
+
 ### Onda 6 — identidade e acesso
 
 | ID | Item | Depende de | Status | Spec |
@@ -456,6 +485,8 @@ exportação e tem `/demo/files`. O guia é `rwfw docs storage`.
 | R34 | Link mágico por e-mail: login sem senha, uso único, validade curta, só o hash guardado, limite por e-mail e por IP; serve ao convidado de fora | R21, R22 | ⬜ | — |
 | R35 | Tokens de API com escopo: Bearer por tenant e recurso, com papel ou permissões, nome, validade e último uso; mostrado uma vez, guardado como hash, revogável e rotacionável, limite por token, nunca no log | R17, R21, R33 | ⬜ | — |
 | R36 | SSO por tenant no banco: OIDC por organização (issuer, client id, secret cifrado), domínio de e-mail verificado que leva ao IdP certo, SSO obrigatório opcional | R17 | ⬜ | — |
+| R38 | Catálogo de mensagens por locale: os textos do framework e dos módulos em inglês por padrão, com override do app por locale; sem troca de idioma por usuário por ora | — | ⬜ | — |
+| R39 | 2FA por TOTP no mod-auth: app autenticador com códigos de recuperação, obrigatório por papel, e reconfirmação antes de ação sensível | R17 | ⬜ | — |
 
 ## Decisões por tema
 

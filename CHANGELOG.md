@@ -4,7 +4,7 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
-## 0.1.0-alpha.30 (unreleased)
+## 0.1.0-alpha.30 (2026-12-23)
 
 ### Added
 
@@ -14,6 +14,68 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
   or `*.` and a domain (any depth, not the apex); the `Host` header decides and `X-Forwarded-Host` is not read. A
   bad or repeated pattern stops `build_app`. `TestRequest::without_host()` sends no `Host`, and
   `.header("host", ..)` now names the host of a test request. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- Chains and batches of jobs ([docs/JOBS.md](docs/JOBS.md), "Chains" and "Batches"). `state.jobs.chain_in(&conn,
+  Chain::new().then(a).then(b).catch(c))` runs from 1 to 100 steps one after the other: the next is enqueued in the
+  transaction of the completion of the one before, so a retry never duplicates it, and a dead step stops the chain and
+  sends the `catch` once. `state.jobs.batch_in(&conn, Batch::new("name").add_many(..).then(a).catch(b).finally(c))`
+  runs jobs in parallel with a count in `rwfw_job_batches`: `then` when all completed, `catch` at the first death,
+  `finally` at the end; `.add_chain(chain)` counts a chain as one member and `cancel_batch_in(&conn, id)` stops the
+  rest. `ctx.chain()` and `ctx.batch_id()` are for the log. Inside a group only `unique = "active"` holds, and
+  `.scope(..)`, `debounce`, `throttle` and `unique = "pending"` (on the first step or a member) are
+  `QueueError::NotInGroup`. A chain that is too big is `QueueError::ChainTooLarge`, too many steps
+  `QueueError::ChainSteps`, callbacks too big `QueueError::BatchTooLarge`, a bad batch name `QueueError::BatchName`,
+  and a `delay` or `expire_after` of more than 100 years in a group `QueueError::TooFar`. A completion that cannot get
+  the batch's lock goes back with its attempt given back. Sensitive steps keep their args out of every row once they are gone. The maintenance
+  counts what only it can see (a waiting member cancelled by `jobs:cancel`), closes a batch whose members were
+  deleted, and deletes finished batches after `jobs.batch_days` (7). The worker does not start without the
+  migration. (R28)
+- `rwfw jobs batches [--open] [--name n]`, `rwfw jobs batch <id>` and `rwfw jobs cancel --batch <id>`; `rwfw jobs
+  show` has a `chain` and a `batch` line (names, never args), and `rwfw jobs retry` warns about a member the batch
+  counted already. (R28)
+- Test harness: `app.jobs().batch(id)` (`BatchInfo`), `assert_batch_finished(id)`, `assert_batch_open(id)`,
+  `assert_chained::<A, B>()` and `Ran::cancelled()`; `names()` has the order of a chain. See
+  [docs/TESTING.md](docs/TESTING.md). (R28)
+- The dogfood's `/demo/batch`: a chain of three steps and a batch of 50 jobs with `then`, `catch` and `finally`,
+  whose counters go live to the page. (R28)
+- The flash survives the refresh of a live page. The page that shows it keeps it for 120 s under a key, which
+  `<x-stream>` sends back in `X-Rwfw-Flash`, so the refresh that follows a boot, a deploy, a reconnection or a
+  message right after a redirect shows the message and the errors again instead of morphing them away. (R37)
+- Two core migrations: `202612230001_add_job_chains_and_batches` (R28) and `202612230002_add_shown_to_rwfw_flash`
+  (R37).
+- `RwfwApp::app_host(pattern)`: with at least one, a host that matches no `app_host` and no `host(..)` gets 421
+  Misdirected Request. IP literals, `localhost` and requests with no host still go to the app.
+- The router of `RwfwApp::host(..)` runs in the app's clock (the `TestApp`'s, with `travel`), next to `ClientIp`.
+- `<x-name>` finds a component in a module's `components/` folder, on disk or compiled in with `templates()`; the
+  app's own component of that name wins.
+- A mail can take its subject from a template: `<base>.subject.txt.j2`, with the same language fallback and
+  context as the body. It replaces the envelope's subject in the message, the ledger, the dev page and
+  `app.mail().render(..)`. An app can now translate the subjects of mod-auth's mails with
+  `auth/mail/<name>.subject.txt.j2`.
+- The bell's colors are CSS variables `--rwfw-bell-*`, each with the light color as its fallback, so a page can give
+  the panel a dark theme.
+
+### Changed
+
+- `enqueue_many_in` with more than 1000 jobs goes in several `INSERT`s of 1000, with one notice per queue, in
+  one transaction (a savepoint inside one). Up to 1000 is still one statement on Postgres; on SQLite, where each
+  job is a statement, more than one job now goes in a transaction, so a failure leaves none. (R28)
+- `AppConfig::security()` returns `anyhow::Result<SecurityConfig>`. Callers add `?`. An app whose `security:` has
+  a key of the wrong type now fails the boot where it used to run with the defaults (UPGRADING).
+
+### Fixed
+
+- `enqueue_many_in` of plain jobs checks the session's tenant on Postgres, as `enqueue_in` does: a job of another
+  tenant made from a tenant's transaction is `QueueError::TenantMismatch` instead of going in (UPGRADING).
+- CSRF: the exemption for SSO now applies only to `/auth/sso/`, not to any path with an `/sso/` segment. A form
+  post to `/o/acme/p/sso/save` is checked, and `_method` works on it.
+- A template error on a page shows its detail only in development; elsewhere the page is a plain 500 and the
+  detail stays in the log.
+- A `security:` section that does not read stops the boot with the error and the field, instead of falling back
+  to the defaults and dropping the configured CSP and HSTS.
+- The bell's panel fits the screen up to 30rem wide, instead of leaving through the left edge.
+- The time of an unread item in the bell reaches the AA contrast (4.64:1 instead of 4.44:1).
+- `GET /auth/email/change` sends `Cache-Control: no-store`, so the browser does not show the signed-in person's
+  address again on Back after a sign-out.
 
 ## 0.1.0-alpha.29 (2026-12-23)
 

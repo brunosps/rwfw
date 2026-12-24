@@ -279,7 +279,31 @@ fn an_older_table_says_to_run_migrate() {
         message
     );
     assert_eq!(
+        outdated("column \"chain\" of relation \"rwfw_jobs\" does not exist"),
+        message
+    );
+    assert_eq!(
+        outdated("table rwfw_jobs has no column named batch_id"),
+        message
+    );
+    assert_eq!(
+        outdated("relation \"public.rwfw_job_batches\" does not exist"),
+        "the rwfw_jobs table is missing: run the app's `migrate` command"
+    );
+    assert_eq!(
         outdated("relation \"public.rwfw_jobs\" does not exist"),
         "the rwfw_jobs table is missing: run the app's `migrate` command"
     );
+}
+
+/// The SQLSTATEs of a lock that was not got send a grouped completion back without a failure.
+#[test]
+fn a_lock_that_was_not_got_is_told_from_a_failure() {
+    use super::driver::is_lock_code;
+    for code in ["55P03", "40P01", "40001"] {
+        assert!(is_lock_code(code), "{code}");
+    }
+    for code in ["23505", "22001", "42P01", "57014", "08006", ""] {
+        assert!(!is_lock_code(code), "{code}");
+    }
 }

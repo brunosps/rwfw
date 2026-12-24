@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbErr, TransactionTrait};
 
 use super::driver::{self, Back, Fence, Lapsed, dispatch};
+use super::group::{self, End, Ended};
 use super::{DEAD_HOOK, DeadReason, Jobs, TARGET, backoff, human};
 
 /// The rows the reaper takes in one round.
@@ -31,10 +32,18 @@ pub(crate) async fn reap(
     let now = jobs.now();
     let tx = db.begin().await?;
     let rows = dispatch!(&tx, lapsed(&tx, now, REAP_BATCH))?;
+    // What the round owes its batches is counted at its end, in batch id order, after every
+    // member row is written: it holds no batch row while it still takes member rows.
+    let mut tallies = group::Tallies::default();
     let mut queues = BTreeSet::new();
+    let mut timed = false;
     for row in rows {
         if skip.is_some_and(|skip| skip.contains(&row.id)) {
             continue;
+        }
+        if row.grouped() && !timed {
+            group::lock_timeout(&tx).await?;
+            timed = true;
         }
         let savepoint = tx.begin().await?;
         let fence = Fence {
@@ -42,9 +51,11 @@ pub(crate) async fn reap(
             runs: row.runs,
             worker: None,
         };
-        match reap_one(jobs, &savepoint, &row, &fence).await {
+        let mut owed = None;
+        match reap_one(jobs, &savepoint, &row, &fence, &mut owed).await {
             Ok(queue) => {
                 savepoint.commit().await?;
+                tallies.add(owed);
                 if let Some(queue) = queue {
                     queues.insert(queue);
                 }
@@ -52,14 +63,33 @@ pub(crate) async fn reap(
             Err(error) if driver::is_unique_violation(&error) => {
                 savepoint.rollback().await?;
                 let savepoint = tx.begin().await?;
-                let newer = dispatch!(&savepoint, supersede(&savepoint, &fence, now))?;
-                savepoint.commit().await?;
-                if let Some(newer) = newer {
-                    tracing::info!(
-                        target: TARGET,
-                        "job #{} cancelled: superseded by job {newer}, which has newer args",
-                        row.id
-                    );
+                let count = row.batch.is_some();
+                let done = async {
+                    let newer = dispatch!(&savepoint, supersede(&savepoint, &fence, count, now))?;
+                    let mut owed = None;
+                    if newer.is_some() && row.grouped() {
+                        owed = settle(jobs, &savepoint, &row, End::Cancelled).await?;
+                    }
+                    Ok::<_, DbErr>((newer, owed))
+                }
+                .await;
+                match done {
+                    Ok((newer, owed)) => {
+                        savepoint.commit().await?;
+                        tallies.add(owed);
+                        if let Some(newer) = newer {
+                            tracing::info!(
+                                target: TARGET,
+                                "job #{} cancelled: superseded by job {newer}, which has newer \
+                                 args",
+                                row.id
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        savepoint.rollback().await?;
+                        tracing::warn!(target: TARGET, "the reaper left job #{}: {error}", row.id);
+                    }
                 }
             }
             Err(error) => {
@@ -68,8 +98,30 @@ pub(crate) async fn reap(
             }
         }
     }
+    group::apply(jobs, &tx, tallies).await?;
     tx.commit().await?;
     Ok(queues.into_iter().collect())
+}
+
+/// What the end of a lapsed job means for its chain and its batch.
+async fn settle(
+    jobs: &Jobs,
+    conn: &impl ConnectionTrait,
+    row: &Lapsed,
+    end: End,
+) -> Result<Option<(String, driver::Tally)>, DbErr> {
+    group::settle(
+        jobs,
+        conn,
+        Ended {
+            id: row.id,
+            end,
+            chain: row.chain.as_ref(),
+            batch: row.batch.as_deref(),
+        },
+        true,
+    )
+    .await
 }
 
 /// One lapsed job. The queue to wake, when it went back.
@@ -78,6 +130,7 @@ async fn reap_one(
     conn: &(impl ConnectionTrait + TransactionTrait),
     row: &Lapsed,
     fence: &Fence<'_>,
+    owed: &mut Option<(String, driver::Tally)>,
 ) -> Result<Option<String>, DbErr> {
     let config = jobs.config();
     let registry = jobs.registry();
@@ -111,21 +164,29 @@ async fn reap_one(
             DeadReason::Exhausted
         };
         let reason = reason.as_str();
-        if let Some((state, dead)) = dispatch!(conn, dead(conn, fence, reason, &error, hook, now))?
-            && state == "dead"
+        let count = row.batch.is_some();
+        if let Some((state, dead)) =
+            dispatch!(conn, dead(conn, fence, reason, &error, hook, count, now))?
         {
-            if hook {
+            let is_dead = state == "dead";
+            if is_dead && hook {
                 dispatch!(conn, insert_hook(conn, row.id, &dead, now))?;
                 jobs.wake(conn, [dead.queue.as_str()])
                     .await
                     .map_err(|error| DbErr::Custom(error.to_string()))?;
             }
-            tracing::error!(
-                target: TARGET,
-                "job #{} ({}) is dead ({reason}): {error}",
-                row.id,
-                row.name
-            );
+            if row.grouped() {
+                let end = if is_dead { End::Dead } else { End::Cancelled };
+                *owed = settle(jobs, conn, row, end).await?;
+            }
+            if is_dead {
+                tracing::error!(
+                    target: TARGET,
+                    "job #{} ({}) is dead ({reason}): {error}",
+                    row.id,
+                    row.name
+                );
+            }
         }
         return Ok(None);
     }
@@ -143,8 +204,12 @@ async fn reap_one(
         release: false,
         decode_failure: false,
     };
-    match dispatch!(conn, back(conn, fence, &back, now))? {
+    let count = row.batch.is_some();
+    match dispatch!(conn, back(conn, fence, &back, count, now))? {
         driver::BackDone::State(state) => {
+            if state == "cancelled" && row.grouped() {
+                *owed = settle(jobs, conn, row, End::Cancelled).await?;
+            }
             tracing::warn!(
                 target: TARGET,
                 "job #{} ({}) rescued ({state}, retry in {}): {error}",
@@ -163,6 +228,9 @@ async fn reap_one(
 pub(crate) async fn maintain(jobs: &Jobs, db: &DatabaseConnection) -> Result<(), DbErr> {
     expire(jobs, db).await?;
     purge(jobs, db).await?;
+    group::sweep(jobs, db).await?;
+    group::reconcile(jobs, db).await?;
+    group::retain(jobs, db).await?;
     let now = jobs.now();
     dispatch!(db, prune_throttles(db, now))?;
     turned_off(jobs, db).await?;
@@ -177,29 +245,35 @@ async fn expire(jobs: &Jobs, db: &DatabaseConnection) -> Result<(), DbErr> {
     loop {
         let now = jobs.now();
         let tx = db.begin().await?;
+        group::lock_timeout(&tx).await?;
         let rows = dispatch!(&tx, expiring(&tx, now, BATCH))?;
         let full = rows.len() as u32 >= BATCH;
+        let mut tallies = group::Tallies::default();
         for (id, name) in rows {
             let hook = jobs.registry().wants_hook(&name) && name != DEAD_HOOK;
             let savepoint = tx.begin().await?;
             let result = async {
+                let mut owed = None;
                 let error = "expired before it ran";
-                if let Some(row) = dispatch!(
+                if let Some(dead) = dispatch!(
                     &savepoint,
                     dead_waiting(&savepoint, id, "expired", error, hook, now)
-                )? && hook
-                {
-                    dispatch!(&savepoint, insert_hook(&savepoint, id, &row, now))?;
-                    jobs.wake(&savepoint, [row.queue.as_str()])
-                        .await
-                        .map_err(|error| DbErr::Custom(error.to_string()))?;
+                )? {
+                    if hook {
+                        dispatch!(&savepoint, insert_hook(&savepoint, id, &dead.row, now))?;
+                        jobs.wake(&savepoint, [dead.row.queue.as_str()])
+                            .await
+                            .map_err(|error| DbErr::Custom(error.to_string()))?;
+                    }
+                    owed = settle_cold(jobs, &savepoint, id, &dead, true).await?;
                 }
-                Ok::<_, DbErr>(())
+                Ok::<_, DbErr>(owed)
             }
             .await;
             match result {
-                Ok(()) => {
+                Ok(owed) => {
                     savepoint.commit().await?;
+                    tallies.add(owed);
                     tracing::error!(target: TARGET, "job #{id} ({name}) is dead (expired)");
                 }
                 Err(error) => {
@@ -208,6 +282,7 @@ async fn expire(jobs: &Jobs, db: &DatabaseConnection) -> Result<(), DbErr> {
                 }
             }
         }
+        group::apply(jobs, &tx, tallies).await?;
         tx.commit().await?;
         if !full || started.elapsed() > PURGE_BUDGET {
             return Ok(());
@@ -236,6 +311,49 @@ async fn purge(jobs: &Jobs, db: &DatabaseConnection) -> Result<(), DbErr> {
     Ok(())
 }
 
+/// A waiting job that died without running, with what follows for its chain and its batch.
+async fn settle_cold(
+    jobs: &Jobs,
+    conn: &impl ConnectionTrait,
+    id: i64,
+    dead: &driver::ColdDead,
+    defer: bool,
+) -> Result<Option<(String, driver::Tally)>, DbErr> {
+    if dead.chain.is_none() && dead.batch.is_none() {
+        return Ok(None);
+    }
+    group::settle(
+        jobs,
+        conn,
+        Ended {
+            id,
+            end: End::Dead,
+            chain: dead.chain.as_ref(),
+            batch: dead.batch.as_deref(),
+        },
+        defer,
+    )
+    .await
+}
+
+/// `dead_waiting` of one job without a hook, in a transaction of its own, so the `catch` of
+/// its chain and its count in its batch go with the death.
+async fn kill_waiting(
+    jobs: &Jobs,
+    db: &DatabaseConnection,
+    id: i64,
+    reason: &str,
+    error: &str,
+    now: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<(), DbErr> {
+    let tx = db.begin().await?;
+    group::lock_timeout(&tx).await?;
+    if let Some(dead) = dispatch!(&tx, dead_waiting(&tx, id, reason, error, false, now))? {
+        settle_cold(jobs, &tx, id, &dead, false).await?;
+    }
+    tx.commit().await
+}
+
 /// The waiting jobs of the types this app turns off (their `when`) become dead now, without a
 /// hook and with their sensitive args gone: the name is known, so they do not wait for
 /// `unknown_dead_hours`. The ledger's reconcile then marks a mail's row `failed`.
@@ -249,7 +367,9 @@ async fn turned_off(jobs: &Jobs, db: &DatabaseConnection) -> Result<(), DbErr> {
         let error =
             format!("job `{name}` is off in this app: its `when` is false for the app's config");
         for id in &ids {
-            dispatch!(db, dead_waiting(db, *id, "off", &error, false, now))?;
+            if let Err(failure) = kill_waiting(jobs, db, *id, "off", &error, now).await {
+                tracing::warn!(target: TARGET, "job #{id} was left waiting: {failure}");
+            }
         }
         tracing::warn!(
             target: TARGET,
@@ -289,10 +409,11 @@ async fn orphans(jobs: &Jobs, db: &DatabaseConnection) -> Result<(), DbErr> {
                     config.unknown_dead_hours
                 );
                 for id in &ids {
-                    dispatch!(
-                        db,
-                        dead_waiting(db, *id, "unknown_kind", &error, false, now)
-                    )?;
+                    if let Err(failure) =
+                        kill_waiting(jobs, db, *id, "unknown_kind", &error, now).await
+                    {
+                        tracing::warn!(target: TARGET, "job #{id} was left waiting: {failure}");
+                    }
                 }
                 if !ids.is_empty() {
                     tracing::error!(

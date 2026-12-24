@@ -530,6 +530,8 @@ pub struct JobsConfig {
     /// How many times a job may wait for a budget or a rate limit (`JobError::wait_until`),
     /// which spends no attempt and no snooze, before it dies.
     pub max_waits: u32,
+    /// Days a finished batch's row is kept (`0` removes it on the next maintenance round).
+    pub batch_days: u64,
     pub defaults: JobDefaults,
     pub retention: JobRetention,
 }
@@ -554,6 +556,7 @@ impl Default for JobsConfig {
             unknown_warn_mins: 10,
             unknown_dead_hours: 24,
             max_waits: 10_000,
+            batch_days: 7,
             defaults: JobDefaults::default(),
             retention: JobRetention::default(),
         }
@@ -1645,6 +1648,7 @@ mod tests {
             assert_eq!((jobs.max_releases, jobs.max_losses), (10, 3));
             assert_eq!(jobs.max_args_bytes, 65_536);
             assert_eq!((jobs.max_backlog, jobs.backlog_warn), (1_000_000, 10_000));
+            assert_eq!(jobs.batch_days, 7);
             assert_eq!(jobs.maintenance_secs, 30);
             assert_eq!((jobs.unknown_warn_mins, jobs.unknown_dead_hours), (10, 24));
             assert_eq!(
