@@ -1,0 +1,179 @@
+# The texts of the demo module in English: without `app.locale` they are what its pages have
+# always written, byte for byte. A literal `{` is written `{{`.
+demo:
+
+  batch:
+    title: "Chains and batches"
+    intro: |-
+      A chain is one job after the other: the next is born when the one before ends well, and the
+            <code>catch</code> goes out if one dies. A batch is many jobs at once, counted, with a
+            <code>then</code> when all completed, a <code>catch</code> at the first death and a
+            <code>finally</code> at the end. Each job writes its line and publishes on
+            <code>demo.batches.{{id}</code>; this page listens with <code>&lt;x-stream&gt;</code> and counts again.
+    run_chain: "Run a chain"
+    chain_hint: "three steps and a <code>catch</code>"
+    run_batch: "Run a batch"
+    make_fail: "make one fail"
+    heading_batch: "Run #{id}, a batch:"
+    heading_chain: "Run #{id}, a chain:"
+    ended: "ended"
+    running: "running"
+    total: "total <strong id=\"batch-total\">{n}</strong>"
+    pending: "pending <strong id=\"batch-pending\">{n}</strong>"
+    completed: "completed <strong id=\"batch-completed\">{n}</strong>"
+    failed: "failed <strong id=\"batch-failed\">{n}</strong>"
+    ran: "ran: {names}"
+    no_callback: "no callback yet"
+    counters: "The core's counters: <code>rwfw jobs batch {batch}</code>"
+
+  counter:
+    title: "Reactive Counter"
+    intro: "Server-rendered state, patched by Turbo Streams."
+    set: "Set"
+
+  devices:
+    title: "Devices"
+    intro: |-
+      A fake device for <code>streams::Socket</code>: a client outside the browser that opens
+            <code>GET /api/demo/devices/socket</code> with <code>Authorization: Bearer &lt;token&gt;</code> and
+            calls <code>demo.hello</code>, <code>demo.pending</code> and <code>demo.done</code>. Like the other demo
+            pages, this one is public.
+    new: "New device"
+    create: "Create"
+    token: "Token of <strong>{name}</strong>, shown once (only its hash is stored):"
+    machine: "machine:"
+    unknown: "unknown"
+    revoked: "revoked"
+    online: "online"
+    offline: "offline"
+    job: "Job"
+    send_job: "Send job"
+    revoke: "Revoke"
+    empty: "No devices yet."
+    help: |-
+      Send job writes the job and publishes it on <code>demo.devices.{{id}</code>, the channel only the device's socket
+          listens to. The page says so when the device is <code>connected</code>, which is not an ack: a device
+          that was away gets the job from its next <code>demo.pending</code>. Revoke closes the open socket.
+    job_sent: "Job {job} sent: the device is connected."
+    job_waiting: "Job {job}: the device is not connected. It gets it at its next demo.pending."
+
+  exports:
+    title: "Export #{id}"
+    intro: |-
+      {rows} rows, built in four steps by the job <code>demo.export</code>. Each step writes
+            its percent and then publishes on <code>demo.exports.{id}</code>; this page listens
+            with <code>&lt;x-stream&gt;</code> and refreshes by morph. No polling.
+    download: "Download CSV"
+    status:
+      gone: "gone"
+      queued: "queued"
+      running: "running"
+      done: "done"
+      dead: "dead"
+      cancelled: "cancelled"
+      unknown: "unknown"
+
+  files:
+    title: "Files"
+    intro: |-
+      A direct upload (<code>&lt;x-upload&gt;</code>): the browser asks <code>/demo/files/uploads</code> for a
+            ticket, sends the file to the disk, and the form carries only the ticket's token. Up to 1 MiB each.
+    not_configured: "Storage is off: add a <code>storage:</code> section to the config to upload files."
+    save: "Save"
+    plain_form: "Or a plain form: the server reads the file itself."
+    upload: "Upload"
+    size: "{size} bytes"
+    delete: "Delete"
+    empty: "No files yet."
+    choose_a_file: "Choose a file."
+
+  frames:
+    title: "Turbo Frames"
+    intro: |-
+      Paging happens inside the frame. Turbo sends <code>Turbo-Frame: results</code> and the server answers
+            with the template's <code>results</code> block only.
+    render: "Page render #{n}"
+    previous: "Previous"
+    page: "Page {page} of {pages}"
+    next: "Next"
+
+  lazy:
+    below_title: "Below the fold"
+    below_load: "Loaded when it scrolled into view (load #{load})."
+    title: "Lazy parts"
+    intro: |-
+      This page answers at once. Each panel is an <code>&lt;x-lazy&gt;</code>: a frame that loads its own
+            route once it is on screen, and shows its body, the skeleton, until then.
+    broken: "The report service is down. Reload the page to try again."
+    saved: "Saved <strong id=\"saves\">{n}</strong> times"
+    save: "Save"
+    saving: |-
+      Saving comes back to this page and Turbo morphs it. The panels reload from their routes instead of
+          showing the skeleton again.
+    stats_title: "Stats"
+    stats_load: "Load #{load}, after a slow query."
+    stats_link: "See the frames demo"
+
+  mail:
+    export_ready:
+      preheader: "{rows} rows, ready to download"
+      title: "Export #{id} is ready"
+      ended: "The export of {rows} rows ended."
+      open: "Open the export"
+      text_title: "Export #{id} is ready."
+      text_ended: "The export of {rows} rows ended. Open it at:"
+      subject: "Export #{id} is ready"
+
+  notifications:
+    title: "Notifications"
+    intro: |-
+      What reaches you, and where. Each switch is a row of <code>rwfw_notification_prefs</code>, written by
+            <code>state.notify.set_preference</code>; with no row, a notification is on. The bell in the sidebar
+            is <code>&lt;x-bell /&gt;</code>: start an export in <a class="underline" href="{poll}">Polling</a>
+            and it lands there when it ends.
+    always: "always sent"
+    from_all: "(from \"all\")"
+    switch_label: "{channel}: {notification}"
+    empty: "The app has no notification."
+    switch_on: "On"
+    switch_off: "Off"
+    export_ready: "An export you asked for is ready"
+    channel_bell: "Bell"
+    channel_mail: "E-mail"
+
+  poll:
+    title: "Polling"
+    intro: |-
+      Start an export. Its progress is an <code>&lt;x-poll&gt;</code> that asks this same page for the
+            <code>job</code> block every second while the tab is visible, and stops when the export is done.
+    start: "Start an export"
+    done: "Export #{id} is done."
+    progress: "Export #{id}: {progress}%"
+    answered: "The server answered <span id=\"job-polls\">{n}</span> polls."
+    real: |-
+      Or a real job: <code>demo.export</code> writes its progress and publishes it on the bus, and its
+            page follows it live, with no polling.
+    start_live: "Start a live export"
+    flaky: |-
+      This panel polls a route that always fails. The content stays, and the browser console shows the
+            wait doubling after each failure.
+
+  refresh:
+    title: "Morph refresh"
+    intro: |-
+      The form at the bottom adds one and redirects back to this page. Turbo sees a redirect to the same URL,
+            morphs the page instead of replacing it and keeps the scroll where it was.
+    report: |-
+      The <a id="report-link" href="{report}" class="font-medium text-indigo-600">report</a> is an expensive
+            page: its route uses <code>no_prefetch</code>, so resting the pointer on the link does not run it.
+    line: "Line {n}"
+    count: "Count: <strong id=\"count\">{value}</strong>"
+    add: "Add one"
+
+  report:
+    title: "Report"
+    intro: |-
+      An expensive page. Its route uses <code>rwfw_core::view::no_prefetch</code>: a prefetch gets
+            <code>204 No Content</code> and the handler does not run, so a click on the link reloads the URL.
+    runs: "Handler runs: <strong id=\"report-runs\">{n}</strong>"
+    back: "Back to the morph demo"

@@ -1,5 +1,5 @@
 {% extends "rwfw/mail/layout.txt.j2" %}
-{% block content %}Export #{{ export_id }} is ready.
+{% block content %}{{ t("demo.mail.export_ready.text_title", id=export_id) }}
 
-The export of {{ rows }} rows ended. Open it at:
+{{ t("demo.mail.export_ready.text_ended", rows=rows) }}
 {{ route('/demo/exports/{id}', id=export_id) }}{% endblock %}

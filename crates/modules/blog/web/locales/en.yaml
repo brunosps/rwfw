@@ -1,0 +1,29 @@
+# The texts of the blog module in English: without `app.locale` they are what its pages and forms
+# have always written, byte for byte. A literal `<` or `&` is an entity.
+blog:
+
+  posts:
+    new: "New Post"
+    back_to_list: "&larr; Back to posts"
+    fields:
+      title: "Title"
+      body: "Content"
+    creating: "Creating..."
+    create: "Create Post"
+    cancel: "Cancel"
+    edit_title: "Edit Post"
+    back_to_post: "&larr; Back to post"
+    saving: "Saving..."
+    save: "Save Changes"
+    title: "Posts"
+    public_notice: |-
+      Posts are public. <a href="{login}" class="font-semibold underline">Sign in</a> or
+          <a href="{register}" class="font-semibold underline">create an account</a> to create new posts.
+    empty: "No posts yet. Sign in to create the first post."
+    edit: "Edit"
+    delete_confirm: "Are you sure you want to delete this post?"
+    delete: "Delete"
+
+  validation:
+    title_required: "Title is required"
+    body_too_short: "Body must be at least 10 characters"

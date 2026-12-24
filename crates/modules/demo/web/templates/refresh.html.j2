@@ -1,29 +1,27 @@
 {% extends "layouts/app.html.j2" %}
 
-{% block title %}Morph refresh{% endblock %}
+{% block title %}{{ t("demo.refresh.title") }}{% endblock %}
 
 {% block content %}
 <section class="mx-auto flex max-w-xl flex-col gap-6 px-4 py-12">
   <div>
-    <h1 class="text-2xl font-semibold text-slate-950">Morph refresh</h1>
+    <h1 class="text-2xl font-semibold text-slate-950">{{ t("demo.refresh.title") }}</h1>
     <p class="mt-2 text-sm text-slate-600">
-      The form at the bottom adds one and redirects back to this page. Turbo sees a redirect to the same URL,
-      morphs the page instead of replacing it and keeps the scroll where it was.
+      {{ t("demo.refresh.intro") }}
     </p>
     <p class="mt-2 text-sm text-slate-600">
-      The <a id="report-link" href="{{ route('/demo/report') }}" class="font-medium text-indigo-600">report</a> is an expensive
-      page: its route uses <code>no_prefetch</code>, so resting the pointer on the link does not run it.
+      {{ t("demo.refresh.report", report=route('/demo/report')) }}
     </p>
   </div>
 
   <ol class="space-y-1 text-sm text-slate-500">
-    {% for n in range(1, 61) %}<li>Line {{ n }}</li>{% endfor %}
+    {% for n in range(1, 61) %}<li>{{ t("demo.refresh.line", n=n) }}</li>{% endfor %}
   </ol>
 
   <form id="increment" method="post" action="{{ route('/demo/refresh') }}" class="flex items-center gap-4">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-    <span class="text-sm text-slate-700">Count: <strong id="count">{{ count }}</strong></span>
-    <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Add one</button>
+    <span class="text-sm text-slate-700">{{ t("demo.refresh.count", value=count) }}</span>
+    <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white">{{ t("demo.refresh.add") }}</button>
   </form>
 </section>
 {% endblock %}

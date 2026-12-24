@@ -8,11 +8,5 @@ pub fn route() -> axum::routing::MethodRouter<AppState> {
 }
 
 async fn get(v: View) -> Response {
-    v.render(
-        "home/index",
-        serde_json::json!({
-            "title": "Welcome to RWFW",
-            "description": "A modular Rust web framework — Hotwire + MiniJinja, zero npm"
-        }),
-    )
+    v.render("home/index", serde_json::json!({}))
 }

@@ -1,12 +1,12 @@
 {% extends "layouts/app.html.j2" %}
 
-{% block title %}Reactive Counter{% endblock %}
+{% block title %}{{ t("demo.counter.title") }}{% endblock %}
 
 {% block content %}
 <section class="mx-auto flex max-w-xl flex-col gap-6 px-4 py-12">
   <div>
-    <h1 class="text-2xl font-semibold text-slate-950">Reactive Counter</h1>
-    <p class="mt-2 text-sm text-slate-600">Server-rendered state, patched by Turbo Streams.</p>
+    <h1 class="text-2xl font-semibold text-slate-950">{{ t("demo.counter.title") }}</h1>
+    <p class="mt-2 text-sm text-slate-600">{{ t("demo.counter.intro") }}</p>
   </div>
   {{ counter|safe }}
 </section>
