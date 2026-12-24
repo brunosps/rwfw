@@ -1,6 +1,7 @@
 use proc_macro::TokenStream;
 
 mod channel;
+mod embed_locales;
 mod embed_templates;
 mod event;
 mod factory;
@@ -158,6 +159,25 @@ pub fn sql(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn embed_templates(input: TokenStream) -> TokenStream {
     embed_templates::embed_templates_impl(input)
+}
+
+/// The message catalogs under a folder of the crate, compiled into the binary: the value of a
+/// module's `fn locales()`. Each file ending in `.yaml` or `.yml` becomes `("<path under the
+/// folder>", include_str!(..))`, sorted, and its name is the locale (`pt-BR.yaml`). A folder
+/// that is empty or missing gives an empty list. The keys of the files start with the module's
+/// name.
+///
+/// ```ignore
+/// fn locales(&self) -> &'static [(&'static str, &'static str)] {
+///     rwfw_macros::embed_locales!("web/locales")
+/// }
+/// ```
+///
+/// As with `embed_templates!`, a new file needs a `build.rs` with
+/// `println!("cargo:rerun-if-changed=web/locales");`. The guide is `docs/I18N.md`.
+#[proc_macro]
+pub fn embed_locales(input: TokenStream) -> TokenStream {
+    embed_locales::embed_locales_impl(input)
 }
 
 /// A form or JSON body the handler gets only authorized and valid.

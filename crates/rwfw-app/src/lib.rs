@@ -31,6 +31,7 @@ pub async fn build_app(config: AppConfig) -> anyhow::Result<rwfw_core::app::App>
     let mut app_builder = rwfw_core::app::RwfwApp::new(config)
         .web_root(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web"))
         .template_embed(embed::template_embed())
+        .locale_embed(embed::locale_embed())
         .asset_embed(embed::asset_embed());
 
     for module in registered_modules() {

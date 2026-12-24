@@ -266,12 +266,15 @@ inventory::submit! {{
 }
 
 /// `embed_templates!` compiles `web/templates` in, and `include_str!` tracks only the files it
-/// already holds: a new template must rebuild the crate too.
+/// already holds: a new template must rebuild the crate too, and so must a new catalog in
+/// `web/locales`.
 fn build_rs() -> String {
     r#"// `embed_templates!` compiles `web/templates` into the module, and `include_str!` tracks only the
-// files it already holds: a new template must rebuild the crate too.
+// files it already holds: a new template must rebuild the crate too. The same for the catalogs
+// `embed_locales!` compiles from `web/locales`.
 fn main() {
     println!("cargo:rerun-if-changed=web/templates");
+    println!("cargo:rerun-if-changed=web/locales");
 }
 "#
     .to_string()
