@@ -184,7 +184,10 @@ mod tests {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(
             body,
-            serde_json::json!({ "errors": { "file": ["the file is larger than 5 bytes"] } })
+            serde_json::json!({
+                "errors": { "file": ["the file is larger than 5 bytes"] },
+                "code": "validation"
+            })
         );
         let (status, body, _) = StorageError::NotPending.field("cover").parts();
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -227,7 +230,10 @@ mod tests {
         };
         let (status, body, _) = AppError::from(provider).parts();
         assert_eq!(status, StatusCode::BAD_GATEWAY);
-        assert_eq!(body, serde_json::json!({ "error": "Bad gateway" }));
+        assert_eq!(
+            body,
+            serde_json::json!({ "error": "Bad gateway", "code": "bad_gateway" })
+        );
         // A field error stays one through `field`; another error ignores the name.
         assert_eq!(
             StorageError::Exists("a".into()).field("cover").parts().0,

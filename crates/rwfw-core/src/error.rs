@@ -333,7 +333,7 @@ impl AppError {
     /// reply both come from here. An internal error's body says only `Internal server error`;
     /// the error itself goes to the log, which this does not write.
     pub fn parts(&self) -> (StatusCode, serde_json::Value, Option<Duration>) {
-        match self {
+        let (status, mut body, retry_after) = match self {
             AppError::NotFound(msg) => (
                 StatusCode::NOT_FOUND,
                 serde_json::json!({ "error": msg }),
@@ -421,7 +421,10 @@ impl AppError {
                 }
                 (public.status, body, public.retry_after)
             }
-        }
+        };
+        // The stable code, next to the `error` that stays as it was.
+        body["code"] = serde_json::Value::String(self.code().to_string());
+        (status, body, retry_after)
     }
 }
 
@@ -628,6 +631,65 @@ mod tests {
         for (error, code) in codes {
             assert_eq!(error.code(), code, "{error:?}");
         }
+    }
+
+    /// The JSON's `error` is a contract with whoever reads it: the `code` is added beside it
+    /// and the text stays what it was before the codes.
+    #[test]
+    fn the_error_text_of_every_variant_is_the_one_from_before_the_codes() {
+        let wait = Some(Duration::from_millis(1500));
+        let cases = [
+            (AppError::NotFound("gone".into()), "gone", "not_found"),
+            (AppError::Unauthorized("who".into()), "who", "unauthorized"),
+            (AppError::Forbidden("no".into()), "no", "forbidden"),
+            (AppError::BadRequest("bad".into()), "bad", "bad_request"),
+            (AppError::Conflict("busy".into()), "busy", "conflict"),
+            (AppError::BadGateway("secret".into()), "Bad gateway", "bad_gateway"),
+            (AppError::PayloadTooLarge("big".into()), "big", "too_large"),
+            (
+                AppError::Internal(anyhow::anyhow!("secret")),
+                "Internal server error",
+                "internal",
+            ),
+            (
+                AppError::too_many_requests(wait),
+                "Too many requests. Try again in 2 s.",
+                "rate_limited",
+            ),
+            (
+                AppError::too_many_requests(None),
+                "Too many requests.",
+                "rate_limited",
+            ),
+            (
+                AppError::Unavailable { retry_after: wait },
+                "The service is busy. Try again in 2 s.",
+                "unavailable",
+            ),
+            (
+                AppError::Unavailable { retry_after: None },
+                "The service is busy. Try again later.",
+                "unavailable",
+            ),
+        ];
+        for (error, text, code) in cases {
+            let (_, body, _) = error.parts();
+            assert_eq!(body, serde_json::json!({ "error": text, "code": code }), "{error:?}");
+        }
+        let errors = HashMap::from([("name".to_string(), vec!["required".to_string()])]);
+        let (_, body, _) = AppError::Validation(errors.clone()).parts();
+        assert_eq!(
+            body,
+            serde_json::json!({ "errors": { "name": ["required"] }, "code": "validation" })
+        );
+        let (_, body, _) = AppError::TooManyRequests {
+            retry_after: None,
+            errors,
+        }
+        .parts();
+        assert_eq!(body["error"], "Too many requests.");
+        assert_eq!(body["errors"]["name"][0], "required");
+        assert_eq!(body["code"], "rate_limited");
     }
 
     #[test]
