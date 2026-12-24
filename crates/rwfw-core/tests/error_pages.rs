@@ -716,3 +716,19 @@ impl Logs {
         }
     }
 }
+
+#[tokio::test]
+async fn the_page_says_its_language() {
+    // The locale of the page is the response's `Locale` extension (the locale layer's) or, without
+    // it, `app.locale`: here the second, so the test does not wait for the layer.
+    let app = TestApp::builder().config("app.locale", "pt-BR");
+    let app = boot_with(app, None).await;
+    for path in ["/ep/not_found", "/nowhere"] {
+        let page = html(&app, path).await;
+        assert_eq!(page.header("content-language"), Some("pt-BR"), "{path}");
+        assert!(page.text().contains("<html lang=\"pt-BR\">"), "{path}");
+    }
+    let english = boot().await;
+    let page = html(&english, "/ep/not_found").await;
+    assert_eq!(page.header("content-language"), Some("en"));
+}

@@ -16,7 +16,7 @@ use std::sync::Arc;
 use axum::body::{Body, HttpBody as _};
 use axum::extract::{Request, State};
 use axum::http::header::{
-    ACCEPT, ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE,
+    ACCEPT, ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_LENGTH, CONTENT_RANGE,
     CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, HOST, LAST_MODIFIED, REFERER, RETRY_AFTER,
     TRANSFER_ENCODING,
 };
@@ -256,6 +256,10 @@ impl ErrorPages {
             CONTENT_TYPE,
             HeaderValue::from_static("text/html; charset=utf-8"),
         );
+        // The page renders outside the locale layer, so it says its own language.
+        if let Ok(value) = HeaderValue::from_str(locale.tag()) {
+            parts.headers.insert(CONTENT_LANGUAGE, value);
+        }
         let body = if asked.head {
             Body::empty()
         } else {
