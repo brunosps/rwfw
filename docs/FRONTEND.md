@@ -60,6 +60,7 @@ works the same in dev, tests, and the production container.
 | `csrf_token` | the CSRF token for forms / the `<meta>` tag |
 | `modules` | navigation items from every registered module |
 | `app_title` | the app's name (`app.title`, default `RWFW`) |
+| `locale` | the language of the request, `app.locale` unless the app chooses ([I18N.md](I18N.md)) |
 | `app_url` | the app's public URL (`app.url`), without the trailing slash, or null |
 | `is_development` | `true` under `RWFW_ENV=development` |
 
@@ -73,9 +74,9 @@ middleware that runs inside it and edits the extension:
 use axum::{extract::Request, middleware::Next, response::Response};
 use rwfw_core::view::shared::SharedProps;
 
-async fn locale_prop(mut request: Request, next: Next) -> Response {
+async fn support_prop(mut request: Request, next: Next) -> Response {
     if let Some(SharedProps(props)) = request.extensions_mut().get_mut::<SharedProps>() {
-        props["locale"] = serde_json::json!("pt-BR");
+        props["support_email"] = serde_json::json!("help@example.com");
     }
     next.run(request).await
 }

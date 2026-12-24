@@ -214,7 +214,7 @@ preheader hidden another way (`opacity: 0`, a zero font size) shows in the gener
 **The template's context** is what `context` returns, plus:
 
 - `app_title` and `app_url`;
-- `locale`, when the Mailable has one;
+- `locale`, the language of the mail; an app in `en` has none unless the Mailable or the request asked;
 - `mail`, with `name` and `id`;
 - `subject`, the envelope's subject.
 
@@ -231,18 +231,37 @@ links to `localhost`: the boot stops.
 
 **A missing variable renders empty**, as in the pages. The dev page and `app.mail().render(..)` show the result.
 
-**The language.** With `locale()` returning `Some("pt-BR")`, the worker looks for `receipt.pt-BR.html.j2`, then
-`receipt.pt.html.j2`, then `receipt.html.j2`, and the same for `.txt.j2`, each part on its own. The tag is
-normalized first (`pt-br` is `pt-BR`), and one outside the simple BCP 47 form is ignored with a `warn`. The
-message gets `Content-Language` and the template gets `locale`. The subject comes from `envelope`, which has
-the value and may pick the text by its language.
+**The language.** A mail has the first of:
+
+1. `Mailable::locale()`, for a mail to someone whose language the app knows;
+2. the locale of the request that enqueued it, stamped on the job (also inside `Locale::scope`);
+3. `app.locale`.
+
+`context`, `envelope`, `failed` and the templates run in it, so `t()` and `i18n::current()` speak it
+([I18N.md](I18N.md)). A mail to the owner of an address, when somebody else triggered it, should not take
+that person's language: `state.default_locale().scope(state.mail.send_in(&db, mail))`.
+
+With `pt-BR`, the worker looks for `receipt.pt-BR.html.j2`, then `receipt.pt.html.j2`, then
+`receipt.html.j2`, and the same for `.txt.j2`, each part on its own. So one template with `t()` covers every
+language, and a file with the suffix replaces it for one. A tag is normalized first (`pt-br` is `pt-BR`), and
+one of the Mailable outside the simple BCP 47 form is ignored with a `warn`. The message gets
+`Content-Language`. With `app.locale` unset or `en` and nobody asking for another language, the templates are
+looked up without a suffix, as before.
 
 **The subject from a template.** A mail may have `receipt.subject.txt.j2` next to `receipt.html.j2` and
 `receipt.txt.j2`. It follows the same language fallback (`receipt.pt-BR.subject.txt.j2`, then
 `receipt.pt.subject.txt.j2`, then `receipt.subject.txt.j2`) and gets the same context, with `subject` the
 envelope's. When it exists, its text replaces the envelope's subject everywhere: the message, the ledger (still
 `<sensitive>` for a sensitive mail), the dev page and `app.mail().render(..)`. It is trimmed and a line break
-becomes a space; an empty result, or one over 998 bytes, fails the render with the template's name. It is
+becomes a space; an empty result, or one over 998 bytes, fails the render with the template's name. It may
+use `t()`, as mod-auth's do:
+
+```jinja
+{{ t("billing.receipt.subject", number=order.number) }}
+```
+
+In the layout and the other parts, `subject` is then this final subject, unless `context` returns a `subject`
+of its own. The `Envelope::subject` loses line breaks and NUL, like the template's. It is
 optional: the boot check asks for the HTML or the text only, and a mail without it keeps the envelope's subject.
 An app uses it to change the subject of a module's mail, as it changes its body.
 
