@@ -3,7 +3,12 @@
 
 use std::path::PathBuf;
 
-use rwfw_core::app::RwfwApp;
+use axum::Router;
+use axum::routing::get;
+use rwfw_core::app::{AppState, RwfwApp};
+use rwfw_core::error::AppError;
+use rwfw_core::module::Module;
+use rwfw_core::routes::declare;
 use rwfw_core::testing::{TestApp, UserFactory};
 
 /// A `web/` with an error template that shows what the page got.
@@ -20,6 +25,27 @@ fn web() -> PathBuf {
     dir
 }
 
+/// A route whose error the app lets a cache keep.
+struct Stored;
+
+impl Module for Stored {
+    fn name(&self) -> &str {
+        "stored"
+    }
+
+    fn routes(&self) -> Router<AppState> {
+        Router::new().route(
+            declare("/gone"),
+            get(|| async {
+                (
+                    [("cache-control", "public, max-age=60")],
+                    AppError::NotFound("gone".into()),
+                )
+            }),
+        )
+    }
+}
+
 async fn boot() -> TestApp {
     let web = web();
     TestApp::builder()
@@ -29,7 +55,7 @@ async fn boot() -> TestApp {
                 for module in rwfw_app::registered_modules() {
                     app = app.module(module);
                 }
-                app.build().await
+                app.module(Box::new(Stored)).build().await
             },
             rwfw_app::run_migrations,
         )
@@ -72,4 +98,30 @@ async fn a_handler_error_for_a_signed_in_user_has_auth_and_never_the_csrf_token(
         .await;
     assert_eq!(anonymous.status().as_u16(), 404);
     assert_eq!(anonymous.text(), "404|not_found|nobody|csrf=[]|");
+}
+
+/// The page says who is signed in, so a shared cache never keeps it, whatever the app said.
+#[tokio::test]
+async fn the_page_of_a_signed_in_user_is_never_stored() {
+    let app = boot().await;
+    let gone = async |app: &TestApp| {
+        app.get("/stored/gone")
+            .header("accept", "text/html")
+            .send()
+            .await
+    };
+    let anonymous = gone(&app).await;
+    assert_eq!(anonymous.text(), "404|not_found|nobody|csrf=[]|");
+    assert_eq!(
+        anonymous.header("cache-control"),
+        Some("public, max-age=60")
+    );
+    let user = UserFactory::new()
+        .email("ana@example.com")
+        .create(&app)
+        .await;
+    app.sign_in(user.id).await;
+    let own = gone(&app).await;
+    assert_eq!(own.text(), "404|not_found|ana@example.com|csrf=[]|");
+    assert_eq!(own.header("cache-control"), Some("no-store"));
 }

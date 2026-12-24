@@ -282,14 +282,6 @@ impl Data {
         None
     }
 
-    /// Whether some layer has a catalog for the language of `tag` (any region of it).
-    fn has_language(&self, language: &str) -> bool {
-        self.tiers
-            .iter()
-            .flat_map(|tier| tier.keys())
-            .any(|locale| plural::language(locale) == language)
-    }
-
     /// Whether the tag or one of its parents has a catalog.
     fn has_catalog(&self, tag: &str) -> bool {
         let mut current = tag;
@@ -928,7 +920,7 @@ impl Catalog {
         // none is `app.locale`, and takes the English the framework brings.
         let asked = plural::language(locale);
         let fell_back =
-            plural::language(found_in) == "en" && asked != "en" && data.has_language(asked);
+            plural::language(found_in) == "en" && asked != "en" && data.has_catalog(locale);
         Lookup {
             text,
             issue: fell_back.then_some(Issue::Fallback),
@@ -1203,8 +1195,13 @@ mod tests {
                 && catalog.has_catalog("pt-BR")
                 && catalog.has_catalog("en-GB")
         );
-        // The base language: `pt` has none, `pt-BR` does, so asking for `pt` is not covered.
+        // The base language: `pt` has none, `pt-BR` does, so asking for `pt` is not covered, and
+        // an app in `pt` without a catalog takes the English as one in `fr` does.
         assert!(!catalog.has_catalog("pt"));
+        for tag in ["pt", "pt-PT"] {
+            let found = catalog.raw(tag, "rwfw.hi", Count::None, &[]);
+            assert_eq!((found.text.as_str(), found.issue), ("Hi", None), "{tag}");
+        }
     }
 
     // The refusals.

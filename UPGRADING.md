@@ -13,11 +13,15 @@ Messages by locale and error pages (R38, [docs/I18N.md](docs/I18N.md)).
    own layers in `map_router` still receive the JSON and the text, so they keep working; one that only rebuilt the
    errors as pages can be replaced by `errors/<status>.html.j2`, whose context has `back` for a "go back" button. A
    test that sends `Accept: text/html` and reads the JSON of an error reads the page now.
-2. **The JSON of an error has `code`.** A test that compares the whole body adds the field.
-3. **A template variable or prop named `t` hides the function `t()`.** Rename it.
+2. **The JSON of an error has `code`.** A test that compares the whole body adds the field. The CSRF refusal of a
+   request that wants JSON (`Accept: application/json`, with a form body or none) was `text/plain` and is now
+   `{"error": .., "code": "csrf"}`: code that looks for a body that starts with `CSRF` reads `code` there.
+3. **A template variable, prop, macro or import named `t` hides the function `t()`.** Rename it: the boot reads each
+   `t("...")` of a template as a key of the catalog, and stops at one it does not find.
 4. **`app.locale` is now read.** A value that is not a BCP 47 tag stops the boot. Every `.yaml` and `.yml` file of
-   the app's `web/locales` is a catalog, named after its locale; another file there with that extension, or one that
-   does not read as a catalog, stops the boot.
+   the app's `web/locales`, of `web/locales` next to the executable and of each module's `web/locales` is a catalog,
+   named after its locale; another file there with that extension, or one that does not read as a catalog, stops the
+   boot. The keys of a module's start with the module's name.
 5. **A validation `message` that looks like a key** (`a.b_c`: lowercase, digits, `_` and dots, no space) is looked up
    in the catalog, and is no longer shown as it is. Write the text in the catalog, or change the message.
 6. **An app with its own i18n on the shared props** moves the choice of the language to `RwfwApp::locale`, with
@@ -35,7 +39,20 @@ Messages by locale and error pages (R38, [docs/I18N.md](docs/I18N.md)).
 10. **A `Mailable` sent by a notification** (`MailOut::mailable`) without a `locale()` of its own now goes in the
     language of `Recipient::locale(..)`, which only reached `MailTo::locale()` before: with `pt-BR` it looks for
     `<base>.pt-BR.html.j2` first and gets `Content-Language`.
-11. **`rwfw agents sync`** updates the skills `rwfw-frontend`, `rwfw-mail` and `rwfw-module`.
+11. **An app that compiles its templates into the binary** (`RwfwApp::template_embed`) and starts to use `t()` in them
+    compiles its catalogs too. Without it the binary, away from `web/`, stops at boot with `message catalog check
+    failed`. Use a `rust-embed` struct over `web/locales`, `cargo:rerun-if-changed=web/locales` in the `build.rs`, and:
+
+    ```rust
+    app.locale_embed(TemplateEmbed::new(
+        |name| Locales::get(name).map(|file| file.data),
+        || Locales::iter().collect(),
+    ))
+    ```
+12. **`mod_auth::jobs::LinkRequest`** has a new public field, `locale: Option<String>`, the language of who asked. Code
+    that builds it with a struct literal adds `locale: None`, or uses `LinkRequest::new`. Jobs already in the queue are
+    still read.
+13. **`rwfw agents sync`** updates the skills `rwfw-frontend`, `rwfw-mail` and `rwfw-module`.
 
 ## 0.1.0-alpha.30 → 0.1.0-alpha.31
 

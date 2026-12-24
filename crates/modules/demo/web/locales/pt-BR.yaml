@@ -59,7 +59,7 @@ demo:
       done: "concluída"
       dead: "morta"
       cancelled: "cancelada"
-      unknown: "desconhecido"
+      unknown: "desconhecida"
 
   files:
     title: "Arquivos"
@@ -87,7 +87,7 @@ demo:
     title: "Partes adiadas"
     intro: "Esta página responde na hora. Cada painel é um <code>&lt;x-lazy&gt;</code>: um frame que carrega a própria rota quando aparece na tela, e mostra o seu corpo, o esqueleto, até lá."
     broken: "O serviço de relatórios está fora do ar. Recarregue a página para tentar de novo."
-    saved: "Salvo <strong id=\"saves\">{n}</strong> vezes"
+    saved: "Salvamentos: <strong id=\"saves\">{n}</strong>"
     save: "Salvar"
     saving: "Salvar volta para esta página e o Turbo faz o morph. Os painéis recarregam das próprias rotas em vez de mostrar o esqueleto de novo."
     stats_title: "Estatísticas"
@@ -123,7 +123,7 @@ demo:
     start: "Começar uma exportação"
     done: "A exportação nº {id} terminou."
     progress: "Exportação nº {id}: {progress}%"
-    answered: "O servidor respondeu <span id=\"job-polls\">{n}</span> consultas."
+    answered: "Consultas respondidas pelo servidor: <span id=\"job-polls\">{n}</span>."
     real: "Ou um job de verdade: o <code>demo.export</code> grava o progresso e o publica no bus, e a página dele acompanha ao vivo, sem polling."
     start_live: "Começar uma exportação ao vivo"
     flaky: "Este painel consulta uma rota que sempre falha. O conteúdo fica, e o console do navegador mostra a espera dobrando a cada falha."

@@ -32,9 +32,15 @@ Messages by locale and error pages (R38). See [docs/I18N.md](docs/I18N.md) and [
 ### Changed
 
 - A browser gets an HTML page where it got JSON or plain text on an error (UPGRADING).
-- The JSON of every `AppError`, and of the CSRF refusal, has a `code` next to `error`. (R38)
+- The JSON of every `AppError` has a `code` next to `error`. The CSRF refusal of a request that wants JSON is JSON,
+  with the code `csrf`, where it was `text/plain` (UPGRADING). (R38)
 - A validation `message` of the form of a key (`a.b`) is looked up in the catalog (UPGRADING).
-- `Envelope::subject` drops line breaks and NUL.
+- `Envelope::subject` drops NUL (a line break already became a space).
+- `Mailable::envelope` runs in the mail's language, at the enqueue and in the death hook too. (R38)
+
+### Fixed
+
+- `AppError::Internal(..).message(..)`, and the same on `BadGateway`, log the cause, which was lost.
 
 ## 0.1.0-alpha.31 (2026-12-24)
 

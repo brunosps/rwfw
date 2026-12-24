@@ -21,7 +21,7 @@ fn expand(dir: &LitStr) -> syn::Result<proc_macro2::TokenStream> {
     if relative.is_empty() || Path::new(&relative).is_absolute() || relative.contains("..") {
         return Err(syn::Error::new(
             dir.span(),
-            "embed_locales! takes a folder under the crate, such as \"web/templates\"",
+            "embed_locales! takes a folder under the crate, such as \"web/locales\"",
         ));
     }
     let manifest = std::env::var("CARGO_MANIFEST_DIR").map_err(|_| {

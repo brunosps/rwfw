@@ -349,7 +349,7 @@ A request is an HTML form when all of these hold:
 - the path is outside `/api/`.
 
 Anything else (a JSON body, `Accept: application/json`, `/api/*`) gets the 422 JSON:
-`{"errors": {"field": ["message", ...]}}`.
+`{"errors": {"field": ["message", ...]}, "code": "validation"}`.
 
 **The page to go back to**, in this order:
 
@@ -486,8 +486,8 @@ it without the controller:
   `Precognition-Validate-Only: title,body`. Without that header every field is validated; an empty one
   validates none.
 - **Valid:** `204 No Content` with `Precognition-Success: true`.
-- **Invalid:** `422` with `{"errors": {"field": ["message", ...]}}`, the body of any 422. A field covers the
-  ones inside it: `author` covers `author.name` and `tags` covers `tags[0]`.
+- **Invalid:** `422` with `{"errors": {"field": ["message", ...]}}`, the errors of any 422, without its
+  `code`. A field covers the ones inside it: `author` covers `author.name` and `tags` covers `tags[0]`.
 - **Every answer from the `#[input]`:** `Precognition: true`, `Vary: Precognition` and
   `Cache-Control: no-store`. Without permission: 401 or 403 JSON, with the same headers.
 

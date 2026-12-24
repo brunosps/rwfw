@@ -43,6 +43,7 @@ fn dogfood(config: AppConfig, web_root: PathBuf) -> RwfwApp {
     let mut app = RwfwApp::new(config)
         .web_root(web_root)
         .template_embed(rwfw_app::embed::template_embed())
+        .locale_embed(rwfw_app::embed::locale_embed())
         .asset_embed(rwfw_app::embed::asset_embed());
     for module in rwfw_app::registered_modules() {
         app = app.module(module);

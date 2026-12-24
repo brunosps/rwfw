@@ -16,6 +16,7 @@ use base64::Engine as _;
 use rwfw_core::app::{AppState, RwfwApp};
 use rwfw_core::config::{AppConfig, STRICT_CONTENT_SECURITY_POLICY};
 use rwfw_core::error::AppError;
+use rwfw_core::i18n::LocaleResolver;
 use rwfw_core::migration::MigrationReport;
 use rwfw_core::module::Module;
 use rwfw_core::routes::declare;
@@ -121,6 +122,15 @@ impl Module for Ep {
             .route(
                 declare("/cached404"),
                 get(|| async { (StatusCode::NOT_FOUND, [("cache-control", "max-age=60")]) }),
+            )
+            .route(
+                declare("/stored404"),
+                get(|| async {
+                    (
+                        [("cache-control", "public, max-age=60")],
+                        AppError::NotFound("gone".into()),
+                    )
+                }),
             )
             .route(declare("/get_only"), get(|| async { "ok" }))
             .route(declare("/post_only"), post(|| async { "ok" }))
@@ -268,6 +278,24 @@ async fn the_page_is_not_cached_unless_the_app_says_so() {
 }
 
 #[tokio::test]
+async fn an_error_a_cache_may_keep_says_it_varies_by_accept() {
+    let app = boot().await;
+    let varies = |response: &TestResponse| {
+        response
+            .headers()
+            .get_all("vary")
+            .iter()
+            .any(|value| value == "Accept")
+    };
+    let page = html(&app, "/ep/stored404").await;
+    assert!(is_html(&page) && varies(&page), "{:?}", page.headers());
+    let json = app.get("/ep/stored404").accept_json().send().await;
+    assert_eq!(json.json_value()["code"], "not_found");
+    assert!(varies(&json), "{:?}", json.headers());
+    assert!(!varies(&html(&app, "/ep/not_found").await));
+}
+
+#[tokio::test]
 async fn the_page_keeps_the_wait_of_a_429_and_a_503() {
     let app = boot().await;
     let limited = html(&app, "/ep/rate").await;
@@ -388,6 +416,9 @@ async fn head_gets_the_status_and_the_headers_without_a_body_and_a_405_keeps_all
     assert!(is_html(&head));
     assert_eq!(head.header("retry-after"), Some("30"));
     assert!(head.bytes().is_empty());
+    // The length is the page's, which a GET gets.
+    let length = html(&app, "/ep/rate").await.bytes().len().to_string();
+    assert_eq!(head.header("content-length"), Some(length.as_str()));
 
     let wrong = app
         .post("/ep/get_only")
@@ -453,7 +484,7 @@ async fn the_apps_template_for_the_status_wins_and_its_default_serves_the_rest()
         ),
         (
             "errors/default.html.j2",
-            "default {{ status }} {{ locale }} {{ app_title }} [{{ csrf_token }}] [{{ auth }}]",
+            "default {{ status }} {{ locale }} {{ app_title }} [{{ csrf_token }}] [{% if auth %}user{% endif %}]",
         ),
     ]);
     let app = boot_with(TestApp::builder(), Some(web)).await;
@@ -470,14 +501,15 @@ async fn the_apps_template_for_the_status_wins_and_its_default_serves_the_rest()
     // `csrf_token` never reaches the page; the props gave `auth`, empty for nobody.
     assert_eq!(
         other.text(),
-        format!("default 409 en {} [] [none]", app.config().app_title())
+        format!("default 409 en {} [] []", app.config().app_title())
     );
 }
 
 #[tokio::test]
 async fn the_back_link_is_the_page_before_when_it_is_of_this_site() {
     let app = boot().await;
-    let link = r#"href="/ep/other""#;
+    // The template escapes the slashes of an attribute.
+    let has = |page: &TestResponse, link: &str| page.text().replace("&#x2f;", "/").contains(link);
 
     // The same site.
     let same = app
@@ -486,7 +518,7 @@ async fn the_back_link_is_the_page_before_when_it_is_of_this_site() {
         .from("/ep/other")
         .send()
         .await;
-    assert!(same.text().contains(link), "{}", same.text());
+    assert!(has(&same, r#"href="/ep/other""#), "{}", same.text());
     assert!(same.text().contains("Go back"));
 
     // Another site.
@@ -516,11 +548,7 @@ async fn the_back_link_is_the_page_before_when_it_is_of_this_site() {
         .body("a=1", "application/x-www-form-urlencoded")
         .send()
         .await;
-    assert!(
-        post.text().contains(r#"href="/ep/conflict_post""#),
-        "{}",
-        post.text()
-    );
+    assert!(has(&post, r#"href="/ep/conflict_post""#), "{}", post.text());
 }
 
 #[tokio::test]
@@ -594,8 +622,44 @@ async fn a_body_over_the_limit_is_a_413_in_the_method_override_and_in_input() {
 }
 
 #[tokio::test]
+async fn the_413_of_a_form_speaks_the_locale_of_the_request() {
+    let app = TestApp::builder()
+        .boot(
+            async |config| {
+                let resolver = LocaleResolver::new().from_request(|parts| {
+                    let tag = parts.headers.get("x-lang")?;
+                    tag.to_str().ok().map(str::to_string)
+                });
+                app_builder(config, None).locale(resolver).build().await
+            },
+            migrate,
+        )
+        .await;
+    let big = format!("a={}", "a".repeat(3 * 1024 * 1024));
+    let page = app
+        .post("/ep/conflict_post")
+        .header("accept", "text/html")
+        .header("x-lang", "pt-BR")
+        .body(big, "application/x-www-form-urlencoded")
+        .send()
+        .await;
+    assert_eq!(page.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(page.header("content-language"), Some("pt-BR"));
+    assert!(page.text().contains("Grande demais"), "{}", page.text());
+}
+
+#[tokio::test]
 async fn a_template_error_in_development_keeps_its_diagnosis() {
-    let app = boot_with(TestApp::builder().config("env", "development"), None).await;
+    // The harness sets the env to `test` after the builder's overrides, so the app sets it.
+    let app = TestApp::builder()
+        .boot(
+            async |config| {
+                let config = config.with_override("env", "development")?;
+                app_builder(config, None).build().await
+            },
+            migrate,
+        )
+        .await;
     let page = html(&app, "/ep/page").await;
     assert_eq!(page.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let text = page.text();

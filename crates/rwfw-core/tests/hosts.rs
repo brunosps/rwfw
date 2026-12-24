@@ -26,6 +26,13 @@ fn content() -> Router<AppState> {
             get(|| async { rwfw_core::clock::now().timestamp().to_string() }),
         )
         .route(
+            "/language",
+            get(|| async {
+                let locale = rwfw_core::i18n::current().expect("a locale");
+                locale.t("rwfw.locale.name")
+            }),
+        )
+        .route(
             "/state",
             get(|State(state): State<AppState>| async move {
                 let greeting = state.get::<Greeting>().expect("provided");
@@ -148,6 +155,29 @@ async fn the_other_host_has_none_of_the_apps_layers() {
         .send()
         .await
         .assert_not_found();
+}
+
+#[tokio::test]
+async fn the_other_host_speaks_the_apps_locale() {
+    let app = builder()
+        .config("app.locale", "pt-BR")
+        .boot(
+            async |config| {
+                base(config)
+                    .host("*.cliausercontent.com", content())
+                    .build()
+                    .await
+            },
+            migrate,
+        )
+        .await;
+    let response = app
+        .get("/language")
+        .header("host", "x.cliausercontent.com")
+        .send()
+        .await
+        .assert_ok();
+    assert_eq!(response.text(), "Português (Brasil)");
 }
 
 #[tokio::test]

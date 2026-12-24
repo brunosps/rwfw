@@ -5,7 +5,9 @@
 //! SQLite by default; Postgres with `RWFW_TEST_DATABASE_URL`.
 
 use mod_demo::export::ExportDemo;
+use mod_demo::notifications::ExportReadyNotice;
 use rwfw_core::i18n::testing::assert_catalog_complete;
+use rwfw_core::notifications::Recipient;
 use rwfw_core::testing::{TestApp, UserFactory};
 
 async fn portuguese() -> TestApp {
@@ -160,4 +162,25 @@ async fn an_export_ends_in_the_language_of_who_asked(app: TestApp) {
     let mail = app.mail().last_to(&user.email);
     assert_eq!(mail.subject(), ready);
     assert!(mail.text().contains("4 linhas"), "{}", mail.text());
+}
+
+/// `app.notifications().render(..)` speaks the language the send would.
+#[rwfw_macros::test]
+async fn a_rendered_notification_speaks_to_its_recipient(app: TestApp) {
+    let user = UserFactory::new().create(&app).await;
+    for (to, title) in [
+        (Recipient::user(user.id), "Export #7 is ready"),
+        (
+            Recipient::user(user.id).locale("pt-BR"),
+            "A exportação nº 7 está pronta",
+        ),
+    ] {
+        let notice = ExportReadyNotice {
+            export_id: 7,
+            rows: 3,
+        };
+        let rendered = app.notifications().render(notice, to).await;
+        assert_eq!(rendered.database.expect("a row").title, title);
+        assert_eq!(rendered.mail.expect("a mail").subject(), title);
+    }
 }

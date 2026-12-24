@@ -83,14 +83,7 @@ pub(crate) async fn on_dead<M: Mailable>(
     if !M::HAS_FAILED {
         return Ok(());
     }
-    let envelope = job.data.envelope();
-    let addresses: Vec<Address> = envelope.recipients().cloned().collect();
-    let mail_failure = MailFailure {
-        reason,
-        maybe_delivered,
-        error: failure.error().map(|error| scrub(error, &addresses)),
-        attempt: failure.attempt(),
-    };
+    // The envelope and `failed` run in the mail's locale, as they do in the worker.
     let locale = super::render::template_tag(
         M::NAME,
         job.data.locale(),
@@ -98,6 +91,14 @@ pub(crate) async fn on_dead<M: Mailable>(
         state.default_locale().tag(),
     );
     let speaks = state.i18n.locale_for(locale.as_deref());
+    let envelope = speaks.sync_scope(|| job.data.envelope());
+    let addresses: Vec<Address> = envelope.recipients().cloned().collect();
+    let mail_failure = MailFailure {
+        reason,
+        maybe_delivered,
+        error: failure.error().map(|error| scrub(error, &addresses)),
+        attempt: failure.attempt(),
+    };
     let mctx = MailContext {
         state,
         db: ctx.db().clone(),

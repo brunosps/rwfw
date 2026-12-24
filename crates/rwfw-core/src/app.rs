@@ -865,6 +865,12 @@ impl RwfwApp {
         view.set_app_url(app_url.clone());
         view.set_streams(streams.clone());
         view.set_catalog(catalog.clone());
+        let i18n = Arc::new(crate::i18n::I18n::new(
+            catalog,
+            &app_locale,
+            std::mem::take(&mut self.locale_resolver),
+        ));
+        notify.set_i18n(i18n.clone());
         crate::mail::boot::check_templates(&view, &mailables)?;
         let mail = match mail_config {
             Some(config) => {
@@ -882,6 +888,7 @@ impl RwfwApp {
                     app_title: self.config.app_title(),
                     app_url,
                     table_seen: std::sync::atomic::AtomicBool::new(table_seen),
+                    i18n: i18n.clone(),
                 })
             }
             None => crate::mail::Mail::default(),
@@ -902,12 +909,6 @@ impl RwfwApp {
             }
             self.services.insert(fake.type_id, fake.value);
         }
-        let i18n = Arc::new(crate::i18n::I18n::new(
-            catalog,
-            &app_locale,
-            std::mem::take(&mut self.locale_resolver),
-        ));
-        notify.set_i18n(i18n.clone());
         let state = AppState {
             config: Arc::new(self.config),
             db,
@@ -1048,9 +1049,14 @@ impl RwfwApp {
                 .into_iter()
                 .map(|(pattern, router)| {
                     // The infrastructure of every request, as the app's router has it: the
-                    // client's address, and outermost the app's clock.
+                    // locale (`app.locale`), the client's address, and outermost the app's
+                    // clock.
                     let router = router
                         .with_state(state.clone())
+                        .layer(middleware::from_fn_with_state(
+                            state.clone(),
+                            crate::i18n::host_phase,
+                        ))
                         .layer(middleware::from_fn_with_state(
                             state.client_ip.clone(),
                             crate::client_ip::middleware,

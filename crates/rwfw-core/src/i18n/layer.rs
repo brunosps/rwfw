@@ -21,6 +21,7 @@
 //! the error pages read.
 
 use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
 
 use axum::extract::{Request, State};
 use axum::http::header::{CONTENT_LANGUAGE, CONTENT_TYPE};
@@ -124,6 +125,36 @@ async fn for_user(hook: &ForUserFn, user: ForUser) -> Option<String> {
     }
 }
 
+/// What `from_request` chooses for `parts`, canonical, and the locale it gives.
+fn first_choice(state: &AppState, parts: &Parts) -> (Option<String>, Locale) {
+    let chosen = state
+        .i18n
+        .resolver
+        .from_request
+        .as_ref()
+        .and_then(|hook| from_request(hook, parts))
+        .and_then(|tag| locale_tag(&tag));
+    let locale = state.i18n.locale_for(chosen.as_deref());
+    (chosen, locale)
+}
+
+/// The request of a refusal made outside the first phase, in the extensions of its response: the
+/// error page chooses its language with it ([`locale_of_refusal`]).
+#[derive(Clone)]
+pub(crate) struct RefusedRequest(pub(crate) Arc<Parts>);
+
+/// The locale of an error answer: the one the layers left on it, or what `from_request` chooses
+/// for a [`RefusedRequest`], or `app.locale`.
+pub(crate) fn locale_of_refusal(state: &AppState, answer: &Extensions) -> Locale {
+    if let Some(locale) = answer.get::<Locale>() {
+        return locale.clone();
+    }
+    match answer.get::<RefusedRequest>() {
+        Some(refused) => first_choice(state, &refused.0).1,
+        None => state.default_locale(),
+    }
+}
+
 /// `Content-Language` on an HTML response that has none, and the locale on an error, for the
 /// error pages. What is already there stays, so the innermost to say it wins.
 pub(crate) fn finish(response: &mut Response, locale: &Locale) {
@@ -161,14 +192,7 @@ pub(crate) async fn first_phase(
     // A served file is the user's, in whatever language it is.
     let is_file = path.starts_with(crate::storage::serve::ROUTE_PREFIX);
     let (mut parts, body) = request.into_parts();
-    let chosen = state
-        .i18n
-        .resolver
-        .from_request
-        .as_ref()
-        .and_then(|hook| from_request(hook, &parts))
-        .and_then(|tag| locale_tag(&tag));
-    let locale = state.i18n.locale_for(chosen.as_deref());
+    let (chosen, locale) = first_choice(&state, &parts);
     parts.extensions.insert(Chosen(chosen));
     parts.extensions.insert(locale.clone());
     let request = Request::from_parts(parts, body);
@@ -177,6 +201,17 @@ pub(crate) async fn first_phase(
         finish(&mut response, &locale);
     }
     response
+}
+
+/// The locale of a router of another host (`RwfwApp::host`): `app.locale`, for the messages of
+/// an `#[input]` and `t()`. The resolver does not run there, and the answers say no language:
+/// what that host serves may be the users'.
+pub(crate) async fn host_phase(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    scope(state.default_locale(), next.run(request)).await
 }
 
 /// The second phase: see the module's documentation.

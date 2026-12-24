@@ -6,7 +6,8 @@
 //! - **Request:** `Precognition: true`, and `Precognition-Validate-Only: title,body` to validate
 //!   only those fields (the ones the user touched).
 //! - **Valid:** `204 No Content` with `Precognition-Success: true`.
-//! - **Invalid:** `422` with `{"errors": {"field": ["message"]}}`, the body of any 422.
+//! - **Invalid:** `422` with `{"errors": {"field": ["message"]}}`, the errors of any 422,
+//!   without its `code`.
 //! - **Every answer:** `Precognition: true`, `Vary: Precognition` and `Cache-Control: no-store`.
 //!
 //! [`precognition_middleware`] keeps the body of a precognitive request away from every
@@ -106,7 +107,7 @@ pub(crate) fn success() -> Response {
 }
 
 /// The answer to an invalid precognitive request: the `422` of `AppError::Validation`, without
-/// the mark that sends a form back to its page.
+/// its `code` and without the mark that sends a form back to its page.
 pub(crate) fn failed(errors: HashMap<String, Vec<String>>) -> Response {
     answer(
         (

@@ -261,9 +261,9 @@ use `t()`, as mod-auth's do:
 ```
 
 In the layout and the other parts, `subject` is then this final subject, unless `context` returns a `subject`
-of its own. The `Envelope::subject` loses line breaks and NUL, like the template's. It is
-optional: the boot check asks for the HTML or the text only, and a mail without it keeps the envelope's subject.
-An app uses it to change the subject of a module's mail, as it changes its body.
+of its own. In the `Envelope::subject`, as in the template's, a line break becomes a space and a NUL is
+dropped. The template is optional: the boot check asks for the HTML or the text only, and a mail without it
+keeps the envelope's subject. An app uses it to change the subject of a module's mail, as it changes its body.
 
 **CSS.** After rendering, the HTML's `<style>` blocks are inlined into `style=""` on each element; media queries
 stay in a `<style>`. Nothing remote is fetched: a `<link rel="stylesheet">` leaves the message, and the boot

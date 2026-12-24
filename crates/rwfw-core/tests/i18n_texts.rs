@@ -714,11 +714,13 @@ async fn the_form_and_the_put_of_an_upload_speak_the_locale() {
     for (form, field, en, pt) in cases {
         let pointer = format!("/errors/{field}/0");
         app.post("/shop/attach")
+            .accept_json()
             .multipart(form.clone())
             .await
             .assert_status(422)
             .assert_json(&pointer, en);
         app.post("/shop/attach")
+            .accept_json()
             .header("x-lang", "pt-BR")
             .multipart(form)
             .await

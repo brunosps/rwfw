@@ -148,6 +148,12 @@ impl AppError {
         if let AppError::Public(public) = self {
             return public;
         }
+        // The cause does not go in the public error, so it goes to the log here.
+        match &self {
+            AppError::Internal(error) => tracing::error!(error = %error, "Internal server error"),
+            AppError::BadGateway(error) => tracing::error!(error = %error, "Bad gateway"),
+            _ => {}
+        }
         let (status, _, retry_after) = self.parts();
         Box::new(PublicError {
             status,

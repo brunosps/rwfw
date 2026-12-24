@@ -18,7 +18,7 @@ use axum::extract::{Request, State};
 use axum::http::header::{
     ACCEPT, ACCEPT_RANGES, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_LENGTH,
     CONTENT_RANGE, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, HOST, LAST_MODIFIED, REFERER,
-    RETRY_AFTER, TRANSFER_ENCODING,
+    RETRY_AFTER, TRANSFER_ENCODING, VARY,
 };
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::Next;
@@ -71,7 +71,6 @@ impl ErrorPages {
 
 /// The request, as far as the page needs it.
 struct Asked {
-    head: bool,
     /// Only a GET or a HEAD that failed by its own URL loses its `back`.
     reads: bool,
     path_and_query: String,
@@ -95,7 +94,6 @@ impl Asked {
                 .map(str::to_string)
         };
         Some(Self {
-            head: request.method() == Method::HEAD,
             reads: matches!(*request.method(), Method::GET | Method::HEAD),
             path_and_query: request
                 .uri()
@@ -156,7 +154,11 @@ pub(crate) async fn layer(
     next: Next,
 ) -> Response {
     let Some(asked) = Asked::of(&request) else {
-        return next.run(request).await;
+        let mut response = next.run(request).await;
+        if response.extensions().get::<ErrorInfo>().is_some() {
+            vary_if_stored(response.headers_mut());
+        }
+        return response;
     };
     let response = next.run(request).await;
     pages.answer(&asked, response)
@@ -182,11 +184,7 @@ impl ErrorPages {
             None => return response,
         };
 
-        let locale = response
-            .extensions()
-            .get::<Locale>()
-            .cloned()
-            .unwrap_or_else(|| self.state.default_locale());
+        let locale = crate::i18n::locale_of_refusal(&self.state, response.extensions());
         let retry_after = response
             .headers()
             .get(RETRY_AFTER)
@@ -222,6 +220,7 @@ impl ErrorPages {
         {
             context["auth"] = auth.clone();
         }
+        let signed_in = context.get("auth").is_some_and(|auth| !auth.is_null());
 
         let map = RequestImportMap::default();
         let name = self.template_for(status);
@@ -263,18 +262,16 @@ impl ErrorPages {
         if let Ok(value) = HeaderValue::from_str(locale.tag()) {
             parts.headers.insert(CONTENT_LANGUAGE, value);
         }
-        // The page may show who is signed in, and the same URL answers JSON to another client: a
-        // shared cache keeps a 404 by default, so it is told not to. The app's own header stays.
-        parts
-            .headers
-            .entry(CACHE_CONTROL)
-            .or_insert(HeaderValue::from_static("no-store"));
-        let body = if asked.head {
-            Body::empty()
-        } else {
-            Body::from(html)
-        };
-        let mut page = Response::from_parts(parts, body);
+        // The page may show who is signed in, and a shared cache keeps a 404 by default, so it is
+        // told not to. The app's own header stays on the page of nobody.
+        if signed_in || !parts.headers.contains_key(CACHE_CONTROL) {
+            parts
+                .headers
+                .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        }
+        vary_if_stored(&mut parts.headers);
+        // The body goes on a HEAD too: axum takes its length and drops it.
+        let mut page = Response::from_parts(parts, Body::from(html));
         // The page renders outside the CSP layer of the app, so it asks for the same header: the
         // policy with the import map's hash, or as the config has it.
         if let Some(csp) = &self.hashed_csp {
@@ -309,6 +306,18 @@ impl ErrorPages {
             return "errors/default".to_string();
         }
         "rwfw/errors/default".to_string()
+    }
+}
+
+/// The same URL answers a page or JSON by the `Accept`, so an error the app lets a cache keep
+/// says so.
+fn vary_if_stored(headers: &mut HeaderMap) {
+    let stored = headers
+        .get(CACHE_CONTROL)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| !value.contains("no-store"));
+    if stored {
+        headers.append(VARY, HeaderValue::from_static("Accept"));
     }
 }
 
@@ -420,7 +429,6 @@ mod tests {
 
     fn asked(method: Method, uri: &str, referer: Option<&str>) -> Asked {
         Asked {
-            head: method == Method::HEAD,
             reads: matches!(method, Method::GET | Method::HEAD),
             path_and_query: uri.to_string(),
             host: Some("app.test".to_string()),

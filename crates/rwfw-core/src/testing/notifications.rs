@@ -301,7 +301,8 @@ impl TestNotifications {
 
     /// `value` for `to` through every path its impl has, whatever its `via` says: `to_database`
     /// checked as `send_in` checks it, and `to_mail` rendered as the worker would, without
-    /// sending. A text that breaks fails here, before production. The address of a
+    /// sending. Both in the language they are sent in: `Recipient::locale(..)`, the current
+    /// locale, or `app.locale`. A text that breaks fails here, before production. The address of a
     /// `Recipient::user` comes from `auth_users`.
     #[track_caller]
     pub fn render<N: Notification>(
@@ -316,9 +317,13 @@ impl TestNotifications {
             else {
                 panic!("{caller}: notification {} is not registered", N::NAME);
             };
+            let speaks = match to.language() {
+                Some(tag) => self.state.locale_for(tag),
+                None => crate::i18n::current().unwrap_or_else(|| self.state.default_locale()),
+            };
             let database = registration.database.then(|| {
-                let message = value
-                    .to_database(&to)
+                let message = speaks
+                    .sync_scope(|| value.to_database(&to))
                     .checked(N::NAME)
                     .unwrap_or_else(|reason| {
                         panic!("{caller}: notification {}: {reason}", N::NAME)
@@ -332,7 +337,7 @@ impl TestNotifications {
                 }
             });
             let mail = if registration.mail {
-                Some(self.render_mail(&value, &to, caller).await)
+                Some(speaks.scope(self.render_mail(&value, &to, caller)).await)
             } else {
                 None
             };
