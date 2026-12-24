@@ -86,20 +86,20 @@ fn shown(token: &Token, account: Option<&Account>, session: &Session) -> Shown {
     }
 }
 
-fn other_session(v: View, json: bool, email: &str, signup: bool) -> Response {
+fn other_session(v: View, json: bool, locale: &Locale, email: &str, signup: bool) -> Response {
     if json {
         return pages::error(StatusCode::FORBIDDEN, "other_session");
     }
-    let action = if signup {
-        "create another account"
+    let key = if signup {
+        i18n::key!("auth.errors.other_session.create")
     } else {
-        "confirm the other account"
+        i18n::key!("auth.errors.other_session.confirm")
     };
     pages::page(
         StatusCode::FORBIDDEN,
         v,
         "auth/email/confirm",
-        json!({ "shown": "other", "message": format!("You are signed in as {email}. Sign out to {action}.") }),
+        json!({ "shown": "other", "message": locale.t_with(key, &[("email", &email)]) }),
     )
 }
 
@@ -110,6 +110,7 @@ async fn get(
     session: Session,
     asked: Asked,
     v: View,
+    locale: Locale,
 ) -> Result<Response, AppError> {
     let found = tokens::find(&state.db, &token, PURPOSES)
         .await
@@ -134,7 +135,7 @@ async fn get(
     let shown = shown(&token, account.as_ref(), &session);
     let signup = token.purpose == Purpose::Signup;
     if let Shown::Other(email) = &shown {
-        return Ok(other_session(v, asked.json, email, signup));
+        return Ok(other_session(v, asked.json, &locale, email, signup));
     }
     if asked.json {
         return Ok(pages::json(
@@ -164,7 +165,7 @@ async fn get(
 fn wrong_password(json: bool) -> AppError {
     let errors = HashMap::from([(
         "password".to_string(),
-        vec!["Invalid password".to_string()],
+        vec![i18n::key!("auth.errors.invalid_password").to_string()],
     )]);
     if json {
         AppError::Unauthorized("invalid_password".into())
@@ -232,6 +233,7 @@ async fn post(
             return Ok(other_session(
                 v,
                 asked.json,
+                &locale,
                 &email,
                 token.purpose == Purpose::Signup,
             ));

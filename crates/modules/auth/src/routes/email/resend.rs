@@ -40,7 +40,7 @@ async fn post(
         (None, None) => {
             return Err(AppError::Validation(HashMap::from([(
                 "email".to_string(),
-                vec!["Email is required".to_string()],
+                vec![i18n::key!("auth.errors.email_required").to_string()],
             )])));
         }
     };

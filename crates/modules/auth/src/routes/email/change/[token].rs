@@ -74,8 +74,9 @@ fn not_the_owner(
             "auth/email/change_link",
             json!({
                 "shown": "other",
-                "message": format!(
-                    "You are signed in as {email}. Sign out to change the other account's email."
+                "message": locale.t_with(
+                    i18n::key!("auth.errors.other_session.change"),
+                    &[("email", &email)],
                 ),
             }),
         )),

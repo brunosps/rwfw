@@ -35,7 +35,7 @@ async fn get(
         return StatusCode::NOT_FOUND.into_response();
     }
     if let Err(limited) = state.limits.rate(limits::SSO_IP).hit_ip(&ip).await {
-        let message = limits::message(&limited, limits::Attempts::SignIn);
+        let message = limits::message(&locale, &limited, limits::Attempts::SignIn);
         return Redirect::to(&route!("/auth/login")).with_error(&message);
     }
     let Some(provider_config) = config.oidc.providers.get(&provider) else {

@@ -1,5 +1,6 @@
 use crate::strategies::{AuthError, AuthRequest, AuthStrategy};
 use rwfw_core::error::AppError;
+use rwfw_core::i18n;
 use validator::Validate;
 
 /// The login form: anyone may send it (the route answers 404 first when password login is off,
@@ -8,9 +9,9 @@ use validator::Validate;
 #[rwfw_macros::input(authorize = anyone)]
 #[derive(Debug, serde::Deserialize, Validate)]
 pub struct LoginUserInput {
-    #[validate(email(message = "Invalid email address"))]
+    #[validate(email(message = "auth.errors.invalid_email"))]
     pub email: String,
-    #[validate(length(min = 1, message = "Password is required"))]
+    #[validate(length(min = 1, message = "auth.errors.password_required"))]
     pub password: String,
     pub return_to: Option<String>,
 }
@@ -46,9 +47,12 @@ impl LoginUserUseCase {
             .await
             .map_err(|error| match error {
                 AuthError::InvalidCredentials => AppError::Validation(
-                    [("email".into(), vec!["Invalid email or password".into()])]
-                        .into_iter()
-                        .collect(),
+                    [(
+                        "email".into(),
+                        vec![i18n::key!("auth.errors.invalid_credentials").into()],
+                    )]
+                    .into_iter()
+                    .collect(),
                 ),
                 AuthError::Infra(error) => error,
             })?;

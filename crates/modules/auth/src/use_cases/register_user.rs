@@ -2,6 +2,7 @@ use crate::models::user;
 use crate::repositories::user_repo::{CreateUser, UserRepository};
 use rwfw_core::client_ip::ClientIp;
 use rwfw_core::error::AppError;
+use rwfw_core::i18n;
 use rwfw_core::input::Authorize;
 use std::collections::HashMap;
 use validator::Validate;
@@ -12,13 +13,13 @@ use validator::Validate;
 #[rwfw_macros::input(authorize = anyone, check = email_is_free)]
 #[derive(Debug, serde::Deserialize, Validate)]
 pub struct RegisterUserInput {
-    #[validate(length(min = 1, max = 255, message = "Name is required"))]
+    #[validate(length(min = 1, max = 255, message = "auth.errors.name_required"))]
     pub name: String,
-    #[validate(email(message = "Invalid email address"))]
+    #[validate(email(message = "auth.errors.invalid_email"))]
     pub email: String,
-    #[validate(length(min = 8, message = "Password must be at least 8 characters"))]
+    #[validate(length(min = 8, message = "auth.errors.password_too_short"))]
     pub password: String,
-    #[validate(must_match(other = "password", message = "Passwords do not match"))]
+    #[validate(must_match(other = "password", message = "auth.errors.passwords_mismatch"))]
     pub password_confirmation: String,
     pub return_to: Option<String>,
 }
@@ -49,7 +50,11 @@ async fn email_is_free(
             .hit_ip(ip)
             .await
     {
-        let message = crate::limits::message(&limited, crate::limits::Attempts::SignUp);
+        let message = crate::limits::message(
+            &crate::locale_of(auth.state()),
+            &limited,
+            crate::limits::Attempts::SignUp,
+        );
         return Err(AppError::TooManyRequests {
             retry_after: limited.retry_after(),
             errors: HashMap::from([("email".to_string(), vec![message])]),
@@ -69,7 +74,7 @@ async fn email_is_free(
 fn email_taken() -> AppError {
     AppError::Validation(HashMap::from([(
         "email".to_string(),
-        vec!["Email already taken".to_string()],
+        vec![i18n::key!("auth.errors.email_taken").to_string()],
     )]))
 }
 

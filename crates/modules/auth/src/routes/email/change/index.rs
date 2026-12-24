@@ -131,7 +131,7 @@ async fn post(
         .hit(&account.id.to_string())
         .await
     {
-        return Ok(limits::refused_on(limited, Attempts::Change, "email"));
+        return Ok(limits::refused_on(&state, limited, Attempts::Change, "email"));
     }
     match offer(&state, &account).await? {
         Offer::Form => {}
@@ -151,10 +151,16 @@ async fn post(
         if asked.json {
             return Err(AppError::Unauthorized("invalid_password".into()));
         }
-        return Err(field_error("password", "Invalid password"));
+        return Err(field_error(
+            "password",
+            i18n::key!("auth.errors.invalid_password"),
+        ));
     }
     if rwfw_core::auth::email_key(&input.email) == account.email_key() {
-        return Err(field_error("email", "This is already your email"));
+        return Err(field_error(
+            "email",
+            i18n::key!("auth.errors.same_email"),
+        ));
     }
     let request = LinkRequest::new(
         &state.config,
