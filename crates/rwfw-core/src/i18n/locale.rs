@@ -220,3 +220,73 @@ impl I18n {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::catalog::{Mode, Policy, RawFile, Sources};
+    use super::*;
+
+    fn locale(mode: Mode, tag: &str) -> Locale {
+        let file = |locale: &str, source: &str| RawFile {
+            locale: locale.to_string(),
+            name: format!("{locale}.yaml"),
+            source: source.to_string(),
+        };
+        let sources = Sources {
+            framework: vec![
+                file("en", "k:\n  hi: \"Hi, {name}\"\n  n:\n    one: \"{count} thing\"\n    other: \"{count} things\"\n"),
+                file("pt-BR", "k:\n  n:\n    one: \"{count} coisa\"\n    other: \"{count} coisas\"\n"),
+            ],
+            ..Sources::default()
+        };
+        let catalog = Catalog::load(
+            sources,
+            Policy {
+                mode,
+                strict: true,
+                default: "en".to_string(),
+            },
+        )
+        .unwrap();
+        Locale::new(tag, catalog)
+    }
+
+    #[test]
+    fn rust_gets_plain_text_with_its_arguments() {
+        let en = locale(Mode::Test, "en");
+        assert_eq!(en.t_with("k.hi", &[("name", &"<Ana>")]), "Hi, <Ana>");
+        assert_eq!(en.t_n("k.n", 1, &[]), "1 thing");
+        assert_eq!(en.t_n("k.n", 2, &[]), "2 things");
+        assert_eq!(locale(Mode::Test, "pt-BR").t_n("k.n", 0, &[]), "0 coisa");
+        assert_eq!(locale(Mode::Test, "pt-BR").t_n("k.n", -2, &[]), "-2 coisas");
+    }
+
+    #[test]
+    #[should_panic(expected = "in no catalog")]
+    fn a_missing_key_panics_in_a_test() {
+        locale(Mode::Test, "en").t("k.nope");
+    }
+
+    #[test]
+    #[should_panic(expected = "`name`")]
+    fn a_missing_argument_panics_in_a_test() {
+        locale(Mode::Test, "en").t("k.hi");
+    }
+
+    #[test]
+    #[should_panic(expected = "falls back to en")]
+    fn a_fallback_panics_in_a_strict_test() {
+        locale(Mode::Test, "pt-BR").t_with("k.hi", &[("name", &"A")]);
+    }
+
+    #[test]
+    fn dev_and_production_do_not_panic() {
+        assert_eq!(locale(Mode::Dev, "en").t("k.nope"), "⟦k.nope⟧");
+        assert_eq!(locale(Mode::Prod, "en").t("k.nope"), "k.nope");
+        assert_eq!(
+            locale(Mode::Prod, "pt-BR").t_with("k.hi", &[("name", &"A")]),
+            "Hi, A"
+        );
+        assert_eq!(Locale::fixed("en").t("k.any"), "k.any");
+    }
+}

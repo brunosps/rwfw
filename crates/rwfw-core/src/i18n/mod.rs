@@ -201,9 +201,10 @@ mod tests {
 
     #[test]
     fn a_key_of_the_rust_code_is_registered() {
-        let key = crate::i18n::key!("rwfw.test.registered");
-        assert_eq!(key, "rwfw.test.registered");
-        assert!(key_uses().any(|used| used.key == "rwfw.test.registered"));
+        // A key the framework has: every app this binary boots checks the keys it registers.
+        let key = crate::i18n::key!("rwfw.locale.name");
+        assert_eq!(key, "rwfw.locale.name");
+        assert!(key_uses().any(|used| used.key == "rwfw.locale.name"));
     }
 
     #[test]

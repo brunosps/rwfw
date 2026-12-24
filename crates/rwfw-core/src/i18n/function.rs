@@ -103,3 +103,160 @@ pub(crate) fn t_function(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::catalog::{Mode, Policy, RawFile, Sources};
+    use super::*;
+    use minijinja::{Environment, context};
+
+    const EN: &str = "k:\n  hello: \"Hello, {name}!\"\n  dont: \"Don't <b>panic</b>\"\n  items:\n    one: \"{count} item\"\n    other: \"{count} items\"\n  only_en: \"Only English\"\n";
+    const PT: &str = "k:\n  hello: \"Olá, {name}!\"\n  dont: \"Não <b>entre em pânico</b>\"\n  items:\n    one: \"{count} item\"\n    other: \"{count} itens\"\n";
+
+    fn catalog(mode: Mode, default: &str) -> Catalog {
+        let file = |locale: &str, source: &str| RawFile {
+            locale: locale.to_string(),
+            name: format!("{locale}.yaml"),
+            source: source.to_string(),
+        };
+        let sources = Sources {
+            framework: vec![file("en", EN), file("pt-BR", PT)],
+            ..Sources::default()
+        };
+        Catalog::load(
+            sources,
+            Policy {
+                mode,
+                strict: true,
+                default: default.to_string(),
+            },
+        )
+        .unwrap()
+    }
+
+    fn render(catalog: Catalog, name: &str, source: &str, ctx: Value) -> Result<String, Error> {
+        let mut env = Environment::new();
+        env.set_undefined_behavior(minijinja::UndefinedBehavior::Chainable);
+        let cell: CatalogCell = Arc::new(RwLock::new(Some(catalog)));
+        env.add_function("t", t_function(cell));
+        env.render_named_str(name, source, ctx)
+    }
+
+    fn html(source: &str, ctx: Value) -> Result<String, Error> {
+        render(catalog(Mode::Test, "en"), "page.html.j2", source, ctx)
+    }
+
+    #[test]
+    fn only_the_arguments_are_escaped_in_html() {
+        let page = html(
+            "{{ t('k.hello', name=who) }} {{ t('k.dont') }}",
+            context! { who => "<script>'x'" },
+        )
+        .unwrap();
+        assert_eq!(
+            page,
+            "Hello, &lt;script&gt;&#x27;x&#x27;! Don't <b>panic</b>"
+        );
+    }
+
+    #[test]
+    fn nothing_is_escaped_in_a_text_template() {
+        let text = render(
+            catalog(Mode::Test, "en"),
+            "page.txt.j2",
+            "{{ t('k.hello', name=who) }}",
+            context! { who => "<b>&" },
+        )
+        .unwrap();
+        assert_eq!(text, "Hello, <b>&!");
+    }
+
+    #[test]
+    fn a_safe_argument_is_not_escaped_twice() {
+        let page = html("{{ t('k.hello', name=who|safe) }}", context! { who => "<i>x</i>" }).unwrap();
+        assert_eq!(page, "Hello, <i>x</i>!");
+    }
+
+    #[test]
+    fn the_count_chooses_the_form_and_fills_the_text() {
+        let items = |n: i64| html("{{ t('k.items', count=n) }}", context! { n => n }).unwrap();
+        assert_eq!(items(1), "1 item");
+        assert_eq!(items(0), "0 items");
+        assert_eq!(items(1000), "1000 items");
+        assert_eq!(items(-1), "-1 item");
+        assert!(html("{{ t('k.items') }}", context! {}).is_err());
+        assert!(html("{{ t('k.items', count='many') }}", context! {}).is_err());
+        assert!(html("{{ t('k.items', count=1.5) }}", context! {}).is_err());
+    }
+
+    #[test]
+    fn the_locale_of_the_context_comes_first() {
+        let page = html("{{ t('k.hello', name='A') }}", context! { locale => "pt_br" }).unwrap();
+        assert_eq!(page, "Olá, A!");
+        // A tag that is not one, or has no catalog, falls to the app's.
+        for locale in ["fr", "../x", ""] {
+            let page = html("{{ t('k.hello', name='A') }}", context! { locale => locale }).unwrap();
+            assert_eq!(page, "Hello, A!", "{locale:?}");
+        }
+        let default_pt = render(
+            catalog(Mode::Test, "pt-BR"),
+            "page.html.j2",
+            "{{ t('k.hello', name='A') }}",
+            context! {},
+        )
+        .unwrap();
+        assert_eq!(default_pt, "Olá, A!");
+    }
+
+    #[test]
+    fn the_request_locale_stands_in_for_the_context() {
+        let catalog = catalog(Mode::Test, "en");
+        let locale = super::super::Locale::new("pt-BR", catalog.clone());
+        let page = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(super::super::scope(locale, async {
+                render(catalog, "page.html.j2", "{{ t('k.hello', name='A') }}", context! {})
+            }))
+            .unwrap();
+        assert_eq!(page, "Olá, A!");
+    }
+
+    #[test]
+    fn a_missing_key_is_an_error_in_a_test_and_never_a_panic() {
+        let error = html("{{ t('k.' ~ 'nope') }}", context! {}).unwrap_err();
+        assert!(error.to_string().contains("k.nope"), "{error}");
+        // So is an argument the text asks for and the call did not give.
+        let error = html("{{ t('k.hello') }}", context! {}).unwrap_err();
+        assert!(format!("{error:#}").contains("`name`"), "{error:#}");
+        // An undefined argument is not given.
+        assert!(html("{{ t('k.hello', name=nobody) }}", context! {}).is_err());
+        // `none` is empty.
+        assert_eq!(html("{{ t('k.hello', name=none) }}", context! {}).unwrap(), "Hello, !");
+    }
+
+    #[test]
+    fn a_fallback_is_an_error_in_a_test_with_strict() {
+        let in_pt = |source: &str| {
+            render(
+                catalog(Mode::Test, "pt-BR"),
+                "page.html.j2",
+                source,
+                context! {},
+            )
+        };
+        assert!(in_pt("{{ t('k.' ~ 'only_en') }}").is_err());
+        assert!(in_pt("{{ t('k.dont') }}").is_ok());
+    }
+
+    #[test]
+    fn in_dev_a_missing_key_is_marked_and_in_production_it_is_the_key() {
+        let source = "{{ t('k.' ~ 'a<b') }}";
+        let dev = render(catalog(Mode::Dev, "en"), "page.html.j2", source, context! {}).unwrap();
+        assert_eq!(dev, "⟦k.a&lt;b⟧");
+        let prod = render(catalog(Mode::Prod, "en"), "page.html.j2", source, context! {}).unwrap();
+        assert_eq!(prod, "k.a&lt;b");
+        let text = render(catalog(Mode::Prod, "en"), "page.txt.j2", source, context! {}).unwrap();
+        assert_eq!(text, "k.a<b");
+    }
+}

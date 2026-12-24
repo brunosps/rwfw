@@ -1,0 +1,8 @@
+# The catalog of the test module `shop`, as `embed_locales!` compiles it.
+shop:
+  greeting: "Olá, {name}!"
+  apostrophe: "Don't be shy"
+  items:
+    one: "{count} item"
+    other: "{count} itens"
+  rust: "Rust diz {x}"
