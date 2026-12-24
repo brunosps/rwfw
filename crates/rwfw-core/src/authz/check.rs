@@ -12,7 +12,7 @@ use sea_orm::ConnectionTrait;
 use uuid::Uuid;
 
 use super::query::RootId;
-use super::{AuthzId, IdKind, Load, Named, Policy, Principal, Registration, Resource, Who};
+use super::{AuthzId, IdKind, Load, Named, Policy, Principal, Registration, Who};
 use crate::app::AppState;
 use crate::error::AppError;
 use crate::sql::Sql;
@@ -207,7 +207,7 @@ impl Authz {
         id: P::Id,
         action: P::Action,
     ) -> Result<P, AppError> {
-        self.find_impl(db, id, action).await
+        self.find_impl::<P>(db, id, action).await
     }
 
     /// Check `action` on a resource already loaded.
@@ -228,7 +228,7 @@ impl Authz {
         id: P::Id,
         action: P::Action,
     ) -> Result<(), AppError> {
-        self.find_impl(db, id, action).await.map(|_| ())
+        self.find_impl::<P>(db, id, action).await.map(|_| ())
     }
 
     /// Whether `action` passes, with the `refine`. A failed query is `false`, with the error in
@@ -276,37 +276,20 @@ impl Authz {
         Ok(access_of(&self.principal, resource, roles))
     }
 
-    /// [`access`](Self::access) of each row, in one query for every action: the buttons of a
-    /// table. It asks [`can_many`](Self::can_many) once per action, whatever the number of rows,
-    /// and runs each row's `refine`. It does not mark the request.
-    ///
-    /// `roles` of each `Access` is empty, and the `refine` sees a [`Who`] without roles: the
-    /// roles of a row are not read, which would be a query for each. A `refine` that depends on
-    /// the roles takes them from [`access`](Self::access) of the row.
+    /// [`access`](Self::access) of each row, in one query for every 500 roots
+    /// ([`roles_many`](Self::roles_many)): the buttons of a table. Each row's `refine` runs with
+    /// the roles of that row. It does not mark the request.
     pub async fn access_many<P: Policy>(
         &self,
         db: &impl ConnectionTrait,
         resources: &[P],
     ) -> Result<HashMap<P::Id, Access>, AppError> {
-        let ids: Vec<P::Id> = resources.iter().map(Resource::id).collect();
-        let mut allowed: Vec<(P::Action, HashSet<P::Id>)> = Vec::new();
-        if !ids.is_empty() {
-            for action in <P::Action as Named>::ALL {
-                allowed.push((*action, self.can_many::<P>(db, &ids, *action).await?));
-            }
-        }
+        let roles = self.roles_many(db, resources).await?;
         Ok(resources
             .iter()
             .map(|resource| {
-                let by_role = |action: P::Action| {
-                    allowed
-                        .iter()
-                        .any(|(of, ids)| *of == action && ids.contains(&resource.id()))
-                };
-                (
-                    resource.id(),
-                    access_with::<P>(&self.principal, resource, Vec::new(), by_role),
-                )
+                let own = roles.get(&resource.id()).cloned().unwrap_or_default();
+                (resource.id(), access_of(&self.principal, resource, own))
             })
             .collect())
     }
@@ -326,7 +309,7 @@ impl Authz {
         ids: &[P::Id],
         action: P::Action,
     ) -> Result<HashSet<P::Id>, AppError> {
-        self.can_many_impl(db, ids, action).await
+        self.can_many_impl::<P>(db, ids, action).await
     }
 
     /// Give `user` the role `role` on `resource`, in the framework's table, with the resource's
@@ -424,11 +407,6 @@ fn access_with<P: Policy>(
         }
     }
     access
-}
-
-/// The name of each action, in order.
-pub(crate) fn action_names<A: Named>() -> impl Iterator<Item = &'static str> {
-    A::ALL.iter().map(|action| action.name())
 }
 
 #[cfg(test)]

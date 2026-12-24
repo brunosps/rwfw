@@ -22,7 +22,7 @@ mod query;
 mod verify;
 pub mod testing;
 #[cfg(test)]
-mod tests;
+mod sql_tests;
 
 use std::borrow::Cow;
 use std::fmt::Debug;

@@ -66,7 +66,6 @@ pub(crate) struct Hop {
     /// The column of `from_table` with the parent's id.
     pub(crate) column: &'static str,
     pub(crate) to_kind: &'static str,
-    pub(crate) to_table: &'static str,
 }
 
 /// The chain from `registration` up to its root, one hop per level. `Err` for a parent that is
@@ -94,7 +93,6 @@ pub(crate) fn hops(registry: &Registry, registration: &Registration) -> Result<V
             from_id_column: id_column,
             column: up.column,
             to_kind: up.kind,
-            to_table: up.table,
         });
         table = up.table;
         id_column = up.id_column;

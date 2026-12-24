@@ -3,7 +3,7 @@
 //! `verify_authorized`. SQLite by default; Postgres with `RWFW_TEST_DATABASE_URL`.
 //!
 //! What asks the database about roles is stage A's (`find`, `require_id`, `roles`, `can_many`),
-//! so those tests are `#[ignore = "R33: precisa da etapa A"]`; the rest runs on the skeleton.
+//! on the core of stage A.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -364,19 +364,12 @@ async fn add_doc(app: &TestApp, id: i32, archived: bool) {
 /// `user` has `role` on document `doc`, as the app's own table says.
 async fn add_member(app: &TestApp, doc: i32, user: Uuid, role: &str) {
     let db = app.db();
-    // A `UUID` column on Postgres, `TEXT` on SQLite.
-    if postgres(app) {
-        sql!("INSERT INTO az_doc_members (doc_id, user_id, role) VALUES ({doc}, {user}, {role})")
-            .execute(db)
-            .await
-            .unwrap();
-    } else {
-        let user = user.to_string();
-        sql!("INSERT INTO az_doc_members (doc_id, user_id, role) VALUES ({doc}, {user}, {role})")
-            .execute(db)
-            .await
-            .unwrap();
-    }
+    // The id is bound as a `Uuid` on both: SQLite then keeps the 16 bytes, which is what the
+    // checks bind, so a text written by hand would never match.
+    sql!("INSERT INTO az_doc_members (doc_id, user_id, role) VALUES ({doc}, {user}, {role})")
+        .execute(db)
+        .await
+        .unwrap();
 }
 
 async fn remove_members(app: &TestApp, doc: i32) {
@@ -472,13 +465,11 @@ async fn head_is_not_a_forgetting(app: TestApp) {
 }
 
 #[rwfw_macros::test(app = app)]
-#[ignore = "R33: precisa da etapa A"]
 async fn skip_marks_the_request(app: TestApp) {
     app.get("/az/skips").await.assert_ok().assert_see("public");
 }
 
 #[rwfw_macros::test(app = app)]
-#[ignore = "R33: precisa da etapa A"]
 async fn find_marks_the_request(app: TestApp) {
     add_doc(&app, 1, false).await;
     add_member(&app, 1, ANA, "reader").await;
@@ -490,7 +481,6 @@ async fn find_marks_the_request(app: TestApp) {
 }
 
 #[rwfw_macros::test(app = app)]
-#[ignore = "R33: precisa da etapa A"]
 async fn can_on_marks_the_request(app: TestApp) {
     add_doc(&app, 1, false).await;
     add_member(&app, 1, ANA, "owner").await;
@@ -502,7 +492,6 @@ async fn can_on_marks_the_request(app: TestApp) {
 }
 
 #[rwfw_macros::test(app = app)]
-#[ignore = "R33: precisa da etapa A"]
 async fn access_does_not_mark_the_request(app: TestApp) {
     add_doc(&app, 1, false).await;
     add_member(&app, 1, ANA, "owner").await;
@@ -554,7 +543,6 @@ async fn can_on_gives_404_to_a_param_the_route_lacks_or_the_id_cannot_read(app: 
 }
 
 #[rwfw_macros::test(app = app)]
-#[ignore = "R33: precisa da etapa A"]
 async fn can_on_lets_through_who_has_the_role(app: TestApp) {
     add_doc(&app, 1, false).await;
     add_member(&app, 1, ANA, "owner").await;
@@ -567,7 +555,6 @@ async fn can_on_lets_through_who_has_the_role(app: TestApp) {
 }
 
 #[rwfw_macros::test(app = app)]
-#[ignore = "R33: precisa da etapa A"]
 async fn can_on_gives_404_to_an_id_that_does_not_exist_and_to_who_cannot_view(app: TestApp) {
     add_doc(&app, 1, false).await;
     add_member(&app, 1, ANA, "owner").await;
@@ -594,7 +581,6 @@ async fn can_on_gives_404_to_an_id_that_does_not_exist_and_to_who_cannot_view(ap
 }
 
 #[rwfw_macros::test(app = app)]
-#[ignore = "R33: precisa da etapa A"]
 async fn can_on_gives_403_to_a_role_that_sees_but_cannot_act(app: TestApp) {
     add_doc(&app, 1, false).await;
     add_member(&app, 1, CAIO, "reader").await;
@@ -606,7 +592,6 @@ async fn can_on_gives_403_to_a_role_that_sees_but_cannot_act(app: TestApp) {
 }
 
 #[rwfw_macros::test(app = app)]
-#[ignore = "R33: precisa da etapa A"]
 async fn can_on_passes_the_denial_of_the_refine_as_it_is(app: TestApp) {
     add_doc(&app, 2, true).await;
     add_member(&app, 2, ANA, "owner").await;
@@ -625,7 +610,6 @@ async fn can_on_passes_the_denial_of_the_refine_as_it_is(app: TestApp) {
 // --- the channel -----------------------------------------------------------------------------
 
 #[rwfw_macros::test(app = app)]
-#[ignore = "R33: precisa da etapa A"]
 async fn the_channel_lets_a_member_listen_and_stops_who_is_not(app: TestApp) {
     add_doc(&app, 1, false).await;
     let ana = UserFactory::new().create(&app).await;
@@ -656,7 +640,6 @@ async fn the_channel_lets_a_member_listen_and_stops_who_is_not(app: TestApp) {
 }
 
 #[rwfw_macros::test(app = app)]
-#[ignore = "R33: precisa da etapa A"]
 async fn a_revoke_with_no_connection_open_counts_at_the_next_opening(app: TestApp) {
     add_doc(&app, 1, false).await;
     let ana = UserFactory::new().create(&app).await;
@@ -680,7 +663,6 @@ async fn a_revoke_with_no_connection_open_counts_at_the_next_opening(app: TestAp
 }
 
 #[rwfw_macros::test(app = app)]
-#[ignore = "R33: precisa da etapa A"]
 async fn a_query_that_fails_denies_the_channel(app: TestApp) {
     add_doc(&app, 1, false).await;
     let ana = UserFactory::new().create(&app).await;
@@ -817,7 +799,6 @@ async fn a_refusal_in_a_job_that_asked_for_authz_is_dead_at_once(app: TestApp) {
 }
 
 #[rwfw_macros::test(app = app)]
-#[ignore = "R33: precisa da etapa A"]
 async fn the_job_has_the_roles_of_the_time_it_runs(app: TestApp) {
     add_doc(&app, 1, false).await;
     let ana = UserFactory::new().create(&app).await;
@@ -838,7 +819,6 @@ async fn the_job_has_the_roles_of_the_time_it_runs(app: TestApp) {
 }
 
 #[rwfw_macros::test(app = app)]
-#[ignore = "R33: precisa da etapa A"]
 async fn a_job_whose_user_lost_the_role_is_refused_for_good(app: TestApp) {
     add_doc(&app, 1, false).await;
     let ana = UserFactory::new().create(&app).await;
@@ -850,7 +830,6 @@ async fn a_job_whose_user_lost_the_role_is_refused_for_good(app: TestApp) {
 }
 
 #[rwfw_macros::test(app = app)]
-#[ignore = "R33: precisa da etapa A"]
 async fn a_job_of_a_deleted_user_is_refused_for_good(app: TestApp) {
     add_doc(&app, 1, false).await;
     app.jobs()
@@ -862,7 +841,6 @@ async fn a_job_of_a_deleted_user_is_refused_for_good(app: TestApp) {
 // --- the tenant -----------------------------------------------------------------------------------
 
 #[rwfw_macros::test(app = app)]
-#[ignore = "R33: precisa da etapa A"]
 async fn a_member_of_the_tenant_goes_in_and_who_is_not_or_was_removed_gets_404(app: TestApp) {
     add_doc(&app, 1, false).await;
     add_member(&app, 1, ANA, "reader").await;
@@ -894,7 +872,6 @@ async fn a_member_of_the_tenant_goes_in_and_who_is_not_or_was_removed_gets_404(a
 // --- access ----------------------------------------------------------------------------------------
 
 #[rwfw_macros::test(app = app)]
-#[ignore = "R33: precisa da etapa A"]
 async fn access_says_what_the_role_allows_and_why_not(app: TestApp) {
     add_doc(&app, 1, false).await;
     add_member(&app, 1, CAIO, "reader").await;
@@ -912,7 +889,6 @@ async fn access_says_what_the_role_allows_and_why_not(app: TestApp) {
 }
 
 #[rwfw_macros::test(app = app)]
-#[ignore = "R33: precisa da etapa A"]
 async fn access_runs_the_refine_and_gives_its_sentence(app: TestApp) {
     add_doc(&app, 2, true).await;
     add_member(&app, 2, ANA, "owner").await;
@@ -928,7 +904,6 @@ async fn access_runs_the_refine_and_gives_its_sentence(app: TestApp) {
 }
 
 #[rwfw_macros::test(app = app)]
-#[ignore = "R33: precisa da etapa A"]
 async fn access_many_answers_each_row(app: TestApp) {
     add_doc(&app, 1, false).await;
     add_doc(&app, 2, true).await;
