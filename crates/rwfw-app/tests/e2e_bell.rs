@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use chromiumoxide::cdp::browser_protocol::network::CookieParam;
+use chromiumoxide::cdp::browser_protocol::target::CreateTargetParams;
 use chromiumoxide::{Browser, BrowserConfig, Page};
 use futures::StreamExt;
 use rwfw_core::app::RwfwApp;
@@ -113,10 +114,18 @@ impl Chromium {
         }
     }
 
+    /// A page in a window of its own: a tab behind another one is hidden, and a render of Turbo
+    /// caught half way there waits until it comes back, with the frame's next ones behind it.
     async fn page(&self) -> Page {
         let page = self
             .browser
-            .new_page("about:blank")
+            .new_page(
+                CreateTargetParams::builder()
+                    .url("about:blank")
+                    .new_window(true)
+                    .build()
+                    .expect("a window"),
+            )
             .await
             .expect("new page");
         page.evaluate_on_new_document(

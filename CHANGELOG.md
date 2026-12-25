@@ -37,6 +37,9 @@ on changes nothing. See [UPGRADING.md](UPGRADING.md).
 
 - The first callers of a budget with `concurrency` that come at once no longer get a false
   `Reason::Concurrency` while a slot is free. The same happened after its idle slots were swept.
+- A stream's refresh of the page keeps an error of live validation and its field together. Before, the message
+  went away and the field stayed marked as invalid until the person typed again, or an error of the server came
+  back beside a field already fixed. It comes in `stream.js`, with the crate: an app copies nothing.
 
 ## 0.1.0-alpha.34 (2026-12-25)
 

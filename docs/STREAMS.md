@@ -177,8 +177,10 @@ On each `rwfw-refresh` the script:
    tries again after 1 s, doubling up to 30 s. A new message joins it.
 6. **Keeps what the person types.** During the morph of a stream's refresh, the field in focus and
    every field whose value is not the one its HTML gave (`defaultValue`, `defaultChecked`, the
-   selected options) stay as they are, and so does an `<x-upload>` whole (its token, progress and
-   message are the browser's: `rwfw docs storage`). The rest of the page updates.
+   selected options) stay as they are. So does a field that shows an error in a form with
+   [live validation](FRONTEND.md#live-validation), and the error's message goes with its field: both
+   stay, or both change. An `<x-upload>` stays whole (its token, progress and message are the
+   browser's: `rwfw docs storage`). The rest of the page updates.
 7. **Stops a loop.** More than 5 refreshes in 10 s (blocks included) pause them for 30 s, with a
    console warning:
    some GET publishes on a channel its own page listens to ([GET does not publish](#get-does-not-publish)).

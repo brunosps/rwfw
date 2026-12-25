@@ -73,6 +73,24 @@ function dirty(element) {
   return false;
 }
 
+// A field a refresh leaves as it is: the one in focus, one with something typed, and one that
+// shows an error in a form with live validation (precognition.js), which the page's HTML does not
+// know about.
+function kept(element) {
+  if (element === document.activeElement && element !== document.body) return true;
+  if (dirty(element)) return true;
+  return element.getAttribute("aria-invalid") === "true" && !!element.closest('form[data-controller~="precognition"]');
+}
+
+// The place of a kept field's error. The field keeps its mark, or its lack of one, so the message
+// goes with it; the next validation changes both.
+function errorOfKept(element) {
+  const name = element.getAttribute("data-precognition-error-for");
+  if (!name) return false;
+  const fields = element.closest("form")?.elements || [];
+  return Array.from(fields).some((field) => field.name === name && kept(field));
+}
+
 function onceATab(name) {
   try {
     if (sessionStorage.getItem(STORE + name)) return false;
@@ -161,14 +179,13 @@ class Manager {
         element.removeAttribute("stalled");
       }
     });
-    // A stream's refresh keeps the field in focus and what the person typed, and an
-    // <rwfw-upload> whole: its token, progress and message are the browser's alone, and a hidden
-    // field's value is never "typed" (its value is its attribute).
+    // A stream's refresh keeps the field in focus, what the person typed and the errors of live
+    // validation, and an <rwfw-upload> whole: its token, progress and message are the browser's
+    // alone, and a hidden field's value is never "typed" (its value is its attribute).
     document.addEventListener("turbo:before-morph-element", (event) => {
       if (!this.applying) return;
       const element = event.target;
-      const focused = element === document.activeElement && element !== document.body;
-      if (focused || dirty(element) || element.localName === "rwfw-upload") event.preventDefault();
+      if (kept(element) || errorOfKept(element) || element.localName === "rwfw-upload") event.preventDefault();
     });
     // The state of the connection is this script's, not the HTML's.
     document.addEventListener("turbo:before-morph-attribute", (event) => {
