@@ -54,6 +54,14 @@ Messages by locale and error pages (R38, [docs/I18N.md](docs/I18N.md)).
     still read.
 13. **`rwfw agents sync`** updates the skills `rwfw-frontend`, `rwfw-mail` and `rwfw-module`.
 
+## 0.1.0-alpha.31 → 0.1.0-alpha.32
+
+1. **Tests with an absolute URL.** `app.get("http://a.example.com/x")` now sends `a.example.com` as `Host`, so an app
+   with `RwfwApp::host(..)` or `app_host(..)` answers from that host's router, or with a 421. A test that wants the app
+   uses the path alone, or keeps the URL and adds `.header("host", "localhost")`.
+
+Nothing else to change. `database.statement_timeout_ms` is new and off until an app sets it ([docs/SQL.md](docs/SQL.md)).
+
 ## 0.1.0-alpha.30 → 0.1.0-alpha.31
 
 1. **`App::router()` returns `Router`**, owned, as it serves, instead of `&Router`. Code that called
