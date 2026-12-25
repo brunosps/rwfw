@@ -28,19 +28,32 @@ description: "Work on sign-in, registration, sessions, users, roles and permissi
      `config/<env>.yaml` instead of deleting routes;
    - mod-auth limits sign-in, sign-up and the SSO start by itself, with six rate limits on by default
      (`auth.login.ip`, `auth.login.email_ip`, `auth.login.email`, `auth.register.ip`,
-     `auth.register.check.ip`, `auth.sso.ip`). Change or turn one off in `limits.rates.<name>` of the
+     `auth.register.check.ip`, `auth.sso.ip`), and the links by mail have fourteen more, four of them of
+     the sign-in link and the invite that signs in (`auth.link.ip`, `auth.link.email_ip`, `auth.link.to`,
+     `auth.link.open`). Change or turn one off in `limits.rates.<name>` of the
      config (section "Rate limits on sign-in, sign-up and SSO" of the auth guide); never write a sign-in
      limiter of the app's own, and never turn on the deprecated `security.rate_limit`. Behind a proxy
      with a public address, the app needs `server.trusted_proxies`, or every person shares the proxy's
      address (the `rwfw-limits` skill);
    - code of the app that checks or hashes a password calls `rwfw_core::auth::verify_password_async` or
      `hash_password_async`, never the Argon2 functions on the async runtime;
-   - password reset, invites, the confirmation of the email and its change come from mod-auth, turned on
-     in `auth:` (`password_reset`, `invites`, `email_confirmation: off | optional | required`,
-     `email_change`; section "Links by mail" of the auth guide). They need a mail transport, `app.url`,
-     `RWFW_SECRET_KEY` in production and a worker on the `mail` queue. Never write a reset or a
-     confirmation flow of the app's own: an account the app makes for someone goes through
-     `mod_auth::accounts::create_without_password` and `mod_auth::links::send_invite`;
+   - password reset, invites, the sign-in link, the confirmation of the email and its change come from
+     mod-auth, turned on in `auth:` (`password_reset`, `invites`, `login_link`,
+     `email_confirmation: off | optional | required`, `email_change`; section "Links by mail" of the auth
+     guide). They need a mail transport, `app.url`, `RWFW_SECRET_KEY` in production and a worker on the
+     `mail` queue. Never write a reset, a sign-in link or a confirmation flow of the app's own: an account
+     the app makes for someone goes through `mod_auth::accounts::create_without_password` and
+     `mod_auth::links::send_invite` (or `send_invite_from`, to say who invites);
+   - `login_link` (off by default, `login_link_ttl` 900 seconds) does not need `password_login`; an
+     account that signs in only by SSO does not enter by it, and an account with a password and an
+     unconfirmed email has to type it or replace it. With `invites` and without `password_login`, the
+     invite signs in (`/auth/invite/{token}`). Handle `LinkError::TooMany`: the fourth invite of an account
+     in 24 hours is refused. An app's copy of `auth/login` keeps the `loginLink` link. The desktop shell
+     turns `login_link` off with `with_override`, as the other mails;
+   - a way in of the app's own creates the session with `mod_auth::entry::enter(&state, &txn, user_id,
+     Method::Other("name"))` and `entry::signed_in`, not with `rwfw_core::auth::create_session`.
+     `CurrentUser::auth_method` and `authenticated_at` (both `Option`) say how and when the session
+     started, to ask for the password again before a strong action;
    - a route that needs a confirmed email takes `rwfw_core::auth::Verified` (not with
      `email_confirmation: off`); a page a user who has not confirmed yet must reach takes `SignedIn`. A
      user the app builds itself (a device token, an API key) goes through `rwfw_core::auth::admit`, and

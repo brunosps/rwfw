@@ -25,6 +25,9 @@ auth:
   invites: true
   email_confirmation: required
   email_change: true
+  # "Send me a link to sign in". Without password_login, invites sign in by their link.
+  # login_link: true
+  # login_link_ttl: 900
   oidc:
     redirect_base_url: "http://localhost:8080"
     providers: {}

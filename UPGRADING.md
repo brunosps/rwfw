@@ -3,6 +3,39 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.33 → 0.1.0-alpha.34
+
+### Link by email, part 1 (R34)
+
+`auth.login_link` is off by default ([docs/AUTH.md](docs/AUTH.md)).
+
+1. **Run `migrate` before starting the app** (mod-auth `202612250001`, two columns of `auth_sessions`). Without
+   them the boot stops: "the column auth_sessions.auth_method is missing: run migrate (mod-auth 202612250001)".
+   Sessions of before keep working, with `auth_method` and `authenticated_at` as `None`.
+2. **Deploy the worker before the web.** An old worker does not know the `login` request of the job
+   `auth.link_request`.
+3. **Replace `rwfw_core::auth::create_session` with `mod_auth::entry::enter`** where the app creates a session,
+   so the session says how it started. `create_session` still works and records `other`.
+4. **A `match` on `mod_auth::tokens::Purpose`, `mod_auth::config::LinkKind` or `mod_auth::jobs::Request` needs a
+   `_` arm**: they are `#[non_exhaustive]` now and have new variants.
+5. **Handle `LinkError::TooMany`.** The fourth invite of an account in 24 hours is refused, with and without
+   `password_login`: an app with a "send again" button shows a message for it.
+6. **Code that builds `mod_auth::mail::Invite`** adds `signs_in` and `from`; `mail::SsoOnly` takes `link`, and a
+   `config::Links` built field by field takes `login` and `invite`.
+7. **An app that copied mod-auth into its tree** copies the migration of the two columns too.
+8. **Tests of the app that create `auth_sessions` by hand** need the columns `auth_method` and
+   `authenticated_at` in the table they create.
+9. **`rwfw-core` no longer depends on `axum-extra` and `tower-sessions`, and `rwfw-shared` no longer depends on
+   `chrono` and `serde_json`.** An app that used one of them through these crates declares the dependency.
+10. **`rwfw agents sync`** updates the skill `rwfw-auth`.
+
+For an app that turns `login_link` on:
+
+- A sign-in without a `return_to` goes to `/home`: the app has that route.
+- An app's own `auth/login` template adds the link, with `loginLink` in its context.
+- A desktop shell made by an earlier `rwfw new app --tauri` adds `.with_override("auth.login_link", false)?`
+  to its `main.rs`.
+
 ## 0.1.0-alpha.32 → 0.1.0-alpha.33
 
 ### Authorization by resource (R33)

@@ -1088,9 +1088,10 @@ async fn a_reset_from_the_mail_to_the_new_password(app: TestApp) {
 }
 ```
 
-- The four features of mod-auth that mail links (`auth.password_reset`, `auth.invites`,
+- The five features of mod-auth that mail links (`auth.password_reset`, `auth.invites`, `auth.login_link`,
   `auth.email_confirmation`, `auth.email_change`) are off unless the config turns them on, and `rwfw new app`
-  turns them on only in `config/development.yaml` and `config/production.yaml`. A test turns on the one it
+  turns them on, but `login_link`, only in `config/development.yaml` and `config/production.yaml`. With
+  `login_link` on, `app.sign_in_by_link(email)` asks for the link, reads it in the mail and signs in. A test turns on the one it
   needs in its factory; with it off, the routes answer 404 and its Mailables are refused
   (`MailSendError::Off`).
 - `app.jobs().drain().await.assert_all_completed()` runs both passes at once, for a test that does not look

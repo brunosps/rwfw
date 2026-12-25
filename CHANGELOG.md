@@ -6,8 +6,34 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
 ## Unreleased
 
+### Added
+
+- Sign in by a link mailed to the account (`auth.login_link`, off by default; `auth.login_link_ttl`, 900
+  seconds): `/auth/link`, `/auth/link/{token}`, the mail `auth.login_link` and `auth.links.login`. The request
+  answers the same with and without an account. An account that signs in only by SSO does not enter by it, and
+  one with a password and no confirmed email types it or replaces it. (R34)
+- An invite that signs in, in an app without `auth.password_login`: `auth.invites` now works with
+  `login_link` alone, with `/auth/invite/{token}` and `auth.links.invite`. (R34)
+- `mod_auth::links::send_invite_from`, which says who invites in the mail and in the page. (R34)
+- `mod_auth::entry::enter` and `entry::Method`, the one way every sign-in of mod-auth creates its session, for
+  an app's own ways in too; `rwfw_core::auth::create_session_by`. (R34)
+- `CurrentUser::auth_method` and `CurrentUser::authenticated_at`: how and when the session started
+  (mod-auth migration `202612250001`). (R34)
+- `TestApp::sign_in_by_link(email)`: from the request to the session, through the mail. (R34)
+- The rate limits `auth.link.ip`, `auth.link.email_ip`, `auth.link.to` and `auth.link.open`. (R34)
+
 ### Changed
 
+- `mod_auth::tokens::Purpose`, `mod_auth::config::LinkKind` and `mod_auth::jobs::Request` have new variants and
+  are `#[non_exhaustive]` (UPGRADING). (R34)
+- The fourth invite of an account in 24 hours is refused with the new `LinkError::TooMany`, in apps with
+  `password_login` too (UPGRADING). (R34)
+- The page of a new password asks for `auth.password_login` itself, now that `invites` can be on without it.
+  (R34)
+- The boot stops when a column of the session is missing, naming the column and the migration (UPGRADING).
+  (R34)
+- `mod_auth::mail::Invite` has the fields `signs_in` and `from`, `mail::SsoOnly` has `link`, and
+  `config::Links` has `login` and `invite` (UPGRADING). (R34)
 - `rwfw-core` no longer depends on `axum-extra` and `tower-sessions`, and `rwfw-shared` no longer depends on
   `chrono` and `serde_json`: none of them was used there.
 

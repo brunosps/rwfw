@@ -167,29 +167,30 @@ mail:
 - **Migrate before the version serves**, as always: without `rwfw_mails`, every send is refused.
 - Development uses Mailpit, in the generated `compose.dev.yaml`; the production `compose.yaml` has none.
 
-**mod-auth's mail.** `auth.password_reset`, `auth.invites`, `auth.email_confirmation` (`optional` or
-`required`) and `auth.email_change` send mail, and each turns its Mailables on (`when`, [MAIL.md](MAIL.md)).
-Since 0.1.0-alpha.26 `rwfw new app` turns the four on in `config/development.yaml` and
-`config/production.yaml`, so a new app's production boot needs:
+**mod-auth's mail.** `auth.password_reset`, `auth.invites`, `auth.login_link`, `auth.email_confirmation`
+(`optional` or `required`) and `auth.email_change` send mail, and each turns its Mailables on (`when`,
+[MAIL.md](MAIL.md)). Since 0.1.0-alpha.26 `rwfw new app` turns them on, but `login_link`, in
+`config/development.yaml` and `config/production.yaml`, so a new app's production boot needs:
 
 - `mail.transports`, or it stops with `mail has no transport: .. send mail; set mail.transports or turn them
   off`;
 - `app.url`, the start of the links in the mails;
 - `RWFW_SECRET_KEY`, which keys mod-auth's limits on the requests that send mail.
 
-The requests of those features (the reset, the sign-up with the confirmation on, the change of email) go
-through the worker, as the job `auth.link_request` in the queue `mail`: a deploy with only the `web` role
-needs a worker elsewhere. An app that sends no mail turns the four off in `config/production.yaml`, and
+The requests of those features (the reset, the sign-in link, the sign-up with the confirmation on, the
+change of email) go through the worker, as the job `auth.link_request` in the queue `mail`: a deploy with only the `web` role
+needs a worker elsewhere. An app that sends no mail turns the five off in `config/production.yaml`, and
 mod-auth then asks for none of the three.
 
 **The desktop.** The `src-tauri` shell of `rwfw new app --tauri` reads the same `config/*.yaml` as the server,
-and `rwfw_tauri::desktop::attach_app` refuses a Mailable that is on. Its `main.rs` turns the four off before it
+and `rwfw_tauri::desktop::attach_app` refuses a Mailable that is on. Its `main.rs` turns the five off before it
 builds the app:
 
 ```rust
 let config = AppConfig::load()?
     .with_override("auth.password_reset", false)?
     .with_override("auth.invites", false)?
+    .with_override("auth.login_link", false)?
     .with_override("auth.email_confirmation", "off")?
     .with_override("auth.email_change", false)?;
 ```
