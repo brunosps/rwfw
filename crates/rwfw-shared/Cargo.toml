@@ -13,8 +13,6 @@ description = "Types shared by the RWFW crates and modules: the signed-in user, 
 
 [dependencies]
 serde = { workspace = true }
-serde_json = { workspace = true }
 async-trait = { workspace = true }
 uuid = { workspace = true }
-chrono = { workspace = true }
 anyhow = { workspace = true }

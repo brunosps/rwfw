@@ -4,6 +4,13 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## Unreleased
+
+### Changed
+
+- `rwfw-core` no longer depends on `axum-extra` and `tower-sessions`, and `rwfw-shared` no longer depends on
+  `chrono` and `serde_json`: none of them was used there.
+
 ## 0.1.0-alpha.33 (2026-12-25)
 
 Authorization by resource (R33, [docs/AUTH.md](docs/AUTH.md)), and messages by locale and error pages (R38,
