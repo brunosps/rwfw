@@ -1399,6 +1399,8 @@ async fn the_real_loop_fires_each_second_once_across_three_instances() {
     }
 }
 
+// Reading an array takes the driver of Postgres.
+#[cfg(feature = "postgres")]
 #[rwfw_macros::test]
 async fn the_schedules_table_takes_hot_updates() {
     let app = boot(Kit::Base).await;

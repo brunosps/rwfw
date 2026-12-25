@@ -597,8 +597,12 @@ impl RwfwApp {
                 rate.name
             );
         }
-        let service_db =
-            crate::services::service_pool(&db, self.config.database()?.service_connections);
+        let database = self.config.database()?;
+        let service_db = crate::services::service_pool(
+            &db,
+            database.service_connections,
+            database.statement_timeout_ms,
+        );
         let cache = crate::cache::Cache::new(
             &self.config.cache()?,
             &service_db,
@@ -1039,9 +1043,15 @@ impl HostPattern {
 /// The host of a request: the `Host` header, or the URI's authority (HTTP/2), lower-cased and
 /// without the port. `X-Forwarded-Host` is not read: a client could set it.
 fn request_host(request: &axum::extract::Request) -> Option<String> {
-    let raw = match request.headers().get(axum::http::header::HOST) {
-        Some(value) => value.to_str().ok()?,
-        None => request.uri().host()?,
+    // The authority of an absolute-form target wins over `Host` (RFC 9112, 3.2.2), and it is
+    // where HTTP/2 puts `:authority`; an origin-form request names its host in `Host`.
+    let raw = match request.uri().host() {
+        Some(host) => host,
+        None => request
+            .headers()
+            .get(axum::http::header::HOST)?
+            .to_str()
+            .ok()?,
     };
     let host = match raw.strip_prefix('[') {
         // An IPv6 literal: `[::1]:8080`.

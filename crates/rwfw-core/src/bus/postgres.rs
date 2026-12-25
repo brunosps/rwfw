@@ -101,7 +101,9 @@ impl PgDriver {
         bus: &BusConfig,
         db: &DatabaseConnection,
     ) -> anyhow::Result<Self> {
-        let app_options = (*db.get_postgres_connection_pool().connect_options()).clone();
+        let app_options = crate::db::without_statement_timeout(
+            (*db.get_postgres_connection_pool().connect_options()).clone(),
+        );
         let runtime_role = crate::scope::role::runtime_role(config)?;
         let role = runtime_role
             .clone()

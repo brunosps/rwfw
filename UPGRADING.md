@@ -23,6 +23,14 @@ For an app that adopts it ("Authorization by resource" in `rwfw docs auth`):
   does not lock the row: where `travar_cofre_na_versao` serializes, lock first and check with `fresh()` inside
   the transaction.
 
+## 0.1.0-alpha.31 → 0.1.0-alpha.32
+
+1. **Tests with an absolute URL.** `app.get("http://a.example.com/x")` now sends `a.example.com` as `Host`, so an app
+   with `RwfwApp::host(..)` or `app_host(..)` answers from that host's router, or with a 421. A test that wants the app
+   uses the path alone, or keeps the URL and adds `.header("host", "localhost")`.
+
+Nothing else to change. `database.statement_timeout_ms` is new and off until an app sets it ([docs/SQL.md](docs/SQL.md)).
+
 ## 0.1.0-alpha.30 → 0.1.0-alpha.31
 
 1. **`App::router()` returns `Router`**, owned, as it serves, instead of `&Router`. Code that called

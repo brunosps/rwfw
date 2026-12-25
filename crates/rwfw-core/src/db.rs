@@ -12,11 +12,28 @@ pub async fn connect(config: &AppConfig) -> anyhow::Result<DatabaseConnection> {
     connect_url_with(&database.url, database.max_connections).await
 }
 
+/// How long a pool of [`connect_pool`] waits for a free connection.
+const ACQUIRE_MS: u64 = 8000;
+
 /// The app's pool, as `database.runtime_role` when the config names one: each connection starts
 /// as the role (Postgres's `role` option), so the policies of row-level security apply to it.
 /// The migrations and the commands keep [`connect`], the login that owns the tables.
 pub async fn connect_runtime(config: &AppConfig) -> anyhow::Result<DatabaseConnection> {
     let database = config.database()?;
+    if database.statement_timeout_ms.is_some() && is_sqlite(&normalize_url(&database.url)) {
+        tracing::warn!(
+            target: "rwfw::db",
+            "database.statement_timeout_ms is set, but the database is SQLite: it is ignored"
+        );
+    }
+    if let Some(ms) = database.statement_timeout_ms.filter(|ms| *ms >= ACQUIRE_MS) {
+        tracing::warn!(
+            target: "rwfw::db",
+            "database.statement_timeout_ms is {ms}: at or above the {ACQUIRE_MS} ms a request waits \
+             for a connection, so the other requests give up before a slow statement is cut \
+             (docs/SQL.md)"
+        );
+    }
     connect_runtime_with(config, database.max_connections).await
 }
 
@@ -26,11 +43,12 @@ pub(crate) async fn connect_runtime_with(
     max_connections: Option<u32>,
 ) -> anyhow::Result<DatabaseConnection> {
     let database = config.database()?;
+    let limit = database.statement_timeout_ms;
     let Some(role) = crate::scope::role::runtime_role(config)? else {
-        return connect_url_with(&database.url, max_connections).await;
+        return connect_pool(&database.url, max_connections, limit).await;
     };
     let url = with_role(&database.url, &role);
-    connect_url_with(&url, max_connections)
+    connect_pool(&url, max_connections, limit)
         .await
         .map_err(|error| {
             anyhow::anyhow!(
@@ -38,6 +56,25 @@ pub(crate) async fn connect_runtime_with(
                  the role and gives it its grants at startup and on `migrate`"
             )
         })
+}
+
+/// The connect options of a pool derived from the app's, without the app's `statement_timeout`:
+/// they are copied from `state.db`, which has it, and the queue's pools, the bus's connections
+/// and the migration lock must not be cut by it. The reset goes last because Postgres takes the
+/// last of a repeated startup option. Options that never had the limit come back as they were,
+/// so a `statement_timeout` the database or the role sets for itself stays.
+#[cfg(feature = "postgres")]
+pub(crate) fn without_statement_timeout(
+    options: sea_orm::sqlx::postgres::PgConnectOptions,
+) -> sea_orm::sqlx::postgres::PgConnectOptions {
+    let limited = options
+        .get_options()
+        .is_some_and(|set| set.contains("statement_timeout"));
+    if limited {
+        options.options([("statement_timeout", 0)])
+    } else {
+        options
+    }
 }
 
 /// The URL with Postgres's `role` option: `options=-c role=<role>`. The role name is checked, so
@@ -58,6 +95,18 @@ pub async fn connect_url_with(
     url: &str,
     max_connections: Option<u32>,
 ) -> anyhow::Result<DatabaseConnection> {
+    connect_pool(url, max_connections, None).await
+}
+
+/// [`connect_url_with`] with Postgres's `statement_timeout` of `statement_timeout_ms` on every
+/// connection of the pool, set as a startup option so it lasts the session. It goes on the
+/// connect options after the URL is read, so it adds to the `role` option instead of replacing it.
+/// Only the runtime pools ask for it; the migrations and the commands go through [`connect`].
+async fn connect_pool(
+    url: &str,
+    max_connections: Option<u32>,
+    statement_timeout_ms: Option<u64>,
+) -> anyhow::Result<DatabaseConnection> {
     let url = normalize_url(url);
     ensure_driver_compiled(&url)?;
     let mut opts = ConnectOptions::new(url.clone());
@@ -69,8 +118,14 @@ pub async fn connect_url_with(
         max_connections.unwrap_or(16).max(1)
     };
     opts.max_connections(max_connections)
-        .acquire_timeout(Duration::from_secs(8))
+        .acquire_timeout(Duration::from_millis(ACQUIRE_MS))
         .sqlx_logging(false);
+    #[cfg(feature = "postgres")]
+    if let Some(ms) = statement_timeout_ms.filter(|_| !is_sqlite(&url)) {
+        opts.map_sqlx_postgres_opts(move |options| options.options([("statement_timeout", ms)]));
+    }
+    #[cfg(not(feature = "postgres"))]
+    let _ = statement_timeout_ms;
 
     let db = Database::connect(opts).await?;
 
@@ -164,6 +219,103 @@ mod role_option_tests {
             super::with_role("postgres://u:p@h/db?sslmode=disable", "r"),
             "postgres://u:p@h/db?sslmode=disable&options=-c%20role%3Dr"
         );
+    }
+}
+
+/// The limit as a connection option, on Postgres (`RWFW_TEST_DATABASE_URL`): which pools have it
+/// and which do not.
+#[cfg(all(test, feature = "postgres"))]
+mod statement_timeout_tests {
+    use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
+
+    fn url() -> Option<String> {
+        std::env::var("RWFW_TEST_DATABASE_URL")
+            .ok()
+            .filter(|url| !url.is_empty())
+    }
+
+    async fn show(db: &DatabaseConnection) -> String {
+        db.query_one(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "SHOW statement_timeout",
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "statement_timeout")
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_limit_joins_the_role_option_and_the_derived_pools_pick_theirs() {
+        let Some(url) = url() else { return };
+        // The role is only an option here: `SET ROLE` to `CURRENT_USER`'s own name works.
+        let user = {
+            let db = super::connect_url_with(&url, Some(1)).await.unwrap();
+            let row = db
+                .query_one(Statement::from_string(
+                    DatabaseBackend::Postgres,
+                    "SELECT current_user::text AS name",
+                ))
+                .await
+                .unwrap()
+                .unwrap();
+            row.try_get::<String>("", "name").unwrap()
+        };
+        let with_role = super::with_role(&url, &user);
+        let app = super::connect_pool(&with_role, Some(1), Some(250))
+            .await
+            .unwrap();
+        assert_eq!(show(&app).await, "250ms");
+        let role = app
+            .query_one(Statement::from_string(
+                DatabaseBackend::Postgres,
+                "SELECT current_setting('role') AS role",
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get::<String>("", "role")
+            .unwrap();
+        assert_eq!(role, user);
+
+        // The queue's pools copy the options and drop the limit; the services' pool and the
+        // job's pool ask for it again.
+        use crate::jobs::worker::pools;
+        let ms = Some(250);
+        let acquire = std::time::Duration::from_secs(5);
+        let control = pools::make(&app, "rwfw_jobs", 1, acquire);
+        assert_eq!(show(&control).await, "0");
+        let heartbeat = pools::options(&app, "rwfw_jobs_heartbeat");
+        let heartbeat = sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool(
+            sea_orm::sqlx::postgres::PgPoolOptions::new().connect_lazy_with(heartbeat),
+        );
+        assert_eq!(show(&heartbeat).await, "0");
+        let run = pools::make_limited(&app, "rwfw_jobs_run", 1, acquire, ms);
+        assert_eq!(show(&run).await, "250ms");
+        assert_eq!(
+            show(&crate::services::service_pool(&app, Some(1), ms)).await,
+            "250ms"
+        );
+        assert_eq!(
+            show(&crate::services::service_pool(&app, Some(1), None)).await,
+            "0"
+        );
+        // The pool of the bus and of the migration lock.
+        let options = super::without_statement_timeout(
+            (*app.get_postgres_connection_pool().connect_options()).clone(),
+        );
+        let bus = sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool(
+            sea_orm::sqlx::postgres::PgPoolOptions::new().connect_lazy_with(options),
+        );
+        assert_eq!(show(&bus).await, "0");
+    }
+
+    #[tokio::test]
+    async fn the_plain_connection_has_no_limit() {
+        let Some(url) = url() else { return };
+        let db = super::connect_url_with(&url, Some(1)).await.unwrap();
+        assert_eq!(show(&db).await, "0");
     }
 }
 
