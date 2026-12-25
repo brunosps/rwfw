@@ -87,6 +87,10 @@ Escolhas do agente, com o motivo. Cada uma pode mudar antes da publicação.
 - **Conta só de SSO não entra por link**, sem chave para liberar: o link passaria por cima do provedor.
 - **Entrar por link apaga a ligação de SSO que o provedor não confirmou.** Estende a escolha 9 do R22a, e só pesa em
   app com `require_verified_email: false`.
+- **Falta decidir: a senha nova de uma conta já confirmada não apaga uma ligação de SSO que o provedor não confirmou.**
+  É a regra da escolha 9 do R22a, que só vale quando a conta ganha a marca. Em app com `require_verified_email: false`,
+  quem ligou um provedor à conta de outra pessoa continua entrando depois que ela troca a senha. Recomendo apagar também
+  nesse caso; não mudei, porque a escolha é sua.
 - **O portão do app** (recusar uma conta bloqueada em toda porta) ficou para o R39: nenhum app usa hoje.
 - **O quarto convite em 24 horas para a mesma conta dá erro**, também nos apps com senha.
 - **Limites:** os números da tabela da parte 1, 10 convites por dia por caixa e 200 por quem convida, e a concessão de

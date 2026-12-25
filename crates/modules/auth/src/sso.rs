@@ -220,6 +220,10 @@ pub async fn resolve(
     let Some(account) = accounts::lock(&txn, account_id).await? else {
         anyhow::bail!("the account went away");
     };
+    if account.email_key() != key {
+        // It left this address while the lock waited.
+        return Ok(Outcome::Refused(Refusal::UsualMethod));
+    }
     let here = signed_in(&txn, session).await? == Some(account.id);
     let marks = if !identity.email_verified {
         if !here {
