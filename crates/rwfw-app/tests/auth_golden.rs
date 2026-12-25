@@ -2276,11 +2276,15 @@ async fn the_answers_of_the_core(app: TestApp) {
     );
 
     // A protected page and a refused action, signed out and without the permission.
-    described(&mut lines, "guard.signed_out.html", &app.get("/home").await);
+    described(
+        &mut lines,
+        "guard.signed_out.html",
+        &app.get("/blog/posts/create").await,
+    );
     described(
         &mut lines,
         "guard.signed_out.json",
-        &app.get("/home").accept_json().await,
+        &app.get("/blog/posts/create").accept_json().await,
     );
     let editor = UserFactory::new().role("editor").create(&app).await;
     app.sign_in(editor.id).await;
