@@ -9,6 +9,7 @@ use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::client_ip::ClientIp;
 use rwfw_core::error::AppError;
+use rwfw_core::i18n::{self, Locale};
 use rwfw_core::view::RedirectExt;
 use rwfw_macros::route;
 use serde_json::json;
@@ -30,6 +31,7 @@ async fn post(
     ip: ClientIp,
     session: Session,
     asked: Asked,
+    locale: Locale,
     input: ResendInput,
 ) -> Result<Response, AppError> {
     let email = match (session.user(), input.email) {
@@ -38,7 +40,7 @@ async fn post(
         (None, None) => {
             return Err(AppError::Validation(HashMap::from([(
                 "email".to_string(),
-                vec!["Email is required".to_string()],
+                vec![i18n::key!("auth.errors.email_required").to_string()],
             )])));
         }
     };
@@ -69,5 +71,5 @@ async fn post(
     } else {
         route!("/auth/email/sent")
     };
-    Ok(Redirect::to(&back).with_success("If this email needs confirming, we sent a new link."))
+    Ok(Redirect::to(&back).with_success(locale.t(i18n::key!("auth.flash.confirmation_resent"))))
 }

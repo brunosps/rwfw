@@ -16,7 +16,7 @@ error: `can` takes one permission name: `authorize = can("blog.posts.create")`
 16 | #[input(authorize = can(permission))]
    |                     ^^^^^^^^^^^^^^^
 
-error: unknown `authorize` rule; use `anyone`, `authenticated`, `can("permission")` or the path of an `async fn(&mut Authorize<'_>) -> Result<bool, AppError>`
+error: unknown `authorize` rule; use `anyone`, `authenticated`, `can("permission")`, `can_on(Action::X, Type, "param")` or the path of an `async fn(&mut Authorize<'_>) -> Result<bool, AppError>`
   --> tests/ui/bad_rules.rs:22:21
    |
 22 | #[input(authorize = "anyone")]

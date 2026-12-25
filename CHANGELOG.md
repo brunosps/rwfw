@@ -4,6 +4,53 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.33 (2026-12-25)
+
+Authorization by resource (R33, [docs/AUTH.md](docs/AUTH.md)), and messages by locale and error pages (R38,
+[docs/I18N.md](docs/I18N.md)). See [UPGRADING.md](UPGRADING.md).
+
+### Added
+
+- Authorization by resource (`rwfw_core::authz`, `rwfw docs auth`, "Authorization by resource"): roles and
+  actions declared as enums, the matrix and the cuts in `Policy`, the memberships in the app's table (with
+  groups, active and expiry columns, and one level of inheritance), on the root of a child type, or in the
+  framework's `rwfw_memberships`. `Authz` checks (`find`, `require`, `can`, `access`), filters a list in SQL
+  and grants.
+- `#[input(authorize = can_on(..))]`, `rules::can_on` for channels, `listen.authz()`, `call.authz()`,
+  `ctx.authz()` (a refusal is a permanent failure of the job), and `member::<R>()` for the tenant resolver.
+- `.verify_authorized()` on a group of routes, and `authz.verify: enforce`.
+- `TestApp::grant`, `authz::testing::matrix` and `assert_filter_matches`.
+- `rwfw authz roles|grant|revoke`.
+- The demo's `/demo/projects`.
+- A catalog of messages by locale: YAML in `web/locales/<locale>.yaml`, nested keys, CLDR plural forms, looked up
+  language by language (`pt-BR`, `pt`, `en`) and, inside a language, app, module, framework. `t()` in the
+  templates, the `Locale` extractor and `Locale::t`, `t_with` and `t_n` in Rust, `i18n::key!` for the boot's check,
+  `Module::locales` with `rwfw_macros::embed_locales!` and `RwfwApp::locale_embed`. (R38)
+- `app.locale` chooses the app's language, and `RwfwApp::locale(LocaleResolver)` chooses by request and by user.
+  `AppState::default_locale`, `AppState::locale_for` and `Locale::scope` for work outside a request. An HTML answer
+  gets `Content-Language`. (R38)
+- rwfw and mod-auth ship their texts in `en` and `pt-BR`: pages, mails and their subjects, flashes, validation and
+  limit messages, the storage and upload messages, the bell. An app overrides one key at a time. (R38)
+- A mail takes `Mailable::locale()`, then the locale of the request that enqueued it, then `app.locale`; a
+  `.subject.txt.j2` may use `t()`, and the other parts read the final subject as `subject`. (R38)
+- A notification speaks the language of `Recipient::locale(..)`, then of who sends it, then `app.locale`:
+  `to_database`, `to_mail` and the app's channels run in it, and its mail takes it. (R38)
+- HTML error pages for a browser, from the app's `errors/<status>.html.j2` or `errors/default.html.j2`, else rwfw's;
+  `app.error_pages: false` turns them off. `AppError::public(status, code)` with `message` and `details` for an
+  error of the app, and `AppError::code()`. (R38)
+- A generated app and the code of `rwfw generate scaffold` come with `en` and `pt-BR` catalogs. (R38)
+- `i18n::testing::assert_catalog_complete` and `i18n.strict` for the tests. (R38)
+
+### Changed
+
+- A browser gets an HTML page where it got JSON or plain text on an error (UPGRADING).
+- The JSON of every `AppError` has a `code` next to `error`, and so has the 403 of an unconfirmed email
+  (`email_not_confirmed`). The CSRF refusal of a request that wants JSON is JSON,
+  with the code `csrf`, where it was `text/plain` (UPGRADING). (R38)
+- A validation `message` of the form of a key (`a.b`) is looked up in the catalog (UPGRADING).
+- `Envelope::subject` drops NUL (a line break already became a space).
+- `Mailable::envelope` runs in the mail's language, at the enqueue and in the death hook too. (R38)
+
 ## 0.1.0-alpha.32 (2026-12-24)
 
 ### Added

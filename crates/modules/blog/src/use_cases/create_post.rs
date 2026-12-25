@@ -8,9 +8,9 @@ use validator::Validate;
 #[rwfw_macros::input(authorize = can("blog.posts.create"))]
 #[derive(Debug, serde::Deserialize, Validate)]
 pub struct CreatePostInput {
-    #[validate(length(min = 1, max = 200, message = "Title is required"))]
+    #[validate(length(min = 1, max = 200, message = "blog.validation.title_required"))]
     pub title: String,
-    #[validate(length(min = 10, message = "Body must be at least 10 characters"))]
+    #[validate(length(min = 10, message = "blog.validation.body_too_short"))]
     pub body: String,
 }
 

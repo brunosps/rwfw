@@ -27,6 +27,8 @@
 //!   `mail:send-test` sends a fixed message straight through a transport (`docs/MAIL.md`).
 //! - `storage:check [<disk>]` writes, reads and deletes a probe on each disk, and checks the
 //!   bucket and its CORS on S3 (`docs/STORAGE.md`).
+//! - `authz:roles`, `authz:grant` and `authz:revoke` look at and change the roles on a resource
+//!   (`docs/AUTH.md`). They need the built app, so [`crate::process::run`] answers them.
 //! - `<module>:<command>` runs a command a module declares in `Module::commands`, after every
 //!   module's `check` (`docs/MODULES.md`).
 //!
@@ -123,6 +125,11 @@ where
         command if crate::storage::admin::COMMANDS.contains(&command) => {
             crate::storage::admin::run(command, rest, config, out).await
         }
+        // `process::run` takes them before this: they need the built app.
+        command if crate::authz::admin::COMMANDS.contains(&command) => anyhow::bail!(
+            "`{command}` reads the resource types the app declares in build_app: start the \
+             app's main.rs with rwfw_core::process::run (docs/AUTH.md)"
+        ),
         other => match other.split_once(':') {
             Some((module, name)) => {
                 run_module_command(module, name, rest, config, &modules(), out).await

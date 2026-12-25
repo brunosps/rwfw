@@ -1,0 +1,5 @@
+# The framework's own messages, in English (`rwfw.*`). One file per subject; the files of a
+# locale are joined, and a key written in two of them stops the boot.
+rwfw:
+  locale:
+    name: "English"

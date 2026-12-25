@@ -535,6 +535,8 @@ impl Runner {
             stop: stop.clone(),
             blocking: blocking.clone(),
         });
+        // The runner keeps a handle of its own: `start` takes the context.
+        let probe = ctx.clone();
         let future = match start(ctx) {
             Ok(future) => future,
             Err(error) => return self.undecodable(claimed, error.to_string()).await,
@@ -556,7 +558,13 @@ impl Runner {
             Ran::Returned(Err(JobError {
                 kind: ErrorKind::Error(error),
             })) => Ran::Returned(Err(JobError {
-                kind: ErrorKind::of_refusal(error),
+                // A job that asked for `ctx.authz()` and was refused (R33) will not be allowed by
+                // trying again: it is dead now, as with `JobError::fatal`.
+                kind: if probe.asked_authz() && crate::authz::points::is_refusal(&error) {
+                    ErrorKind::Fatal(error)
+                } else {
+                    ErrorKind::of_refusal(error)
+                },
             })),
             other => other,
         };

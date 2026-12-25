@@ -63,6 +63,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 dotenvy = { workspace = true }
 config = { workspace = true }
+yaml-rust2 = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true }
@@ -80,7 +81,7 @@ minijinja-autoreload = "2"
 notify = "8"
 tokio-stream = { version = "0.1", features = ["sync"] }
 validator = { version = "0.20", features = ["derive"] }
-rwfw-shared = { path = "../rwfw-shared", version = "=0.1.0-alpha.32" }
+rwfw-shared = { path = "../rwfw-shared", version = "=0.1.0-alpha.33" }
 hyper = "1"
 http = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
@@ -119,7 +120,7 @@ quick_cache = { version = "~0.8.0", default-features = false, features = ["custo
 # `Retry-After` as an HTTP date, for the budgets (already in the tree through hyper).
 httpdate = "1"
 # `sql!` (R16), which the core uses too, and the macros of `testing`.
-rwfw-macros = { path = "../rwfw-macros", version = "=0.1.0-alpha.32" }
+rwfw-macros = { path = "../rwfw-macros", version = "=0.1.0-alpha.33" }
 
 # The open files of the process (R23): the boot raises the soft limit for the live pages
 # (already in the tree through tokio).
@@ -217,6 +218,14 @@ required-features = ["testing"]
 
 [[test]]
 name = "hosts"
+required-features = ["testing"]
+
+[[test]]
+name = "authz_harness"
+required-features = ["testing"]
+
+[[test]]
+name = "i18n_texts"
 required-features = ["testing"]
 
 [dev-dependencies]

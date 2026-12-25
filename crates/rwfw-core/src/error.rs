@@ -1,5 +1,6 @@
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -14,6 +15,13 @@ pub enum AppError {
 
     #[error("Forbidden: {0}")]
     Forbidden(String),
+
+    /// Nobody is signed in (401 `Unauthenticated`), or a user still has to confirm the email
+    /// (`pending`: 403 `email_not_confirmed`): the answers `#[input]` gives, which
+    /// [`Authz`](crate::authz::Authz) gives too. A browser's request is sent on to the login or
+    /// to the confirmation page by the shared-props layer, through [`crate::auth::SignInRequired`].
+    #[error("Unauthenticated")]
+    Unauthenticated { pending: bool },
 
     #[error("Validation error")]
     Validation(HashMap<String, Vec<String>>),
@@ -49,9 +57,148 @@ pub enum AppError {
     /// fails closed while its database fails.
     #[error("Service unavailable")]
     Unavailable { retry_after: Option<Duration> },
+
+    /// An error the app names: a status, a stable code and, when the app gives them, a sentence
+    /// and details for the user ([`AppError::public`]). The sentence and the details go to the
+    /// JSON and to the error page; the other variants' strings never reach the page.
+    #[error("{0}")]
+    Public(Box<PublicError>),
+}
+
+/// What [`AppError::Public`] carries. Build it with [`AppError::public`],
+/// [`AppError::message`] and [`AppError::details`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct PublicError {
+    /// A 4xx or a 5xx.
+    pub status: StatusCode,
+    /// Stable, in `snake_case`: what a client matches on, and the key of the page's title and
+    /// text in the catalog (`errors.<code>`).
+    pub code: Cow<'static, str>,
+    /// The sentence for the user, in the request's language: the app's own.
+    pub message: Option<String>,
+    /// More for the page and the JSON, such as the people to ask for access.
+    pub details: Option<serde_json::Value>,
+    /// The `Retry-After` of the answer.
+    pub retry_after: Option<Duration>,
+}
+
+impl std::fmt::Display for PublicError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.message {
+            Some(message) => write!(f, "{} ({}): {message}", self.status.as_u16(), self.code),
+            None => write!(f, "{} ({})", self.status.as_u16(), self.code),
+        }
+    }
+}
+
+/// A code of [`AppError::public`]: `[a-z][a-z0-9_]*`.
+fn is_code(code: &str) -> bool {
+    let mut chars = code.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 impl AppError {
+    /// An error with the app's status and code, which the JSON carries as `code` and the error
+    /// page looks up as `errors.<code>` in the catalog. Add the sentence for the user with
+    /// [`message`](Self::message) and more for the page with [`details`](Self::details):
+    ///
+    /// ```ignore
+    /// return Err(AppError::public(StatusCode::CONFLICT, "project_archived")
+    ///     .message("The project is archived."));
+    /// ```
+    ///
+    /// The code is `[a-z][a-z0-9_]*` and the status a 4xx or a 5xx; a debug build panics on
+    /// another, a release build answers 500 with the code `internal`.
+    pub fn public(status: StatusCode, code: impl Into<Cow<'static, str>>) -> Self {
+        let code = code.into();
+        let valid = is_code(&code) && (status.is_client_error() || status.is_server_error());
+        debug_assert!(
+            valid,
+            "AppError::public({status}, {code:?}): the code is [a-z][a-z0-9_]* and the status a \
+             4xx or a 5xx"
+        );
+        if !valid {
+            return AppError::Internal(anyhow::anyhow!(
+                "AppError::public({status}, {code:?}): the code is [a-z][a-z0-9_]* and the \
+                 status a 4xx or a 5xx"
+            ));
+        }
+        AppError::Public(Box::new(PublicError {
+            status,
+            code,
+            message: None,
+            details: None,
+            retry_after: None,
+        }))
+    }
+
+    /// The sentence the user reads, on the page and in the JSON's `error`. On a variant other
+    /// than [`Public`](Self::Public) the error becomes a public one first, with the same status,
+    /// code and `Retry-After`; a validation error's field errors are lost, so give those
+    /// sentences in the map instead. [`Unauthenticated`](Self::Unauthenticated) stays as it is:
+    /// its answer in a browser is the login page.
+    pub fn message(self, text: impl Into<String>) -> Self {
+        if matches!(self, AppError::Unauthenticated { .. }) {
+            return self;
+        }
+        let mut public = self.into_public();
+        public.message = Some(text.into());
+        AppError::Public(public)
+    }
+
+    /// More for the page and the JSON (`details`), as [`message`](Self::message) does.
+    pub fn details(self, details: serde_json::Value) -> Self {
+        if matches!(self, AppError::Unauthenticated { .. }) {
+            return self;
+        }
+        let mut public = self.into_public();
+        public.details = Some(details);
+        AppError::Public(public)
+    }
+
+    fn into_public(self) -> Box<PublicError> {
+        if let AppError::Public(public) = self {
+            return public;
+        }
+        // The cause does not go in the public error, so it goes to the log here.
+        match &self {
+            AppError::Internal(error) => tracing::error!(error = %error, "Internal server error"),
+            AppError::BadGateway(error) => tracing::error!(error = %error, "Bad gateway"),
+            _ => {}
+        }
+        let (status, _, retry_after) = self.parts();
+        Box::new(PublicError {
+            status,
+            code: Cow::Owned(self.code().to_string()),
+            message: None,
+            details: None,
+            retry_after,
+        })
+    }
+
+    /// The stable code of the error: what a client matches on (the JSON's `code`), and the key
+    /// of the error page's texts. The app's own with [`public`](Self::public).
+    pub fn code(&self) -> &str {
+        match self {
+            AppError::NotFound(_) => "not_found",
+            AppError::Unauthorized(_) => "unauthorized",
+            AppError::Forbidden(_) => "forbidden",
+            AppError::Unauthenticated { pending: false } => "unauthorized",
+            AppError::Unauthenticated { pending: true } => "email_not_confirmed",
+            AppError::Validation(_) => "validation",
+            AppError::BadRequest(_) => "bad_request",
+            AppError::Conflict(_) => "conflict",
+            AppError::BadGateway(_) => "bad_gateway",
+            AppError::PayloadTooLarge(_) => "too_large",
+            AppError::Internal(_) => "internal",
+            AppError::TooManyRequests { .. } => "rate_limited",
+            AppError::Unavailable { .. } => "unavailable",
+            AppError::Public(public) => &public.code,
+        }
+    }
+
     /// A 429 that says when to come back.
     pub fn too_many_requests(retry_after: Option<Duration>) -> Self {
         AppError::TooManyRequests {
@@ -216,7 +363,7 @@ impl AppError {
     /// reply both come from here. An internal error's body says only `Internal server error`;
     /// the error itself goes to the log, which this does not write.
     pub fn parts(&self) -> (StatusCode, serde_json::Value, Option<Duration>) {
-        match self {
+        let (status, mut body, retry_after) = match self {
             AppError::NotFound(msg) => (
                 StatusCode::NOT_FOUND,
                 serde_json::json!({ "error": msg }),
@@ -230,6 +377,16 @@ impl AppError {
             AppError::Forbidden(msg) => (
                 StatusCode::FORBIDDEN,
                 serde_json::json!({ "error": msg }),
+                None,
+            ),
+            AppError::Unauthenticated { pending: false } => (
+                StatusCode::UNAUTHORIZED,
+                serde_json::json!({ "error": "Unauthenticated" }),
+                None,
+            ),
+            AppError::Unauthenticated { pending: true } => (
+                StatusCode::FORBIDDEN,
+                serde_json::json!({ "error": "email_not_confirmed" }),
                 None,
             ),
             AppError::Validation(errors) => (
@@ -293,15 +450,40 @@ impl AppError {
                     *retry_after,
                 )
             }
-        }
+            AppError::Public(public) => {
+                let message = public
+                    .message
+                    .clone()
+                    .unwrap_or_else(|| public.status.canonical_reason().unwrap_or("Error").into());
+                let mut body = serde_json::json!({ "error": message, "code": public.code });
+                if let Some(details) = &public.details {
+                    body["details"] = details.clone();
+                }
+                (public.status, body, public.retry_after)
+            }
+        };
+        // The stable code, next to the `error` that stays as it was.
+        body["code"] = serde_json::Value::String(self.code().to_string());
+        (status, body, retry_after)
     }
 }
 
 impl IntoResponse for AppError {
-    fn into_response(self) -> Response {
+    fn into_response(mut self) -> Response {
+        // The messages that are keys, in the request's language: the JSON, the flash and the
+        // page get the sentences. A socket's reply (`parts`) is not translated.
+        match &mut self {
+            AppError::Validation(errors) | AppError::TooManyRequests { errors, .. } => {
+                crate::i18n::translate_errors(errors)
+            }
+            _ => {}
+        }
         match &self {
             AppError::Internal(err) => tracing::error!(error = %err, "Internal server error"),
             AppError::BadGateway(err) => tracing::error!(error = %err, "Bad gateway"),
+            AppError::Public(public) if public.status.is_server_error() => {
+                tracing::error!(code = %public.code, error = %public, "Server error")
+            }
             _ => {}
         }
         let (status, body, retry_after) = self.parts();
@@ -315,7 +497,30 @@ impl IntoResponse for AppError {
         }
         // The request's transaction rolls back (`crate::scope`).
         response.extensions_mut().insert(crate::scope::Rollback);
+        // A refusal is not a route that forgot to check (`authz::VerifyAuthorized`).
+        if status.is_client_error() {
+            response.extensions_mut().insert(crate::authz::Refused);
+        }
+        // What the error page may show. Only the app's own error brings its sentence and
+        // details: the string of another variant (`invalid_password`, `Missing permission: ..`)
+        // is for the JSON, not for the page.
+        let (message, details) = match &self {
+            AppError::Public(public) => (public.message.clone(), public.details.clone()),
+            _ => (None, None),
+        };
+        response.extensions_mut().insert(ErrorInfo {
+            status,
+            code: Cow::Owned(self.code().to_string()),
+            message,
+            details,
+            retry_after,
+        });
         match self {
+            AppError::Unauthenticated { pending } => {
+                response
+                    .extensions_mut()
+                    .insert(crate::auth::SignInRequired { pending });
+            }
             AppError::Validation(errors) => {
                 response.extensions_mut().insert(ValidationFailed(errors));
             }
@@ -324,6 +529,41 @@ impl IntoResponse for AppError {
             }
             _ => {}
         }
+        response
+    }
+}
+
+/// Response extension on an error answer the error pages may render (`docs/I18N.md`): the
+/// answer of an `AppError`, of the CSRF check, of the body limits and of `authz.verify: enforce`.
+/// The layer of the error pages takes it out when it renders the page.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ErrorInfo {
+    pub status: StatusCode,
+    pub code: Cow<'static, str>,
+    /// The app's sentence ([`AppError::message`]); `None` for the framework's own errors, whose
+    /// strings never reach the page.
+    pub message: Option<String>,
+    pub details: Option<serde_json::Value>,
+    pub retry_after: Option<Duration>,
+}
+
+impl ErrorInfo {
+    /// The mark of an error the framework answers itself (the CSRF check, the body limits,
+    /// `authz.verify: enforce`): its own code, and no sentence, since the page says the catalog's.
+    pub(crate) fn framework(status: StatusCode, code: &'static str) -> Self {
+        ErrorInfo {
+            status,
+            code: Cow::Borrowed(code),
+            message: None,
+            details: None,
+            retry_after: None,
+        }
+    }
+
+    /// `response` with this mark, for the error pages to render ([`crate::view::error_pages`]).
+    pub(crate) fn mark(self, mut response: Response) -> Response {
+        response.extensions_mut().insert(self);
         response
     }
 }
@@ -414,6 +654,178 @@ mod tests {
         }
         let (_, _, retry) = AppError::too_many_requests(Some(Duration::from_millis(1500))).parts();
         assert_eq!(retry, Some(Duration::from_millis(1500)));
+    }
+
+    #[tokio::test]
+    async fn a_public_error_carries_its_code_its_sentence_and_its_details() {
+        let error = AppError::public(StatusCode::CONFLICT, "project_archived")
+            .message("The project is archived.")
+            .details(serde_json::json!({ "since": "2026-12-01" }));
+        assert_eq!(error.code(), "project_archived");
+        let (status, body, retry) = error.parts();
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": "The project is archived.",
+                "code": "project_archived",
+                "details": { "since": "2026-12-01" },
+            })
+        );
+        assert_eq!(retry, None);
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(
+            response
+                .extensions()
+                .get::<crate::scope::Rollback>()
+                .is_some()
+        );
+
+        // Without a sentence, the JSON's `error` is the status's.
+        let (_, body, _) = AppError::public(StatusCode::FORBIDDEN, "not_a_manager").parts();
+        assert_eq!(
+            body,
+            serde_json::json!({ "error": "Forbidden", "code": "not_a_manager" })
+        );
+    }
+
+    #[test]
+    fn a_sentence_on_another_variant_keeps_its_status_code_and_wait() {
+        let error = AppError::Forbidden("Forbidden".into()).message("Ask a manager.");
+        assert_eq!(error.code(), "forbidden");
+        let (status, body, _) = error.parts();
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"], "Ask a manager.");
+
+        let wait = Some(Duration::from_secs(30));
+        let error = AppError::Unavailable { retry_after: wait }.message("Busy.");
+        assert_eq!(error.code(), "unavailable");
+        assert_eq!(error.parts().2, wait);
+    }
+
+    #[test]
+    fn every_variant_has_its_code() {
+        let codes = [
+            (AppError::NotFound("x".into()), "not_found"),
+            (AppError::Unauthorized("x".into()), "unauthorized"),
+            (AppError::Forbidden("x".into()), "forbidden"),
+            (AppError::Unauthenticated { pending: false }, "unauthorized"),
+            (
+                AppError::Unauthenticated { pending: true },
+                "email_not_confirmed",
+            ),
+            (AppError::Validation(HashMap::new()), "validation"),
+            (AppError::BadRequest("x".into()), "bad_request"),
+            (AppError::Conflict("x".into()), "conflict"),
+            (AppError::BadGateway("x".into()), "bad_gateway"),
+            (AppError::PayloadTooLarge("x".into()), "too_large"),
+            (AppError::Internal(anyhow::anyhow!("x")), "internal"),
+            (AppError::too_many_requests(None), "rate_limited"),
+            (AppError::Unavailable { retry_after: None }, "unavailable"),
+        ];
+        for (error, code) in codes {
+            assert_eq!(error.code(), code, "{error:?}");
+        }
+    }
+
+    /// The JSON's `error` is a contract with whoever reads it: the `code` is added beside it
+    /// and the text stays what it was before the codes.
+    #[test]
+    fn the_error_text_of_every_variant_is_the_one_from_before_the_codes() {
+        let wait = Some(Duration::from_millis(1500));
+        let cases = [
+            (AppError::NotFound("gone".into()), "gone", "not_found"),
+            (AppError::Unauthorized("who".into()), "who", "unauthorized"),
+            (AppError::Forbidden("no".into()), "no", "forbidden"),
+            (
+                AppError::Unauthenticated { pending: false },
+                "Unauthenticated",
+                "unauthorized",
+            ),
+            (
+                AppError::Unauthenticated { pending: true },
+                "email_not_confirmed",
+                "email_not_confirmed",
+            ),
+            (AppError::BadRequest("bad".into()), "bad", "bad_request"),
+            (AppError::Conflict("busy".into()), "busy", "conflict"),
+            (
+                AppError::BadGateway("secret".into()),
+                "Bad gateway",
+                "bad_gateway",
+            ),
+            (AppError::PayloadTooLarge("big".into()), "big", "too_large"),
+            (
+                AppError::Internal(anyhow::anyhow!("secret")),
+                "Internal server error",
+                "internal",
+            ),
+            (
+                AppError::too_many_requests(wait),
+                "Too many requests. Try again in 2 s.",
+                "rate_limited",
+            ),
+            (
+                AppError::too_many_requests(None),
+                "Too many requests.",
+                "rate_limited",
+            ),
+            (
+                AppError::Unavailable { retry_after: wait },
+                "The service is busy. Try again in 2 s.",
+                "unavailable",
+            ),
+            (
+                AppError::Unavailable { retry_after: None },
+                "The service is busy. Try again later.",
+                "unavailable",
+            ),
+        ];
+        for (error, text, code) in cases {
+            let (_, body, _) = error.parts();
+            assert_eq!(
+                body,
+                serde_json::json!({ "error": text, "code": code }),
+                "{error:?}"
+            );
+        }
+        let errors = HashMap::from([("name".to_string(), vec!["required".to_string()])]);
+        let (_, body, _) = AppError::Validation(errors.clone()).parts();
+        assert_eq!(
+            body,
+            serde_json::json!({ "errors": { "name": ["required"] }, "code": "validation" })
+        );
+        let (_, body, _) = AppError::TooManyRequests {
+            retry_after: None,
+            errors,
+        }
+        .parts();
+        assert_eq!(body["error"], "Too many requests.");
+        assert_eq!(body["errors"]["name"][0], "required");
+        assert_eq!(body["code"], "rate_limited");
+    }
+
+    #[test]
+    fn a_code_is_snake_case() {
+        assert!(is_code("project_archived"));
+        assert!(is_code("e2"));
+        for bad in [
+            "",
+            "Project",
+            "2fa",
+            "project-archived",
+            "projeto arquivado",
+        ] {
+            assert!(!is_code(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn a_bad_code_is_an_internal_error_in_release() {
+        let error = AppError::public(StatusCode::CONFLICT, "Bad Code");
+        assert!(matches!(error, AppError::Internal(_)));
     }
 
     #[test]

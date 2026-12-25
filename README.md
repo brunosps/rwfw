@@ -10,6 +10,7 @@ The CLI generates a runnable starter application, while the framework crates pro
 - [Architecture](docs/ARCHITECTURE.md)
 - [Modules (routes, migrations, permissions, templates)](docs/MODULES.md)
 - [Frontend guide (Hotwire + MiniJinja, zero npm)](docs/FRONTEND.md)
+- [Messages by locale and error pages](docs/I18N.md)
 - [CLI contract](docs/CLI_CONTRACT.md)
 - [Auth: sessions and sign-in routes](docs/AUTH.md)
 - [SSO / OIDC](docs/SSO.md)
@@ -62,21 +63,21 @@ installed and falls back to plain `cargo run` otherwise.
 Cargo skips pre-releases unless you name one, so ask for the version:
 
 ```bash
-cargo install rwfw-cli --version 0.1.0-alpha.32
+cargo install rwfw-cli --version 0.1.0-alpha.33
 rwfw new app demo-app --example blog
 ```
 
 The generated app depends on the crates.io release that matches the CLI, pinned exactly
-(`version = "=0.1.0-alpha.32"`), because alphas break each other. To upgrade, change that pin on every
+(`version = "=0.1.0-alpha.33"`), because alphas break each other. To upgrade, change that pin on every
 RWFW crate and follow [UPGRADING.md](UPGRADING.md).
 
 A Git tag works too:
 
 ```bash
-cargo install --git https://github.com/brunosps/rwfw --tag v0.1.0-alpha.32 rwfw-cli
+cargo install --git https://github.com/brunosps/rwfw --tag v0.1.0-alpha.33 rwfw-cli
 rwfw new app demo-app --example ecommerce \
   --rwfw-git https://github.com/brunosps/rwfw \
-  --rwfw-tag v0.1.0-alpha.32
+  --rwfw-tag v0.1.0-alpha.33
 ```
 
 Published crates: `rwfw-core`, `rwfw-shared`, `rwfw-macros`, `mod-auth`, `rwfw-tauri` and `rwfw-cli`.

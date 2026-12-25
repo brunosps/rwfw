@@ -15,6 +15,7 @@ use axum::extract::{FromRequestParts, RawPathParams};
 use super::Scope;
 use crate::app::AppState;
 use crate::auth::CurrentUser;
+use crate::authz::{Authz, Load, Principal};
 use crate::error::AppError;
 use crate::input::Authorize;
 
@@ -157,6 +158,73 @@ macro_rules! checkable {
 checkable!(FromPath);
 checkable!(FromHeader);
 
+macro_rules! member {
+    ($source:ident) => {
+        impl<T> $source<T>
+        where
+            T: FromStr + Display + Clone + Send + Sync + 'static,
+        {
+            /// The user belongs to the tenant when they may `VIEW` the resource `R` the tenant
+            /// names (R33): `R::Id` is the tenant's type, and the check is
+            /// `require_id::<R>(tenant, R::VIEW)` in a scope with that tenant. It asks for a role
+            /// the type knows, an active membership and the `refine`. Whoever is not a member,
+            /// or was removed, or is nobody, gets 404; a `Denied` of the `refine` goes out as it
+            /// is, as an `Err` of a `.check(..)` does.
+            ///
+            /// ```ignore
+            /// RwfwApp::new(config)
+            ///     .resource::<Org>(Memberships::table("org_members").resource("org_id")
+            ///         .user("user_id").role("role"))
+            ///     .scope(scope::from_path::<Uuid>("org_id").member::<Org>())
+            /// ```
+            pub fn member<R>(self) -> impl ScopeResolver
+            where
+                R: Load<Id = T>,
+            {
+                self.check(is_member::<R, T>)
+            }
+        }
+    };
+}
+member!(FromPath);
+member!(FromHeader);
+
+/// The check of `member::<R>()`.
+async fn is_member<R, T>(check: TenantCheck<T>) -> Result<bool, AppError>
+where
+    R: Load<Id = T>,
+    T: Display + Clone + Send + Sync + 'static,
+{
+    let Some(user) = check.user.as_ref() else {
+        return Ok(false);
+    };
+    let tenant = check.tenant.to_string();
+    let scope = Scope::new().user(user.id).tenant(&tenant);
+    let tx = scope.begin(&check.state.db).await?;
+    let authz = Authz::new(&check.state, Principal::user(user), Some(tenant));
+    let answer = authz
+        .require_id::<R>(&tx, check.tenant.clone(), R::VIEW)
+        .await;
+    // Only reads: nothing to keep.
+    let _ = tx.rollback().await;
+    membership(answer)
+}
+
+/// What a `require_id` of the tenant's resource says of the membership: a 404 or a 403 (or the
+/// anonymous's refusal) is "not a member"; any other error goes out as it is.
+fn membership(answer: Result<(), AppError>) -> Result<bool, AppError> {
+    match answer {
+        Ok(()) => Ok(true),
+        Err(
+            AppError::NotFound(_)
+            | AppError::Forbidden(_)
+            | AppError::Unauthenticated { .. }
+            | AppError::Unauthorized(_),
+        ) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 impl<T> TenantSource for FromPath<T>
 where
     T: FromStr + Display + Clone + Send + Sync + 'static,
@@ -277,5 +345,40 @@ where
             Some(tenant) => scope.tenant(tenant),
             None => scope,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::authz::Denied;
+
+    #[test]
+    fn who_cannot_view_the_tenants_resource_is_not_a_member() {
+        assert!(matches!(membership(Ok(())), Ok(true)));
+        for refused in [
+            AppError::NotFound("x".into()),
+            AppError::Forbidden("x".into()),
+            AppError::Unauthorized("x".into()),
+            AppError::Unauthenticated { pending: false },
+        ] {
+            assert!(matches!(membership(Err(refused)), Ok(false)));
+        }
+    }
+
+    #[test]
+    fn a_denial_of_the_refine_and_a_failed_query_go_out_as_they_are() {
+        let archived = AppError::from(Denied::conflict(
+            "org_closed",
+            "The organization is closed.",
+        ));
+        assert!(matches!(
+            membership(Err(archived)),
+            Err(AppError::Public(_))
+        ));
+        assert!(matches!(
+            membership(Err(AppError::Internal(anyhow::anyhow!("db down")))),
+            Err(AppError::Internal(_))
+        ));
     }
 }

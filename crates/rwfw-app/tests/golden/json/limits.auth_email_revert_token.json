@@ -1,0 +1,13 @@
+{
+  "undo_attempts": {
+    "body": {
+      "error": "Too many requests. Try again in 90 s.",
+      "errors": {
+        "email": [
+          "Too many undo attempts. Try again in 2 minutes."
+        ]
+      }
+    },
+    "status": 429
+  }
+}

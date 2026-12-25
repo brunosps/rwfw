@@ -131,8 +131,9 @@ async fn export(State(state): State<AppState>, user: CurrentUser) -> Result<Resp
 
 **`Limited`** has `name()`, `retry_after()` and `is_unavailable()`.
 
-- With `?` in a handler it is a 429 in JSON, `{"error": "Too many requests. Try again in 20 s."}`, with
-  `Retry-After` in seconds, rounded up. It works when the `Limited` comes inside an `anyhow::Error` too.
+- With `?` in a handler it is a 429 with `Retry-After` in seconds, rounded up: in JSON,
+  `{"error": "Too many requests. Try again in 20 s.", "code": "rate_limited"}`; in a browser, the error page
+  ([I18N.md](I18N.md)). It works when the `Limited` comes inside an `anyhow::Error` too.
 - `retry_after()` of `None` means the request never passes (a weight above the burst): a `warn`, and the 429
   has no `Retry-After`.
 - In a job, the worker finds the `Limited` in the error and the job waits ([below](#in-a-job)).

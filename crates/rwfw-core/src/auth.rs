@@ -196,23 +196,62 @@ pub(crate) fn admit_in(
 /// Where a pending user goes instead of the page.
 pub(crate) const PENDING_PATH: &str = "/auth/email/pending";
 
+/// Response extension of [`AppError::Unauthenticated`]: nobody is signed in, or (`pending`) the
+/// user has to confirm the email. The shared-props layer turns the JSON answer into the redirect
+/// of `#[input]` when the request is a browser's.
+#[derive(Clone, Copy, Debug)]
+pub struct SignInRequired {
+    pub pending: bool,
+}
+
+/// The login page, coming back to the page the request came from.
+pub(crate) fn login_redirect(headers: &axum::http::HeaderMap, app_url: Option<&str>) -> Response {
+    login_redirect_to(&crate::flash::back_url(headers, &[], app_url))
+}
+
+/// The login page, coming back to `back`, a path of this app.
+pub(crate) fn login_redirect_to(back: &str) -> Response {
+    let query = serde_urlencoded::to_string([("return_to", back)]).unwrap_or_default();
+    refused(Redirect::to(&format!("/auth/login?{query}")).into_response())
+}
+
+/// The 403 of a user without a confirmed email, with the body `Authz` gives. It is not the
+/// `AppError`'s whole response: that one carries [`SignInRequired`], which would send a browser to
+/// the confirmation's page, and in `off` there is none.
+fn not_confirmed() -> Response {
+    let (status, body, _) = crate::error::AppError::Unauthenticated { pending: true }.parts();
+    (status, axum::Json(body)).into_response()
+}
+
 /// The answer to a pending user ([`PendingUser`]) where a confirmed one is needed: a 303 to the
-/// confirmation's page, or a 403 `{"error": "email_not_confirmed"}` to a request that wants JSON
-/// (or `json`: a precognitive one). For a guard of the app's own.
+/// confirmation's page, or the 403 `email_not_confirmed` of [`AppError::Unauthenticated`] to a
+/// request that wants JSON (or `json`: a precognitive one). For a guard of the app's own.
+///
+/// [`AppError::Unauthenticated`]: crate::error::AppError::Unauthenticated
 pub fn pending_refusal(path: &str, headers: &axum::http::HeaderMap, json: bool) -> Response {
-    if json || crate::flash::wants_json(path, headers) {
-        return (
-            axum::http::StatusCode::FORBIDDEN,
-            axum::Json(serde_json::json!({ "error": "email_not_confirmed" })),
-        )
-            .into_response();
-    }
-    axum::http::Response::builder()
-        .status(axum::http::StatusCode::SEE_OTHER)
-        .header(axum::http::header::LOCATION, PENDING_PATH)
-        .body(axum::body::Body::empty())
-        .map(IntoResponse::into_response)
-        .unwrap_or_else(|_| Redirect::to(PENDING_PATH).into_response())
+    refused(if json || crate::flash::wants_json(path, headers) {
+        not_confirmed()
+    } else {
+        axum::http::Response::builder()
+            .status(axum::http::StatusCode::SEE_OTHER)
+            .header(axum::http::header::LOCATION, PENDING_PATH)
+            .body(axum::body::Body::empty())
+            .map(IntoResponse::into_response)
+            .unwrap_or_else(|_| Redirect::to(PENDING_PATH).into_response())
+    })
+}
+
+/// The answer of a user who has to sign in: a 303 to `/auth/login`, marked as a refusal, so
+/// that `verify_authorized` does not take it for a route that forgot to check.
+pub(crate) fn sign_in_redirect() -> Response {
+    refused(Redirect::to("/auth/login").into_response())
+}
+
+/// `response` marked [`Refused`](crate::authz::Refused): an answer that refuses, whatever its
+/// status.
+pub(crate) fn refused(mut response: Response) -> Response {
+    response.extensions_mut().insert(crate::authz::Refused);
+    response
 }
 
 /// Any signed-in user, with or without a confirmed email: the pages of the confirmation, of the
@@ -233,7 +272,7 @@ where
         if let Some(PendingUser(user)) = parts.extensions.get::<PendingUser>() {
             return Ok(SignedIn(user.clone()));
         }
-        Err(Redirect::to("/auth/login").into_response())
+        Err(sign_in_redirect())
     }
 }
 
@@ -260,17 +299,13 @@ where
             None if parts.extensions.get::<PendingUser>().is_some() => {
                 return Err(pending_refusal(parts.uri.path(), &parts.headers, false));
             }
-            None => return Err(Redirect::to("/auth/login").into_response()),
+            None => return Err(sign_in_redirect()),
         };
         if user.email_verified {
             return Ok(Verified(user));
         }
         if mode == EmailConfirmation::Off {
-            return Err((
-                axum::http::StatusCode::FORBIDDEN,
-                axum::Json(serde_json::json!({ "error": "email_not_confirmed" })),
-            )
-                .into_response());
+            return Err(not_confirmed());
         }
         Err(pending_refusal(parts.uri.path(), &parts.headers, false))
     }
@@ -565,7 +600,7 @@ where
         if parts.extensions.get::<PendingUser>().is_some() {
             return Err(pending_refusal(parts.uri.path(), &parts.headers, false));
         }
-        Err(Redirect::to("/auth/login").into_response())
+        Err(sign_in_redirect())
     }
 }
 
@@ -1055,7 +1090,7 @@ pub async fn require_permission(
         Resolved::Pending => {
             return pending_refusal(request.uri().path(), request.headers(), false);
         }
-        Resolved::Nobody => return Redirect::to("/auth/login").into_response(),
+        Resolved::Nobody => return sign_in_redirect(),
     };
 
     if user.roles.iter().any(|role| role == "admin")
@@ -1085,7 +1120,7 @@ pub async fn require_auth(
         Resolved::Pending => {
             return pending_refusal(request.uri().path(), request.headers(), false);
         }
-        Resolved::Nobody => return Redirect::to("/auth/login").into_response(),
+        Resolved::Nobody => return sign_in_redirect(),
     };
 
     request.extensions_mut().insert(user);

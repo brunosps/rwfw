@@ -1,0 +1,166 @@
+# The texts of the demo module in Brazilian Portuguese: the same keys and `{names}` as en.yaml.
+demo:
+
+  batch:
+    title: "Cadeias e lotes"
+    intro: "Uma cadeia é um job depois do outro: o próximo nasce quando o anterior termina bem, e o <code>catch</code> sai se algum morrer. Um lote são muitos jobs de uma vez, contados, com um <code>then</code> quando todos terminam, um <code>catch</code> na primeira morte e um <code>finally</code> no fim. Cada job grava a sua linha e publica em <code>demo.batches.{{id}</code>; esta página escuta com <code>&lt;x-stream&gt;</code> e conta de novo."
+    run_chain: "Rodar uma cadeia"
+    chain_hint: "três passos e um <code>catch</code>"
+    run_batch: "Rodar um lote"
+    make_fail: "fazer um falhar"
+    heading_batch: "Execução nº {id}, um lote:"
+    heading_chain: "Execução nº {id}, uma cadeia:"
+    ended: "encerrada"
+    running: "em andamento"
+    total: "total <strong id=\"batch-total\">{n}</strong>"
+    pending: "pendentes <strong id=\"batch-pending\">{n}</strong>"
+    completed: "concluídos <strong id=\"batch-completed\">{n}</strong>"
+    failed: "com falha <strong id=\"batch-failed\">{n}</strong>"
+    ran: "rodaram: {names}"
+    no_callback: "nenhum callback ainda"
+    counters: "Os contadores do core: <code>rwfw jobs batch {batch}</code>"
+
+  bell:
+    export_ready: "A exportação nº {id} está pronta"
+    export_rows: "{rows} linhas"
+
+  counter:
+    title: "Contador reativo"
+    intro: "Estado renderizado no servidor e atualizado por Turbo Streams."
+    set: "Definir"
+
+  devices:
+    title: "Dispositivos"
+    intro: "Um dispositivo falso para <code>streams::Socket</code>: um cliente fora do navegador que abre <code>GET /api/demo/devices/socket</code> com <code>Authorization: Bearer &lt;token&gt;</code> e chama <code>demo.hello</code>, <code>demo.pending</code> e <code>demo.done</code>. Como as outras páginas do demo, esta é pública."
+    new: "Novo dispositivo"
+    create: "Criar"
+    token: "Token de <strong>{name}</strong>, mostrado uma única vez (só o hash fica guardado):"
+    machine: "máquina:"
+    unknown: "desconhecida"
+    revoked: "revogado"
+    online: "online"
+    offline: "offline"
+    job: "Tarefa"
+    send_job: "Enviar tarefa"
+    revoke: "Revogar"
+    empty: "Nenhum dispositivo ainda."
+    help: "Enviar tarefa grava a tarefa e a publica em <code>demo.devices.{{id}</code>, o canal que só o socket do dispositivo escuta. A página avisa quando o dispositivo está <code>connected</code>, o que não é uma confirmação: um dispositivo que estava fora recebe a tarefa no próximo <code>demo.pending</code>. Revogar fecha o socket aberto."
+    job_sent: "Tarefa {job} enviada: o dispositivo está conectado."
+    job_waiting: "Tarefa {job}: o dispositivo não está conectado. Ele a recebe no próximo demo.pending."
+
+  exports:
+    title: "Exportação nº {id}"
+    intro: "{rows} linhas, geradas em quatro passos pelo job <code>demo.export</code>. Cada passo grava o seu percentual e depois publica em <code>demo.exports.{id}</code>; esta página escuta com <code>&lt;x-stream&gt;</code> e se atualiza por morph. Sem polling."
+    download: "Baixar CSV"
+    status:
+      gone: "sumiu"
+      queued: "na fila"
+      running: "em andamento"
+      done: "concluída"
+      dead: "morta"
+      cancelled: "cancelada"
+      unknown: "desconhecida"
+
+  files:
+    title: "Arquivos"
+    intro: "Um envio direto (<code>&lt;x-upload&gt;</code>): o navegador pede um ticket a <code>/demo/files/uploads</code>, manda o arquivo para o disco, e o formulário leva só o token do ticket. Até 1 MiB cada."
+    not_configured: "O storage está desligado: acrescente uma seção <code>storage:</code> na configuração para enviar arquivos."
+    save: "Salvar"
+    plain_form: "Ou um formulário comum: o próprio servidor lê o arquivo."
+    upload: "Enviar"
+    size: "{size} bytes"
+    delete: "Excluir"
+    empty: "Nenhum arquivo ainda."
+    choose_a_file: "Escolha um arquivo."
+
+  frames:
+    title: "Turbo Frames"
+    intro: "A paginação acontece dentro do frame. O Turbo envia <code>Turbo-Frame: results</code> e o servidor responde só com o bloco <code>results</code> do template."
+    render: "Renderização da página nº {n}"
+    previous: "Anterior"
+    page: "Página {page} de {pages}"
+    next: "Próxima"
+
+  lazy:
+    below_title: "Abaixo da dobra"
+    below_load: "Carregado quando apareceu na tela (carga nº {load})."
+    title: "Partes adiadas"
+    intro: "Esta página responde na hora. Cada painel é um <code>&lt;x-lazy&gt;</code>: um frame que carrega a própria rota quando aparece na tela, e mostra o seu corpo, o esqueleto, até lá."
+    broken: "O serviço de relatórios está fora do ar. Recarregue a página para tentar de novo."
+    saved: "Salvamentos: <strong id=\"saves\">{n}</strong>"
+    save: "Salvar"
+    saving: "Salvar volta para esta página e o Turbo faz o morph. Os painéis recarregam das próprias rotas em vez de mostrar o esqueleto de novo."
+    stats_title: "Estatísticas"
+    stats_load: "Carga nº {load}, depois de uma consulta lenta."
+    stats_link: "Ver o demo de frames"
+
+  mail:
+    export_ready:
+      preheader: "{rows} linhas, prontas para baixar"
+      title: "A exportação nº {id} está pronta"
+      ended: "A exportação de {rows} linhas terminou."
+      open: "Abrir a exportação"
+      text_title: "A exportação nº {id} está pronta."
+      text_ended: "A exportação de {rows} linhas terminou. Abra em:"
+      subject: "A exportação nº {id} está pronta"
+
+  notifications:
+    title: "Notificações"
+    intro: "O que chega até você, e por onde. Cada chave é uma linha de <code>rwfw_notification_prefs</code>, gravada por <code>state.notify.set_preference</code>; sem linha, a notificação fica ligada. O sino na barra lateral é <code>&lt;x-bell /&gt;</code>: comece uma exportação em <a class=\"underline\" href=\"{poll}\">Polling</a> e ela aparece lá quando terminar."
+    always: "sempre enviada"
+    from_all: "(de \"all\")"
+    switch_label: "{channel}: {notification}"
+    empty: "O app não tem nenhuma notificação."
+    switch_on: "Ligado"
+    switch_off: "Desligado"
+    export_ready: "Uma exportação que você pediu está pronta"
+    channel_bell: "Sino"
+    channel_mail: "E-mail"
+
+  poll:
+    title: "Polling"
+    intro: "Comece uma exportação. O progresso dela é um <code>&lt;x-poll&gt;</code> que pede a esta mesma página o bloco <code>job</code> a cada segundo enquanto a aba está visível, e para quando a exportação termina."
+    start: "Começar uma exportação"
+    done: "A exportação nº {id} terminou."
+    progress: "Exportação nº {id}: {progress}%"
+    answered: "Consultas respondidas pelo servidor: <span id=\"job-polls\">{n}</span>."
+    real: "Ou um job de verdade: o <code>demo.export</code> grava o progresso e o publica no bus, e a página dele acompanha ao vivo, sem polling."
+    start_live: "Começar uma exportação ao vivo"
+    flaky: "Este painel consulta uma rota que sempre falha. O conteúdo fica, e o console do navegador mostra a espera dobrando a cada falha."
+
+  projects:
+    title: "Projetos"
+    intro: "Autorização por recurso: a lista traz os projetos em que você tem um papel, filtrados no SQL, e cada um diz o que você pode fazer nele. O dono de uma organização é o gerente dos projetos dela."
+    create_sample: "Criar dados de exemplo"
+    archived_mark: "(arquivado)"
+    archived: "arquivado"
+    is_archived: "O projeto está arquivado."
+    roles: "papéis:"
+    your_roles: "Seus papéis:"
+    releases: "publicações:"
+    revision: "revisão:"
+    publish: "Publicar"
+    publish_why: "Publicar: {why}"
+    archive: "Arquivar"
+    archive_why: "Arquivar: {why}"
+    revise: "Revisar"
+    revise_why: "Revisar: {why}"
+    empty: "Você não tem papel em nenhum projeto."
+    all: "Todos os projetos"
+    the_project: "O projeto"
+    prototypes: "Protótipos"
+    no_prototype: "Nenhum protótipo que você possa ver."
+
+  refresh:
+    title: "Atualização por morph"
+    intro: "O formulário no fim soma um e redireciona de volta para esta página. O Turbo vê um redirecionamento para a mesma URL, faz o morph da página em vez de substituí-la e mantém a rolagem onde estava."
+    report: "O <a id=\"report-link\" href=\"{report}\" class=\"font-medium text-indigo-600\">relatório</a> é uma página cara: a rota dele usa <code>no_prefetch</code>, então deixar o ponteiro sobre o link não a executa."
+    line: "Linha {n}"
+    count: "Contagem: <strong id=\"count\">{value}</strong>"
+    add: "Somar um"
+
+  report:
+    title: "Relatório"
+    intro: "Uma página cara. A rota dela usa <code>rwfw_core::view::no_prefetch</code>: um prefetch recebe <code>204 No Content</code> e o handler não roda, então um clique no link recarrega a URL."
+    runs: "Execuções do handler: <strong id=\"report-runs\">{n}</strong>"
+    back: "Voltar ao demo de morph"

@@ -1,0 +1,11 @@
+Confirm your new email
+
+Someone asked to use this email for an account on RWFW. The change happens when you open this link, signed in to that account. It works for 24 hours:
+
+http://localhost/auth/email/change/preview-token-not-a-real-one
+
+If you did not ask for this, ignore this email: nothing changes.
+
+-- 
+RWFW
+http://localhost

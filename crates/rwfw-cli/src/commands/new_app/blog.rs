@@ -299,13 +299,7 @@ pub fn route() -> axum::routing::MethodRouter<AppState> {
 }
 
 async fn get(v: View) -> Response {
-    v.render(
-        "home/index",
-        serde_json::json!({
-            "title": "Welcome to RWFW",
-            "description": "A modular Rust web framework — Hotwire + MiniJinja, zero npm"
-        }),
-    )
+    v.render("home/index", serde_json::json!({}))
 }
 "#
     .to_string()
@@ -313,35 +307,71 @@ async fn get(v: View) -> Response {
 
 pub(super) fn home_index_page_template() -> &'static str {
     r#"{% extends "layouts/app.html.j2" %}
-{% block title %}{{ title }}{% endblock %}
+{% block title %}{{ t("home.index.title") }}{% endblock %}
 {% block content %}
 <div class="max-w-3xl mx-auto px-6">
   <header class="pt-20 pb-16 border-b border-stone-200">
-    <p class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 mb-6">Dispatches &amp; long reads</p>
-    <h1 class="font-serif text-5xl sm:text-6xl leading-[1.05] tracking-tight text-stone-900">{{ title }}</h1>
-    <p class="mt-8 text-lg leading-relaxed text-stone-600 max-w-2xl">{{ description }}</p>
+    <p class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 mb-6">{{ t("home.index.eyebrow") }}</p>
+    <h1 class="font-serif text-5xl sm:text-6xl leading-[1.05] tracking-tight text-stone-900">{{ t("home.index.title") }}</h1>
+    <p class="mt-8 text-lg leading-relaxed text-stone-600 max-w-2xl">{{ t("home.index.description") }}</p>
   </header>
 
   <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-12 gap-y-12 py-16">
     <section>
-      <p class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 mb-3">Modular architecture</p>
-      <p class="text-stone-600 leading-relaxed">Each module is self-contained with its own routes, models, and templates.</p>
+      <p class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 mb-3">{{ t("home.index.modules_title") }}</p>
+      <p class="text-stone-600 leading-relaxed">{{ t("home.index.modules_text") }}</p>
     </section>
     <section>
-      <p class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 mb-3">Hotwire + MiniJinja</p>
-      <p class="text-stone-600 leading-relaxed">Server-rendered HTML with Turbo navigation — no hydration, no npm.</p>
+      <p class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 mb-3">{{ t("home.index.hotwire_title") }}</p>
+      <p class="text-stone-600 leading-relaxed">{{ t("home.index.hotwire_text") }}</p>
     </section>
     <section>
-      <p class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 mb-3">Turbo Streams</p>
-      <p class="text-stone-600 leading-relaxed">Real-time partial updates over SSE/WebSocket without a JS framework.</p>
+      <p class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 mb-3">{{ t("home.index.streams_title") }}</p>
+      <p class="text-stone-600 leading-relaxed">{{ t("home.index.streams_text") }}</p>
     </section>
     <section>
-      <p class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 mb-3">Single binary deploy</p>
-      <p class="text-stone-600 leading-relaxed">All assets embedded in one Rust binary for simple deployment.</p>
+      <p class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-700 mb-3">{{ t("home.index.binary_title") }}</p>
+      <p class="text-stone-600 leading-relaxed">{{ t("home.index.binary_text") }}</p>
     </section>
   </div>
 </div>
 {% endblock %}
+"#
+}
+
+pub(super) fn home_locale_en() -> &'static str {
+    r#"# The texts of the home module in English, the default of `app.locale`.
+home:
+  index:
+    title: "Welcome to RWFW"
+    description: "A modular Rust web framework — Hotwire + MiniJinja, zero npm"
+    eyebrow: "Dispatches &amp; long reads"
+    modules_title: "Modular architecture"
+    modules_text: "Each module is self-contained with its own routes, models, and templates."
+    hotwire_title: "Hotwire + MiniJinja"
+    hotwire_text: "Server-rendered HTML with Turbo navigation — no hydration, no npm."
+    streams_title: "Turbo Streams"
+    streams_text: "Real-time partial updates over SSE/WebSocket without a JS framework."
+    binary_title: "Single binary deploy"
+    binary_text: "All assets embedded in one Rust binary for simple deployment."
+"#
+}
+
+pub(super) fn home_locale_pt_br() -> &'static str {
+    r#"# The texts of the home module in Brazilian Portuguese: the same keys as en.yaml.
+home:
+  index:
+    title: "Boas-vindas ao RWFW"
+    description: "Um framework web modular em Rust: Hotwire + MiniJinja, zero npm"
+    eyebrow: "Notas &amp; leituras longas"
+    modules_title: "Arquitetura modular"
+    modules_text: "Cada módulo é independente, com as próprias rotas, models e templates."
+    hotwire_title: "Hotwire + MiniJinja"
+    hotwire_text: "HTML renderizado no servidor, com navegação do Turbo: sem hidratação, sem npm."
+    streams_title: "Turbo Streams"
+    streams_text: "Atualizações parciais em tempo real por SSE/WebSocket, sem framework JS."
+    binary_title: "Deploy em um único binário"
+    binary_text: "Todos os assets embutidos em um binário Rust, para um deploy simples."
 "#
 }
 

@@ -74,7 +74,7 @@ pub async fn ticket(
 #[derive(Debug, serde::Deserialize, Validate)]
 pub struct SaveFile {
     #[serde(default)]
-    #[validate(length(min = 1, message = "Choose a file."))]
+    #[validate(length(min = 1, message = "demo.files.choose_a_file"))]
     pub file: String,
 }
 

@@ -82,11 +82,13 @@ impl Envelope {
         self
     }
 
-    /// The subject; a line break becomes a space, as a subject often comes from a user.
+    /// The subject; a line break becomes a space and a NUL leaves, as a subject often comes
+    /// from a user.
     pub fn subject(mut self, subject: impl Into<String>) -> Self {
         self.subject = subject
             .into()
             .chars()
+            .filter(|c| *c != '\0')
             .map(|c| if matches!(c, '\r' | '\n') { ' ' } else { c })
             .collect();
         self
@@ -307,6 +309,8 @@ mod tests {
     fn the_subject_loses_its_line_breaks() {
         let envelope = Envelope::to(address("a@example.com")).subject("Vault\r\nBcc: x");
         assert_eq!(envelope.subject_line(), "Vault  Bcc: x");
+        let envelope = Envelope::to(address("a@example.com")).subject("Va\0ult");
+        assert_eq!(envelope.subject_line(), "Vault");
     }
 
     #[test]

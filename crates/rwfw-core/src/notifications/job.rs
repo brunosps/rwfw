@@ -26,6 +26,10 @@ pub struct NotificationJob<N> {
     pub(crate) to: Recipient,
     pub(crate) channel: String,
     pub(crate) delivery: Uuid,
+    /// The language of who sent it, for a recipient without one. A job of before has none, and
+    /// takes `app.locale`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) locale: Option<String>,
     #[serde(skip)]
     pub(crate) _type: PhantomData<fn() -> N>,
 }
@@ -42,6 +46,7 @@ impl<N: Notification> NotificationJob<N> {
             to,
             channel: channel.to_string(),
             delivery,
+            locale: crate::i18n::current().map(|locale| locale.tag().to_string()),
             _type: PhantomData,
         }
     }
@@ -247,7 +252,12 @@ impl<N: Notification> Job for NotificationJob<N> {
     }
 
     async fn run(self, ctx: JobContext) -> Result<(), JobError> {
-        let result = self.deliver(&ctx).await;
+        // `to_mail`, the app's channel and the mail they enqueue speak the recipient's language.
+        let locale = match self.to.language().or(self.locale.as_deref()) {
+            Some(tag) => ctx.state().locale_for(tag),
+            None => ctx.state().default_locale(),
+        };
+        let result = locale.scope(self.deliver(&ctx)).await;
         if let Err(error) = &result {
             self.record(&ctx, Outcome::Failed(error.to_string()));
         }

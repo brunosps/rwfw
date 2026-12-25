@@ -3,6 +3,7 @@ use crate::jobs::{LinkRequest, Request};
 use crate::limits::{self, Attempts, SignUpCounted};
 use crate::pages::Asked;
 use rwfw_core::auth::EmailConfirmation;
+use rwfw_core::i18n::{self, Locale};
 use rwfw_core::view::RedirectExt;
 use crate::repositories::user_repo::UserRepository;
 use crate::use_cases::register_user::{RegisterUserInput, RegisterUserUseCase};
@@ -49,10 +50,11 @@ async fn post(
     _counted: SignUpCounted,
     State(state): State<AppState>,
     asked: Asked,
+    locale: Locale,
     input: RegisterUserInput,
 ) -> Result<Response, AppError> {
     if state.email_confirmation() != EmailConfirmation::Off {
-        return confirmed_later(&state, &asked, input).await;
+        return confirmed_later(&state, &asked, &locale, input).await;
     }
     let config = AuthConfig::from_state(&state);
     let repo = UserRepository::new(state.db.clone());
@@ -88,6 +90,7 @@ async fn post(
 async fn confirmed_later(
     state: &AppState,
     asked: &Asked,
+    locale: &Locale,
     input: RegisterUserInput,
 ) -> Result<Response, AppError> {
     if let Err(refused) = limits::by_email(
@@ -122,7 +125,9 @@ async fn confirmed_later(
             serde_json::json!({ "status": "check_email" }),
         ));
     }
-    Ok(Redirect::to(&rwfw_macros::route!("/auth/email/sent")).with_success(format!(
-        "Check your email: we sent a link to {email} to continue."
-    )))
+    Ok(
+        Redirect::to(&rwfw_macros::route!("/auth/email/sent")).with_success(
+            locale.t_with(i18n::key!("auth.flash.check_email"), &[("email", &email)]),
+        ),
+    )
 }

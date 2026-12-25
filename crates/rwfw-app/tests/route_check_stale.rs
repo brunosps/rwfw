@@ -3,7 +3,7 @@
 //! It has a test binary of its own: the check reads every `route!` linked into the binary, so this
 //! one would stop the boot of every other test here.
 
-use rwfw_core::config::AppConfig;
+use rwfw_core::testing::TestApp;
 use rwfw_macros::route;
 
 #[allow(dead_code)]
@@ -13,8 +13,10 @@ fn stale_link() -> String {
 
 #[tokio::test]
 async fn a_stale_route_macro_stops_the_boot() {
-    let config = AppConfig::for_test_sqlite(":memory:").unwrap();
-    let error = rwfw_app::build_router(config)
+    // On a migrated database: the boot checks the resource types' tables before the routes.
+    let error = TestApp::builder()
+        .manifest_dir(env!("CARGO_MANIFEST_DIR"))
+        .try_boot(rwfw_app::build_router, rwfw_app::run_migrations)
         .await
         .unwrap_err()
         .to_string();

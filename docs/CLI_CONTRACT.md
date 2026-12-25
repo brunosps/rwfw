@@ -1,6 +1,6 @@
 # CLI Contract
 
-Version target: `0.1.0-alpha.32`.
+Version target: `0.1.0-alpha.33`.
 
 ## App Lifecycle
 
@@ -36,12 +36,12 @@ dependencies use `default-features = false` with that feature, plus `oidc` for `
 Dependency source flags are mutually exclusive:
 
 - `--rwfw-path /path/to/rwfw`: local framework checkout, preferred for framework development.
-- `--rwfw-git https://github.com/brunosps/rwfw --rwfw-tag v0.1.0-alpha.32`: a Git tag.
-- `--rwfw-version =0.1.0-alpha.32`: a crates.io version requirement, written as given.
+- `--rwfw-git https://github.com/brunosps/rwfw --rwfw-tag v0.1.0-alpha.33`: a Git tag.
+- `--rwfw-version =0.1.0-alpha.33`: a crates.io version requirement, written as given.
 
 With none of them, `rwfw new app` uses `RWFW_FRAMEWORK_PATH`, then the RWFW checkout it runs inside, then
 `RWFW_FRAMEWORK_GIT` + `RWFW_FRAMEWORK_TAG`, and otherwise the crates.io release of the CLI itself, pinned
-exactly (`=0.1.0-alpha.32`).
+exactly (`=0.1.0-alpha.33`).
 
 ## Module and Scaffold
 
@@ -102,7 +102,7 @@ rwfw agents sync --dir path/to/app
 it resolved (`<rwfw-core>/docs/`), so they match the version in `Cargo.lock` whatever the source and
 whatever `rwfw-cli` binary runs. A topic is the guide's file name in lowercase with `_` turned into `-`
 (`CLI_CONTRACT.md` is `cli-contract`); an unknown topic lists the valid ones. The listing starts with the
-version and its source, for example `RWFW 0.1.0-alpha.32 (crates.io)`; a guide prints with nothing around
+version and its source, for example `RWFW 0.1.0-alpha.33 (crates.io)`; a guide prints with nothing around
 it. It fails when the project resolves more than one `rwfw-core` (listing each, with its source) and when
 it resolves none. A release from before the guides moved into the crate (alpha.8 and older) is read from the
 Git or path checkout; from crates.io, the error links the release tag on GitHub.
@@ -132,6 +132,21 @@ rwfw auth sso add keycloak \
 ```
 
 `auth sso add` writes OIDC provider config into the generated app, keeps secrets in env vars, and supports `oidc`, `keycloak`, and `azure-b2c` provider presets.
+
+## Roles on a Resource
+
+```bash
+rwfw authz roles project 7                              # who has which role, and from where
+rwfw authz grant vault 7 ana@example.com admin
+rwfw authz revoke vault 7 ana@example.com admin --tenant acme
+```
+
+They run inside the app's binary (`__rwfw authz:roles` and the others), which builds the app, because only
+`build_app` declares the resource types. The first argument is the type's `KIND`, and the second the id in its
+table. `grant` and `revoke` write only `rwfw_memberships`: they refuse a type that keeps its memberships in a
+table of the app, an unknown role, and an email without a user; `grant` also refuses an id without a row. Each
+says the tenant it wrote in, since a role in another tenant counts for nothing, and exits zero when there was
+nothing to change. `rwfw docs auth` explains them.
 
 ## Field Syntax
 

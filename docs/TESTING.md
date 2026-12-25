@@ -86,6 +86,11 @@ async fn the_fourth_sign_in_is_refused(app: TestApp) {
 `.config(key, value)` changes one key, a dotted path, for that app only. Never use
 `std::env::set_var` in a test: it changes every test running at the same time.
 
+**Another language.** `.config("app.locale", "pt-BR")` runs the app in Portuguese. In a test a key that
+is missing, or that falls back to `en`, fails: a 500 from a template, a panic from `Locale::t`
+(`i18n.strict: false` accepts the fallback). `app.error_pages: false` gives the JSON and the text of an
+error to a request that asks for HTML. See [I18N.md](I18N.md#tests).
+
 ### The configuration
 
 The test app reads, in order:
@@ -200,6 +205,23 @@ server would, and gives a `TestResponse`.
   `CurrentUser::new(id, name, email)`: a confirmed email, no roles, no permissions, changed with
   `.roles(..)`, `.permissions(..)` and `.verified(false)`. `CurrentUser` is `#[non_exhaustive]` since
   0.1.0-alpha.24, so a struct literal of it no longer compiles.
+
+### Roles on a resource
+
+```rust
+app.sign_in(ana.id).await;
+app.grant(ana.id, &vault, VaultRole::Admin).await;
+app.get("/vaults/7").await.assert_ok();
+```
+
+- `app.grant(user, &resource, role).await` writes in the framework's table (`Memberships::framework()`), with
+  the resource's tenant. A type with its memberships in a table of the app fails the test: insert the row there.
+- `assert_filter_matches::<Project>(&app, &[ana.id, ben.id], ProjectAction::Publish).await`
+  (`rwfw_core::authz::testing`) fails when the list of `Authz::filter` and the check of `Authz::find` disagree
+  on a row, which is what a `refine` without its `refine_sql` does. `assert_filter_matches_in::<Vault>(&app,
+  tenant, ..)` is for a type whose resources have a tenant.
+
+`rwfw docs auth` has the policies themselves.
 
 ## Asserts
 

@@ -12,9 +12,9 @@ use crate::auth::CurrentUser;
 use crate::error::ValidationFailed;
 use crate::flash::{self, Carried, FLASH_COOKIE, PendingFlash};
 use axum::body::{Body, Bytes, HttpBody as _};
-use axum::extract::{Request, State};
-use axum::http::HeaderMap;
+use axum::extract::{OriginalUri, Request, State};
 use axum::http::header::{COOKIE, SET_COOKIE};
+use axum::http::{HeaderMap, Method};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::{Deserialize, Serialize};
@@ -201,11 +201,45 @@ pub async fn shared_props_middleware(
         .map(|token| token.0.clone())
         .unwrap_or_default();
     let shared = build_shared_props(&state, current_user, carried, flash_key, csrf_token);
+    // What the error page reads (`auth`): kept apart from the request's, which an app middleware
+    // inside this one may edit and which the response never sees.
+    let for_error = shared.clone();
     request.extensions_mut().insert(SharedProps(shared));
 
+    // Read before the request goes: an `AppError::Unauthenticated` answers JSON, and a browser
+    // gets what `#[input]` gives it instead.
+    let wants_json = flash::wants_json(&path, request.headers());
+    let request_headers = request.headers().clone();
+    // A page asked for by its address (a link in an email) comes back to itself after the login;
+    // a form and a frame, to the page they are on.
+    let asked_page = (request.method() == Method::GET
+        && !request.headers().contains_key(super::TURBO_FRAME))
+    .then(|| {
+        let uri = match request.extensions().get::<OriginalUri>() {
+            Some(original) => &original.0,
+            None => request.uri(),
+        };
+        uri.path_and_query()
+            .and_then(|page| flash::local_path(page.as_str()))
+    })
+    .flatten();
     let mut response = next.run(request).await;
     if precognitive {
         return response;
+    }
+    if let Some(required) = response
+        .extensions()
+        .get::<crate::auth::SignInRequired>()
+        .copied()
+        && !wants_json
+    {
+        return match asked_page {
+            _ if required.pending => crate::auth::pending_refusal(&path, &request_headers, false),
+            Some(page) => crate::auth::login_redirect_to(&page),
+            None => {
+                crate::auth::login_redirect(&request_headers, state.config.app_url().as_deref())
+            }
+        };
     }
 
     let leave = match (&form, response.extensions().get::<ValidationFailed>()) {
@@ -268,8 +302,16 @@ pub async fn shared_props_middleware(
     {
         response.headers_mut().append(SET_COOKIE, value);
     }
+    if response.status().as_u16() >= 400 {
+        response.extensions_mut().insert(ErrorShared(for_error));
+    }
     response
 }
+
+/// Response extension on an error answer (status 400 and up): a clone of the shared props, for the
+/// error page to show `auth`. A request the layer skips, or one that failed before it, has none.
+#[derive(Clone, Debug)]
+pub(crate) struct ErrorShared(pub serde_json::Value);
 
 /// What the request read from `rwfw_flash` before the handler.
 enum Reading {

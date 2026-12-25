@@ -871,6 +871,29 @@ impl AppConfig {
         Ok(self.inner.get::<LoggingConfig>("logging")?)
     }
 
+    /// `app.locale`, canonical: the locale of a request when the app chooses none. `en` when
+    /// absent; a value that is not a BCP 47 tag stops the boot.
+    pub fn locale(&self) -> anyhow::Result<String> {
+        let Ok(tag) = self.inner.get::<String>("app.locale") else {
+            return Ok("en".to_string());
+        };
+        crate::i18n::locale_tag(&tag).ok_or_else(|| {
+            anyhow::anyhow!("app.locale is {tag:?}: give a BCP 47 tag, such as en or pt-BR")
+        })
+    }
+
+    /// `app.error_pages`: whether an error for a browser answers an HTML page. On when absent;
+    /// `false` keeps the JSON and the plain text of before (`docs/I18N.md`).
+    pub fn error_pages(&self) -> bool {
+        self.inner.get::<bool>("app.error_pages").unwrap_or(true)
+    }
+
+    /// `i18n.strict`: whether a text that falls back to `en` fails a test, as a missing key does.
+    /// On when absent.
+    pub fn i18n_strict(&self) -> bool {
+        self.inner.get::<bool>("i18n.strict").unwrap_or(true)
+    }
+
     pub fn app_title(&self) -> String {
         self.inner
             .get::<String>("app.title")
@@ -884,6 +907,14 @@ impl AppConfig {
         let url = self.inner.get::<String>("app.url").ok()?;
         let url = url.trim().trim_end_matches('/');
         (!url.is_empty()).then(|| url.to_string())
+    }
+
+    /// Whether `authz.verify` is `enforce`: a route inside `.verify_authorized()` that answered
+    /// without checking is a 500 in production too, not only an `error!` in the log (R33).
+    pub fn authz_verify_enforced(&self) -> bool {
+        self.inner
+            .get::<String>("authz.verify")
+            .is_ok_and(|mode| mode.trim().eq_ignore_ascii_case("enforce"))
     }
 
     /// Form fields never given back to a page as `old` input after a validation error

@@ -5,8 +5,12 @@ use syn::{Expr, ExprCall, ExprLit, ExprPath, ItemStruct, Lit, parse_macro_input}
 
 const CHECK: &str = "an `async fn(&Input, &mut Authorize<'_>) -> Result<(), AppError>`";
 
-const FORMS: &str = "`anyone`, `authenticated`, `can(\"permission\")` or the path of an \
+const FORMS: &str = "`anyone`, `authenticated`, `can(\"permission\")`, \
+                     `can_on(Action::X, Type, \"param\")` or the path of an \
                      `async fn(&mut Authorize<'_>) -> Result<bool, AppError>`";
+
+const CAN_ON: &str = "`can_on` takes the action, the type and the route's parameter: \
+                      `authorize = can_on(ProjectAction::Comment, Project, \"project\")`";
 
 pub fn input_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
     let item = parse_macro_input!(item as ItemStruct);
@@ -100,7 +104,8 @@ fn expand(
     })
 }
 
-/// `anyone`, `authenticated`, `can("perm")`, or a path to the app's own rule.
+/// `anyone`, `authenticated`, `can("perm")`, `can_on(Action::X, Type, "param")` (a role on a
+/// resource, R33), or a path to the app's own rule.
 fn rule_call(rule: &Expr) -> syn::Result<proc_macro2::TokenStream> {
     let rules = quote!(::rwfw_core::input::rules);
     match rule {
@@ -116,6 +121,8 @@ fn rule_call(rule: &Expr) -> syn::Result<proc_macro2::TokenStream> {
                     rule,
                     "`can` needs the permission: `authorize = can(\"blog.posts.create\")`",
                 ))
+            } else if path.is_ident("can_on") {
+                Err(syn::Error::new_spanned(rule, CAN_ON))
             } else {
                 Ok(quote!(#path(auth)))
             }
@@ -136,6 +143,25 @@ fn rule_call(rule: &Expr) -> syn::Result<proc_macro2::TokenStream> {
                 )),
             }
         }
+        Expr::Call(ExprCall { func, args, .. }) if matches!(&**func, Expr::Path(ExprPath { path, .. }) if path.is_ident("can_on")) => {
+            match args.iter().collect::<Vec<_>>().as_slice() {
+                [
+                    action,
+                    Expr::Path(ExprPath {
+                        path: resource,
+                        qself: None,
+                        ..
+                    }),
+                    Expr::Lit(ExprLit {
+                        lit: Lit::Str(param),
+                        ..
+                    }),
+                ] if !param.value().trim().is_empty() => {
+                    Ok(quote!(#rules::can_on::<#resource>(auth, #action, #param)))
+                }
+                _ => Err(syn::Error::new_spanned(rule, CAN_ON)),
+            }
+        }
         _ => Err(syn::Error::new(
             span_of(rule),
             format!("unknown `authorize` rule; use {FORMS}"),
@@ -145,4 +171,72 @@ fn rule_call(rule: &Expr) -> syn::Result<proc_macro2::TokenStream> {
 
 fn span_of(expr: &Expr) -> Span {
     syn::spanned::Spanned::span(expr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(rule: &str) -> syn::Result<String> {
+        let rule: Expr = syn::parse_str(rule).unwrap();
+        rule_call(&rule).map(|tokens| tokens.to_string().replace(' ', ""))
+    }
+
+    #[test]
+    fn can_on_reads_the_action_the_type_and_the_param() {
+        let call = call(r#"can_on(ProjectAction::Comment, Project, "project")"#).unwrap();
+        assert_eq!(
+            call,
+            r#"::rwfw_core::input::rules::can_on::<Project>(auth,ProjectAction::Comment,"project")"#
+        );
+    }
+
+    #[test]
+    fn can_on_takes_a_path_to_the_type() {
+        let call = call(r#"can_on(Action::View, crate::vault::Vault, "id")"#).unwrap();
+        assert!(call.contains("can_on::<crate::vault::Vault>(auth,Action::View,\"id\")"));
+    }
+
+    #[test]
+    fn can_on_needs_the_three_arguments() {
+        for bad in [
+            "can_on",
+            "can_on()",
+            r#"can_on(Action::View, Project)"#,
+            r#"can_on(Project, "id")"#,
+            r#"can_on(Action::View, Project, "id", 1)"#,
+            r#"can_on(Action::View, Project, id)"#,
+            r#"can_on(Action::View, Project, "")"#,
+            r#"can_on(Action::View, "Project", "id")"#,
+        ] {
+            let error = call(bad).unwrap_err().to_string();
+            assert!(
+                error.contains("`can_on` takes the action"),
+                "{bad}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_forms_of_before_stay_as_they_were() {
+        assert_eq!(
+            call("anyone").unwrap(),
+            "::rwfw_core::input::rules::anyone(auth)"
+        );
+        assert_eq!(
+            call("authenticated").unwrap(),
+            "::rwfw_core::input::rules::authenticated(auth)"
+        );
+        assert_eq!(
+            call(r#"can("blog.posts.create")"#).unwrap(),
+            r#"::rwfw_core::input::rules::can(auth,"blog.posts.create")"#
+        );
+        assert_eq!(call("owns_post").unwrap(), "owns_post(auth)");
+        assert!(
+            call("1 + 1")
+                .unwrap_err()
+                .to_string()
+                .contains("unknown `authorize` rule")
+        );
+    }
 }

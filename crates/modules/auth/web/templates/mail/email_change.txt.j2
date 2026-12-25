@@ -1,8 +1,8 @@
 {% extends "rwfw/mail/layout.txt.j2" %}
-{% block content %}Confirm your new email
+{% block content %}{{ t("auth.mail.email_change.title") }}
 
-Someone asked to use this email for an account on {{ app_title }}. The change happens when you open this link, signed in to that account. It works for {{ works_for }}:
+{{ t("auth.mail.email_change.body_text", app_title=app_title, works_for=works_for) }}
 
 {{ absolute_url(link) }}
 
-If you did not ask for this, ignore this email: nothing changes.{% endblock %}
+{{ t("auth.mail.email_change.ignore") }}{% endblock %}

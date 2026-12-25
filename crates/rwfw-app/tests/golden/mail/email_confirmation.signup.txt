@@ -1,0 +1,11 @@
+Finish signing up
+
+Someone signed up on RWFW with this email. To create the account, open this link and type the password chosen at the sign-up. It works for 24 hours:
+
+http://localhost/auth/email/confirm/preview-token-not-a-real-one
+
+If you did not sign up, ignore this email: no account is made.
+
+-- 
+RWFW
+http://localhost

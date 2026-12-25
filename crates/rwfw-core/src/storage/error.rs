@@ -133,7 +133,7 @@ impl StorageError {
     /// let cover = state.storage.confirm(&scope, &form.cover).await.map_err(|e| e.field("cover"))?;
     /// ```
     pub fn field(self, name: &str) -> AppError {
-        let errors = || HashMap::from([(name.to_string(), vec![self.to_string()])]);
+        let errors = || HashMap::from([(name.to_string(), vec![self.field_message()])]);
         if self.is_field_error() {
             return AppError::Validation(errors());
         }
@@ -144,6 +144,43 @@ impl StorageError {
             };
         }
         AppError::from(self)
+    }
+
+    /// The sentence a form shows for this error: `rwfw.storage.*` for the 422 kinds and for too
+    /// many tickets, in the request's language. Outside a request, and for the other kinds, the
+    /// English `Display`.
+    pub(crate) fn field_message(&self) -> String {
+        let Some(locale) = crate::i18n::current() else {
+            return self.to_string();
+        };
+        match self {
+            StorageError::TooLarge { max } => {
+                locale.t_with(crate::i18n::key!("rwfw.storage.too_large"), &[("max", max)])
+            }
+            StorageError::TypeNotAllowed(mime) => locale.t_with(
+                crate::i18n::key!("rwfw.storage.type_not_allowed"),
+                &[("type", mime)],
+            ),
+            StorageError::TypeMismatch(mime) => locale.t_with(
+                crate::i18n::key!("rwfw.storage.type_mismatch"),
+                &[("type", mime)],
+            ),
+            StorageError::Empty => locale.t(crate::i18n::key!("rwfw.storage.empty")),
+            StorageError::NotPending => locale.t(crate::i18n::key!("rwfw.storage.not_pending")),
+            StorageError::InvalidTicket => {
+                locale.t(crate::i18n::key!("rwfw.storage.invalid_ticket"))
+            }
+            StorageError::UploadMissing => {
+                locale.t(crate::i18n::key!("rwfw.storage.upload_missing"))
+            }
+            StorageError::UploadMismatch => {
+                locale.t(crate::i18n::key!("rwfw.storage.upload_mismatch"))
+            }
+            StorageError::TooManyTickets => {
+                locale.t(crate::i18n::key!("rwfw.storage.too_many_tickets"))
+            }
+            _ => self.to_string(),
+        }
     }
 
     pub(crate) fn invalid_key(key: &str, reason: &'static str) -> Self {
@@ -174,6 +211,12 @@ impl From<sea_orm::DbErr> for StorageError {
     }
 }
 
+/// A field message of the storage that is not a [`StorageError`]: `key`'s text in the request's
+/// language, or `english` outside a request.
+pub(crate) fn field_text(key: &str, english: &str) -> String {
+    crate::i18n::current().map_or_else(|| english.to_string(), |locale| locale.t(key))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,7 +227,10 @@ mod tests {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(
             body,
-            serde_json::json!({ "errors": { "file": ["the file is larger than 5 bytes"] } })
+            serde_json::json!({
+                "errors": { "file": ["the file is larger than 5 bytes"] },
+                "code": "validation"
+            })
         );
         let (status, body, _) = StorageError::NotPending.field("cover").parts();
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -227,7 +273,10 @@ mod tests {
         };
         let (status, body, _) = AppError::from(provider).parts();
         assert_eq!(status, StatusCode::BAD_GATEWAY);
-        assert_eq!(body, serde_json::json!({ "error": "Bad gateway" }));
+        assert_eq!(
+            body,
+            serde_json::json!({ "error": "Bad gateway", "code": "bad_gateway" })
+        );
         // A field error stays one through `field`; another error ignores the name.
         assert_eq!(
             StorageError::Exists("a".into()).field("cover").parts().0,

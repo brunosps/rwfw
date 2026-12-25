@@ -1,0 +1,11 @@
+Confirm your email
+
+To confirm that this email is yours, open this link. It works for 24 hours:
+
+http://localhost/auth/email/confirm/preview-token-not-a-real-one
+
+If you do not know this account, ignore this email.
+
+-- 
+RWFW
+http://localhost

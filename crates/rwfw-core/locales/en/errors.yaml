@@ -1,0 +1,44 @@
+# The error pages: the title and the text of each code, and the labels of the links.
+rwfw:
+  errors:
+    back: "Go back"
+    home: "Home"
+    not_found:
+      title: "Page not found"
+      text: "The page you asked for does not exist."
+    unauthorized:
+      title: "Sign in"
+      text: "Sign in to see this page."
+    forbidden:
+      title: "Access denied"
+      text: "You do not have access to this page."
+    validation:
+      title: "Something is not right"
+      text: "The request could not be understood. Check what you sent and try again."
+    bad_request:
+      title: "Something is not right"
+      text: "The request could not be understood. Check what you sent and try again."
+    conflict:
+      title: "This changed"
+      text: "What you tried to change is in another state now. Reload the page and try again."
+    too_large:
+      title: "Too large"
+      text: "What you sent is larger than this page accepts."
+    rate_limited:
+      title: "Too many attempts"
+      text: "Wait a moment and try again."
+    unavailable:
+      title: "Temporarily unavailable"
+      text: "The service is busy right now. Try again in a moment."
+    bad_gateway:
+      title: "Temporarily unavailable"
+      text: "The service is busy right now. Try again in a moment."
+    csrf:
+      title: "Page expired"
+      text: "This page was open for too long. Go back, reload it and try again."
+    method_not_allowed:
+      title: "Not allowed"
+      text: "This address does not accept that request."
+    internal:
+      title: "Something went wrong"
+      text: "An error on our side stopped this page. Try again in a moment."

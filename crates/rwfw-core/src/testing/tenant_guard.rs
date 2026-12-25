@@ -47,8 +47,10 @@ pub fn assert_tenant_tables_protected<'a>(
 /// queue's and its batches', the cache's, which keeps the tenant in its key, the mail ledger, which the worker
 /// reads across tenants as it reads the queue, the rows of the notification bell, which a
 /// sender writes for other users and every read filters by user, and the storage's pending
-/// objects and deletes, which the framework writes and its maintenance works across tenants.
-const QUEUE_TABLES: [&str; 8] = [
+/// objects and deletes, which the framework writes and its maintenance works across tenants, and the
+/// memberships of R33, which every query reads with the tenant named (the resource's, so the
+/// creator of a resource has a role before the scope has its tenant).
+const QUEUE_TABLES: [&str; 9] = [
     "rwfw_jobs",
     "rwfw_job_batches",
     "rwfw_job_throttles",
@@ -57,6 +59,7 @@ const QUEUE_TABLES: [&str; 8] = [
     "rwfw_mails",
     "rwfw_notifications",
     "rwfw_storage_pending",
+    "rwfw_memberships",
 ];
 
 async fn findings(

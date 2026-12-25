@@ -384,6 +384,34 @@ impl TestApp {
         }
     }
 
+    /// Give `user` the role `role` on `resource`, in the framework's table
+    /// ([`Memberships::framework`](crate::authz::Memberships::framework)), with the resource's
+    /// tenant, as [`Authz::grant`](crate::authz::Authz::grant) does. Fails the test for a type
+    /// that keeps its memberships elsewhere: for the app's own table, the test inserts the row
+    /// and, with a page already open, calls `authz.changed(..)`.
+    ///
+    /// ```ignore
+    /// app.grant(ana.id, &vault, VaultRole::Admin).await;
+    /// ```
+    #[track_caller]
+    pub fn grant<'a, P: crate::authz::Policy>(
+        &'a self,
+        user: uuid::Uuid,
+        resource: &'a P,
+        role: P::Role,
+    ) -> impl Future<Output = ()> + 'a {
+        let caller = Location::caller();
+        async move {
+            // Who grants is nobody in particular: the write does not check who asks.
+            let authz =
+                crate::authz::Authz::new(self.state(), crate::authz::Principal::Anonymous, None);
+            self.clock()
+                .scope(authz.grant(self.db(), user, resource, role))
+                .await
+                .unwrap_or_else(|error| panic!("{caller}: grant({user}): {error:?}"));
+        }
+    }
+
     /// A pool on the test's database, for the test to read and write.
     pub fn db(&self) -> &DatabaseConnection {
         &self.inner.db

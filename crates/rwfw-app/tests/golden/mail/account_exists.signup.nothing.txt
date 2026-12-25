@@ -1,0 +1,13 @@
+You already have an account
+
+Someone tried to sign up on RWFW with this email. This email already has an account, so nothing changed.
+
+Sign in at http://localhost/auth/login
+
+Forgot your password? Reset it at http://localhost/auth/password/forgot
+
+If it was not you, ignore this email.
+
+-- 
+RWFW
+http://localhost

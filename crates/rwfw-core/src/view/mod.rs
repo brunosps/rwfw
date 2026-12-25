@@ -10,6 +10,7 @@
 //! - [`no_prefetch`] and [`sensitive`] set the navigation policy of a route.
 
 pub(crate) mod absolute;
+pub(crate) mod error_pages;
 mod extractor;
 pub mod filters;
 pub(crate) mod framework;

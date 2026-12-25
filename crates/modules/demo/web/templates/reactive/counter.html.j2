@@ -6,6 +6,6 @@
   </div>
   <form class="mt-4 flex gap-2">
     <input name="value" type="number" value="{{ count }}" class="min-w-0 flex-1 rounded-md border border-slate-300 px-3 py-2">
-    <button type="submit" class="rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800" {{ on("set", event="submit") }}>Set</button>
+    <button type="submit" class="rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800" {{ on("set", event="submit") }}>{{ t("demo.counter.set") }}</button>
   </form>
 </div>

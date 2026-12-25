@@ -1,0 +1,5 @@
+# As mensagens do próprio framework, em português do Brasil (`rwfw.*`). Um arquivo por assunto;
+# os arquivos de um locale são juntados, e uma chave escrita em dois deles recusa o boot.
+rwfw:
+  locale:
+    name: "Português (Brasil)"

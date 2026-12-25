@@ -1,0 +1,26 @@
+# The texts of the blog module in Brazilian Portuguese: the same keys and `{names}` as en.yaml.
+blog:
+
+  posts:
+    new: "Novo post"
+    back_to_list: "&larr; Voltar para os posts"
+    fields:
+      title: "Título"
+      body: "Conteúdo"
+    creating: "Criando..."
+    create: "Criar post"
+    cancel: "Cancelar"
+    edit_title: "Editar post"
+    back_to_post: "&larr; Voltar para o post"
+    saving: "Salvando..."
+    save: "Salvar alterações"
+    title: "Posts"
+    public_notice: "Os posts são públicos. <a href=\"{login}\" class=\"font-semibold underline\">Entre</a> ou <a href=\"{register}\" class=\"font-semibold underline\">crie uma conta</a> para publicar posts."
+    empty: "Nenhum post ainda. Entre para criar o primeiro."
+    edit: "Editar"
+    delete_confirm: "Tem certeza de que quer excluir este post?"
+    delete: "Excluir"
+
+  validation:
+    title_required: "Informe o título"
+    body_too_short: "O conteúdo precisa ter pelo menos 10 caracteres"

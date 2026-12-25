@@ -1,0 +1,18 @@
+# The texts of the app's layouts and components in English: without `app.locale` they are what
+# the templates have always written, byte for byte. `rwfw new` copies this file into each app.
+app:
+
+  layout:
+    tagline: "Modular workspace"
+    navigation: "Navigation"
+    sign_out: "Sign out"
+    sign_in: "Sign in"
+    welcome: "Welcome to"
+    pitch: "A calm, considered place to write, publish, and sell. Sign in to pick up right where you left off."
+    home: "Home"
+    blog: "Blog"
+    motto: "Words, quietly published."
+
+  components:
+    lazy:
+      error: "Could not load this section."

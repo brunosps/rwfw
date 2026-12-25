@@ -85,6 +85,16 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// The roles on a resource: roles <kind> <id>, grant|revoke <kind> <id> <email> <role>,
+    /// with [--tenant T] (`rwfw docs auth`). They run inside the app's binary, as
+    /// `__rwfw authz:<what>`
+    Authz {
+        /// roles, grant or revoke
+        what: String,
+        /// The command's own arguments: a resource's kind and id, an email and a role
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Run database seeds
     Seed {
         #[command(subcommand)]
@@ -415,6 +425,9 @@ async fn main() -> anyhow::Result<()> {
             forward("mail", &["list", "show", "retry", "send-test"], what, args).await?
         }
         Commands::Storage { what, args } => forward("storage", &["check"], what, args).await?,
+        Commands::Authz { what, args } => {
+            forward("authz", &["roles", "grant", "revoke"], what, args).await?
+        }
         Commands::Seed { what } => match what {
             Some(SeedCommands::Admin {
                 name,

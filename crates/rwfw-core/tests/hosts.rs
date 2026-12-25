@@ -5,6 +5,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::routing::{get, post};
 use rwfw_core::app::{AppState, RwfwApp};
+use rwfw_core::authz::VerifyAuthorized;
 use rwfw_core::client_ip::ClientIp;
 use rwfw_core::config::AppConfig;
 use rwfw_core::migration::{MigrationReport, run_pending_migrations};
@@ -24,6 +25,13 @@ fn content() -> Router<AppState> {
         .route(
             "/now",
             get(|| async { rwfw_core::clock::now().timestamp().to_string() }),
+        )
+        .route(
+            "/language",
+            get(|| async {
+                let locale = rwfw_core::i18n::current().expect("a locale");
+                locale.t("rwfw.locale.name")
+            }),
         )
         .route(
             "/state",
@@ -148,6 +156,49 @@ async fn the_other_host_has_none_of_the_apps_layers() {
         .send()
         .await
         .assert_not_found();
+}
+
+#[tokio::test]
+async fn verify_authorized_holds_on_the_other_host() {
+    let app = builder()
+        .boot(
+            async |config| {
+                let router = Router::new()
+                    .route("/forgets", get(|| async { "content" }))
+                    .verify_authorized();
+                base(config).host("api.example.com", router).build().await
+            },
+            migrate,
+        )
+        .await;
+    app.get("/forgets")
+        .header("host", "api.example.com")
+        .send()
+        .await
+        .assert_status(500);
+}
+
+#[tokio::test]
+async fn the_other_host_speaks_the_apps_locale() {
+    let app = builder()
+        .config("app.locale", "pt-BR")
+        .boot(
+            async |config| {
+                base(config)
+                    .host("*.cliausercontent.com", content())
+                    .build()
+                    .await
+            },
+            migrate,
+        )
+        .await;
+    let response = app
+        .get("/language")
+        .header("host", "x.cliausercontent.com")
+        .send()
+        .await
+        .assert_ok();
+    assert_eq!(response.text(), "Português (Brasil)");
 }
 
 #[tokio::test]

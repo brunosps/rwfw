@@ -1,0 +1,13 @@
+{
+  "email_change_requests": {
+    "body": {
+      "error": "Too many requests. Try again in 720 s.",
+      "errors": {
+        "email": [
+          "Too many email change requests. Try again in 12 minutes."
+        ]
+      }
+    },
+    "status": 429
+  }
+}

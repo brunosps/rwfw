@@ -1,16 +1,15 @@
 {% extends "layouts/app.html.j2" %}
 
-{% block title %}Turbo Frames{% endblock %}
+{% block title %}{{ t("demo.frames.title") }}{% endblock %}
 
 {% block content %}
 <section class="mx-auto flex max-w-xl flex-col gap-6 px-4 py-12">
   <div>
-    <h1 class="text-2xl font-semibold text-slate-950">Turbo Frames</h1>
+    <h1 class="text-2xl font-semibold text-slate-950">{{ t("demo.frames.title") }}</h1>
     <p class="mt-2 text-sm text-slate-600">
-      Paging happens inside the frame. Turbo sends <code>Turbo-Frame: results</code> and the server answers
-      with the template's <code>results</code> block only.
+      {{ t("demo.frames.intro") }}
     </p>
-    <p id="page-render" class="mt-1 text-xs text-slate-500">Page render #{{ render }}</p>
+    <p id="page-render" class="mt-1 text-xs text-slate-500">{{ t("demo.frames.render", n=render) }}</p>
   </div>
 
   {#- The block holds the frame, so the block's HTML is what Turbo looks for. #}
@@ -20,9 +19,9 @@
       {% for item in items %}<li class="item">{{ item }}</li>{% endfor %}
     </ul>
     <nav class="mt-4 flex items-center justify-between text-sm">
-      {% if prev_page %}<a id="prev" href="{{ route('/demo/frames', page=prev_page) }}" class="font-medium text-indigo-600">Previous</a>{% else %}<span></span>{% endif %}
-      <span id="page-number" class="text-slate-500">Page {{ page }} of {{ pages }}</span>
-      {% if next_page %}<a id="next" href="{{ route('/demo/frames', page=next_page) }}" class="font-medium text-indigo-600">Next</a>{% else %}<span></span>{% endif %}
+      {% if prev_page %}<a id="prev" href="{{ route('/demo/frames', page=prev_page) }}" class="font-medium text-indigo-600">{{ t("demo.frames.previous") }}</a>{% else %}<span></span>{% endif %}
+      <span id="page-number" class="text-slate-500">{{ t("demo.frames.page", page=page, pages=pages) }}</span>
+      {% if next_page %}<a id="next" href="{{ route('/demo/frames', page=next_page) }}" class="font-medium text-indigo-600">{{ t("demo.frames.next") }}</a>{% else %}<span></span>{% endif %}
     </nav>
   </turbo-frame>
   {% endblock %}

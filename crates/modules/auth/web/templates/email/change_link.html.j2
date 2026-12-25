@@ -1,38 +1,38 @@
 {% extends "layouts/auth.html.j2" %}
-{% block title %}Change your email{% endblock %}
+{% block title %}{{ t("auth.email.change_link.title") }}{% endblock %}
 {% block content %}
 {#- `shown`: "confirm" (the owner's session: the button), "sign_in" (no session), "other" (another
     account's session, with `message`) or "taken". `action` is the page's own path. #}
 <div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
 {% if shown == "other" %}
   <div class="space-y-1 text-center">
-    <h2 class="font-serif text-3xl font-semibold text-slate-900">Another account is signed in</h2>
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.email.change_link.other_session.title") }}</h2>
     <p class="text-sm text-slate-600">{{ message }}</p>
   </div>
   <form method="post" action="{{ route('/auth/logout') }}" data-turbo="false">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-    <button type="submit" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">Sign out</button>
+    <button type="submit" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.email.change_link.other_session.sign_out") }}</button>
   </form>
 {% elif shown == "sign_in" %}
   <div class="space-y-1 text-center">
-    <h2 class="font-serif text-3xl font-semibold text-slate-900">Sign in first</h2>
-    <p class="text-sm text-slate-600">Sign in, then open the link again.</p>
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.email.change_link.sign_in.title") }}</h2>
+    <p class="text-sm text-slate-600">{{ t("auth.email.change_link.sign_in.text") }}</p>
   </div>
-  <a href="{{ route('/auth/login') }}" class="block w-full text-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">Sign in</a>
+  <a href="{{ route('/auth/login') }}" class="block w-full text-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.email.change_link.sign_in.button") }}</a>
 {% elif shown == "taken" %}
   <div class="space-y-1 text-center">
-    <h2 class="font-serif text-3xl font-semibold text-slate-900">This email is already in use</h2>
-    <p class="text-sm text-slate-600">Another account uses it, so yours keeps its email.</p>
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.email.change_link.taken.title") }}</h2>
+    <p class="text-sm text-slate-600">{{ t("auth.email.change_link.taken.text") }}</p>
   </div>
-  <a href="/home" class="block w-full text-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">Continue</a>
+  <a href="/home" class="block w-full text-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.email.change_link.taken.button") }}</a>
 {% else %}
   <div class="space-y-1 text-center">
-    <h2 class="font-serif text-3xl font-semibold text-slate-900">Change your email</h2>
-    <p class="text-sm text-slate-600">Your account will sign in with {{ new_email }}.</p>
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.email.change_link.title") }}</h2>
+    <p class="text-sm text-slate-600">{{ t("auth.email.change_link.confirm.text", email=new_email) }}</p>
   </div>
   <form method="post" action="{{ action }}" data-turbo="false">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-    <button type="submit" data-turbo-submits-with="Changing..." class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">Use {{ new_email }}</button>
+    <button type="submit" data-turbo-submits-with="{{ t('auth.email.change_link.confirm.submitting') }}" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.email.change_link.confirm.submit", email=new_email) }}</button>
   </form>
 {% endif %}
 </div>

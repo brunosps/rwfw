@@ -7,11 +7,13 @@
 //!   made, from `expires_at`.
 //! - No text typed by someone else goes to an address nobody proved: the confirmation, the link
 //!   to a new address and "an account exists" carry no name.
-//! - The templates are `auth/mail/<name>.html.j2` and `.txt.j2`, in the binary: an app changes
-//!   the text or the language with a file of the same name under its `web/templates/auth/mail/`;
-//!   `<name>.subject.txt.j2` there replaces the subject.
+//! - The templates are `auth/mail/<name>.html.j2`, `.txt.j2` and `.subject.txt.j2`, in the
+//!   binary, and their texts are the `auth.mail.*` keys of the module's catalogs: an app changes
+//!   a text in its `web/locales`, or a whole part with a file of the same name under its
+//!   `web/templates/auth/mail/`. The envelope's subject stands in where there is no template.
 
 use chrono::{DateTime, Utc};
+use rwfw_core::i18n::{self, Locale};
 use rwfw_core::mail::{
     Address, Envelope, MailContext, MailError, MailFailure, Mailable, Value, context, mailable,
 };
@@ -22,20 +24,56 @@ use crate::config::{AuthConfig, LinkKind};
 /// "60 minutes", "23 hours", "3 days": how long a link still works, rounded up, never below a
 /// minute.
 pub fn works_for(seconds: i64) -> String {
+    let (n, unit) = amount(seconds);
+    let plural = if n == 1 { "" } else { "s" };
+    format!("{n} {unit}{plural}")
+}
+
+/// [`works_for`]'s number and unit: `minute`, `hour` or `day`.
+fn amount(seconds: i64) -> (i64, &'static str) {
     let seconds = seconds.max(60);
-    let (n, unit) = if seconds <= 2 * 3_600 {
+    if seconds <= 2 * 3_600 {
         ((seconds + 59) / 60, "minute")
     } else if seconds <= 2 * 86_400 {
         ((seconds + 3_599) / 3_600, "hour")
     } else {
         ((seconds + 86_399) / 86_400, "day")
-    };
-    let plural = if n == 1 { "" } else { "s" };
-    format!("{n} {unit}{plural}")
+    }
 }
 
-fn left(expires_at: DateTime<Utc>) -> String {
-    works_for((expires_at - rwfw_core::clock::now()).num_seconds())
+/// How long a link still works: the text in a locale, and its parts for a template that writes
+/// its own sentence.
+pub(crate) struct Left {
+    pub(crate) text: String,
+    count: i64,
+    unit: &'static str,
+}
+
+/// [`works_for`] in `locale`.
+pub(crate) fn works_for_in(locale: &Locale, seconds: i64) -> Left {
+    let (count, unit) = amount(seconds);
+    let key = match unit {
+        "minute" => i18n::key!("auth.duration.minute"),
+        "hour" => i18n::key!("auth.duration.hour"),
+        _ => i18n::key!("auth.duration.day"),
+    };
+    Left {
+        text: locale.t_n(key, count, &[]),
+        count,
+        unit,
+    }
+}
+
+fn left(ctx: &MailContext, expires_at: DateTime<Utc>) -> Left {
+    works_for_in(
+        &crate::locale_of(ctx.state()),
+        (expires_at - rwfw_core::clock::now()).num_seconds(),
+    )
+}
+
+/// The display names of the providers, as one text: "Google or GitHub".
+fn either(ctx: &MailContext, providers: &[String]) -> String {
+    providers.join(&crate::locale_of(ctx.state()).t(i18n::key!("auth.mail.providers_or")))
 }
 
 fn example() -> Address {
@@ -85,7 +123,14 @@ impl Mailable for PasswordReset {
 
     async fn context(&self, ctx: &mut MailContext) -> Result<Value, MailError> {
         let link = AuthConfig::from_state(ctx.state()).link(LinkKind::PasswordReset, &self.token);
-        Ok(context! { link, works_for => left(self.expires_at), set => self.set })
+        let left = left(ctx, self.expires_at);
+        Ok(context! {
+            link,
+            works_for => left.text,
+            works_for_count => left.count,
+            works_for_unit => left.unit,
+            set => self.set,
+        })
     }
 
     fn preview() -> Self {
@@ -120,8 +165,8 @@ impl Mailable for SsoOnly {
         Envelope::to(self.to.clone()).subject("How you sign in")
     }
 
-    async fn context(&self, _ctx: &mut MailContext) -> Result<Value, MailError> {
-        Ok(context! { providers => self.providers.join(" or ") })
+    async fn context(&self, ctx: &mut MailContext) -> Result<Value, MailError> {
+        Ok(context! { providers => either(ctx, &self.providers) })
     }
 
     fn preview() -> Self {
@@ -183,7 +228,14 @@ impl Mailable for Invite {
 
     async fn context(&self, ctx: &mut MailContext) -> Result<Value, MailError> {
         let link = AuthConfig::from_state(ctx.state()).link(LinkKind::PasswordReset, &self.token);
-        Ok(context! { name => self.name, link, works_for => left(self.expires_at) })
+        let left = left(ctx, self.expires_at);
+        Ok(context! {
+            name => self.name,
+            link,
+            works_for => left.text,
+            works_for_count => left.count,
+            works_for_unit => left.unit,
+        })
     }
 
     fn preview() -> Self {
@@ -229,7 +281,14 @@ impl Mailable for EmailConfirmation {
     async fn context(&self, ctx: &mut MailContext) -> Result<Value, MailError> {
         let link =
             AuthConfig::from_state(ctx.state()).link(LinkKind::EmailConfirmation, &self.token);
-        Ok(context! { link, works_for => left(self.expires_at), signup => self.signup })
+        let left = left(ctx, self.expires_at);
+        Ok(context! {
+            link,
+            works_for => left.text,
+            works_for_count => left.count,
+            works_for_unit => left.unit,
+            signup => self.signup,
+        })
     }
 
     fn preview() -> Self {
@@ -282,7 +341,7 @@ impl Mailable for AccountExists {
         let reset = config.password_reset && (self.has_password || self.providers.is_empty());
         Ok(context! {
             signup => self.reason == Exists::Signup,
-            providers => self.providers.join(" or "),
+            providers => either(ctx, &self.providers),
             has_password => self.has_password,
             reset,
         })
@@ -318,7 +377,13 @@ impl Mailable for EmailChange {
 
     async fn context(&self, ctx: &mut MailContext) -> Result<Value, MailError> {
         let link = AuthConfig::from_state(ctx.state()).link(LinkKind::EmailChange, &self.token);
-        Ok(context! { link, works_for => left(self.expires_at) })
+        let left = left(ctx, self.expires_at);
+        Ok(context! {
+            link,
+            works_for => left.text,
+            works_for_count => left.count,
+            works_for_unit => left.unit,
+        })
     }
 
     fn preview() -> Self {
@@ -391,8 +456,14 @@ impl Mailable for EmailChanged {
             .token
             .as_deref()
             .map(|token| config.link(LinkKind::EmailRevert, token));
-        let works_for = self.expires_at.map(left);
-        Ok(context! { new_email => self.new_email, link, works_for })
+        let left = self.expires_at.map(|expires_at| left(ctx, expires_at));
+        Ok(context! {
+            new_email => self.new_email,
+            link,
+            works_for => left.as_ref().map(|left| left.text.as_str()),
+            works_for_count => left.as_ref().map(|left| left.count),
+            works_for_unit => left.as_ref().map(|left| left.unit),
+        })
     }
 
     fn preview() -> Self {

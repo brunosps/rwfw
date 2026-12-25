@@ -1,6 +1,8 @@
 use proc_macro::TokenStream;
 
+mod authz;
 mod channel;
+mod embed_locales;
 mod embed_templates;
 mod event;
 mod factory;
@@ -160,6 +162,25 @@ pub fn embed_templates(input: TokenStream) -> TokenStream {
     embed_templates::embed_templates_impl(input)
 }
 
+/// The message catalogs under a folder of the crate, compiled into the binary: the value of a
+/// module's `fn locales()`. Each file ending in `.yaml` or `.yml` becomes `("<path under the
+/// folder>", include_str!(..))`, sorted, and its name is the locale (`pt-BR.yaml`). A folder
+/// that is empty or missing gives an empty list. The keys of the files start with the module's
+/// name.
+///
+/// ```ignore
+/// fn locales(&self) -> &'static [(&'static str, &'static str)] {
+///     rwfw_macros::embed_locales!("web/locales")
+/// }
+/// ```
+///
+/// As with `embed_templates!`, a new file needs a `build.rs` with
+/// `println!("cargo:rerun-if-changed=web/locales");`. The guide is `docs/I18N.md`.
+#[proc_macro]
+pub fn embed_locales(input: TokenStream) -> TokenStream {
+    embed_locales::embed_locales_impl(input)
+}
+
 /// A form or JSON body the handler gets only authorized and valid.
 ///
 /// ```ignore
@@ -177,6 +198,9 @@ pub fn embed_templates(input: TokenStream) -> TokenStream {
 ///   - `anyone`: signed in or not (login, sign-up, contact);
 ///   - `authenticated`: anyone signed in;
 ///   - `can("perm")`: a signed-in user with the RBAC permission (an admin has all);
+///   - `can_on(Action::X, Type, "param")`: a role on a resource (R33). It reads the route's
+///     parameter `param` as the `Id` of `Type: Load` and checks `Action::X` on it, with the
+///     `refine`: not found or not visible is 404, visible without the action is 403;
 ///   - a path to `async fn(auth: &mut Authorize<'_>) -> Result<bool, AppError>`, for a rule about
 ///     the record (`auth.user()`, `auth.state()`, `auth.path().await?`).
 /// - `check` is optional: a path to
@@ -219,6 +243,18 @@ pub fn input(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn test(attr: TokenStream, item: TokenStream) -> TokenStream {
     test::test_impl(attr, item)
+}
+
+/// `#[derive(authz::Role)]`: the roles of a resource type (`rwfw_core::authz`).
+#[proc_macro_derive(AuthzRole, attributes(authz))]
+pub fn derive_authz_role(item: TokenStream) -> TokenStream {
+    authz::derive(item, "Role")
+}
+
+/// `#[derive(authz::Action)]`: the actions of a resource type (`rwfw_core::authz`).
+#[proc_macro_derive(AuthzAction, attributes(authz))]
+pub fn derive_authz_action(item: TokenStream) -> TokenStream {
+    authz::derive(item, "Action")
 }
 
 /// A test factory: the builder of rows with sample data. See `rwfw_core::testing::Factory`,

@@ -1,11 +1,12 @@
 use axum::Json;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{Extensions, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
 use super::{Ctx, ReactiveError, Reply};
 use crate::app::AppState;
+use crate::i18n::Locale;
 use crate::view::turbo::{TurboAction, TurboStream};
 
 #[derive(Debug, Deserialize)]
@@ -19,9 +20,12 @@ pub struct ActionRequest {
 pub async fn actions(
     State(state): State<AppState>,
     headers: HeaderMap,
+    locale: Locale,
+    extensions: Extensions,
     Json(request): Json<ActionRequest>,
 ) -> Response {
-    match handle_action(&state, &headers, request).await {
+    let chosen = crate::i18n::chosen(&extensions);
+    match handle_action(&state, &headers, locale, chosen, request).await {
         Ok(response) => response,
         Err(error) => error_response(&state, error),
     }
@@ -30,6 +34,8 @@ pub async fn actions(
 async fn handle_action(
     state: &AppState,
     headers: &HeaderMap,
+    locale: Locale,
+    chosen: Option<String>,
     request: ActionRequest,
 ) -> Result<Response, EndpointError> {
     let key = state
@@ -42,26 +48,34 @@ async fn handle_action(
         .ok_or_else(|| EndpointError::bad_request("unknown reactive component"))?;
 
     let current_user = current_user(state, headers).await;
-    let ctx = Ctx {
-        state,
-        user: current_user.as_ref(),
+    // The shared props skip this route, so `for_user` is asked here.
+    let speaks = match &current_user {
+        Some(user) => crate::i18n::refine(state, user, headers, locale, chosen).await,
+        None => locale,
     };
-    let output = (registration.dispatch)(payload.s, &request.act, request.params, &ctx)
-        .map_err(EndpointError::from)?;
+    // The action and the render, in the language the page rendered the component in.
+    speaks.sync_scope(|| -> Result<Response, EndpointError> {
+        let ctx = Ctx {
+            state,
+            user: current_user.as_ref(),
+        };
+        let output = (registration.dispatch)(payload.s, &request.act, request.params, &ctx)
+            .map_err(EndpointError::from)?;
 
-    match output.reply {
-        Reply::Nothing => Ok(StatusCode::NO_CONTENT.into_response()),
-        Reply::Replace { morph } => {
-            let html = super::render_registered_output(&output, &state.view, key)
-                .map_err(EndpointError::from)?;
-            let stream = if morph {
-                TurboStream::new(TurboAction::Replace, output.dom_id, html).method("morph")
-            } else {
-                TurboStream::new(TurboAction::Replace, output.dom_id, html)
-            };
-            Ok(stream.into_response())
+        match output.reply {
+            Reply::Nothing => Ok(StatusCode::NO_CONTENT.into_response()),
+            Reply::Replace { morph } => {
+                let html = super::render_registered_output(&output, &state.view, key)
+                    .map_err(EndpointError::from)?;
+                let stream = if morph {
+                    TurboStream::new(TurboAction::Replace, output.dom_id, html).method("morph")
+                } else {
+                    TurboStream::new(TurboAction::Replace, output.dom_id, html)
+                };
+                Ok(stream.into_response())
+            }
         }
-    }
+    })
 }
 
 /// The session's user, with the rule of `auth.email_confirmation`: a pending user is nobody.

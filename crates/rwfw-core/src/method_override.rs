@@ -38,7 +38,14 @@ pub async fn method_override(request: Request, next: Next) -> Response {
     }
     let (mut parts, body) = request.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, crate::csrf::FORM_FIELD_LIMIT).await else {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        let mut refused =
+            crate::error::ErrorInfo::framework(StatusCode::PAYLOAD_TOO_LARGE, "too_large")
+                .mark(StatusCode::PAYLOAD_TOO_LARGE.into_response());
+        // The layer that chooses the locale is inside this one: the error page chooses it.
+        refused
+            .extensions_mut()
+            .insert(crate::i18n::RefusedRequest(std::sync::Arc::new(parts)));
+        return refused;
     };
     if let Some(method) = spoofed_method(&bytes) {
         parts.method = method;

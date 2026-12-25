@@ -66,7 +66,8 @@ pub trait Notification: Serialize + DeserializeOwned + Send + Sync + 'static {
     /// no clock. What changes before the worker runs goes in [`should_send`](Self::should_send).
     fn via(&self, to: &Recipient) -> Via<Self>;
 
-    /// The bell's row. Called only when `via` has `database` and the recipient is a user.
+    /// The bell's row. Called only when `via` has `database` and the recipient is a user, in
+    /// the recipient's language: `i18n::current()` is the locale to translate with.
     fn to_database(&self, to: &Recipient) -> DatabaseMessage {
         let _ = to;
         unreachable!(
@@ -76,7 +77,7 @@ pub trait Notification: Serialize + DeserializeOwned + Send + Sync + 'static {
         )
     }
 
-    /// The mail, in the worker, with the address found.
+    /// The mail, in the worker, with the address found, in the recipient's language too.
     fn to_mail(&self, to: &MailTo) -> MailOut {
         let _ = to;
         unreachable!(
@@ -270,7 +271,8 @@ impl Recipient {
         }
     }
 
-    /// The language the sender writes in for this recipient: the core keeps none per user.
+    /// The language of this recipient: the core keeps none per user. Without it the notification
+    /// speaks the sender's (its request, or its `Locale::scope`), or else `app.locale`.
     pub fn locale(mut self, locale: impl Into<String>) -> Self {
         self.locale = Some(locale.into());
         self

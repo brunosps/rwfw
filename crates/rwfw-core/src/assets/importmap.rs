@@ -537,27 +537,37 @@ where
                 let map = RequestImportMap::default();
                 request.extensions_mut().insert(map.clone());
                 let mut response = next.run(request).await;
-                if response.headers().contains_key(CONTENT_SECURITY_POLICY)
-                    || !is_html(response.headers())
-                {
-                    return response;
-                }
-                let map = match map.built() {
-                    Some(map) => map,
-                    None if layouts_use_it => map.get_or_build(&store),
-                    None => return response,
-                };
-                if let Some(value) = csp_with_source(&csp, map.csp_source())
-                    .and_then(|csp| HeaderValue::from_str(&csp).ok())
-                {
-                    response
-                        .headers_mut()
-                        .insert(CONTENT_SECURITY_POLICY, value);
-                }
+                add_csp(&mut response, &map, &store, &csp, layouts_use_it);
                 response
             }
         },
     ))
+}
+
+/// The tail of [`csp_layer`]: the hash of `map` in the `Content-Security-Policy` of an HTML
+/// `response` that has none. The error pages call it too, since they render outside that layer.
+pub(crate) fn add_csp(
+    response: &mut axum::response::Response,
+    map: &RequestImportMap,
+    store: &AssetStore,
+    csp: &str,
+    layouts_use_it: bool,
+) {
+    if response.headers().contains_key(CONTENT_SECURITY_POLICY) || !is_html(response.headers()) {
+        return;
+    }
+    let map = match map.built() {
+        Some(map) => map,
+        None if layouts_use_it => map.get_or_build(store),
+        None => return,
+    };
+    if let Some(value) =
+        csp_with_source(csp, map.csp_source()).and_then(|csp| HeaderValue::from_str(&csp).ok())
+    {
+        response
+            .headers_mut()
+            .insert(CONTENT_SECURITY_POLICY, value);
+    }
 }
 
 #[cfg(test)]

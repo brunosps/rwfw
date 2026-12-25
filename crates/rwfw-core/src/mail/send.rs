@@ -11,6 +11,7 @@ use sea_orm::{DatabaseConnection, DbErr};
 use super::ledger::{self, NewRecord};
 use super::transport::Transports;
 use super::{MailConfig, MailId, MailJob, Mailable, render};
+use crate::i18n::I18n;
 use crate::jobs::{Enqueue, JobConnection, Jobs, QueueError};
 use crate::scope::Scope;
 
@@ -37,6 +38,8 @@ pub(crate) struct Inner {
     pub(crate) app_url: Option<String>,
     /// `rwfw_mails` was seen.
     pub(crate) table_seen: AtomicBool,
+    /// The app's locales, for the language of the envelope.
+    pub(crate) i18n: Arc<I18n>,
 }
 
 impl std::fmt::Debug for Mail {
@@ -168,7 +171,19 @@ impl Mail {
         let inner = self.inner()?;
         let delivery = mail.into();
         let options = M::options();
-        let envelope = delivery.mail.envelope();
+        // The envelope runs in the mail's locale, here as in the worker: the ledger keeps its
+        // subject from now on.
+        let current = crate::i18n::current().map(|locale| locale.tag().to_string());
+        let locale = render::template_tag(
+            M::NAME,
+            delivery.mail.locale(),
+            current.as_deref(),
+            inner.i18n.default.tag(),
+        );
+        let envelope = inner
+            .i18n
+            .locale_for(locale.as_deref())
+            .sync_scope(|| delivery.mail.envelope());
         envelope.check().map_err(|reason| MailSendError::Invalid {
             name: M::NAME,
             reason,
@@ -188,6 +203,7 @@ impl Mail {
             message_id: message_id.clone(),
             data: delivery.mail,
             from_failed: super::hook::in_failed(),
+            locale: current,
         };
         let mut enqueue = Enqueue::new(job);
         if let Some(delay) = delivery.delay {

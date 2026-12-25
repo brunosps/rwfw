@@ -279,6 +279,15 @@ pub fn run(
         &app_dir.join("crates/app/web/templates/components_catalog.html.j2"),
         COMPONENTS_CATALOG_TEMPLATE.to_string(),
     )?;
+    // The layouts and components read their texts with `t()`: without these the app does not boot.
+    write_file(
+        &app_dir.join("crates/app/web/locales/en.yaml"),
+        APP_LOCALE_EN.to_string(),
+    )?;
+    write_file(
+        &app_dir.join("crates/app/web/locales/pt-BR.yaml"),
+        APP_LOCALE_PT_BR.to_string(),
+    )?;
     write_file(
         &app_dir.join("crates/app/web/vendor.lock"),
         VENDOR_LOCK.to_string(),
@@ -342,6 +351,14 @@ pub fn run(
     write_file(
         &app_dir.join("crates/modules/home/web/templates/index.html.j2"),
         home_index_page_template().to_string(),
+    )?;
+    write_file(
+        &app_dir.join("crates/modules/home/web/locales/en.yaml"),
+        home_locale_en().to_string(),
+    )?;
+    write_file(
+        &app_dir.join("crates/modules/home/web/locales/pt-BR.yaml"),
+        home_locale_pt_br().to_string(),
     )?;
     match example {
         ExampleKind::Blog => write_blog_example(app_dir, &context)?,
@@ -710,6 +727,9 @@ const AUTH_LAYOUT_TEMPLATE: &str =
     include_str!("../../../template-assets/rwfw-app/web/templates/layouts/auth.html.j2");
 const READING_LAYOUT_TEMPLATE: &str =
     include_str!("../../../template-assets/rwfw-app/web/templates/layouts/reading.html.j2");
+const APP_LOCALE_EN: &str = include_str!("../../../template-assets/rwfw-app/web/locales/en.yaml");
+const APP_LOCALE_PT_BR: &str =
+    include_str!("../../../template-assets/rwfw-app/web/locales/pt-BR.yaml");
 const FLASH_COMPONENT_TEMPLATE: &str =
     include_str!("../../../template-assets/rwfw-app/web/templates/components/flash/index.html.j2");
 const FIELD_COMPONENT_TEMPLATE: &str =
@@ -2237,5 +2257,45 @@ mod tests {
         let shop_pg = shop_create_tables_sql();
         assert!(!shop_pg.contains("CREATE SCHEMA"));
         assert!(!shop_pg.contains("shop.categories"));
+    }
+
+    /// The boot refuses a `t()` whose key no catalog has: the layouts, the components and the
+    /// home page of a generated app find theirs in the files written beside them.
+    #[test]
+    fn a_generated_app_has_every_key_its_templates_ask_for() {
+        let keys_of = |catalog: &str| {
+            let value: serde_yaml::Value = serde_yaml::from_str(catalog).unwrap();
+            let mut keys = std::collections::HashSet::new();
+            crate::commands::generate::catalog_keys(&value, "", &mut keys);
+            keys
+        };
+        let templates = [
+            BASE_LAYOUT_TEMPLATE,
+            APP_LAYOUT_TEMPLATE,
+            AUTH_LAYOUT_TEMPLATE,
+            READING_LAYOUT_TEMPLATE,
+            FLASH_COMPONENT_TEMPLATE,
+            FIELD_COMPONENT_TEMPLATE,
+            LAZY_COMPONENT_TEMPLATE,
+            POLL_COMPONENT_TEMPLATE,
+            home_index_page_template(),
+        ];
+        for catalogs in [
+            [APP_LOCALE_EN, home_locale_en()],
+            [APP_LOCALE_PT_BR, home_locale_pt_br()],
+        ] {
+            let keys: std::collections::HashSet<String> =
+                catalogs.into_iter().flat_map(keys_of).collect();
+            let mut asked = 0;
+            for template in templates {
+                for rest in template.split(" t(").skip(1) {
+                    let quote = rest.chars().next().expect("a quote");
+                    let key = rest[1..].split(quote).next().expect("a key");
+                    assert!(keys.contains(key), "no catalog has {key}");
+                    asked += 1;
+                }
+            }
+            assert!(asked > 10, "the templates ask for {asked} keys only");
+        }
     }
 }

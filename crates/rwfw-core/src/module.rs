@@ -125,6 +125,12 @@ pub trait Module: Send + Sync {
     fn templates(&self) -> &'static [(&'static str, &'static str)] {
         &[]
     }
+    /// The module's catalogs compiled into the binary, as `("<locale>.yaml", source)`:
+    /// `rwfw_macros::embed_locales!("web/locales")`. Their keys start with the module's name
+    /// (`auth.login.title`); the app's `web/locales` overrides any of them (`docs/I18N.md`).
+    fn locales(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
 }
 
 /// The future of a [`ModuleCommand`].

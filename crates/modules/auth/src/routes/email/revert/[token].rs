@@ -9,6 +9,7 @@ use axum::response::{Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::error::AppError;
+use rwfw_core::i18n::{self, Locale};
 use rwfw_core::view::{RedirectExt, View};
 use sea_orm::TransactionTrait;
 use serde_json::json;
@@ -61,6 +62,7 @@ async fn post(
     Path(raw): Path<String>,
     asked: Asked,
     v: View,
+    locale: Locale,
 ) -> Result<Response, AppError> {
     let found = tokens::find(&state.db, &raw, PURPOSES)
         .await
@@ -144,5 +146,5 @@ async fn post(
             json!({ "status": "reverted", "set_password": link }),
         ));
     }
-    Ok(Redirect::to(&link).with_info("The change is undone. Set a new password to sign in."))
+    Ok(Redirect::to(&link).with_info(locale.t(i18n::key!("auth.flash.change_undone"))))
 }

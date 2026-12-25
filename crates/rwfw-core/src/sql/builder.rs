@@ -45,8 +45,7 @@ enum Part {
     /// SQLite.
     Time(DateTime<Utc>),
     /// A table or column name in double quotes, each dotted part on its own: the test harness
-    /// names tables it learns when it runs.
-    #[cfg(feature = "testing")]
+    /// names tables it learns when it runs, and [`Sql::ident`] the names the app declares.
     Identifier(String),
 }
 
@@ -95,6 +94,40 @@ impl Sql {
             .join(".");
         Sql {
             parts: vec![Part::Identifier(quoted)],
+        }
+    }
+
+    /// `name` as a quoted identifier, `"schema"."table"`, for a table or a column the code
+    /// declares, such as the columns of `authz::Memberships`. The name is
+    /// `[A-Za-z_][A-Za-z0-9_]*`, with an optional `schema.` before it ([`Sql::is_ident`]); it
+    /// panics on another, which is a programming error.
+    pub fn ident(name: &'static str) -> Sql {
+        assert!(
+            Sql::is_ident(name),
+            "Sql::ident({name:?}): a name is [A-Za-z_][A-Za-z0-9_]*, with an optional `schema.`"
+        );
+        let quoted = name
+            .split('.')
+            .map(|part| format!("\"{part}\""))
+            .collect::<Vec<_>>()
+            .join(".");
+        Sql {
+            parts: vec![Part::Identifier(quoted)],
+        }
+    }
+
+    /// Whether `name` is a name [`Sql::ident`] takes.
+    pub fn is_ident(name: &str) -> bool {
+        fn part(part: &str) -> bool {
+            let mut chars = part.chars();
+            chars
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        }
+        match name.split_once('.') {
+            Some((schema, table)) => part(schema) && part(table),
+            None => part(name),
         }
     }
 
@@ -202,7 +235,6 @@ impl Sql {
         for part in &self.parts {
             match part {
                 Part::Text(text) => sql.push_str(text),
-                #[cfg(feature = "testing")]
                 Part::Identifier(name) => sql.push_str(name),
                 Part::Param(value) => {
                     values.push(value.clone());
@@ -337,6 +369,18 @@ pub mod __macro {
 mod tests {
     use super::*;
     use crate::sql;
+
+    #[test]
+    fn an_ident_is_quoted_part_by_part() {
+        let sql = Sql::ident("app.project_roles");
+        let (text, values) = sql.render(DatabaseBackend::Postgres, true).unwrap();
+        assert_eq!(text, "\"app\".\"project_roles\"");
+        assert!(values.is_empty());
+        assert!(Sql::is_ident("_x1"));
+        for bad in ["", "1x", "a.b.c", "a-b", "a\"b", "a b", ".a", "a."] {
+            assert!(!Sql::is_ident(bad), "{bad:?}");
+        }
+    }
 
     fn rendered(sql: &Sql, backend: DatabaseBackend) -> (String, usize) {
         let (text, values) = sql.render(backend, true).unwrap();

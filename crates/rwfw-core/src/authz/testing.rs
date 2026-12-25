@@ -1,0 +1,198 @@
+//! What an app's tests check of its policies.
+//!
+//! [`matrix`] is the role × action table, for a snapshot. With the `testing` feature,
+//! `assert_filter_matches` compares the SQL filter of a list with the check of each row.
+
+use super::{Authz, Load, Named, Policy};
+use crate::error::AppError;
+use crate::sql::{Sql, sql};
+#[cfg(feature = "testing")]
+use {
+    super::Principal, crate::scope::Scope, crate::testing::TestApp, std::panic::Location,
+    uuid::Uuid,
+};
+
+/// The matrix role × action, by name, for a snapshot: a renamed variant breaks the app's test.
+pub fn matrix<P: Policy>() -> Vec<(&'static str, Vec<(&'static str, bool)>)> {
+    <P::Role as Named>::ALL
+        .iter()
+        .map(|role| {
+            let row = <P::Action as Named>::ALL
+                .iter()
+                .map(|action| (action.name(), P::allows(*role, *action)))
+                .collect();
+            (role.name(), row)
+        })
+        .collect()
+}
+
+/// A row where [`Authz::filter`] and [`Authz::find`] disagree.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Disagreement<I> {
+    pub id: I,
+    /// What the filter says: the row is in the list.
+    pub in_filter: bool,
+    /// What the check says: `find` lets the principal through.
+    pub found: bool,
+}
+
+/// Compare `authz.filter::<P>(.., action)` with `authz.find::<P>(.., action)` on every row of
+/// the type's table, for the principal of `authz`: the rows where they differ, none when they
+/// agree. A `find` that fails for another reason than a refusal fails the comparison.
+///
+/// [`assert_filter_matches`] is this, for each user of a test.
+#[doc(hidden)]
+pub async fn filter_vs_find<P: Load>(
+    authz: &Authz,
+    db: &impl sea_orm::ConnectionTrait,
+    action: P::Action,
+) -> Result<Vec<Disagreement<P::Id>>, AppError> {
+    let table = Sql::ident(P::TABLE);
+    let column = Sql::ident(P::ID_COLUMN);
+    let mut rows = Vec::new();
+    for row in sql!("SELECT {column} AS rwfw_id FROM {table}")
+        .all(db)
+        .await?
+    {
+        rows.push(<P::Id as super::AuthzId>::read(&row, "rwfw_id")?);
+    }
+    let condition = authz.filter::<P>("rwfw_cmp", action);
+    let mut listed = std::collections::HashSet::new();
+    let query =
+        sql!("SELECT rwfw_cmp.{column} AS rwfw_id FROM {table} AS rwfw_cmp WHERE {condition}");
+    for row in query.all(db).await? {
+        listed.insert(<P::Id as super::AuthzId>::read(&row, "rwfw_id")?);
+    }
+    let mut differences = Vec::new();
+    for id in rows {
+        let found = match authz.find::<P>(db, id.clone(), action).await {
+            Ok(_) => true,
+            Err(error) if error.parts().0.is_server_error() => return Err(error),
+            Err(_) => false,
+        };
+        let in_filter = listed.contains(&id);
+        if found != in_filter {
+            differences.push(Disagreement {
+                id,
+                in_filter,
+                found,
+            });
+        }
+    }
+    Ok(differences)
+}
+
+/// Fail the test unless, for each of `users`, [`Authz::filter`] lists exactly the rows of the
+/// type's table that [`Authz::find`] lets through for `action`. It catches a
+/// [`refine`](Policy::refine) without its [`refine_sql`](Policy::refine_sql). The failure names
+/// the user, the action and each row where the two disagree.
+///
+/// A user with a row in `auth_users` is read as a request reads them (the global `admin`, the
+/// email to confirm); any other id is a plain user. It reads on the app's own connection, in a
+/// transaction of [`Scope::unscoped`](crate::scope::Scope::unscoped), so on Postgres it sees
+/// every row of a table with row-level security. The framework's table keeps a tenant in each
+/// membership and the filter reads one tenant's: for a type whose resources have a
+/// [`tenant`](super::Resource::tenant), use [`assert_filter_matches_in`].
+///
+/// ```ignore
+/// assert_filter_matches::<Project>(&app, &[ana.id, ben.id], ProjectAction::Publish).await;
+/// ```
+#[cfg(feature = "testing")]
+#[track_caller]
+pub fn assert_filter_matches<'a, P: Load>(
+    app: &'a TestApp,
+    users: &'a [Uuid],
+    action: P::Action,
+) -> impl Future<Output = ()> + 'a {
+    assert_in::<P>(app, None, users, action, Location::caller())
+}
+
+/// [`assert_filter_matches`] as a request of `tenant`: the transaction's scope has the tenant
+/// and the user, and the filter reads that tenant's memberships of the framework's table. It
+/// compares the rows the scope sees. Give it the tenant of those rows: where no row-level
+/// security hides them (SQLite), a row of another tenant on which the user has a role shows as
+/// a difference, because the check reads the row's tenant and the filter the request's.
+#[cfg(feature = "testing")]
+#[track_caller]
+pub fn assert_filter_matches_in<'a, P: Load>(
+    app: &'a TestApp,
+    tenant: &'a str,
+    users: &'a [Uuid],
+    action: P::Action,
+) -> impl Future<Output = ()> + 'a {
+    assert_in::<P>(app, Some(tenant), users, action, Location::caller())
+}
+
+#[cfg(feature = "testing")]
+async fn assert_in<P: Load>(
+    app: &TestApp,
+    tenant: Option<&str>,
+    users: &[Uuid],
+    action: P::Action,
+    caller: &'static Location<'static>,
+) {
+    assert!(
+        !users.is_empty(),
+        "{caller}: assert_filter_matches compares nothing without a user"
+    );
+    let mut lines = Vec::new();
+    for &user in users {
+        let differences = app
+            .clock()
+            .scope(differences_of::<P>(app, tenant, user, action))
+            .await
+            .unwrap_or_else(|error| {
+                panic!("{caller}: assert_filter_matches, user {user}: {error:?}")
+            });
+        for difference in differences {
+            let says = if difference.in_filter {
+                "the filter lists it and find refuses it"
+            } else {
+                "find lets it through and the filter leaves it out"
+            };
+            lines.push(format!(
+                "  user {user}, action {}, {} {:?}: {says}",
+                action.name(),
+                P::KIND,
+                difference.id
+            ));
+        }
+    }
+    assert!(
+        lines.is_empty(),
+        "{caller}: the filter and find disagree (a refine without its refine_sql?):\n{}",
+        lines.join("\n")
+    );
+}
+
+#[cfg(feature = "testing")]
+async fn differences_of<P: Load>(
+    app: &TestApp,
+    tenant: Option<&str>,
+    user: Uuid,
+    action: P::Action,
+) -> Result<Vec<Disagreement<P::Id>>, AppError> {
+    let state = app.state();
+    // Read before the transaction opens, so a small pool is enough.
+    let known = crate::auth::existing_users(&state.db, &[user])
+        .await?
+        .is_some_and(|found| found.contains(&user));
+    let authz = if known {
+        Authz::of_user_id(state, user, tenant).await?
+    } else {
+        let principal = Principal::User {
+            id: user,
+            admin: false,
+        };
+        Authz::new(state, principal, tenant.map(str::to_string))
+    };
+    let scope = match tenant {
+        Some(tenant) => Scope::new().tenant(tenant),
+        None => Scope::unscoped("authz::testing::assert_filter_matches"),
+    };
+    let tx = scope.user(user).begin(&state.db).await?;
+    let differences = filter_vs_find::<P>(&authz, &tx, action).await?;
+    tx.rollback().await?;
+    Ok(differences)
+}

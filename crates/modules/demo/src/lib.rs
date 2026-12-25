@@ -8,6 +8,7 @@ pub mod mail;
 pub mod migrations;
 pub mod notifications;
 pub mod preferences;
+pub mod projects;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -118,6 +119,7 @@ impl Module for DemoModule {
                 axum::routing::post(files::delete),
             )
             .merge(devices::page_routes())
+            .merge(projects::page_routes())
     }
 
     /// The fake device's socket: `GET /api/demo/devices/socket`.
@@ -180,7 +182,18 @@ impl Module for DemoModule {
                 href: route!("/demo/files"),
                 icon: None,
             },
+            NavItem {
+                label: "Projects".to_string(),
+                href: route!("/demo/projects"),
+                icon: None,
+            },
         ]
+    }
+
+    /// The catalogs in the binary (`web/locales`): an app overrides any `demo.*` key in its
+    /// `web/locales/<locale>.yaml`.
+    fn locales(&self) -> &'static [(&'static str, &'static str)] {
+        rwfw_macros::embed_locales!("web/locales")
     }
 
     fn web_root(&self) -> Option<std::path::PathBuf> {

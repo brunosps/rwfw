@@ -530,8 +530,8 @@ pub async fn create(State(state): State<AppState>, scope: Scope, db: ScopedDb, f
 - The second `claim_in` of a token is `NotPending`.
 - `StorageError::field("cover")` turns a field error (422, and `TooManyTickets` as a 429 with the field) into
   an `AppError::Validation` of that field, and the form goes back with the message. The route that emits the
-  ticket answers `{"errors": {"file": [..]}}`, which `<x-upload>` shows; `From<StorageError> for AppError`
-  does that with the field `file`.
+  ticket answers `{"errors": {"file": [..]}, "code": "validation"}`, which `<x-upload>` shows;
+  `From<StorageError> for AppError` does that with the field `file`.
 
 **The bucket's CORS** is the operator's. The browser's `PUT` needs the app's origin, the method and the signed
 headers allowed. For AWS and R2:

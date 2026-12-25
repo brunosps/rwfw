@@ -1,8 +1,8 @@
 {% extends "rwfw/mail/layout.txt.j2" %}
-{% block content %}Set your password
+{% block content %}{{ t("auth.mail.invite.title") }}
 
-Hello, {{ name }}. An account on {{ app_title }} was made for you. To start, choose your password. The link works for {{ works_for }}:
+{{ t("auth.mail.invite.body_text", name=name, app_title=app_title, works_for=works_for) }}
 
 {{ absolute_url(link) }}
 
-If you were not expecting this, ignore this email.{% endblock %}
+{{ t("auth.mail.invite.ignore") }}{% endblock %}

@@ -191,7 +191,7 @@ change of email, a provider that confirmed the email ([SSO.md](SSO.md)) and `rwf
 | Extractor | Takes | Without it |
 |---|---|---|
 | `CurrentUser` | a signed-in user; in `required`, a confirmed one | the login page; a pending user goes to `/auth/email/pending` |
-| `Verified` | a signed-in user with the mark, in any mode | `/auth/email/pending`, or 403 `{"error": "email_not_confirmed"}` in JSON |
+| `Verified` | a signed-in user with the mark, in any mode | `/auth/email/pending`, or 403 `email_not_confirmed` in JSON |
 | `SignedIn` | any signed-in user, pending or not | the login page |
 
 `Verified` in `off` answers 403 without a page to go to: do not use it there. `SignedIn` is for pages a
@@ -202,8 +202,8 @@ not as `CurrentUser`. Everything that reads `CurrentUser` sees nobody, without a
 the rules of `#[input]` (the app's too), `Authorize::user()`, the scope and `ScopedDb`, the limits
 `By::User`, `require_auth` and the app's own code. Only the places that answer a refusal look at the
 pending user and send it to `/auth/email/pending` instead of the login page, or answer 403
-`{"error": "email_not_confirmed"}` to JSON and to live validation. The shared props of the layout carry
-`auth.user.email_verified`.
+`{"error": "email_not_confirmed", "code": "email_not_confirmed"}` to JSON and to live validation. The
+shared props of the layout carry `auth.user.email_verified`.
 
 **A user the app builds itself** (a device token, an API key, `find_user_by_id`) goes through the same
 rule:
@@ -370,6 +370,12 @@ notices, every `streams.recheck_secs` (300) and at the end of its lifetime ([STR
 
 They run in the app's binary (`__rwfw auth:send-reset ..`), so use the CLI of the app's version.
 
+### The texts
+
+The pages, mails, subjects, flashes, validation errors and limit messages of the module come from the
+catalog, under `auth.*`, in `en` and `pt-BR`. `app.locale` chooses, and the app's catalog overrides one key
+at a time ([I18N.md](I18N.md)).
+
 ### The mails
 
 Nine Mailables, all `sensitive`, each on while its switch is:
@@ -386,17 +392,23 @@ Nine Mailables, all `sensitive`, each on while its switch is:
 | `auth.email_change_requested` | the current address | a change is asked |
 | `auth.email_changed` | the old address | a change was made; it carries the undo |
 
-- Each mail's text is `auth/mail/<name>.html.j2` and `.txt.j2`, in English, in mod-auth's crate. To
-  change the text or the language, put a file of the same name under `crates/app/web/templates/auth/mail/`
-  ([MODULES.md](MODULES.md)). `/__rwfw/mail` in development previews each one.
-- The subject is in English too, from the mail's `envelope`. An app overrides it with
-  `auth/mail/<name>.subject.txt.j2`, which gets the mail's context, in the same place and with the same language
-  fallback as the other parts ([MAIL.md](MAIL.md)). The base paths, by mail: `auth/mail/password_reset`
-  (`auth.password_reset`; `set` is true for a first password), `auth/mail/sso_only` (`auth.sso_only`),
-  `auth/mail/password_changed` (`auth.password_changed`), `auth/mail/invite` (`auth.invite`),
-  `auth/mail/email_confirmation` (`auth.email_confirmation`), `auth/mail/account_exists`
-  (`auth.account_exists`), `auth/mail/email_change` (`auth.email_change`), `auth/mail/email_change_requested`
-  (`auth.email_change_requested`) and `auth/mail/email_changed` (`auth.email_changed`).
+- Each mail is `auth/mail/<name>.html.j2`, `.txt.j2` and `.subject.txt.j2` in mod-auth's crate, and its
+  texts are the `auth.mail.*` keys of the catalog, in `en` and `pt-BR`. To change a text, or to add a
+  language, write the key in the app's `web/locales/<locale>.yaml` ([I18N.md](I18N.md)). To change a whole
+  part, put a file of the same name under `crates/app/web/templates/auth/mail/` ([MODULES.md](MODULES.md)).
+  `/__rwfw/mail` in development previews each one.
+- The base paths, by mail: `auth/mail/password_reset` (`auth.password_reset`; `set` is true for a first
+  password), `auth/mail/sso_only` (`auth.sso_only`), `auth/mail/password_changed`
+  (`auth.password_changed`), `auth/mail/invite` (`auth.invite`), `auth/mail/email_confirmation`
+  (`auth.email_confirmation`), `auth/mail/account_exists` (`auth.account_exists`), `auth/mail/email_change`
+  (`auth.email_change`), `auth/mail/email_change_requested` (`auth.email_change_requested`) and
+  `auth/mail/email_changed` (`auth.email_changed`).
+- A template with a link gets `works_for`, the sentence ("60 minutes", "3 dias"), and also
+  `works_for_count` and `works_for_unit` (`minute`, `hour` or `day`) for a text of its own.
+  `auth.email_changed` has none of the three when it carries no undo link.
+- A mail goes in the language of the request that asked for it, and `app.locale` from a command.
+  `auth.account_exists` and `auth.sso_only` go to the owner of the address, so always in `app.locale`. The
+  invite goes in the language of who invites; wrap `links::send_invite` in `Locale::scope` for another.
 - A mail with a link expires in the queue after half the link's time, and the text says how long the link
   still works when the mail is made, so a late mail does not promise an hour it no longer has. A link
   whose mail failed is deleted.
@@ -438,7 +450,7 @@ application/json` on a GET), without redirects:
 | `POST /auth/email/change/{token}` | 200 `{"status": "changed", "email"}` | 401, 403, 404, 409 `email_taken` |
 | `GET /auth/email/revert/{token}` | 200 `{"new_email"}`, masked | 404 |
 | `POST /auth/email/revert/{token}` | 200 `{"status": "reverted", "set_password": "<url>"}` | 404, 409 `email_taken`, 429 |
-| any protected route, in `required` | | 403 `{"error": "email_not_confirmed"}` |
+| any protected route, in `required` | | 403 `email_not_confirmed` |
 
 The JSON requests are exempt from CSRF, as the others of the app. That holds because RWFW has no CORS
 layer: a preflight from another origin always fails, so these routes serve **a SPA on the same origin or
@@ -622,6 +634,7 @@ pub struct CreatePostInput { /* .. */ }
 | `anyone` | anyone, signed in or not (the login and sign-up forms) |
 | `authenticated` | a signed-in user |
 | `can("permission")` | a signed-in user with the permission; an admin has every one |
+| `can_on(Action::X, Type, "param")` | a signed-in user whose role on the resource the route parameter names allows the action ("Authorization by resource" below) |
 | `path::to::rule` | your `async fn(&mut Authorize<'_>) -> Result<bool, AppError>` says yes |
 
 The rule runs before the body is read. When it says no, nobody signed in gets the login page (with
@@ -638,6 +651,300 @@ the validation, on submit and live. The sign-up form checks "Email already taken
 whoever asks whether an email has an account. mod-auth limits both by address, the live check in a limit
 of its own (`auth.register.check.ip`), so a person who fixes fields does not use up the sign-ups
 ("Rate limits on sign-in, sign-up and SSO" above).
+
+## Authorization by resource
+
+A role on a project, on a vault, on an organization, besides the global roles and permissions above. The
+code declares the roles, the actions and which role may do which. The database keeps only who has which
+role, in the app's own table (or in the framework's). The same rule answers in the handler, the
+`#[input]`, the channel, the socket, the job and the template, and the framework writes the SQL filter of
+a list from the same declaration. The demo's `/demo/projects` (`crates/modules/demo/src/projects.rs`)
+is a whole example.
+
+The global `admin` role does not pass a check by resource, unless the type says so (`admin_passes`).
+`user.can("..")` stays as it was.
+
+### Declaring
+
+The roles and the actions are enums with the derives `authz::Role` and `authz::Action`. The database keeps
+the role's name in `snake_case`, or the one of `#[authz(name = "..")]`.
+
+```rust
+use rwfw_core::authz::{self, Denied, Load, Memberships, Parent, Policy, Resource, Who};
+use rwfw_core::sql::{Sql, sql};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, authz::Role)]
+pub enum ProjectRole { Manager, Author, Developer, Viewer }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, authz::Action)]
+pub enum ProjectAction { View, Comment, Publish, Manage }
+
+impl Resource for Project {
+    const KIND: &'static str = "project"; // unique in the app
+    const TABLE: &'static str = "projects";
+    type Id = Uuid; // or i32, i64, String
+    fn id(&self) -> Uuid { self.id }
+}
+
+impl Policy for Project {
+    type Root = Self; // the type that keeps the memberships
+    type Role = ProjectRole;
+    type Action = ProjectAction;
+    const VIEW: ProjectAction = ProjectAction::View; // whoever may not do this gets a 404
+
+    fn allows(role: ProjectRole, action: ProjectAction) -> bool {
+        use {ProjectAction::*, ProjectRole::*};
+        match action {
+            View => true,
+            Comment => role != Viewer,
+            Publish => matches!(role, Manager | Author),
+            Manage => role == Manager,
+        }
+    }
+
+    // Only restricts, once the role allowed. No database.
+    fn refine(&self, _: &Who<ProjectRole>, action: ProjectAction) -> Result<(), Denied> {
+        if self.archived && action != ProjectAction::View {
+            return Err(Denied::conflict("project_archived", "The project is archived."));
+        }
+        Ok(())
+    }
+
+    // The SQL half of `refine`, for the lists.
+    fn refine_sql(_: &Who<ProjectRole>, action: ProjectAction, alias: &'static str) -> Option<Sql> {
+        (action != ProjectAction::View).then(|| sql!("NOT {alias:raw}.archived"))
+    }
+}
+
+// What the checks by id need.
+impl Load for Project {
+    async fn load(db: &impl ConnectionTrait, id: Uuid) -> Result<Option<Project>, AppError> {
+        // SELECT the row
+    }
+}
+```
+
+`allows(role, VIEW)` must hold wherever `allows(role, other)` does: the boot refuses otherwise. The
+`refine` of `VIEW` runs before the one of any other action, and the `refine_sql` of `VIEW` joins the filter
+of the others, so what `refine` hides takes no action. In the filter `who.roles()` comes empty: a cut that
+depends on the role goes in the `allows` of a child type, not in `refine_sql`.
+
+The sentence of a `Denied` goes to the user as it is, on the error page, in the JSON and in `access.why`. An app
+with more than one language takes it from its catalog, in the language of the request:
+`i18n::current().map_or_else(|| "..".into(), |locale| locale.t(i18n::key!("app.project_archived")))`. The
+fallback is for a check with no current locale: in a job, a command or a socket's call
+([I18N.md](I18N.md#outside-a-request)). A `Denied` without a sentence says in `access.why` what a missing
+role says, so give one to every `Denied` that cuts an action the page shows. On the error page, the title and
+the text above the sentence are `errors.<code>.title` and `.text` of the app's catalog, else the ones of the
+status ([I18N.md](I18N.md#error-pages)).
+
+A child has a policy of its own and reads the roles on its parent:
+
+```rust
+impl Policy for Prototype {
+    type Root = Project;
+    type Role = ProjectRole;
+    type Action = PrototypeAction;
+    const VIEW: PrototypeAction = PrototypeAction::View;
+    const PARENT: Option<Parent> = Some(Parent::of::<Project>("project_id")); // the child's column
+
+    fn allows(role: ProjectRole, action: PrototypeAction) -> bool { .. } // a role may not see the draft
+}
+```
+
+The chain may have any height and ends at `Root`. A child's `refine` sees only what its `load` read: to cut
+by a state of the parent, `load` joins it, and `refine_sql` uses a subquery.
+
+The memberships are declared where the app is built. A module cannot do it by itself, so a module gives the
+app a function, as `mod_demo::projects::resources` does:
+
+```rust
+RwfwApp::new(config)
+    .resource::<Project>(
+        Memberships::table("project_roles")
+            .resource("project_id").user("user_id").role("role")
+            .groups("group_id", Memberships::groups("group_members", "group_id", "user_id"))
+            .active("status", &["active"])
+            .until("expires_at")
+            .inherit::<Org, _>("org_id", |role| {
+                matches!(role, OrgRole::Owner).then_some(ProjectRole::Manager)
+            }),
+    )
+    .resource::<Prototype>(Memberships::root())  // the root's memberships
+    .resource::<Vault>(Memberships::framework()) // the table rwfw_memberships
+```
+
+- A person's roles are the union of their rows, their groups' rows and the inherited ones. A row with the
+  user and the group `NULL` never matches. A role name the code does not know gives nothing, with a warning.
+- `.active(..)` and `.until(..)` count in every query: the check, the filter, the inheritance and
+  `member::<R>()`. A table with several types of resource adds `.kind("resource_type", "project")`.
+- `.until(..)` takes rows whose column is `NULL` or in the future. **On SQLite the column must hold the
+  format of `rwfw_core::sql::now_iso()`** (RFC 3339 with milliseconds and `+00:00`), because it compares as
+  text: write it with `Sql::time(..)`. On Postgres it is a `TIMESTAMPTZ`.
+- `.inherit` goes one level.
+- The boot checks, after the migrations, that the tables and columns exist and their types fit, and warns on
+  Postgres about a missing index on the user or resource column. Run `migrate` before starting the app.
+
+### Checking
+
+`Authz` comes from the handler's extractor, `auth.authz()` in an `#[input]`'s rule, `listen.authz()` in a
+channel's, `call.authz().await?` in a socket's route and `ctx.authz().await?` in a job. Every method takes
+the connection: the request's `ScopedDb`, or the transaction already open.
+
+```rust
+async fn publish(authz: Authz, db: ScopedDb, Path(id): Path<Uuid>) -> Result<Redirect, AppError> {
+    let project = authz.find::<Project>(&db, id, ProjectAction::Publish).await?;
+    // ...
+}
+```
+
+| Method | Does |
+|---|---|
+| `find::<P>(&db, id, action)` | loads and checks; the way to check by id |
+| `require_id::<P>(&db, id, action)` | the same, without the resource |
+| `require(&db, &resource, action)` | checks a resource already loaded |
+| `can(&db, &resource, action)` | `bool`; a failed query is `false` |
+| `can_many::<P>(&db, &ids, action)` | the ids that pass by role; it does not run `refine` |
+| `roles(&db, &resource)` | the union of the roles |
+
+The answers:
+
+- who may not `VIEW` gets **404**, the same as for a row that does not exist;
+- who sees and may not act gets **403**;
+- who has the role and was stopped by `refine` gets its `Denied`, with its status, code and sentence;
+- nobody signed in gets the login page (with `return_to` on a `GET`) or 401 from an API.
+
+Where the global admin passes an action (`Policy::admin_passes`), it passes `VIEW` too, or the boot refuses.
+
+The roles are read once per root in a request. `authz.fresh()` reads without that cache: lock the row first,
+then `authz.fresh().require(&tx, ..)`. A write made with it still clears the cache of the request.
+
+**Check the resource you act on.** A route such as `/projects/{project}/prototypes/{prototype}` that checks
+`{project}` and then writes `{prototype}` lets anyone with a project act on the prototype of another one
+(an IDOR). Check the child: `authz.find::<Prototype>(&db, prototype, ..)`, or
+`can_on(.., Prototype, "prototype")`. The child climbs its own chain, not the route's.
+
+### The points that check
+
+- **`#[input]`:** `authorize = can_on(ProjectAction::Comment, Project, "project")` reads the route parameter
+  `project` and runs `require_id`, with the `refine`. A parameter that is missing or does not parse is a 404.
+- **Channel:** `channels.channel("projects.{id}", rules::can_on::<Project>(ProjectAction::View, "id"))`.
+  `.tenant("param")` gives the check the tenant a channel parameter names; without it a table with
+  row-level security shows no row, and the channel denies. It is not cached, so a revoke counts at the next
+  opening. It never says "cannot say now": a query that fails, or the page's rules past their 5 s, denies
+  ([STREAMS.md](STREAMS.md#channels-and-rules)).
+- **Socket:** `call.authz().await?`, at each call.
+- **Job:** `ctx.authz().await?` checks with the roles of the moment. A refusal is a permanent failure.
+- **Tenant:** `scope::from_path::<Uuid>("org_id").member::<Org>()` (or `from_header`) asks for a role that
+  may `VIEW` the tenant's resource.
+- **Template:** `authz.access(&db, &resource)` gives `{ roles, can, why }`, and `access_many(&db, &rows)`
+  the same for each row of a table. The template only decides what to show: the barrier is the handler's
+  check. For an action the role does not allow, `why` has the framework's sentence, `rwfw.authz.no_permission` in
+  the catalog.
+
+```jinja
+{% if access.can.publish %}<button>Publish</button>{% else %}<span>{{ access.why.publish }}</span>{% endif %}
+```
+
+`access_many` and `roles_many` take one query for every 500 rows, and one more for a child type, to climb
+to the roots.
+
+### Listing
+
+`authz.filter::<P>(alias, action)` is a condition in parentheses for the app's own query, with the groups,
+the inheritance, the chain of parents and the `refine_sql`. `alias` is the name of the type's table in the
+query. Nobody signed in gets `1=0`.
+
+```rust
+let visible = authz.filter::<Project>("p", ProjectAction::View);
+let rows = sql!("SELECT p.* FROM projects p WHERE {visible} ORDER BY p.name").all(&db).await?;
+```
+
+### Granting
+
+With the app's own table, write it as always and then tell the framework, so open pages check again:
+
+```rust
+authz.changed(&tx, Change::User(user_id)).await?;   // or Change::group(group_id)
+```
+
+`Change::group` tells the people who are in the group at that moment, so it is for a role given to the group
+or taken from it. When someone leaves the group, tell them with `Change::User`: the group's list no longer has
+them, and their open pages would keep the access until the next periodic check (`streams.recheck_secs`).
+
+With `Memberships::framework()`, `authz.grant(&db, user, &vault, VaultRole::Member)` and `authz.revoke(..)`
+write the row and tell the open pages, and say whether anything changed. The row keeps the resource's tenant
+(`Resource::tenant`), never the request's. `authz.forget(&db, &vault)` removes the rows of a deleted
+resource. On SQLite the notice is not atomic with the write.
+
+- **Give the tenant on every type of the chain.** A check reads the memberships of the tenant the checked
+  resource gives. A child whose root is in the framework's table, or a type that inherits from one that is,
+  returns the same tenant in its own `Resource::tenant`. Without it the checks of the child find no role and
+  answer 404, and the type that inherits loses only the inherited roles, while `filter` still lists those rows:
+  `assert_filter_matches_in`, with a user who has nothing but an inherited role, shows it.
+- **Delete the memberships with the resource.** The children of a deleted resource keep its roles while its
+  memberships are there: use `forget` for the framework's table, and a foreign key or a `DELETE` for the
+  app's.
+
+### Forgetting to check
+
+`.verify_authorized()` on a `Router<AppState>` (`use rwfw_core::authz::VerifyAuthorized`) covers the routes
+added **before** it:
+
+```rust
+Router::new()
+    .route("/projects/{id}", get(show))
+    .verify_authorized()
+```
+
+`find`, `require`, `require_id`, `can`, `can_many`, `filter`, `skip("reason")` and an `#[input]` with
+`anyone`, `can(..)` or `can_on(..)` count as a check. `roles`, `access` and `authenticated` do not. An
+answer that checked nothing is a 500 under `TestApp`; elsewhere it is an `error!` of target `rwfw::authz`,
+or also a 500 with:
+
+```yaml
+authz:
+  verify: enforce
+```
+
+That 500 does not name the route, which is in the log: a browser gets the error page and JSON gets the code
+`internal`.
+
+A refusal (status 400 and above, the login redirect), a 101, a 304, a `HEAD`, an `OPTIONS`, the answer of a
+live validation and the framework's own routes are not a forgetting. A public route inside the group says
+why: `authz.skip("the public page")`. It holds on a router of `RwfwApp::host` too.
+
+### Testing
+
+With the `testing` feature, `TestApp` and `rwfw_core::authz::testing`:
+
+```rust
+// The framework's table. For the app's own, insert the row.
+app.grant(ana.id, &vault, VaultRole::Admin).await;
+
+// The filter lists exactly what `find` lets through, row by row: it catches a `refine`
+// without its `refine_sql`.
+assert_filter_matches::<Project>(&app, &[ana.id, ben.id], ProjectAction::Publish).await;
+// With a tenant: for a type with `Resource::tenant`, for a child of one, or to compare what that
+// scope sees.
+assert_filter_matches_in::<Vault>(&app, tenant, &[ana.id], VaultAction::Edit).await;
+```
+
+`matrix::<P>()` gives the role × action table with the names, for a snapshot: a renamed variant breaks the
+test, as it would break the rows in the database.
+
+### Commands
+
+```bash
+rwfw authz roles project <id>                          # who has which role, and from where
+rwfw authz grant vault <id> ana@example.com admin      # only Memberships::framework()
+rwfw authz revoke vault <id> ana@example.com admin --tenant <tenant>
+```
+
+`--tenant` is the resource's tenant in `rwfw_memberships`, empty by default: the command does not read it
+from the row. They run inside the app's binary (`__rwfw authz:roles` and the others), which builds the app
+to know its types, so `main.rs` uses `rwfw_core::process::run`. On SQLite the notice to open pages does not
+leave the command's process.
 
 ## SSO buttons and the logout form
 

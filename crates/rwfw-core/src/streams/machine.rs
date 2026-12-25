@@ -148,7 +148,7 @@ pub(crate) async fn decide(
     let registry = state.streams.registry();
     let deadline = Instant::now() + RULES_DEADLINE;
     for call in calls {
-        let cacheable = cache.filter(|_| !call.rule.is_ready_made());
+        let cacheable = cache.filter(|_| call.rule.is_cacheable());
         let cached = cacheable.and_then(|session| registry.cached_rule(session, &call.channel));
         let allowed = match cached {
             Some(allowed) => allowed,
@@ -169,6 +169,15 @@ pub(crate) async fn decide(
                             pattern: call.pattern.clone(),
                             error: format!("{error:#}"),
                         };
+                    }
+                    Err(_) if call.rule.fails_closed() => {
+                        tracing::warn!(
+                            target: "rwfw::authz",
+                            pattern = %call.pattern,
+                            "the rules of the channel took over {}s, so `can_on` denies it",
+                            RULES_DEADLINE.as_secs()
+                        );
+                        false
                     }
                     Err(_) => {
                         return Decision::Unknown {

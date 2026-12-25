@@ -151,11 +151,11 @@ async fn a_migration_without_a_down_stops_the_whole_rollback(app: TestApp) {
     let db = app.db();
     three_batches(db).await;
 
-    // Fourteen steps reach the framework's flash table, which has no down, past the columns of
-    // the shown flash, the chains and batches, the storage, the notifications, the presence, the
-    // mail ledger, the cache and limits, the schedules, the job tables and the functions of the
-    // tenant scope, which have one.
-    let error = migration::rollback(db, &all(), Rollback::Steps(14))
+    // Fifteen steps reach the framework's flash table, which has no down, past the memberships,
+    // the columns of the shown flash, the chains and batches, the storage, the notifications, the
+    // presence, the mail ledger, the cache and limits, the schedules, the job tables and the
+    // functions of the tenant scope, which have one.
+    let error = migration::rollback(db, &all(), Rollback::Steps(15))
         .await
         .unwrap_err()
         .to_string();
@@ -304,6 +304,7 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
         "CREATE TABLE rwfw_flash (id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL, \
          expires_at TEXT NOT NULL)"
             .to_string(),
+        "DROP TABLE rwfw_memberships".to_string(),
         "DROP TABLE rwfw_job_batches".to_string(),
         "DROP TABLE rwfw_storage_disks".to_string(),
         "DROP TABLE rwfw_storage_pending".to_string(),
@@ -354,6 +355,7 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
             "rwfw:202612220002 create_rwfw_storage",
             "rwfw:202612230001 add_job_chains_and_batches",
             "rwfw:202612230002 add_shown_to_rwfw_flash",
+            "rwfw:202612240001 create_rwfw_memberships",
             "a:1 create_mg_a1"
         ]
     );
@@ -389,6 +391,7 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
             ("rwfw", Some(2)),
             ("rwfw", Some(2)),
             ("rwfw", Some(2)),
+            ("rwfw", Some(2)),
             ("a", Some(2))
         ],
         "{backend:?}"
@@ -402,6 +405,7 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
         names(plan.migrations()),
         [
             "a:1 create_mg_a1",
+            "rwfw:202612240001 create_rwfw_memberships",
             "rwfw:202612230002 add_shown_to_rwfw_flash",
             "rwfw:202612230001 add_job_chains_and_batches",
             "rwfw:202612220002 create_rwfw_storage",
@@ -429,7 +433,7 @@ async fn status_only_reads(app: TestApp) {
             .iter()
             .all(|status| status.state == MigrationState::Pending)
     );
-    assert_eq!(statuses.len(), 14);
+    assert_eq!(statuses.len(), 15);
     assert!(
         statuses
             .iter()

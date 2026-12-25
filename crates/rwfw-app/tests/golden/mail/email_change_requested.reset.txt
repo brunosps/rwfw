@@ -1,0 +1,9 @@
+A change of your email was asked
+
+Someone signed in to your account asked to change its email to n***@example.org. It changes only when the link sent to that address is opened.
+
+If it was not you, reset your password: it cancels the change. http://localhost/auth/password/forgot
+
+-- 
+RWFW
+http://localhost

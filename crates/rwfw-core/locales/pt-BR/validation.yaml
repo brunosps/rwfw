@@ -1,0 +1,19 @@
+# As mensagens de validação. Uma chave para cada código do `validator`; `{field}` é o rótulo
+# do campo (`fields.<campo>` do app) ou o nome dele.
+rwfw:
+  validation:
+    invalid: "O campo {field} tem um valor inválido."
+    invalid_value: "O campo {field} tem um valor inválido."
+    missing_field: "Preencha o campo {field}."
+    required: "Preencha o campo {field}."
+    email: "Informe um e-mail válido no campo {field}."
+    length: "O campo {field} está com um tamanho fora do permitido."
+    range: "O valor do campo {field} está fora do intervalo permitido."
+    url: "Informe um endereço (URL) válido no campo {field}."
+    must_match: "O campo {field} não confere."
+    regex: "O campo {field} está em um formato inválido."
+    contains: "Falta um trecho obrigatório no campo {field}."
+    does_not_contain: "O campo {field} tem um trecho que não é permitido."
+    credit_card: "Informe um número de cartão válido no campo {field}."
+    non_control_character: "O campo {field} tem caracteres que não são permitidos."
+    not_blank: "Preencha o campo {field}."
