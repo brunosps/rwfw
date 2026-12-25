@@ -36,6 +36,8 @@ pub enum LinkError {
     AlreadyConfirmed,
     /// The stored email is not an address.
     InvalidEmail,
+    /// The account got as many invites as a day takes (three): the ones it has still work.
+    TooMany,
     Mail(MailSendError),
     Db(anyhow::Error),
 }
@@ -51,6 +53,9 @@ impl std::fmt::Display for LinkError {
             LinkError::SsoAccount => f.write_str("the account signs in by SSO"),
             LinkError::AlreadyConfirmed => f.write_str("the account's email is confirmed already"),
             LinkError::InvalidEmail => f.write_str("the account's email is not an address"),
+            LinkError::TooMany => {
+                f.write_str("the account got three invites in a day, and they still work")
+            }
             LinkError::Mail(error) => write!(f, "{error}"),
             LinkError::Db(error) => write!(f, "{error:#}"),
         }
@@ -102,10 +107,50 @@ async fn locked<C: ConnectionTrait>(
     Ok((account, to))
 }
 
-/// The link that sets a password, to an account made without one
-/// ([`accounts::create_without_password`]): `invite_ttl`, the mail `auth.invite`. Refused with
-/// `invites` off, for an account with a password or an SSO identity.
+/// The link of an account the app made ([`accounts::create_without_password`]): `invite_ttl`, the
+/// mail `auth.invite`. It sets the account's password; in an app without `password_login` it signs
+/// in, and then it is the account's first way in: refused once the account is confirmed. Refused
+/// with `invites` off, for an account with a password or an SSO identity, and for the fourth invite
+/// in 24 hours.
 pub async fn send_invite<C>(state: &AppState, conn: &C, user_id: Uuid) -> Result<(), LinkError>
+where
+    C: JobConnection + ConnectionTrait,
+{
+    invite(state, conn, user_id, None).await
+}
+
+/// [`send_invite`], saying who invites: "Marina, of Studio North". The mail and the page of an
+/// invite that signs in show it, as plain text of up to 120 characters; a text with the address of a
+/// site is left out.
+pub async fn send_invite_from<C>(
+    state: &AppState,
+    conn: &C,
+    user_id: Uuid,
+    from: &str,
+) -> Result<(), LinkError>
+where
+    C: JobConnection + ConnectionTrait,
+{
+    invite(state, conn, user_id, plain(from)).await
+}
+
+/// A text someone typed, for a mail to an address nobody proved: one line, short, and no address of
+/// a site, which a mail client would turn into a link.
+fn plain(text: &str) -> Option<String> {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = text.to_lowercase();
+    if text.is_empty() || lower.contains("://") || lower.contains("www.") {
+        return None;
+    }
+    Some(text.chars().take(120).collect())
+}
+
+async fn invite<C>(
+    state: &AppState,
+    conn: &C,
+    user_id: Uuid,
+    from: Option<String>,
+) -> Result<(), LinkError>
 where
     C: JobConnection + ConnectionTrait,
 {
@@ -120,13 +165,22 @@ where
     if !accounts::identities(conn, user_id).await?.is_empty() {
         return Err(LinkError::SsoAccount);
     }
+    let signs_in = config.invite_page_on();
+    if signs_in && account.verified {
+        return Err(LinkError::AlreadyConfirmed);
+    }
+    let day = rwfw_core::clock::now() - chrono::Duration::hours(24);
+    if tokens::live(conn, account.id, Purpose::Invite, Some(day)).await? >= tokens::LIVE {
+        return Err(LinkError::TooMany);
+    }
     let ttl = config.ttl(Purpose::Invite);
     let issued = tokens::issue(
         conn,
         Purpose::Invite,
         Some(account.id),
         &account.email,
-        None,
+        from.as_ref()
+            .map(|from| serde_json::json!({ "from": from })),
         ttl,
     )
     .await?;
@@ -135,6 +189,8 @@ where
         name: account.name.clone(),
         token: issued.token,
         expires_at: issued.expires_at,
+        signs_in,
+        from,
     };
     state
         .mail

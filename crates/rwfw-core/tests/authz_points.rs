@@ -161,7 +161,8 @@ CREATE TABLE auth_role_permissions (role_id UUID NOT NULL, permission_id UUID NO
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY (role_id, permission_id));
 CREATE TABLE auth_sessions (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id UUID NOT NULL,
     token TEXT NOT NULL UNIQUE, expires_at TIMESTAMPTZ NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), oidc_provider TEXT, id_token TEXT);
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), oidc_provider TEXT, id_token TEXT,
+    auth_method TEXT, authenticated_at TIMESTAMPTZ);
 CREATE TABLE az_docs (id INTEGER PRIMARY KEY, archived BOOLEAN NOT NULL DEFAULT FALSE);
 CREATE TABLE az_doc_members (doc_id INTEGER NOT NULL, user_id UUID NOT NULL, role TEXT NOT NULL);
 CREATE INDEX az_doc_members_user ON az_doc_members (user_id);
@@ -189,7 +190,7 @@ CREATE TABLE auth_role_permissions (role_id TEXT NOT NULL, permission_id TEXT NO
 CREATE TABLE auth_sessions (id TEXT PRIMARY KEY NOT NULL DEFAULT (lower(hex(randomblob(16)))),
     user_id TEXT NOT NULL, token TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-    oidc_provider TEXT, id_token TEXT);
+    oidc_provider TEXT, id_token TEXT, auth_method TEXT, authenticated_at TEXT);
 CREATE TABLE az_docs (id INTEGER PRIMARY KEY, archived BOOLEAN NOT NULL DEFAULT 0);
 CREATE TABLE az_doc_members (doc_id INTEGER NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL);
 CREATE INDEX az_doc_members_user ON az_doc_members (user_id);

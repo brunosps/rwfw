@@ -1,0 +1,10 @@
+{% extends "rwfw/mail/layout.txt.j2" %}
+{% block content %}{{ t("auth.mail.login_link.title") }}
+
+{{ t("auth.mail.login_link.body_text", app_title=app_title, works_for=works_for) }}
+
+{{ absolute_url(link) }}
+
+{{ t("auth.mail.login_link.private") }}
+
+{{ t("auth.mail.login_link.ignore") }}{% endblock %}

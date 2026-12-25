@@ -92,5 +92,12 @@ pub fn migrations() -> Vec<Migration> {
             include_str!("202612180002_auth_users_email_lower.sqlite.sql"),
         )
         .without_transaction(),
+        // R34: how and when a session started.
+        Migration::with_sqlite(
+            "202612250001",
+            "auth_sessions_method",
+            include_str!("202612250001_auth_sessions_method.sql"),
+            include_str!("202612250001_auth_sessions_method.sqlite.sql"),
+        ),
     ]
 }

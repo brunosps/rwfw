@@ -1,4 +1,5 @@
 use crate::config::{AuthConfig, PasswordLoginOn};
+use crate::entry::{self, Method};
 use crate::limits::SignIn;
 use crate::strategies::local::LocalAuthStrategy;
 use crate::use_cases::login_user::{LoginUserInput, LoginUserUseCase};
@@ -30,6 +31,7 @@ async fn get(
             "passwordLogin": config.password_login,
             "passwordReset": config.password_reset,
             "registration": config.registration,
+            "loginLink": config.login_link,
             "ssoProviders": config.login_providers(),
             "return_to": return_to
         }),
@@ -47,7 +49,6 @@ async fn post(
     ip: ClientIp,
     input: LoginUserInput,
 ) -> Result<Response, AppError> {
-    let config = AuthConfig::from_state(&state);
     let strategy = LocalAuthStrategy::new();
     let return_to = input.return_to.as_deref().and_then(rwfw_core::flash::local_path);
     let target = return_to.as_deref().unwrap_or("/home").to_string();
@@ -69,14 +70,9 @@ async fn post(
             return Err(error);
         }
     };
-    let ttl = config.session_ttl;
-    let token = rwfw_core::auth::create_session(&state.db, output.user_id, ttl, None, None)
+    let token = entry::enter(&state, &state.db, output.user_id, Method::Password)
         .await
         .map_err(AppError::Internal)?;
-    let mut response = Redirect::to(&target).into_response();
-    rwfw_core::auth::append_set_cookie(
-        &mut response,
-        rwfw_core::auth::session_cookie(&token, ttl, !state.config.is_development()),
-    );
-    Ok(response)
+    let response = Redirect::to(&target).into_response();
+    Ok(entry::signed_in(&state, response, &token))
 }

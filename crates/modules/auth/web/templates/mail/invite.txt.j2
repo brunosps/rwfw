@@ -1,7 +1,9 @@
 {% extends "rwfw/mail/layout.txt.j2" %}
-{% block content %}{{ t("auth.mail.invite.title") }}
-
-{{ t("auth.mail.invite.body_text", name=name, app_title=app_title, works_for=works_for) }}
+{% block content %}{% if signs_in %}{{ t("auth.mail.invite.enter.title", app_title=app_title) }}{% else %}{{ t("auth.mail.invite.title") }}{% endif %}
+{% if from %}
+{{ t("auth.mail.invite.enter.from", from=from) }}
+{% endif %}
+{% if signs_in %}{{ t("auth.mail.invite.enter.body_text", name=name, app_title=app_title, works_for=works_for) }}{% else %}{{ t("auth.mail.invite.body_text", name=name, app_title=app_title, works_for=works_for) }}{% endif %}
 
 {{ absolute_url(link) }}
 

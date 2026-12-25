@@ -1,8 +1,13 @@
 {% extends "rwfw/mail/layout.html.j2" %}
 {% block preheader %}{{ t("auth.mail.link_works_for", works_for=works_for) }}{% endblock %}
 {% block content %}
-<h1>{{ t("auth.mail.invite.title") }}</h1>
+{% if signs_in %}<h1>{{ t("auth.mail.invite.enter.title", app_title=app_title) }}</h1>
+{% if from %}<p>{{ t("auth.mail.invite.enter.from", from=from) }}</p>{% endif %}
+<p>{{ t("auth.mail.invite.enter.body", name=name, app_title=app_title, works_for=works_for) }}</p>
+<p><a class="button" href="{{ absolute_url(link) }}">{{ t("auth.mail.invite.enter.button") }}</a></p>
+{% else %}<h1>{{ t("auth.mail.invite.title") }}</h1>{% if from %}
+<p>{{ t("auth.mail.invite.enter.from", from=from) }}</p>{% endif %}
 <p>{{ t("auth.mail.invite.body", name=name, app_title=app_title, works_for=works_for) }}</p>
-<p><a class="button" href="{{ absolute_url(link) }}">{{ t("auth.mail.invite.button") }}</a></p>
+<p><a class="button" href="{{ absolute_url(link) }}">{{ t("auth.mail.invite.button") }}</a></p>{% endif %}
 <p>{{ t("auth.mail.invite.ignore") }}</p>
 {% endblock %}

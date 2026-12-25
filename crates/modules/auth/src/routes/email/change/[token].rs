@@ -184,7 +184,7 @@ async fn post(
         account.id,
         Proof {
             keep_session: session.token(),
-            keep_provider: None,
+            ..Proof::default()
         },
     )
     .await

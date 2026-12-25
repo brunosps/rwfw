@@ -15,6 +15,42 @@ auth:
     unavailable: "Não é possível entrar por aqui."
     no_account: "Ainda não tem conta?"
     register: "Criar conta"
+    by_link: "Receber um link por e-mail"
+
+  login_link:
+    request:
+      title: "Entrar com um link"
+      intro: "Informe o e-mail da sua conta e enviaremos um link para você entrar."
+      email: "E-mail"
+      submitting: "Enviando..."
+      submit: "Enviar o link"
+      back: "Voltar para o login"
+    open:
+      title: "Entrar"
+      as: "Você vai entrar como {email}."
+      submitting: "Entrando..."
+      submit: "Entrar"
+    password:
+      text: "Esta conta tem uma senha, e o e-mail dela nunca foi confirmado. Digite a senha para continuar."
+      current: "Senha"
+    new_password:
+      title: "Não sabe a senha?"
+      text: "Escolha uma nova. Ela substitui a senha antiga e desconecta todos os aparelhos."
+      password: "Nova senha"
+      confirmation: "Confirme a nova senha"
+      submit: "Trocar a senha e entrar"
+    discard:
+      text: "Esta conta tem uma senha antiga, e o e-mail dela nunca foi confirmado. A senha não serve mais para entrar aqui: ao continuar, ela é removida e os outros aparelhos são desconectados."
+      submit: "Entrar e descartar a senha antiga"
+    other_session:
+      title: "Outra conta está conectada"
+      sign_out: "Sair"
+
+  invite:
+    title: "Aceite o convite"
+    text: "Olá, {name}. Criamos uma conta para você."
+    from: "Olá, {name}. Você recebeu um convite de {from}."
+    submit: "Aceitar e entrar"
 
   register:
     title: "Criar conta"
@@ -163,10 +199,19 @@ auth:
         body_text: "Recebemos um pedido para redefinir a senha da conta deste e-mail. Para escolher uma senha nova, abra este link. Ele vale por {works_for}:"
         button: "Redefinir senha"
       ignore: "Se você não fez esse pedido, ignore este e-mail: sua senha continua a mesma."
+    login_link:
+      subject: "Seu link para entrar"
+      title: "Seu link para entrar"
+      body: "Para entrar em {app_title}, abra este link. Ele funciona uma vez só e vale por {works_for}."
+      body_text: "Para entrar em {app_title}, abra este link. Ele funciona uma vez só e vale por {works_for}:"
+      button: "Entrar"
+      private: "Não encaminhe este e-mail: quem abrir o link entra na sua conta."
+      ignore: "Se você não fez esse pedido, ignore este e-mail."
     sso_only:
       subject: "Como você entra na sua conta"
       title: "Como você entra na sua conta"
       body: "Recebemos um pedido para redefinir a senha da conta deste e-mail. Essa conta não tem senha: você entra com {providers}."
+      link: "Recebemos um pedido de link para entrar na conta deste e-mail. Essa conta entra com {providers}, e não por link."
       button: "Entrar"
       sign_in_at: "Entre em {url}"
       ignore: "Se você não fez esse pedido, ignore este e-mail."
@@ -184,6 +229,13 @@ auth:
       body_text: "Olá, {name}. Criamos uma conta para você em {app_title}. Para começar, escolha sua senha. O link vale por {works_for}:"
       button: "Criar senha"
       ignore: "Se você não esperava este convite, ignore este e-mail."
+      enter:
+        subject: "Seu convite para {app_title}"
+        title: "Seu convite para {app_title}"
+        from: "O convite é de {from}."
+        body: "Olá, {name}. Criamos uma conta para você em {app_title}. Para aceitar e entrar, abra este link. Ele funciona uma vez só e vale por {works_for}."
+        body_text: "Olá, {name}. Criamos uma conta para você em {app_title}. Para aceitar e entrar, abra este link. Ele funciona uma vez só e vale por {works_for}:"
+        button: "Aceitar o convite"
     email_confirmation:
       signup:
         subject: "Conclua seu cadastro"
@@ -252,6 +304,9 @@ auth:
     reset_sent: "Se houver uma conta com este e-mail, enviamos um link para redefinir a senha. O link vale por {works_for}."
     password_changed: "Sua senha foi alterada. Entre com a senha nova."
     password_set: "Sua senha foi criada. Entre com ela."
+    password_replaced: "Sua nova senha está valendo, e você já entrou."
+    password_removed: "Você entrou, e a senha antiga foi descartada."
+    login_link_sent: "Se houver uma conta com esse e-mail, enviamos um link para entrar. Se você pediu há pouco, use o último e-mail. O link vale por {works_for}."
     sign_in_then_open: "Entre na sua conta e abra o link de novo."
     email_is_now: "Seu e-mail agora é {email}."
     change_link_sent: "Enviamos um link para o novo endereço. A troca acontece quando você abrir o link."
@@ -300,6 +355,10 @@ auth:
       wait: "Muitos pedidos de link. Tente de novo em {wait}."
       no_wait: "Muitos pedidos de link."
       unavailable: "O envio de links está temporariamente indisponível. Tente de novo em instantes."
+    link:
+      wait: "Muitos pedidos de link. Tente de novo em {wait}."
+      no_wait: "Muitos pedidos de link."
+      unavailable: "O envio de links está temporariamente indisponível. Tente de novo em instantes."
     change:
       wait: "Muitos pedidos de troca de e-mail. Tente de novo em {wait}."
       no_wait: "Muitos pedidos de troca de e-mail."
@@ -324,3 +383,4 @@ auth:
       change: "Você está conectado como {email}. Saia para alterar o e-mail da outra conta."
       create: "Você está conectado como {email}. Saia para criar outra conta."
       confirm: "Você está conectado como {email}. Saia para confirmar a outra conta."
+      link: "Você está conectado como {email}, e este link é de {account}. Saia e abra o link de novo."

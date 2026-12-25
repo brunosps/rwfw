@@ -256,6 +256,9 @@ pub struct Proof<'a> {
     pub keep_session: Option<&'a str>,
     /// The provider whose sign-in proved it: its identity stays.
     pub keep_provider: Option<&'a str>,
+    /// The account signs in another way from now on (a link to its mailbox): the unconfirmed
+    /// identities go even when they are all it has.
+    pub other_way_in: bool,
 }
 
 /// The account proved its mailbox (a link, an SSO provider that confirmed the email, a change of
@@ -263,8 +266,8 @@ pub struct Proof<'a> {
 ///
 /// - the mark, when it had none;
 /// - the identities whose provider did not confirm the email go, but the one of
-///   `proof.keep_provider`; when they are the only way in (no password and no other identity),
-///   they stay and become confirmed: the mailbox was proved another way;
+///   `proof.keep_provider`; when they are the only way in (no password, no other identity and no
+///   `proof.other_way_in`), they stay and become confirmed: the mailbox was proved another way;
 /// - every other session goes and `credentials_changed_at` is written: the session of whoever
 ///   planted an identity does not outlive it.
 ///
@@ -293,7 +296,8 @@ pub async fn proved(
         .collect();
     // Without a password and without an identity that stays, the unconfirmed ones are the only
     // way in: they stay, confirmed.
-    let only_way_in = !account.has_password() && unconfirmed.len() == identities.len();
+    let only_way_in =
+        !proof.other_way_in && !account.has_password() && unconfirmed.len() == identities.len();
     for identity in unconfirmed {
         let id = identity.id;
         if only_way_in {

@@ -8,8 +8,17 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rwfw_core::app::AppState;
+use rwfw_core::client_ip::ClientIp;
+use rwfw_core::error::AppError;
+use rwfw_core::i18n;
 use rwfw_core::view::View;
 use serde_json::json;
+use std::collections::HashMap;
+
+use crate::limits::SignIn;
+
+/// Where a person goes once they are in, without a `return_to`.
+pub const HOME: &str = "/home";
 
 /// The layer of a page with a token in its URL, and of its JSON: `Referrer-Policy: no-referrer`
 /// (the token does not leave in a `Referer`), `Cache-Control: no-store` and no Turbo snapshot
@@ -61,6 +70,8 @@ pub enum Again {
     Reset,
     /// "Send me a link" of the confirmation.
     Confirmation,
+    /// "Send me a link to sign in", when it is on.
+    Login,
     /// Nothing to ask for: the change or the undo of an email.
     Nothing,
 }
@@ -78,6 +89,7 @@ pub fn invalid_link(state: &AppState, v: View, json: bool, again: Again) -> Resp
     let again = match again {
         Again::Reset if config.password_reset => "reset",
         Again::Confirmation if config.confirmation_on() => "confirmation",
+        Again::Login if config.login_link => "login",
         _ => "",
     };
     let page = v.render("auth/link_invalid", json!({ "again": again }));
@@ -128,6 +140,46 @@ pub fn sign_in_first(json: bool) -> Response {
         return error(StatusCode::UNAUTHORIZED, "unauthenticated");
     }
     axum::response::Redirect::to(&rwfw_macros::route!("/auth/login")).into_response()
+}
+
+fn wrong_password(json: bool) -> AppError {
+    let errors = HashMap::from([(
+        "password".to_string(),
+        vec![i18n::key!("auth.errors.invalid_password").to_string()],
+    )]);
+    if json {
+        AppError::Unauthorized("invalid_password".into())
+    } else {
+        AppError::Validation(errors)
+    }
+}
+
+/// Check `password` against `hash` on a link's page, counted in the sign-in limits of `email`: a
+/// wrong one keeps its slots and leaves the token alive.
+pub(crate) async fn check_password(
+    state: &AppState,
+    ip: &ClientIp,
+    email: &str,
+    password: Option<&str>,
+    hash: &str,
+    json: bool,
+) -> Result<Result<(), Response>, AppError> {
+    let attempt = match SignIn::for_account(state, ip, email).await {
+        Ok(attempt) => attempt,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    let password = password.unwrap_or_default();
+    match rwfw_core::auth::verify_password_async(password, hash).await {
+        Ok(true) => {
+            attempt.succeeded().await;
+            Ok(Ok(()))
+        }
+        Ok(false) => Err(wrong_password(json)),
+        Err(error) => {
+            attempt.undo().await;
+            Err(error)
+        }
+    }
 }
 
 /// The session cookie of a session just made, on `response`.

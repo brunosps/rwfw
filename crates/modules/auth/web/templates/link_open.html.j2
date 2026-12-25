@@ -1,0 +1,67 @@
+{% extends "layouts/auth.html.j2" %}
+{% block title %}{{ t("auth.login_link.open.title") }}{% endblock %}
+{% block content %}
+{#- `asks`: "nothing" (one button), "password" (the account's password, or a new one in its place),
+    "discard" (one button; the old password goes), or "other" (signed in as someone else, with
+    `message`). `action` is the page's own path, sent again in `_back`: no `Referer` leaves a link's
+    page. #}
+<div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
+{% if asks == "other" %}
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.login_link.other_session.title") }}</h2>
+    <p class="text-sm text-slate-600">{{ message }}</p>
+  </div>
+  <form method="post" action="{{ route('/auth/logout') }}" data-turbo="false">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <button type="submit" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.login_link.other_session.sign_out") }}</button>
+  </form>
+{% else %}
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.login_link.open.title") }}</h2>
+    <p class="text-sm text-slate-600">{{ t("auth.login_link.open.as", email=email) }}</p>
+  </div>
+  {% if errors.email %}<p class="text-center text-sm text-red-600">{{ errors.email }}</p>{% endif %}
+{% if asks == "password" %}
+  <p class="text-sm text-slate-600">{{ t("auth.login_link.password.text") }}</p>
+  <form method="post" action="{{ action }}" data-turbo="false" class="space-y-6">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="_back" value="{{ action }}">
+    <input type="email" autocomplete="username" value="{{ email }}" readonly hidden>
+    <div>
+      <label for="password" class="block text-sm font-medium text-slate-700">{{ t("auth.login_link.password.current") }}</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 shadow-sm transition placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20" required>
+      {% if errors.password %}<p class="mt-1.5 text-sm text-red-600">{{ errors.password }}</p>{% endif %}
+    </div>
+    <button type="submit" data-turbo-submits-with="{{ t('auth.login_link.open.submitting') }}" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.login_link.open.submit") }}</button>
+  </form>
+  <div class="border-t border-slate-200 pt-6">
+    <h3 class="text-lg font-semibold text-slate-900">{{ t("auth.login_link.new_password.title") }}</h3>
+    <p class="mt-1 text-sm text-slate-600">{{ t("auth.login_link.new_password.text") }}</p>
+  </div>
+  <form method="post" action="{{ action }}" data-turbo="false" class="space-y-6">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="_back" value="{{ action }}">
+    <input type="email" autocomplete="username" value="{{ email }}" readonly hidden>
+    <div>
+      <label for="new_password" class="block text-sm font-medium text-slate-700">{{ t("auth.login_link.new_password.password") }}</label>
+      <input id="new_password" name="new_password" type="password" autocomplete="new-password" minlength="8" class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 shadow-sm transition placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20" required>
+      {% if errors.new_password %}<p class="mt-1.5 text-sm text-red-600">{{ errors.new_password }}</p>{% endif %}
+    </div>
+    <div>
+      <label for="new_password_confirmation" class="block text-sm font-medium text-slate-700">{{ t("auth.login_link.new_password.confirmation") }}</label>
+      <input id="new_password_confirmation" name="new_password_confirmation" type="password" autocomplete="new-password" class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 shadow-sm transition placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20" required>
+      {% if errors.new_password_confirmation %}<p class="mt-1.5 text-sm text-red-600">{{ errors.new_password_confirmation }}</p>{% endif %}
+    </div>
+    <button type="submit" data-turbo-submits-with="{{ t('auth.login_link.open.submitting') }}" class="w-full rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.login_link.new_password.submit") }}</button>
+  </form>
+{% else %}
+  {% if asks == "discard" %}<p class="text-sm text-slate-600">{{ t("auth.login_link.discard.text") }}</p>{% endif %}
+  <form method="post" action="{{ action }}" data-turbo="false">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="_back" value="{{ action }}">
+    <button type="submit" data-turbo-submits-with="{{ t('auth.login_link.open.submitting') }}" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{% if asks == "discard" %}{{ t("auth.login_link.discard.submit") }}{% else %}{{ t("auth.login_link.open.submit") }}{% endif %}</button>
+  </form>
+{% endif %}
+{% endif %}
+</div>
+{% endblock %}

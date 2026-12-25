@@ -1,4 +1,5 @@
 use crate::config::{AuthConfig, RegistrationOpen};
+use crate::entry::{self, Method};
 use crate::jobs::{LinkRequest, Request};
 use crate::limits::{self, Attempts, SignUpCounted};
 use crate::pages::Asked;
@@ -56,7 +57,6 @@ async fn post(
     if state.email_confirmation() != EmailConfirmation::Off {
         return confirmed_later(&state, &asked, &locale, input).await;
     }
-    let config = AuthConfig::from_state(&state);
     let repo = UserRepository::new(state.db.clone());
     let should_assign_admin = rwfw_core::auth::user_count(&state.db)
         .await
@@ -72,16 +72,11 @@ async fn post(
             .map_err(AppError::Internal)?;
     }
 
-    let ttl = config.session_ttl;
-    let token = rwfw_core::auth::create_session(&state.db, output.user.id, ttl, None, None)
+    let token = entry::enter(&state, &state.db, output.user.id, Method::SignUp)
         .await
         .map_err(AppError::Internal)?;
-    let mut response = Redirect::to(&target).into_response();
-    rwfw_core::auth::append_set_cookie(
-        &mut response,
-        rwfw_core::auth::session_cookie(&token, ttl, !state.config.is_development()),
-    );
-    Ok(response)
+    let response = Redirect::to(&target).into_response();
+    Ok(entry::signed_in(&state, response, &token))
 }
 
 /// A sign-up with the confirmation on: count the email, hash the password here, and let the

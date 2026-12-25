@@ -1,4 +1,5 @@
 use crate::config::AuthConfig;
+use crate::entry::{self, Method};
 use crate::pages::Session;
 use crate::sso;
 use crate::repositories::oauth_repo::OauthRepository;
@@ -135,15 +136,11 @@ async fn callback(
     };
 
     let ttl = config.session_ttl;
-    let token = match rwfw_core::auth::create_session(
-        &state.db,
-        user_id,
-        ttl,
-        Some(&provider),
-        Some(&id_token),
-    )
-    .await
-    {
+    let method = Method::Sso {
+        provider: &provider,
+        id_token: &id_token,
+    };
+    let token = match entry::enter(&state, &state.db, user_id, method).await {
         Ok(token) => token,
         Err(error) => {
             tracing::warn!(error = %error, provider = %provider, "Failed to create RWFW session");
