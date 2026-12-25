@@ -190,6 +190,12 @@ Avisos enviados:
 | 24/12/2026 | alpha.32 | `brunosps-neodrive` | alpha.32 no ar; `database.statement_timeout_ms`, desligado por padrão e abaixo de 8000; o `Host` do TestApp vem da URL absoluta |
 | 24/12/2026 | alpha.32 | `brunosps-vizzita` | alpha.32 no ar; `database.statement_timeout_ms`, desligado por padrão e abaixo de 8000; o `Host` do TestApp vem da URL absoluta; o NestJS fica |
 | 24/12/2026 | alpha.32 | clia-studio e TripHost (sessões) | alpha.32 no ar; `database.statement_timeout_ms`, desligado por padrão e abaixo de 8000; o `Host` do TestApp vem da URL absoluta; o gate acabou e o Nitro ficou livre |
+| 25/12/2026 | alpha.33 | `brunosps-clia-wks` | alpha.33 no ar, direto da 31; `migrate` (`rwfw_memberships`); páginas de erro em HTML e `code` no JSON; a autorização por projeto pedida pelo studio (R33); o token e o link do pedido ficam no app até o R35 e o R34 |
+| 25/12/2026 | alpha.33 | `brunosps-coffrebox` | alpha.33 no ar, com os passos das anteriores antes; `vault_members` com `.active(..)` e `fresh()` depois da trava; o idioma pelo `LocaleResolver`; o `t` do `mod_i18n` |
+| 25/12/2026 | alpha.33 | `brunosps-lettrebox` | alpha.33 no ar; `migrate`; páginas de erro em HTML, `code` no JSON, `t` e `app.locale` nos templates e na config; textos em pt-BR |
+| 25/12/2026 | alpha.33 | `brunosps-neodrive` | alpha.33 no ar; `migrate`; páginas de erro em HTML, `code` no JSON, `t` e `app.locale` nos templates e na config; textos em pt-BR |
+| 25/12/2026 | alpha.33 | `brunosps-vizzita` | alpha.33 no ar, só para informação; o NestJS fica |
+| 25/12/2026 | alpha.33 | clia-studio e TripHost (sessões) | alpha.33 no ar, direto da 31; o TripHost esperava por ela para a etapa 4, e o `casca.rs` dele continua valendo; o link do acompanhante fica no app até o R34 |
 
 ## Ordem
 
