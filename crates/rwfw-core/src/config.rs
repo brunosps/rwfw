@@ -30,6 +30,14 @@ pub struct DatabaseConfig {
     /// code never gets; 4 when absent. Postgres only (`docs/LIMITS.md`).
     #[serde(default)]
     pub service_connections: Option<u32>,
+    /// The most time, in milliseconds, a statement may run on the pools where the app's code and
+    /// the requests work (`state.db`, the requests' transactions, the services' pool and the
+    /// job's `ctx.db()`): Postgres's `statement_timeout`, set when the connection opens. Absent,
+    /// no limit. `0` is refused: omit it for no limit. Migrations, the CLI and the queue's own
+    /// pools keep no limit. Postgres only; SQLite ignores it, with a warning at boot.
+    /// See `docs/SQL.md`.
+    #[serde(default)]
+    pub statement_timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -849,7 +857,14 @@ impl AppConfig {
     }
 
     pub fn database(&self) -> anyhow::Result<DatabaseConfig> {
-        Ok(self.inner.get::<DatabaseConfig>("database")?)
+        let database = self.inner.get::<DatabaseConfig>("database")?;
+        if database.statement_timeout_ms == Some(0) {
+            anyhow::bail!(
+                "database.statement_timeout_ms is 0: omit it for no limit, or give the \
+                 milliseconds a statement may run"
+            );
+        }
+        Ok(database)
     }
 
     pub fn logging(&self) -> anyhow::Result<LoggingConfig> {
@@ -1894,6 +1909,22 @@ mod tests {
         assert!(test.is_test());
         let production = config.with_override("env", "production").unwrap();
         assert!(!production.is_development());
+    }
+
+    #[test]
+    fn database_statement_timeout_is_optional_and_refuses_zero() {
+        let config = AppConfig::for_test("sqlite::memory:").unwrap();
+        assert_eq!(config.database().unwrap().statement_timeout_ms, None);
+        let set = config
+            .clone()
+            .with_override("database.statement_timeout_ms", 5000)
+            .unwrap();
+        assert_eq!(set.database().unwrap().statement_timeout_ms, Some(5000));
+        let zero = config
+            .with_override("database.statement_timeout_ms", 0)
+            .unwrap();
+        let error = zero.database().unwrap_err().to_string();
+        assert!(error.contains("omit it for no limit"), "{error}");
     }
 
     #[test]

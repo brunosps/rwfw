@@ -116,6 +116,14 @@ impl From<crate::budget::Refused> for AppError {
 impl From<sea_orm::DbErr> for AppError {
     fn from(error: sea_orm::DbErr) -> Self {
         let message = error.to_string();
+        if crate::jobs::driver::sqlstate(&error).as_deref() == Some("57014") {
+            tracing::error!(
+                target: "rwfw::db",
+                "a statement was cancelled (SQLSTATE 57014, query_canceled): \
+                 `database.statement_timeout_ms` may be the cause"
+            );
+            return AppError::Unavailable { retry_after: None };
+        }
         if is_row_security_refusal(&message) {
             let table = quoted_table(&message).unwrap_or("?");
             let scope = message

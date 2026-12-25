@@ -4,6 +4,22 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.32 (2026-12-24)
+
+### Added
+
+- `database.statement_timeout_ms`: Postgres's `statement_timeout`, set when each connection opens, on `state.db`, the
+  requests' transactions, the services' pool and the job's `ctx.db()`. A cancelled statement (SQLSTATE 57014)
+  answers 503 and logs one `error!` line on `rwfw::db`. Migrations, the CLI and the queue's own pools keep no limit.
+  Absent, no limit; `0` is refused (`docs/SQL.md`).
+
+### Fixed
+
+- `TestApp`: a request for an absolute URL (`app.get("http://a.example.com/x")`) sends that URL's host as `Host`,
+  as a browser does, so it reaches the router of `RwfwApp::host`; before, it named `localhost` and reached the app.
+  A path alone still names `localhost`, and `.header("host", ..)` and `without_host()` still win.
+- The host routers read the authority of an absolute-form request target before `Host` (RFC 9112, 3.2.2).
+
 ## 0.1.0-alpha.31 (2026-12-24)
 
 ### Changed

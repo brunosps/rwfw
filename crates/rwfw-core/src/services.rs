@@ -72,15 +72,24 @@ impl std::fmt::Debug for Store {
     }
 }
 
-/// The pool the three services share: its own on Postgres, the app's on SQLite.
-pub(crate) fn service_pool(db: &DatabaseConnection, size: Option<u32>) -> DatabaseConnection {
+/// The pool the three services share: its own on Postgres, the app's on SQLite. On Postgres it
+/// has the app's `statement_timeout_ms`, as the app's other pools do.
+pub(crate) fn service_pool(
+    db: &DatabaseConnection,
+    size: Option<u32>,
+    statement_timeout_ms: Option<u64>,
+) -> DatabaseConnection {
     match db.get_database_backend() {
         #[cfg(feature = "postgres")]
-        DatabaseBackend::Postgres => {
-            crate::jobs::worker::pools::make(db, "rwfw_services", size.unwrap_or(4).max(1), CONNECT)
-        }
+        DatabaseBackend::Postgres => crate::jobs::worker::pools::make_limited(
+            db,
+            "rwfw_services",
+            size.unwrap_or(4).max(1),
+            CONNECT,
+            statement_timeout_ms,
+        ),
         _ => {
-            let _ = size;
+            let _ = (size, statement_timeout_ms);
             db.clone()
         }
     }

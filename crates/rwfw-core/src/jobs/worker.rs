@@ -116,8 +116,14 @@ impl Worker {
                 // A third connection for the scheduler, so a round does not hold up a claim.
                 let size = if scheduler { 3 } else { 2 };
                 let control = pools::make(&db, "rwfw_jobs", size, Duration::from_secs(8));
-                let jobs_pool =
-                    pools::make(&db, "rwfw_jobs_run", slots.max(1), Duration::from_secs(30));
+                // The pool behind `ctx.db()` is the app's work: it keeps the app's limit.
+                let jobs_pool = pools::make_limited(
+                    &db,
+                    "rwfw_jobs_run",
+                    slots.max(1),
+                    Duration::from_secs(30),
+                    state.config.database()?.statement_timeout_ms,
+                );
                 (
                     control,
                     Some(jobs_pool),
@@ -879,25 +885,46 @@ pub(crate) mod pools {
 
     use super::{Supervisor, TARGET};
 
-    /// The app pool's options (its role included), with another `application_name`.
+    /// The app pool's options (its role included), with another `application_name`, and without
+    /// the app's `statement_timeout`: the options are copied from `state.db`, which has it, and
+    /// the queue's own pools (claims, reaper, heartbeat) must not be cut by it. A pool that
+    /// carries the app's work asks for the limit again with [`make_limited`].
     pub(crate) fn options(db: &DatabaseConnection, name: &str) -> PgConnectOptions {
-        (*db.get_postgres_connection_pool().connect_options())
-            .clone()
-            .application_name(name)
+        crate::db::without_statement_timeout(
+            (*db.get_postgres_connection_pool().connect_options())
+                .clone()
+                .application_name(name),
+        )
     }
 
-    /// A pool that opens its connections at their first use.
+    /// A pool that opens its connections at their first use, without the app's
+    /// `statement_timeout`.
     pub(crate) fn make(
         db: &DatabaseConnection,
         name: &str,
         size: u32,
         acquire: Duration,
     ) -> DatabaseConnection {
+        make_limited(db, name, size, acquire, None)
+    }
+
+    /// [`make`], with `statement_timeout_ms` as the limit of its statements when given.
+    pub(crate) fn make_limited(
+        db: &DatabaseConnection,
+        name: &str,
+        size: u32,
+        acquire: Duration,
+        statement_timeout_ms: Option<u64>,
+    ) -> DatabaseConnection {
+        let mut options = options(db, name);
+        if let Some(ms) = statement_timeout_ms {
+            options = options.options([("statement_timeout", ms)]);
+        }
         let pool = PgPoolOptions::new()
             .max_connections(size)
             .min_connections(0)
             .acquire_timeout(acquire)
-            .connect_lazy_with(options(db, name));
+            .connect_lazy_with(options);
         SqlxPostgresConnector::from_sqlx_postgres_pool(pool)
     }
 
