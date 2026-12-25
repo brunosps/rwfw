@@ -35,6 +35,10 @@ pub struct AuthConfig {
     /// `password_login`; an account that signs in only by SSO does not enter by it.
     #[serde(default)]
     pub login_link: bool,
+    /// The app gives a guest one resource by a link in an email (`guests::invite`): `/auth/guest`,
+    /// its mail, and the routes marked with `.guests()`. It asks for no other way in.
+    #[serde(default)]
+    pub guests: bool,
     /// `/auth/email/change` and the undo link to the old address. Only with `password_login`.
     #[serde(default)]
     pub email_change: bool,
@@ -56,6 +60,19 @@ pub struct AuthConfig {
     /// Seconds the link to a new address works: 600 to 86400.
     #[serde(default = "default_email_change_ttl")]
     pub email_change_ttl: u64,
+    /// Seconds a guest's link works: 3600 to 604800.
+    #[serde(default = "default_guest_link_ttl")]
+    pub guest_link_ttl: u64,
+    /// Seconds a browser keeps a guest's access after the link was opened, never past the grant's
+    /// end: 3600 to 2592000.
+    #[serde(default = "default_guest_session_ttl")]
+    pub guest_session_ttl: u64,
+    /// The guest links one email address gets in 24 hours, whoever asks: 1 to 1000.
+    #[serde(default = "default_guest_links_per_email")]
+    pub guest_links_per_email: u32,
+    /// The guest links one `invited_by` sends in 24 hours: 1 to 100000.
+    #[serde(default = "default_guest_links_per_inviter")]
+    pub guest_links_per_inviter: u32,
     /// Where the links in the mails point, for an app with a front of its own.
     #[serde(default)]
     pub links: Links,
@@ -79,6 +96,7 @@ pub struct Links {
     /// The invite of an app without `password_login`; with it, the invite goes to
     /// `password_reset`.
     pub invite: Option<String>,
+    pub guest: Option<String>,
 }
 
 /// What a link in a mail opens.
@@ -95,6 +113,8 @@ pub enum LinkKind {
     Login,
     /// The page that accepts an invite and signs in, without `password_login`.
     Invite,
+    /// The page that opens a guest's access.
+    Guest,
 }
 
 impl LinkKind {
@@ -106,6 +126,7 @@ impl LinkKind {
             LinkKind::EmailRevert => "email_revert",
             LinkKind::Login => "login",
             LinkKind::Invite => "invite",
+            LinkKind::Guest => "guest",
         }
     }
 
@@ -117,6 +138,7 @@ impl LinkKind {
             LinkKind::EmailRevert => "/auth/email/revert/{token}",
             LinkKind::Login => "/auth/link/{token}",
             LinkKind::Invite => "/auth/invite/{token}",
+            LinkKind::Guest => "/auth/guest/{token}",
         }
     }
 }
@@ -207,6 +229,12 @@ impl AuthConfig {
                 3_600..=604_800,
             ),
             ("email_change_ttl", auth.email_change_ttl, 600..=86_400),
+            ("guest_link_ttl", auth.guest_link_ttl, 3_600..=604_800),
+            (
+                "guest_session_ttl",
+                auth.guest_session_ttl,
+                3_600..=2_592_000,
+            ),
         ] {
             if !range.contains(&value) {
                 anyhow::bail!(
@@ -214,6 +242,18 @@ impl AuthConfig {
                     range.start(),
                     range.end()
                 );
+            }
+        }
+        for (key, value, most) in [
+            ("guest_links_per_email", auth.guest_links_per_email, 1_000),
+            (
+                "guest_links_per_inviter",
+                auth.guest_links_per_inviter,
+                100_000,
+            ),
+        ] {
+            if !(1..=most).contains(&value) {
+                anyhow::bail!("auth.{key} is {value}: it goes from 1 to {most}");
             }
         }
         let production = config.env() == "production";
@@ -224,6 +264,7 @@ impl AuthConfig {
             LinkKind::EmailRevert,
             LinkKind::Login,
             LinkKind::Invite,
+            LinkKind::Guest,
         ] {
             if let Some(link) = auth.links.get(kind) {
                 check_link(kind, link, production)?;
@@ -263,9 +304,9 @@ impl AuthConfig {
         }
         if config.env() == "production" && auth.sends_mail() && config.secret_key().is_none() {
             anyhow::bail!(
-                "auth.password_reset, auth.invites, auth.email_confirmation, auth.email_change \
-                 and auth.login_link need RWFW_SECRET_KEY in production: it keys the limits of \
-                 the requests"
+                "auth.password_reset, auth.invites, auth.email_confirmation, auth.email_change, \
+                 auth.login_link and auth.guests need RWFW_SECRET_KEY in production: it keys the \
+                 limits of the requests"
             );
         }
         Ok(())
@@ -277,6 +318,7 @@ impl AuthConfig {
             || self.invites
             || self.email_change
             || self.login_link
+            || self.guests
             || self.confirmation_on()
     }
 
@@ -349,6 +391,7 @@ impl Links {
             LinkKind::EmailRevert => self.email_revert.as_deref(),
             LinkKind::Login => self.login.as_deref(),
             LinkKind::Invite => self.invite.as_deref(),
+            LinkKind::Guest => self.guest.as_deref(),
         }
     }
 }
@@ -399,6 +442,11 @@ pub fn invites_on(config: &AppConfig) -> bool {
     AuthConfig::from_config(config).invites
 }
 
+/// `when` of `auth.guest_invite`.
+pub fn guests_on(config: &AppConfig) -> bool {
+    AuthConfig::from_config(config).guests
+}
+
 /// `when` of `auth.password_changed`: a page sets a new password, the one of a link included.
 pub fn password_page_on(config: &AppConfig) -> bool {
     let auth = AuthConfig::from_config(config);
@@ -437,6 +485,7 @@ impl Default for AuthConfig {
             password_reset: false,
             invites: false,
             login_link: false,
+            guests: false,
             email_change: false,
             password_reset_for_sso: false,
             password_reset_ttl: default_password_reset_ttl(),
@@ -444,6 +493,10 @@ impl Default for AuthConfig {
             invite_ttl: default_invite_ttl(),
             email_confirmation_ttl: default_email_confirmation_ttl(),
             email_change_ttl: default_email_change_ttl(),
+            guest_link_ttl: default_guest_link_ttl(),
+            guest_session_ttl: default_guest_session_ttl(),
+            guest_links_per_email: default_guest_links_per_email(),
+            guest_links_per_inviter: default_guest_links_per_inviter(),
             links: Links::default(),
             email_confirmation: EmailConfirmation::Off,
             oidc: OidcConfig::default(),
@@ -541,6 +594,22 @@ fn default_email_change_ttl() -> u64 {
     86_400
 }
 
+fn default_guest_link_ttl() -> u64 {
+    259_200
+}
+
+fn default_guest_session_ttl() -> u64 {
+    604_800
+}
+
+fn default_guest_links_per_email() -> u32 {
+    10
+}
+
+fn default_guest_links_per_inviter() -> u32 {
+    200
+}
+
 fn default_provider_kind() -> String {
     "oidc".to_string()
 }
@@ -635,6 +704,11 @@ feature_on!(
     /// `/auth/invite/{token}`: `auth.invites` without `auth.password_login`.
     InvitePageOn,
     |config| config.invite_page_on()
+);
+feature_on!(
+    /// `/auth/guest` and what is under it: `auth.guests`.
+    GuestsOn,
+    |config| config.guests
 );
 feature_on!(
     /// The page of a new password: the reset, the invite or the end of an undo.

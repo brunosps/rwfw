@@ -72,19 +72,18 @@ impl Target {
         }
     }
 
-    /// [`of`](Self::of), for a new grant: refused where no check would ever find it.
-    pub fn granted<P: Policy>(state: &AppState, resource: &P) -> Result<Target, TargetError> {
-        if !state.authz.types.contains_key(P::KIND) {
-            return Err(TargetError::NotRegistered(P::KIND));
+    /// Whether a grant on it would ever be found by a check.
+    pub fn check(&self, state: &AppState) -> Result<(), TargetError> {
+        let Some(registered) = state.authz.types.get(self.kind) else {
+            return Err(TargetError::NotRegistered(self.kind));
+        };
+        if registered.parent.is_some() {
+            return Err(TargetError::HasParent(self.kind));
         }
-        if P::PARENT.is_some() {
-            return Err(TargetError::HasParent(P::KIND));
+        if self.tenant.is_empty() && state.scoping().names_tenant() {
+            return Err(TargetError::NoTenant(self.kind));
         }
-        let target = Target::of(resource);
-        if target.tenant.is_empty() && state.scoping().names_tenant() {
-            return Err(TargetError::NoTenant(P::KIND));
-        }
-        Ok(target)
+        Ok(())
     }
 }
 

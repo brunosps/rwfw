@@ -28,6 +28,7 @@ use crate::accounts::{self, Account, Proof};
 use crate::config::{AuthConfig, LoginLinkOn};
 use crate::entry::{self, Method};
 use crate::forms::LoginLinkInput;
+use crate::guests;
 use crate::limits::{self, LinkOpened};
 use crate::pages::{self, Again, Asked, Session};
 use crate::tokens::{self, Purpose, Token};
@@ -292,6 +293,9 @@ async fn post(
     if matches!(proved, Proved::New(_)) || asks == Asks::Discard {
         // As a reset: a link asked for before does not outlive the old password.
         tokens::forget_account(&txn, locked.id)
+            .await
+            .map_err(db_error)?;
+        guests::close_account(&txn, locked.id)
             .await
             .map_err(db_error)?;
     } else {

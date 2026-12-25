@@ -1,0 +1,12 @@
+{% extends "rwfw/mail/layout.txt.j2" %}
+{% block content %}{% if title %}{{ title }}{% else %}{{ t("auth.mail.guest_invite.title") }}{% endif %}
+{% if name %}
+{{ t("auth.mail.guest_invite.hello", name=name) }}
+{% endif %}
+{% if title %}{{ t("auth.mail.guest_invite.body", title=title, app_title=app_title, works_for=works_for) }}{% else %}{{ t("auth.mail.guest_invite.body_untitled", app_title=app_title, works_for=works_for) }}{% endif %}
+
+{{ absolute_url(link) }}
+
+{{ t("auth.mail.guest_invite.private") }}
+
+{{ t("auth.mail.guest_invite.ignore") }}{% endblock %}

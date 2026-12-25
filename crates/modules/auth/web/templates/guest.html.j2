@@ -1,0 +1,42 @@
+{% extends "layouts/auth.html.j2" %}
+{% block title %}{{ t("auth.guest.index.title") }}{% endblock %}
+{% block content %}
+{#- Where a guest without a live access lands. `live` and `expired` are what this browser's cookie opened
+    ({id, title, opens}), and `email` whose it is; `return_to` goes on to the login. #}
+<div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.guest.index.title") }}</h2>
+    <p class="text-sm text-slate-600">{% if live %}{{ t("auth.guest.index.as", email=email) }}{% else %}{{ t("auth.guest.index.text") }}{% endif %}</p>
+  </div>
+  {% if errors.email %}<p class="text-center text-sm text-red-600">{{ errors.email }}</p>{% endif %}
+  {% if live %}
+  <div class="space-y-2">
+    <h3 class="text-lg font-semibold text-slate-900">{{ t("auth.guest.index.live") }}</h3>
+    <ul class="space-y-1 text-sm">
+      {% for grant in live %}<li><a href="{{ grant.opens }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">{{ grant.title or t("auth.guest.index.untitled") }}</a></li>{% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+  {% if expired %}
+  <div class="space-y-3">
+    <p class="text-sm text-slate-600">{{ t("auth.guest.index.expired", email=email) }}</p>
+    {% for grant in expired %}
+    <form method="post" action="{{ route('/auth/guest') }}" data-turbo="false" class="space-y-2">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <input type="hidden" name="_back" value="{{ route('/auth/guest') }}">
+      <input type="hidden" name="grant" value="{{ grant.id }}">
+      <p class="text-sm font-medium text-slate-900">{{ grant.title or t("auth.guest.index.untitled") }}</p>
+      <button type="submit" data-turbo-submits-with="{{ t('auth.guest.index.submitting') }}" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.guest.index.submit") }}</button>
+    </form>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <p class="text-center text-sm text-slate-600">{{ t("auth.guest.index.have_account") }} <a href="{{ route('/auth/login', return_to=return_to) }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">{{ t("auth.guest.index.sign_in") }}</a></p>
+  {% if live or expired %}
+  <form method="post" action="{{ route('/auth/guest/leave') }}" data-turbo="false">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <button type="submit" class="w-full rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.guest.index.leave") }}</button>
+  </form>
+  {% endif %}
+</div>
+{% endblock %}

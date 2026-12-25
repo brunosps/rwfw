@@ -17,6 +17,7 @@ use serde_json::json;
 
 use crate::accounts::{self, Proof};
 use crate::config::{EMAIL_REVERT_TTL, EmailChangeOn};
+use crate::guests;
 use crate::mail::EmailChanged;
 use crate::pages::{self, Again, Asked, Session};
 use crate::tokens::{self, Purpose, Token};
@@ -177,6 +178,9 @@ async fn post(
         .await
         .map_err(db_error)?;
     tokens::forget_account(&txn, account.id)
+        .await
+        .map_err(db_error)?;
+    guests::close_account(&txn, account.id)
         .await
         .map_err(db_error)?;
     accounts::proved(

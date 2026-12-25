@@ -106,6 +106,7 @@ pub(crate) async fn on_dead<M: Mailable>(
         attempt: failure.attempt(),
         locale,
         attachments: Vec::new(),
+        preview: false,
     };
     let failed = IN_FAILED.scope((), job.data.failed(&mctx, mail_failure));
     match speaks.scope(failed).await {

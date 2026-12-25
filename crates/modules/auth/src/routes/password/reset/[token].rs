@@ -18,6 +18,7 @@ use serde_json::json;
 use crate::accounts::{self, Proof};
 use crate::config::PasswordPageOn;
 use crate::forms::NewPasswordInput;
+use crate::guests;
 use crate::limits::{self, NewPasswordCounted};
 use crate::pages::{self, Again, Asked};
 use crate::tokens::{self, Purpose, Token};
@@ -135,6 +136,9 @@ async fn post(
         .await
         .map_err(internal)?;
     tokens::forget_account(&txn, account.id)
+        .await
+        .map_err(|error| AppError::Internal(error.into()))?;
+    guests::close_account(&txn, account.id)
         .await
         .map_err(|error| AppError::Internal(error.into()))?;
     rwfw_core::auth::mark_credentials_changed(&txn, account.id)

@@ -1,4 +1,4 @@
-//! The mails of mod-auth (R22a, R34): ten Mailables, each on when its feature is on in the app's
+//! The mails of mod-auth (R22a, R34): eleven Mailables, each on when its feature is on in the app's
 //! config. All are sensitive and run unscoped: the sign-in tables belong to no tenant.
 //!
 //! - A mail with a link carries the token in its data, which leave the job's row when it ends;
@@ -18,8 +18,10 @@ use rwfw_core::mail::{
     Address, Envelope, MailContext, MailError, MailFailure, Mailable, Value, context, mailable,
 };
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::config::{AuthConfig, LinkKind};
+use crate::links::plain;
 
 /// "60 minutes", "23 hours", "3 days": how long a link still works, rounded up, never below a
 /// minute.
@@ -80,7 +82,7 @@ fn example() -> Address {
     Address::parse("ana@example.com").expect("a valid address")
 }
 
-fn example_token() -> String {
+pub(crate) fn example_token() -> String {
     "preview-token-not-a-real-one".to_string()
 }
 
@@ -316,6 +318,92 @@ impl Mailable for Invite {
 
     async fn failed(self, ctx: &MailContext, _failure: MailFailure) -> Result<(), MailError> {
         forget(ctx, &self.token).await
+    }
+}
+
+/// The link of a guest's grant (`guests::invite`, `guests::resend`), to the email the app invited.
+/// The rest is read when the mail is made: a grant revoked by then sends nothing.
+///
+/// An app writes its own with `web/templates/auth/mail/guest_invite.*`, which get `resource_kind`,
+/// `title`, `name`, `role`, the `context` of the invite and `ends_at` (RFC 3339).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GuestInvite {
+    pub to: Address,
+    pub grant: Uuid,
+    pub token: String,
+    pub expires_at: DateTime<Utc>,
+    /// The language of the invite; without one, the one of who sent it.
+    #[serde(default)]
+    pub locale: Option<String>,
+}
+
+#[mailable(
+    name = "auth.guest_invite",
+    unscoped = "the guests' tables belong to no tenant",
+    when = crate::config::guests_on
+)]
+impl Mailable for GuestInvite {
+    fn envelope(&self) -> Envelope {
+        Envelope::to(self.to.clone()).subject("You have been invited")
+    }
+
+    fn locale(&self) -> Option<String> {
+        self.locale.clone()
+    }
+
+    async fn context(&self, ctx: &mut MailContext) -> Result<Value, MailError> {
+        let link = AuthConfig::from_state(ctx.state()).link(LinkKind::Guest, &self.token);
+        let left = left(ctx, self.expires_at);
+        if ctx.is_preview() {
+            return Ok(context! {
+                link,
+                works_for => left.text,
+                works_for_count => left.count,
+                works_for_unit => left.unit,
+                resource_kind => "quote",
+                title => "Quote 42",
+                name => "Ana",
+                role => "filler",
+                context => serde_json::json!({}),
+                ends_at => example_expiry(30 * 86_400).to_rfc3339(),
+            });
+        }
+        let grant = crate::guests::find(ctx.db(), self.grant)
+            .await
+            .map_err(MailError::msg)?
+            .filter(|grant| grant.is_live());
+        let Some(grant) = grant else {
+            return Err(MailError::skip("the guest's grant ended"));
+        };
+        Ok(context! {
+            link,
+            works_for => left.text,
+            works_for_count => left.count,
+            works_for_unit => left.unit,
+            resource_kind => grant.resource_kind,
+            // Typed by whoever invites, to an address nobody proved: no site in them.
+            title => plain(&grant.title),
+            name => grant.name.as_deref().and_then(plain),
+            role => grant.role,
+            context => grant.context,
+            ends_at => grant.expires_at.to_rfc3339(),
+        })
+    }
+
+    fn preview() -> Self {
+        GuestInvite {
+            to: example(),
+            grant: Uuid::nil(),
+            token: example_token(),
+            expires_at: example_expiry(259_200),
+            locale: None,
+        }
+    }
+
+    async fn failed(self, ctx: &MailContext, _failure: MailFailure) -> Result<(), MailError> {
+        crate::guests::undelivered(ctx.db(), &self.token)
+            .await
+            .map_err(MailError::msg)
     }
 }
 

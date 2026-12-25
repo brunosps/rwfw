@@ -3,6 +3,7 @@ pub mod commands;
 pub mod config;
 pub mod entry;
 pub mod forms;
+pub mod guests;
 pub mod jobs;
 pub mod limits;
 pub mod links;

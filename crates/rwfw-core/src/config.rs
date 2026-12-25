@@ -1128,6 +1128,16 @@ impl AppConfig {
         }
     }
 
+    /// `auth.guests`: whether the app has guests (R34), off by default. The core reads it because the
+    /// routes marked with `.guests()` are its own: off, the mark does nothing.
+    pub fn guests(&self) -> anyhow::Result<bool> {
+        match self.inner.get::<bool>("auth.guests") {
+            Ok(on) => Ok(on),
+            Err(config::ConfigError::NotFound(_)) => Ok(false),
+            Err(error) => anyhow::bail!("auth.guests is invalid: {error}"),
+        }
+    }
+
     /// `server.trusted_proxies`, read on its own so a mistake in it never reaches `server()`:
     /// `None` when absent (the default list), else the items of a list or of a comma-separated
     /// text, where an empty text or `[]` trusts no one. Parsed by [`crate::client_ip`].

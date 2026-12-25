@@ -77,6 +77,7 @@ pub(crate) async fn render_value<M: Mailable>(
         attempt: 1,
         locale: locale.clone(),
         attachments: Vec::new(),
+        preview: true,
     };
     let result = speaks.clone().scope(value.context(&mut mctx)).await;
     if let Some(tx) = db.take_transaction().await {

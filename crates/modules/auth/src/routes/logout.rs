@@ -22,11 +22,14 @@ pub fn route() -> axum::routing::MethodRouter<AppState> {
 /// network/timeout) falls back to a local-only logout: logout must never hang
 /// on IdP reachability.
 ///
+/// A guest of this browser leaves too (R34): the next person at a shared computer finds neither.
+///
 /// The response carries `Cache-Control: no-store`. The default layout posts
 /// this form without Turbo (`data-turbo="false"`), so the page after it loads
 /// from scratch.
 async fn post(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let mut response = logout(&state, &headers).await;
+    crate::guests::leave(&state, &headers, &mut response).await;
     response
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));

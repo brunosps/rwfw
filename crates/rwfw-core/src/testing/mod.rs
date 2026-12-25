@@ -441,8 +441,14 @@ impl TestApp {
         use crate::authz::guests::{cookie_name, store};
         let caller = Location::caller();
         async move {
-            let target = store::Target::granted(self.state(), resource)
-                .unwrap_or_else(|error| panic!("{caller}: guest({email}): {error}"));
+            assert!(
+                self.config().guests().unwrap_or(false),
+                "{caller}: guest({email}): turn the guests on: .config(\"auth.guests\", true)"
+            );
+            let target = store::Target::of(resource);
+            if let Err(error) = target.check(self.state()) {
+                panic!("{caller}: guest({email}): {error}");
+            }
             let name = cookie_name(self.config());
             let token = crate::auth::random_token();
             let given = async {

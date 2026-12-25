@@ -274,7 +274,8 @@ pub fn cookie(config: &AppConfig, token: &str, seconds: i64) -> String {
     )
 }
 
-/// The app, for the layer: the module's router has no state. `RwfwApp::build` puts it.
+/// The app, for the layer: the module's router has no state. `RwfwApp::build` puts it in an app
+/// with `auth.guests` on.
 #[derive(Clone)]
 pub(crate) struct Door(pub(crate) AppState);
 
@@ -286,7 +287,8 @@ struct Marked;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Checked(pub(crate) Arc<AtomicBool>);
 
-/// `.guests()` on a group of routes: a guest's cookie counts on the routes added before it.
+/// `.guests()` on a group of routes: a guest's cookie counts on the routes added before it, in an
+/// app with `auth.guests` on.
 ///
 /// ```ignore
 /// Router::new()
@@ -323,7 +325,7 @@ async fn guests_middleware(
         .get::<Door>()
         .map(|door| door.0.clone());
     let Some(state) = state else {
-        // A router outside `RwfwApp`: nobody is a guest.
+        // `auth.guests` is off, or a router outside `RwfwApp`: nobody is a guest.
         return next.run(request).await;
     };
     if request.extensions().get::<Marked>().is_some() {
