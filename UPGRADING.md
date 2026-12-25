@@ -20,6 +20,9 @@ compatibility shim for one alpha when that is cheap; the section says when the s
    `assert_filter_matches_guest`.
 4. **`config::Links` built field by field takes `guest`.** `LinkKind` has the variant `Guest`.
 5. **`rwfw agents sync`** updates the skill `rwfw-auth`.
+6. **An app with SSO and `require_verified_email: false`:** whoever resets the password loses the link to a
+   provider that did not confirm the email, and links it again by signing in with the password and then
+   using the provider.
 
 For an app that turns `auth.guests` on:
 

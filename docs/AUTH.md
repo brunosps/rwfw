@@ -213,9 +213,10 @@ The login page shows "Forgot your password?" when `passwordReset` is in its cont
 4. `POST /auth/password/reset/{token}` checks the new password (8 characters at least, and the
    confirmation) before it spends the token, so a mistake comes back to the same page. Then, in one
    transaction: it spends the token, writes the hash, writes the mark if the account had none (the link
-   proved the mailbox), signs every session out, deletes the account's links (a pending change of email
-   too, but not the undo of one), writes `credentials_changed_at` and publishes `auth.sessions_revoked`.
-   An account that had a password gets `auth.password_changed`.
+   proved the mailbox), deletes the SSO identities whose provider did not confirm the email (since
+   0.1.0-alpha.35 also in an account that had the mark), signs every session out, deletes the account's
+   links (a pending change of email too, but not the undo of one), writes `credentials_changed_at` and
+   publishes `auth.sessions_revoked`. An account that had a password gets `auth.password_changed`.
 5. The sign-in limits of the email start over from this address, and the login page says "Your password
    was changed. Sign in with the new one." (or "Your password is set. Sign in with it.").
 

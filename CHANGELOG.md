@@ -29,6 +29,9 @@ on changes nothing. See [UPGRADING.md](UPGRADING.md).
 ### Changed
 
 - `rwfw_core::authz::Principal` has the variant `Guest`. It is `#[non_exhaustive]`. (R34)
+- A password set from a reset link deletes the SSO identities whose provider did not confirm the email, also
+  in an account whose email was already confirmed. Only an app with `require_verified_email: false` has them.
+  (R34)
 
 ### Fixed
 
