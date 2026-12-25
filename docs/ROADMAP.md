@@ -202,6 +202,12 @@ Avisos enviados:
 | 25/12/2026 | alpha.34 | `brunosps-neodrive` | alpha.34 no ar; os passos de cada versão desde a que o app usa |
 | 25/12/2026 | alpha.34 | `brunosps-vizzita` | alpha.34 no ar, só para informação; o NestJS fica |
 | 25/12/2026 | alpha.34 | clia-studio, TripHost e Coffrebox (sessões) | alpha.34 no ar; o TripHost deve atualizar na próxima versão dele; a correção do `budget` pedida pelo studio e o convidado sem conta ficam para a alpha.35 |
+| 25/12/2026 | alpha.35 | `brunosps-clia-wks` | alpha.35 no ar; a correção do `budget` pedida pelo studio e a da validação ao vivo na tela; `migrate`; convidado sem conta |
+| 25/12/2026 | alpha.35 | `brunosps-coffrebox` | alpha.35 no ar; `migrate`; as duas correções; convidado sem conta |
+| 25/12/2026 | alpha.35 | `brunosps-lettrebox` | alpha.35 no ar; os passos de cada versão desde a que o app usa |
+| 25/12/2026 | alpha.35 | `brunosps-neodrive` | alpha.35 no ar; os passos de cada versão desde a que o app usa |
+| 25/12/2026 | alpha.35 | `brunosps-vizzita` | alpha.35 no ar, só para informação; o NestJS fica |
+| 25/12/2026 | alpha.35 | clia-studio, TripHost e Coffrebox (sessões) | alpha.35 no ar; a correção da validação ao vivo vale para o TripHost e o studio; o convidado sem conta que o TripHost esperava |
 
 ## Ordem
 
@@ -506,6 +512,10 @@ Na mesma alpha também saíram:
 - a onda 6 vem antes do resto da onda 5: R33, R34 e R35, e depois R29 a R32;
 - o R38 corre em paralelo ao R33;
 - o R39 vem depois do R35.
+
+**Correção pequena para a próxima versão:** na validação ao vivo, depois de um envio recusado, digitar no campo não
+apaga o erro que veio do servidor; só sair do campo apaga. O conserto é no `typed()` do `precognition.js`, que cada app
+copia, e por isso pede um passo no UPGRADING.
 
 ### Onda 6 — identidade e acesso
 
