@@ -196,6 +196,12 @@ Avisos enviados:
 | 25/12/2026 | alpha.33 | `brunosps-neodrive` | alpha.33 no ar; `migrate`; páginas de erro em HTML, `code` no JSON, `t` e `app.locale` nos templates e na config; textos em pt-BR |
 | 25/12/2026 | alpha.33 | `brunosps-vizzita` | alpha.33 no ar, só para informação; o NestJS fica |
 | 25/12/2026 | alpha.33 | clia-studio e TripHost (sessões) | alpha.33 no ar, direto da 31; o TripHost esperava por ela para a etapa 4, e o `casca.rs` dele continua valendo; o link do acompanhante fica no app até o R34 |
+| 25/12/2026 | alpha.34 | `brunosps-clia-wks` | alpha.34 no ar; falhas de segurança do login por SSO e da troca de e-mail corrigidas, e o studio não é atingido; `migrate` (`auth_sessions`); login por link e convite sem senha |
+| 25/12/2026 | alpha.34 | `brunosps-coffrebox` | alpha.34 no ar; não é atingido pelas falhas corrigidas; não interromper a release em andamento |
+| 25/12/2026 | alpha.34 | `brunosps-lettrebox` | alpha.34 no ar; falhas de segurança do login corrigidas; `migrate`; login por link |
+| 25/12/2026 | alpha.34 | `brunosps-neodrive` | alpha.34 no ar; os passos de cada versão desde a que o app usa |
+| 25/12/2026 | alpha.34 | `brunosps-vizzita` | alpha.34 no ar, só para informação; o NestJS fica |
+| 25/12/2026 | alpha.34 | clia-studio, TripHost e Coffrebox (sessões) | alpha.34 no ar; o TripHost deve atualizar na próxima versão dele; a correção do `budget` pedida pelo studio e o convidado sem conta ficam para a alpha.35 |
 
 ## Ordem
 
