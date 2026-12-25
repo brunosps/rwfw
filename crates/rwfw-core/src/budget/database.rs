@@ -131,8 +131,9 @@ pub(crate) async fn take_slot(
     }
 }
 
-/// The slots below `n` that are missing (deleted by hand, lost in a crash, `n` that grew), made;
-/// `true` when some were.
+/// The slots below `n` that are missing (deleted by hand, lost in a crash, `n` that grew), made.
+/// `true` when another [`take_slot`] may find one: some were made, here or by another caller since
+/// the first try.
 pub(crate) async fn ensure_slots(
     store: &Store,
     name: &str,
@@ -141,19 +142,20 @@ pub(crate) async fn ensure_slots(
 ) -> Result<bool, DbErr> {
     let backend = store.backend();
     let slots = table(backend, "slots");
+    let now = store.now_sql();
     let n = i64::from(n);
     let count = sql!(
-        "SELECT count(*) AS n FROM {slots}
+        "SELECT count(*) AS n, count(CASE WHEN lease_until <= {now} THEN 1 END) AS free
+           FROM {slots}
           WHERE name = {name} AND partition = {partition} AND slot < {n}"
     )
     .one(store.db())
     .await?;
     let have: i64 = count.try_get("", "n")?;
     if have >= n {
-        return Ok(false);
+        return Ok(count.try_get::<i64>("", "free")? > 0);
     }
     // A slot made now counts as used now, so the cleanup leaves it for a week.
-    let now = store.now_sql();
     let insert = match backend {
         DatabaseBackend::Sqlite => sql!(
             "WITH RECURSIVE s(x) AS (SELECT 0 UNION ALL SELECT x + 1 FROM s WHERE x + 1 < {n})

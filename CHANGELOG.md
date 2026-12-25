@@ -30,6 +30,11 @@ Guests (R34, part 2). Nothing changes for an app that does not turn `auth.guests
 
 - `rwfw_core::authz::Principal` has the variant `Guest`. It is `#[non_exhaustive]`. (R34)
 
+### Fixed
+
+- The first callers of a budget with `concurrency` that come at once no longer get a false
+  `Reason::Concurrency` while a slot is free. The same happened after its idle slots were swept.
+
 ## 0.1.0-alpha.34 (2026-12-25)
 
 Sign in by a link in an email, part 1 of R34 ([docs/AUTH.md](docs/AUTH.md)), and what alpha.33 left pending. See
