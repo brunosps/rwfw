@@ -103,6 +103,12 @@ impl Logged {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         seen.len() < MAX_ROUTES_LOGGED && seen.insert(route.to_string())
     }
+
+    /// Whether to log a forgotten check of `route`. Outside the tests, which name it in the
+    /// answer: every time when it is a 500, which does not say why, else once per route.
+    fn wants(&self, mode: VerifyMode, route: &str) -> bool {
+        !mode.test && (mode.enforce || self.first(route))
+    }
 }
 
 async fn verify_middleware(
@@ -133,7 +139,7 @@ async fn verify_middleware(
     if marker.is_marked() || !forgot(&method, &route, &response) {
         return response;
     }
-    if !mode.test && logged.first(&format!("{method} {route}")) {
+    if logged.wants(mode, &format!("{method} {route}")) {
         tracing::error!(
             target: "rwfw::authz",
             %method,
@@ -358,6 +364,17 @@ mod tests {
             call(&app, Method::GET, "/missing").await.0,
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[test]
+    fn a_500_is_logged_every_time_and_the_rest_once() {
+        let mode = |test, enforce| VerifyMode { test, enforce };
+        let logged = Logged::default();
+        assert!(logged.wants(mode(false, false), "GET /a"));
+        assert!(!logged.wants(mode(false, false), "GET /a"));
+        assert!(logged.wants(mode(false, true), "GET /a"));
+        assert!(logged.wants(mode(false, true), "GET /a"));
+        assert!(!logged.wants(mode(true, true), "GET /b"));
     }
 
     #[tokio::test]

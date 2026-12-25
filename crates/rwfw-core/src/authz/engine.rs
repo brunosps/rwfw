@@ -726,9 +726,9 @@ impl Authz {
                         }
                     }
                 }
-                // No one, in a column that may keep the id in another form (a UUID as text): not
-                // a proof that the group is empty.
-                if members.is_empty() && any {
+                // No one: the group lost its last member, or a column keeps the id in another
+                // form (a UUID as text). Whoever it was, we cannot name them.
+                if members.is_empty() {
                     crate::streams::recheck_all(&self.state.bus, db).await?;
                     return Ok(());
                 }

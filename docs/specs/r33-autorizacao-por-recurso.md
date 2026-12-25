@@ -206,7 +206,8 @@ channels.channel("projects.{id}", rules::can_on::<Project>(ProjectAction::View, 
   - `authz.grant(&db, user, &r, papel) -> bool` e `authz.revoke(..) -> bool` dizem se mudou, só funcionam na tabela do
     framework e gravam o tenant do recurso, nunca o do escopo;
   - `authz.changed(&db, Change::User(u) | Change::Group(g))` é para quem grava na própria tabela;
-  - um grupo com mais de 500 membros publica `recheck_all`, e um menor publica um `recheck_user` por membro;
+  - um grupo com mais de 500 membros publica `recheck_all`, e um menor publica um `recheck_user` por membro; sem nenhum
+    membro publica `recheck_all`. Quem saiu do grupo não está mais na lista: o app avisa essa pessoa com `Change::User`;
   - no Postgres o aviso sai com o commit; no SQLite não é atômico com a escrita;
   - `authz.forget(&db, &r)` apaga os vínculos de um recurso apagado na tabela do framework.
 

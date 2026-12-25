@@ -868,6 +868,10 @@ With the app's own table, write it as always and then tell the framework, so ope
 authz.changed(&tx, Change::User(user_id)).await?;   // or Change::group(group_id)
 ```
 
+`Change::group` tells the people who are in the group at that moment, so it is for a role given to the group
+or taken from it. When someone leaves the group, tell them with `Change::User`: the group's list no longer has
+them, and their open pages would keep the access until the next periodic check (`streams.recheck_secs`).
+
 With `Memberships::framework()`, `authz.grant(&db, user, &vault, VaultRole::Member)` and `authz.revoke(..)`
 write the row and tell the open pages, and say whether anything changed. The row keeps the resource's tenant
 (`Resource::tenant`), never the request's. `authz.forget(&db, &vault)` removes the rows of a deleted

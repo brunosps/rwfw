@@ -44,7 +44,8 @@ Authorization by resource (R33, [docs/AUTH.md](docs/AUTH.md)), and messages by l
 ### Changed
 
 - A browser gets an HTML page where it got JSON or plain text on an error (UPGRADING).
-- The JSON of every `AppError` has a `code` next to `error`. The CSRF refusal of a request that wants JSON is JSON,
+- The JSON of every `AppError` has a `code` next to `error`, and so has the 403 of an unconfirmed email
+  (`email_not_confirmed`). The CSRF refusal of a request that wants JSON is JSON,
   with the code `csrf`, where it was `text/plain` (UPGRADING). (R38)
 - A validation `message` of the form of a key (`a.b`) is looked up in the catalog (UPGRADING).
 - `Envelope::subject` drops NUL (a line break already became a space).

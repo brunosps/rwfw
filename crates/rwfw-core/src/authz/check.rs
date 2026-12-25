@@ -131,7 +131,9 @@ impl std::fmt::Debug for Authz {
 #[non_exhaustive]
 pub enum Change {
     User(Uuid),
-    /// A group, by its id as a bind parameter.
+    /// A group, by its id as a bind parameter: the people who are in it when this is called, or
+    /// everyone when it finds none. Whoever has just left it is no longer there: name them with
+    /// [`Change::User`].
     Group(sea_orm::Value),
 }
 

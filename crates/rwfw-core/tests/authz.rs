@@ -437,6 +437,7 @@ impl Module for Ac {
             .route("/cache-fresh", post(cache_fresh))
             .route("/group-changed", post(group_changed))
             .route("/group-text-changed", post(group_text_changed))
+            .route("/group-emptied", post(group_emptied))
             .route("/txn/{id}", get(in_a_transaction))
             .route(
                 "/vault/{tenant}/{id}/grant/{user}/{role}",
@@ -896,6 +897,15 @@ async fn group_changed(authz: Authz, db: ScopedDb) -> Result<Json<Value>, AppErr
 /// The same group in the form its column does not hold.
 async fn group_text_changed(authz: Authz, db: ScopedDb) -> Result<Json<Value>, AppError> {
     authz.changed(&db, Change::group(G1.to_string())).await?;
+    Ok(Json(json!(true)))
+}
+
+/// The last members leave the group: its list is empty when the change is told.
+async fn group_emptied(authz: Authz, db: ScopedDb) -> Result<Json<Value>, AppError> {
+    sql!("DELETE FROM ac_group_members WHERE group_id = {G1}")
+        .execute(&db)
+        .await?;
+    authz.changed(&db, Change::group(G1)).await?;
     Ok(Json(json!(true)))
 }
 
@@ -1464,6 +1474,12 @@ async fn a_change_of_a_group_tells_its_members_and_no_one_else(app: TestApp) {
 #[rwfw_macros::test(app = app)]
 async fn a_change_of_a_group_no_table_can_find_tells_everyone(app: TestApp) {
     assert_eq!(told_by(&app, "/ac/group-text-changed").await, ["*"]);
+}
+
+/// Nobody left to name: those who were in the group still have pages open.
+#[rwfw_macros::test(app = app)]
+async fn a_change_of_a_group_that_lost_everyone_tells_everyone(app: TestApp) {
+    assert_eq!(told_by(&app, "/ac/group-emptied").await, ["*"]);
 }
 
 #[rwfw_macros::test(app = app)]
