@@ -439,7 +439,7 @@ async fn status_only_reads(app: TestApp) {
             .iter()
             .all(|status| status.state == MigrationState::Pending)
     );
-    assert_eq!(statuses.len(), 15);
+    assert_eq!(statuses.len(), 16);
     assert!(
         statuses
             .iter()

@@ -580,7 +580,9 @@ pub(super) mod tests {
 
     #[test]
     fn the_cookie_is_read_by_its_whole_name() {
-        let config = AppConfig::for_test("sqlite::memory:").unwrap();
+        let config = AppConfig::for_test("sqlite::memory:")
+            .and_then(|config| config.with_override("env", "production"))
+            .unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(
             axum::http::header::COOKIE,
