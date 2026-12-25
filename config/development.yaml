@@ -27,6 +27,8 @@ auth:
   # "Send me a link to sign in". Without password_login, invites sign in by their link.
   # login_link: true
   # login_link_ttl: 900
+  # A guest opens one resource by a link in an email (`rwfw docs auth`, "Guests").
+  # guests: true
   oidc:
     redirect_base_url: "http://localhost:3000"
     providers: {}

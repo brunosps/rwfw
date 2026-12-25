@@ -2,7 +2,7 @@
 //! nothing: a mail client's link reader opens it too. The POST spends it and opens the access in the
 //! browser that sent it, which goes to the page of the invite.
 //!
-//! - A browser that has the access goes straight to that page.
+//! - A browser that has the access goes straight to that page, and spends nothing.
 //! - A link used or late, while the grant lives, offers a new one to the email of the grant, masked:
 //!   the mail may have been forwarded. A grant that ended answers as a link that never was.
 //! - With another account signed in the page shows both, and the person picks: go on as a guest with
@@ -68,6 +68,14 @@ fn used(v: View, asked: &Asked, grant: &Grant) -> Response {
     )
 }
 
+/// The access is open: the page of the invite.
+fn opened(json: bool, to: &str) -> Response {
+    if json {
+        return pages::json(StatusCode::OK, json!({ "status": "open", "opens": to }));
+    }
+    Redirect::to(to).into_response()
+}
+
 async fn get(
     _on: GuestsOn,
     State(state): State<AppState>,
@@ -83,16 +91,11 @@ async fn get(
     let grant = &link.grant;
     let other = session.user().filter(|user| !guests::is_for(grant, user));
     let browser = guests::of_browser(&state, &headers).await?;
-    if other.is_none() && browser.live.iter().any(|open| open.id == grant.id) {
-        if asked.json {
-            return Ok(pages::json(
-                StatusCode::OK,
-                json!({ "status": "open", "opens": grant.opens }),
-            ));
-        }
-        return Ok(Redirect::to(&grant.opens).into_response());
+    let is_open = browser.live.iter().any(|open| open.id == grant.id);
+    if is_open && other.is_none() {
+        return Ok(opened(asked.json, &grant.opens));
     }
-    if !link.live {
+    if !is_open && !link.live {
         return Ok(used(v, &asked, grant));
     }
     let title = plain(&grant.title);
@@ -126,7 +129,7 @@ async fn get(
 }
 
 /// POST: count, spend the link and open the access; with `sign_out=1`, the account of this browser
-/// signs out in the same transaction.
+/// signs out in the same transaction. A browser that has the access keeps it, and spends nothing.
 #[allow(clippy::too_many_arguments)]
 async fn post(
     _on: GuestsOn,
@@ -141,23 +144,31 @@ async fn post(
 ) -> Result<Response, AppError> {
     let leaving = input.sign_out.as_deref() == Some("1");
     let sign_out = session.token().filter(|_| leaving);
-    match guests::open(&state, &headers, &raw, sign_out).await? {
-        Access::Nothing => Ok(invalid(v, asked.json)),
-        Access::Used(grant) => Ok(used(v, &asked, &grant)),
-        Access::Open { cookie, to } => {
-            let mut response = if asked.json {
-                pages::json(StatusCode::OK, json!({ "status": "open", "opens": to }))
-            } else {
-                Redirect::to(&to).into_response()
-            };
-            rwfw_core::auth::append_set_cookie(&mut response, cookie);
-            if sign_out.is_some() {
-                rwfw_core::auth::append_set_cookie(
-                    &mut response,
-                    rwfw_core::auth::expired_session_cookie(),
-                );
-            }
-            Ok(response)
+    let Some(link) = guests::of_token(&state, &raw).await? else {
+        return Ok(invalid(v, asked.json));
+    };
+    let browser = guests::of_browser(&state, &headers).await?;
+    let mut response = if browser.live.iter().any(|open| open.id == link.grant.id) {
+        if let Some(session) = sign_out {
+            guests::end_session(&state, &state.db, session).await?;
         }
+        opened(asked.json, &link.grant.opens)
+    } else {
+        match guests::open(&state, &headers, &raw, sign_out).await? {
+            Access::Nothing => return Ok(invalid(v, asked.json)),
+            Access::Used(grant) => return Ok(used(v, &asked, &grant)),
+            Access::Open { cookie, to } => {
+                let mut response = opened(asked.json, &to);
+                rwfw_core::auth::append_set_cookie(&mut response, cookie);
+                response
+            }
+        }
+    };
+    if sign_out.is_some() {
+        rwfw_core::auth::append_set_cookie(
+            &mut response,
+            rwfw_core::auth::expired_session_cookie(),
+        );
     }
+    Ok(response)
 }

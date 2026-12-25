@@ -223,6 +223,10 @@ name = "authz_harness"
 required-features = ["testing"]
 
 [[test]]
+name = "guests"
+required-features = ["testing"]
+
+[[test]]
 name = "i18n_texts"
 required-features = ["testing"]
 

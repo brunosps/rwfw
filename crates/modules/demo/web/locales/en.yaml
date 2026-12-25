@@ -186,6 +186,12 @@ demo:
     the_project: "The project"
     prototypes: "Prototypes"
     no_prototype: "No prototype you may see."
+    guests: "Guests"
+    guests_intro: "A guest opens this project by a link in an email, and may only view it."
+    guest_email: "Email"
+    invite: "Invite"
+    revoke: "Revoke"
+    no_guest: "Nobody was invited."
 
   refresh:
     title: "Morph refresh"

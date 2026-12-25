@@ -309,6 +309,16 @@ impl AuthConfig {
                  limits of the requests"
             );
         }
+        // `guests::link` makes its token from the secret: without one, whoever reads the log could.
+        if auth.guests
+            && config.secret_key().is_none()
+            && !matches!(config.env().as_str(), "development" | "test")
+        {
+            anyhow::bail!(
+                "auth.guests needs RWFW_SECRET_KEY outside development and test: the links in the \
+                 app's own mails are made with it"
+            );
+        }
         Ok(())
     }
 
@@ -818,6 +828,22 @@ mod tests {
         assert!(with("/a/{token}/{token}").is_err());
         assert!(with("//evil.example/{token}").is_err());
         assert!(with("javascript:{token}").is_err());
+    }
+
+    #[test]
+    fn the_guests_ask_for_the_secret_outside_development() {
+        let with = |env: &str, secret: &str| {
+            let config = config()
+                .with_override("env", env)
+                .and_then(|c| c.with_override("secret_key", secret))
+                .and_then(|c| c.with_override("auth.guests", true))
+                .unwrap();
+            AuthConfig::check(&config)
+        };
+        assert!(with("staging", "").is_err());
+        assert!(with("staging", "s3cret").is_ok());
+        assert!(with("development", "").is_ok());
+        assert!(with("test", "").is_ok());
     }
 
     #[test]

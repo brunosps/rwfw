@@ -497,9 +497,10 @@ fn sweep_later(state: &AppState) {
     });
 }
 
-/// The link of `token` did not arrive.
+/// The link of `token` did not arrive: it is not among the live ones any more, and still counts in
+/// the day's.
 pub(crate) async fn undelivered(conn: &impl ConnectionTrait, token: &str) -> Result<(), DbErr> {
-    store::drop_link(conn, &token_hash(token)).await
+    store::give_up(conn, &token_hash(token)).await
 }
 
 /// Close the links and the accesses of the grants with this account behind: a reset of its password,
@@ -594,11 +595,8 @@ pub(crate) async fn open(
     )
     .await?;
     let opened = store::opened(&txn, &new).await?;
-    if let Some(session) = sign_out
-        && let Some(user_id) = rwfw_core::auth::delete_session(&txn, session).await?
-    {
-        let message = rwfw_core::bus::Message::new(rwfw_core::streams::SIGNED_OUT, user_id);
-        state.bus.publish_in(&txn, message).await?;
+    if let Some(session) = sign_out {
+        end_session(state, &txn, session).await?;
     }
     txn.commit().await?;
     tracing::info!(grant_id = %grant.id, "A guest opened their access");
@@ -617,6 +615,19 @@ pub(crate) async fn open(
         cookie,
         to: grant.opens,
     })
+}
+
+/// Sign out the account of the session `token`, and tell its open pages.
+pub(crate) async fn end_session(
+    state: &AppState,
+    conn: &impl ConnectionTrait,
+    token: &str,
+) -> Result<(), AppError> {
+    if let Some(user_id) = rwfw_core::auth::delete_session(conn, token).await? {
+        let message = rwfw_core::bus::Message::new(rwfw_core::streams::SIGNED_OUT, user_id);
+        state.bus.publish_in(conn, message).await?;
+    }
+    Ok(())
 }
 
 /// "Send me a new link", by the guest. With [`tokens::LIVE`] links alive nothing goes, and the answer

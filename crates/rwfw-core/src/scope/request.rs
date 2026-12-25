@@ -143,7 +143,7 @@ pub(crate) async fn resolve(parts: &mut Parts, state: &AppState) -> Result<Scope
         None => user_scope(parts.extensions.get::<CurrentUser>()),
     };
     let scope = match parts.extensions.get::<Arc<GuestAccess>>() {
-        Some(guest) => scope.of_guest(guest.ticket_owner()),
+        Some(guest) => scope.of_guest(guest.ticket_owner(&state.config)),
         None => scope,
     };
     parts.extensions.insert(ResolvedScope(scope.clone()));

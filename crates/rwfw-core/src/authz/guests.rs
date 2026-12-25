@@ -186,11 +186,13 @@ impl GuestAccess {
         }
     }
 
-    /// Whose upload tickets these are: the same through every link the email opens.
-    pub(crate) fn ticket_owner(&self) -> String {
+    /// Whose upload tickets these are: the same through every link the email opens. A keyed digest,
+    /// which a list of emails does not reverse.
+    pub(crate) fn ticket_owner(&self, config: &AppConfig) -> String {
+        let key = self.grants[0].email_key();
         format!(
             "guest:{}",
-            crate::auth::token_hash(&self.grants[0].email_key())
+            crate::auth::keyed_hash(config, "auth.guest.ticket", &key)
         )
     }
 
@@ -283,9 +285,19 @@ pub(crate) struct Door(pub(crate) AppState);
 #[derive(Clone, Copy)]
 struct Marked;
 
-/// Whether a check of a resource ran, for a guest: what `anyone`, `can("x")` and `skip` do not set.
+/// What the checks of a request with a guest did, for the layer.
+#[derive(Debug, Default)]
+pub(crate) struct Checks {
+    /// A check of a resource ran: what `anyone`, `can("x")` and `skip` do not set.
+    pub(crate) ran: AtomicBool,
+    /// One refused a resource that a live grant sees: the refusal is of that grant, and not of an
+    /// access that ended.
+    pub(crate) refused: AtomicBool,
+}
+
+/// [`Checks`], in the request's extensions.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Checked(pub(crate) Arc<AtomicBool>);
+pub(crate) struct Checked(pub(crate) Arc<Checks>);
 
 /// `.guests()` on a group of routes: a guest's cookie counts on the routes added before it, in an
 /// app with `auth.guests` on.
@@ -301,7 +313,8 @@ pub(crate) struct Checked(pub(crate) Arc<AtomicBool>);
 ///   too. `skip`, `anyone` and `can("x")` do not count.
 /// - The answers to a guest go out with `Cache-Control: private, no-store`.
 /// - Whoever comes with neither an account nor a cookie goes to `/auth/guest` instead of the login,
-///   and so does whoever comes with an access past its days, who may ask for a new link there.
+///   and so does whoever comes with an access past its days, who may ask for a new link there. A
+///   refusal on what another access, still live, sees goes out as it is.
 pub trait Guests {
     fn guests(self) -> Self;
 }
@@ -379,13 +392,14 @@ async fn guests_middleware(
     let mut response = next.run(request).await;
 
     let nobody = !someone && access.is_none();
-    if door.browser && ((nobody && asks_to_sign_in(&response)) || (expired && refuses(&response))) {
+    let ended = expired && !checked.0.refused.load(Ordering::Relaxed);
+    if door.browser && ((nobody && asks_to_sign_in(&response)) || (ended && refuses(&response))) {
         return to_the_door(&door.back, response);
     }
     if access.is_none() {
         return response;
     }
-    if !checked.0.load(Ordering::Relaxed) && forgot(&method, &route, &response) {
+    if !checked.0.ran.load(Ordering::Relaxed) && forgot(&method, &route, &response) {
         if !mode.test && logged.first(&format!("{method} {route}")) {
             tracing::error!(
                 target: "rwfw::authz",
@@ -547,8 +561,10 @@ pub(super) mod tests {
         let first = access(vec![grant(1, "1", "reader")]);
         let mut again = grant(2, "2", "reader");
         again.email = "ana@example.COM".into();
-        assert_eq!(first.ticket_owner(), access(vec![again]).ticket_owner());
-        assert!(!first.ticket_owner().contains("example"), "no email in it");
+        let config = AppConfig::for_test("sqlite::memory:").unwrap();
+        let owner = first.ticket_owner(&config);
+        assert_eq!(owner, access(vec![again]).ticket_owner(&config));
+        assert!(!owner.contains("example"), "no email in it");
     }
 
     #[test]

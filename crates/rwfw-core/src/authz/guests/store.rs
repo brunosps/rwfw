@@ -339,12 +339,13 @@ pub async fn of_user(db: &impl ConnectionTrait, user: Uuid) -> Result<Vec<Uuid>,
 }
 
 /// Delete every grant on `target`, revoked too, with the name and the email. The links stay a day
-/// without them, for the limits.
+/// without them, for the limits. The grants are locked before their links, as every flow does.
 pub async fn forget(db: &impl ConnectionTrait, target: &Target) -> Result<u64, DbErr> {
     let (tenant, kind, id) = (&target.tenant, target.kind, &target.id);
+    let lock = for_update(db);
     let ids: Vec<Uuid> = sql!(
         "SELECT id FROM rwfw_grants WHERE tenant_id = {tenant} AND resource_kind = {kind} \
-         AND resource_id = {id}"
+         AND resource_id = {id} ORDER BY id{lock:raw}"
     )
     .all(db)
     .await?
@@ -440,11 +441,15 @@ pub async fn use_up(db: &impl ConnectionTrait, grant: Uuid) -> Result<(), DbErr>
     Ok(())
 }
 
-/// The link of `hash` did not arrive: it goes.
-pub async fn drop_link(db: &impl ConnectionTrait, hash: &str) -> Result<(), DbErr> {
-    sql!("DELETE FROM rwfw_grant_links WHERE token_hash = {hash} AND used_at IS NULL")
-        .execute(db)
-        .await?;
+/// The link of `hash` did not arrive: it counts as used, and stays for the limits.
+pub async fn give_up(db: &impl ConnectionTrait, hash: &str) -> Result<(), DbErr> {
+    let now = Sql::now();
+    sql!(
+        "UPDATE rwfw_grant_links SET used_at = {now} WHERE token_hash = {hash} \
+         AND used_at IS NULL"
+    )
+    .execute(db)
+    .await?;
     Ok(())
 }
 

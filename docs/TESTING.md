@@ -221,6 +221,21 @@ app.get("/vaults/7").await.assert_ok();
   on a row, which is what a `refine` without its `refine_sql` does. `assert_filter_matches_in::<Vault>(&app,
   tenant, ..)` is for a type whose resources have a tenant.
 
+### Guests
+
+```rust
+let grant = app.guest(&quote, QuoteRole::Filler).await;
+app.get("/quotes/42/form").await.assert_ok();
+assert_filter_matches_guest::<Quote>(&app, &[grant], None, QuoteAction::Fill).await;
+```
+
+- It needs `.config("auth.guests", true)`. `app.guest(&resource, role)` gives a grant to
+  `guest@example.com` and puts its access in the jar, as if the link had been opened. It sends no mail.
+  `app.guest_as(email, &resource, role)` uses another email. A second call adds to the same cookie.
+- The route has to be under `.guests()`. With an account signed in too, the account answers first.
+- `assert_filter_matches_guest` (`rwfw_core::authz::testing`) compares `filter` and `find` for the grants
+  given. Its third argument is an account signed in with them, or `None`.
+
 `rwfw docs auth` has the policies themselves.
 
 ## Asserts

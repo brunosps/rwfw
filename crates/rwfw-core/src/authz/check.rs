@@ -12,7 +12,7 @@ use sea_orm::ConnectionTrait;
 use uuid::Uuid;
 
 use super::engine::{Refusal, Voice, decide};
-use super::guests::GuestAccess;
+use super::guests::{Checks, GuestAccess};
 use super::query::RootId;
 use super::{Actor, AuthzId, IdKind, Load, Named, Policy, Principal, Registration};
 use crate::app::AppState;
@@ -108,7 +108,7 @@ pub struct Authz {
     /// too, it answers where no role of the account does.
     pub(crate) guest: Option<Arc<GuestAccess>>,
     /// Set by a check of a resource, for the guests' layer.
-    pub(crate) guest_marker: Option<Arc<AtomicBool>>,
+    pub(crate) guest_marker: Option<Arc<Checks>>,
     /// A user who still has to confirm the email: refused as `pending_refusal` does.
     pub(crate) pending: bool,
     /// How many times the roles were read from the database, for the tests of "one query per
@@ -211,8 +211,11 @@ impl Authz {
     /// A check of a resource: it marks the request for `verify_authorized` and for the guests'
     /// layer.
     pub(crate) fn mark(&self) {
-        for marker in [&self.marker, &self.guest_marker].into_iter().flatten() {
+        if let Some(marker) = &self.marker {
             marker.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(checks) = &self.guest_marker {
+            checks.ran.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
 

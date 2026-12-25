@@ -400,7 +400,10 @@ impl Mailable for GuestInvite {
         }
     }
 
-    async fn failed(self, ctx: &MailContext, _failure: MailFailure) -> Result<(), MailError> {
+    async fn failed(self, ctx: &MailContext, failure: MailFailure) -> Result<(), MailError> {
+        if failure.maybe_delivered() {
+            return Ok(());
+        }
         crate::guests::undelivered(ctx.db(), &self.token)
             .await
             .map_err(MailError::msg)

@@ -85,6 +85,10 @@ impl<R: Named> Voice<R> {
         }
     }
 
+    fn is_guest(&self) -> bool {
+        matches!(self.actor, Actor::Guest(_))
+    }
+
     /// Whether a role allows `action`, or the global admin passes it.
     fn passes<P: Policy<Role = R>>(&self, action: P::Action) -> bool {
         (self.who.is_admin() && P::admin_passes(action))
@@ -599,7 +603,16 @@ impl Authz {
     ) -> Result<Actor, AppError> {
         self.someone()?;
         let voices = self.voices(db, resource).await?;
-        Ok(decide(resource, &voices, action)?.actor.clone())
+        let decided = decide(resource, &voices, action).map(|voice| voice.actor.clone());
+        if decided.is_err()
+            && let Some(checks) = &self.guest_marker
+            && voices
+                .iter()
+                .any(|voice| voice.is_guest() && voice.passes::<P>(P::VIEW))
+        {
+            checks.refused.store(true, Ordering::Relaxed);
+        }
+        decided.map_err(AppError::from)
     }
 
     pub(crate) async fn find_impl<P: Load>(

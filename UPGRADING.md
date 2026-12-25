@@ -3,6 +3,33 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.34 → 0.1.0-alpha.35
+
+### Guests (R34, part 2)
+
+`auth.guests` is off by default, and nothing changes for an app that leaves it off
+([docs/AUTH.md](docs/AUTH.md#guests)).
+
+1. **Run `migrate`** (core `202612250001`, three tables: `rwfw_grants`, `rwfw_grant_links` and
+   `rwfw_guest_sessions`).
+2. **`rwfw_core::authz::Principal` has the variant `Guest`.** The enum is `#[non_exhaustive]`, so a `match`
+   of the app already has a `_` arm and still compiles. A guest falls in that arm: check that the arm
+   refuses, and does not treat whoever falls in it as a user. A guest only appears on a route with
+   `.guests()`.
+3. **`TestApp` has `guest` and `guest_as`**, and `rwfw_core::authz::testing` has
+   `assert_filter_matches_guest`.
+4. **`config::Links` built field by field takes `guest`.** `LinkKind` has the variant `Guest`.
+5. **`rwfw agents sync`** updates the skill `rwfw-auth`.
+
+For an app that turns `auth.guests` on:
+
+- It needs a mail transport, `app.url`, a worker on the `mail` queue, and `RWFW_SECRET_KEY` in every
+  environment but development and test.
+- A desktop shell of `rwfw new app --tauri` sends no mail: add `.with_override("auth.guests", false)?` to
+  its `main.rs`.
+- Keep the paths under `/auth/guest/` out of the proxy's logs: they carry the token.
+- A grant does not follow the roles of the account: revoke in the transaction that takes the person out.
+
 ## 0.1.0-alpha.33 → 0.1.0-alpha.34
 
 ### Link by email, part 1 (R34)

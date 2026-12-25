@@ -18,6 +18,9 @@ auth:
   invites: true              # passa a valer também sem senha, com login_link
   guest_link_ttl: 259200     # 3 dias, de 3600 a 604800
   guest_session_ttl: 604800  # 7 dias, de 3600 a 2592000
+  guests: true               # desligado por padrão
+  guest_links_per_email: 10     # por dia, de 1 a 1000
+  guest_links_per_inviter: 200  # por dia, de 1 a 100000
 ```
 
 ```rust
@@ -45,10 +48,10 @@ Router::new().route("/participacoes/{id}", get(show).post(fill)).guests()
 async fn fill(authz: Authz, db: ScopedDb, Path(id): Path<Uuid>) -> Result<Html<String>, AppError> {
     let p = authz.find::<Participation>(&db, id, ParticipationAction::Fill).await?;
     let actor = authz.actor(&db, &p, ParticipationAction::Fill).await?;
-    // Actor::User(id) ou Actor::Guest { grant, email, name, user }
+    // Actor::User(id) ou Actor::Guest(Guest { grant, email, name, account })
 }
 
-guests::revoke(&state, &tx, grant.id).await?; // a requisição seguinte já nega
+guests::revoke(&tx, grant.id).await?; // a requisição seguinte já nega
 ```
 
 - **Login por link.** Quem tem conta pede um link, abre o e-mail e aperta um botão. Vale 15 minutos e uma vez.
@@ -89,6 +92,8 @@ Escolhas do agente, com o motivo. Cada uma pode mudar antes da publicação.
 - **Limites:** os números da tabela da parte 1, 10 convites por dia por caixa e 200 por quem convida, e a concessão de
   até 365 dias.
 - **O convite do clia studio e o link do comprador do TripHosts ficam nos apps.**
+- **A chave `auth.guests` existe** porque o e-mail do convite precisa saber no boot se está ligado. Ligada, pede
+  `RWFW_SECRET_KEY` em todo ambiente que não seja desenvolvimento ou teste.
 
 ## O que acontece hoje
 
@@ -253,8 +258,8 @@ concessão. Quem decide os 7 dias é a linha do acesso.
 
 - `GET /auth/guest/{token}` mostra o título, o e-mail convidado e o botão "Abrir". `POST` gasta, grava o cookie e leva
   ao `opens`. Se aquele navegador já tem o acesso, e não há conta de outra pessoa logada, o link só leva ao recurso, sem
-  gastar.
-- **Link usado ou vencido, concessão viva:** "Mandar um link novo para a***@example.com". Vai sempre ao e-mail
+  gastar. Com outra conta logada, mostra as duas, também sem gastar.
+- **Link usado ou vencido, concessão viva:** responde 410. "Mandar um link novo para a***@example.com". Vai sempre ao e-mail
   gravado, nunca a um digitado. No máximo 3 links vivos, 3 pedidos por hora e 10 por dia por concessão.
 - **Conta de outra pessoa logada:** a página mostra as duas e oferece "Abrir e continuar na conta" ou "Sair da conta e
   abrir como ana@example.com".
@@ -342,7 +347,7 @@ Dentro dele, quando há um convidado:
 ## Harness
 
 - `app.sign_in_by_link(email)` percorre o pedido, o e-mail e o botão.
-- `app.guest(&recurso, papel)` cria a concessão e devolve um cliente com o cookie.
+- `app.guest(&recurso, papel)` cria a concessão, põe o cookie no cliente do teste e devolve a concessão.
 - `assert_filter_matches_guest` compara o filtro e a checagem para convidados, com e sem conta.
 
 ## Fora do R34
