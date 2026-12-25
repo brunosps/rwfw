@@ -15,6 +15,7 @@ use rwfw_core::app::AppState;
 use rwfw_core::auth::CurrentUser;
 use rwfw_core::bus::Message;
 use rwfw_core::error::AppError;
+use rwfw_core::i18n::{self, Locale};
 use rwfw_core::jobs::{Job, JobContext, JobError, JobId, JobState, job};
 use rwfw_core::mail::Address;
 use rwfw_core::scope::ScopedDb;
@@ -37,6 +38,9 @@ pub struct ExportDemo {
     /// An address without an account: `demo.export_ready` by mail alone.
     #[serde(default)]
     pub notify: Option<Address>,
+    /// The language of who asked, for what the end tells them; `app.locale` without one.
+    #[serde(default)]
+    pub locale: Option<String>,
 }
 
 #[job(name = "demo.export", timeout = "1m", attempts = 3)]
@@ -91,7 +95,15 @@ impl Job for ExportDemo {
             user: self.user,
             notify: self.notify,
         };
-        ctx.state().dispatch(ctx.db(), finished).await?;
+        // A job has no request: it speaks the language of who asked, and so do the notification
+        // its listener sends and the mail of that one.
+        let locale = match &self.locale {
+            Some(tag) => ctx.state().locale_for(tag),
+            None => ctx.state().default_locale(),
+        };
+        locale
+            .scope(ctx.state().dispatch(ctx.db(), finished))
+            .await?;
         Ok(())
     }
 }
@@ -101,6 +113,7 @@ impl Job for ExportDemo {
 pub async fn start(
     State(state): State<AppState>,
     db: ScopedDb,
+    locale: Locale,
     user: Option<Extension<CurrentUser>>,
 ) -> Result<Redirect, AppError> {
     let rows: u32 = 100;
@@ -108,6 +121,7 @@ pub async fn start(
         rows,
         user: user.map(|Extension(user)| user.id),
         notify: None,
+        locale: Some(locale.tag().to_string()),
     };
     let enqueued = state.jobs.enqueue_in(&db, export).await?;
     let id = enqueued
@@ -129,6 +143,7 @@ pub async fn start(
 pub async fn show(
     State(state): State<AppState>,
     v: View,
+    locale: Locale,
     Path(id): Path<i64>,
 ) -> Result<Response, AppError> {
     let Some(row) = sql!(
@@ -157,21 +172,21 @@ pub async fn show(
         None => None,
     };
     let status = match state.jobs.status_in(&state.db, JobId(id)).await? {
-        None => "gone",
+        None => i18n::key!("demo.exports.status.gone"),
         Some(job) => match job.state() {
-            JobState::Scheduled | JobState::Available => "queued",
-            JobState::Running => "running",
-            JobState::Completed => "done",
-            JobState::Dead => "dead",
-            JobState::Cancelled => "cancelled",
-            _ => "unknown",
+            JobState::Scheduled | JobState::Available => i18n::key!("demo.exports.status.queued"),
+            JobState::Running => i18n::key!("demo.exports.status.running"),
+            JobState::Completed => i18n::key!("demo.exports.status.done"),
+            JobState::Dead => i18n::key!("demo.exports.status.dead"),
+            JobState::Cancelled => i18n::key!("demo.exports.status.cancelled"),
+            _ => i18n::key!("demo.exports.status.unknown"),
         },
     };
     Ok(v.render(
         "demo/exports/show",
         serde_json::json!({
             "export": { "id": id, "rows": rows, "percent": percent },
-            "status": status,
+            "status": locale.t(status),
             "download": download,
         }),
     )

@@ -8,6 +8,7 @@ use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::client_ip::ClientIp;
 use rwfw_core::error::AppError;
+use rwfw_core::i18n::{self, Locale};
 use rwfw_core::view::{RedirectExt, View};
 use rwfw_macros::route;
 use serde_json::json;
@@ -40,6 +41,7 @@ async fn post(
     State(state): State<AppState>,
     ip: ClientIp,
     asked: Asked,
+    locale: Locale,
     input: ForgotPasswordInput,
 ) -> Result<Response, AppError> {
     if let Err(refused) =
@@ -77,11 +79,11 @@ async fn post(
             json!({ "status": "accepted" }),
         ));
     }
-    let works_for = crate::mail::works_for(config.password_reset_ttl as i64);
+    let works_for = crate::mail::works_for_in(&locale, config.password_reset_ttl as i64).text;
     Ok(
-        Redirect::to(&route!("/auth/password/forgot")).with_success(format!(
-            "If an account uses this email, we sent a link to reset its password. The link \
-             works for {works_for}."
+        Redirect::to(&route!("/auth/password/forgot")).with_success(locale.t_with(
+            i18n::key!("auth.flash.reset_sent"),
+            &[("works_for", &works_for)],
         )),
     )
 }

@@ -1,0 +1,9 @@
+# The bell of the notifications.
+rwfw:
+  bell:
+    label: "Notifications"
+    label_new:
+      one: "Notifications: {badge} new"
+      other: "Notifications: {badge} new"
+    mark_all_read: "Mark all as read"
+    empty: "No notifications."

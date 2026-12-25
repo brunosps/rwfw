@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use rwfw_core::app::AppState;
 use rwfw_core::client_ip::ClientIp;
 use rwfw_core::error::{AppError, ValidationFailed};
+use rwfw_core::i18n::{self, Locale};
 use rwfw_core::limits::{Fail, Hit, Limited, Limits};
 use rwfw_core::schedule::Units;
 
@@ -98,58 +99,102 @@ pub(crate) enum Attempts {
 }
 
 impl Attempts {
-    /// What is too many, and what is unavailable.
-    fn noun(self) -> (&'static str, &'static str) {
+    /// The keys of the refusal: with the wait, without one, and of a limit that is unavailable.
+    /// Each sentence is whole in the catalog, one of each for each kind.
+    fn keys(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Attempts::SignIn => ("sign-in attempts", "Sign-in"),
-            Attempts::SignUp => ("sign-up attempts", "Sign-up"),
-            Attempts::Reset => ("reset requests", "Password reset"),
-            Attempts::NewPassword => ("password attempts", "Password reset"),
-            Attempts::Confirm => ("confirmation attempts", "Email confirmation"),
-            Attempts::Resend => ("link requests", "Sending links"),
-            Attempts::Change => ("email change requests", "Changing the email"),
-            Attempts::Revert => ("undo attempts", "Undoing the change"),
+            Attempts::SignIn => (
+                i18n::key!("auth.limits.sign_in.wait"),
+                i18n::key!("auth.limits.sign_in.no_wait"),
+                i18n::key!("auth.limits.sign_in.unavailable"),
+            ),
+            Attempts::SignUp => (
+                i18n::key!("auth.limits.sign_up.wait"),
+                i18n::key!("auth.limits.sign_up.no_wait"),
+                i18n::key!("auth.limits.sign_up.unavailable"),
+            ),
+            Attempts::Reset => (
+                i18n::key!("auth.limits.reset.wait"),
+                i18n::key!("auth.limits.reset.no_wait"),
+                i18n::key!("auth.limits.reset.unavailable"),
+            ),
+            Attempts::NewPassword => (
+                i18n::key!("auth.limits.new_password.wait"),
+                i18n::key!("auth.limits.new_password.no_wait"),
+                i18n::key!("auth.limits.new_password.unavailable"),
+            ),
+            Attempts::Confirm => (
+                i18n::key!("auth.limits.confirm.wait"),
+                i18n::key!("auth.limits.confirm.no_wait"),
+                i18n::key!("auth.limits.confirm.unavailable"),
+            ),
+            Attempts::Resend => (
+                i18n::key!("auth.limits.resend.wait"),
+                i18n::key!("auth.limits.resend.no_wait"),
+                i18n::key!("auth.limits.resend.unavailable"),
+            ),
+            Attempts::Change => (
+                i18n::key!("auth.limits.change.wait"),
+                i18n::key!("auth.limits.change.no_wait"),
+                i18n::key!("auth.limits.change.unavailable"),
+            ),
+            Attempts::Revert => (
+                i18n::key!("auth.limits.revert.wait"),
+                i18n::key!("auth.limits.revert.no_wait"),
+                i18n::key!("auth.limits.revert.unavailable"),
+            ),
         }
     }
 }
 
-/// "Too many sign-in attempts. Try again in 3 minutes.": in seconds under a minute, always
-/// rounded up.
-pub(crate) fn too_many(attempts: Attempts, wait: Option<Duration>) -> String {
-    let (noun, _) = attempts.noun();
-    let Some(wait) = wait else {
-        return format!("Too many {noun}.");
-    };
+/// The wait as the message says it: in seconds under a minute, in minutes from there, always
+/// rounded up. The number and the key of its plural text.
+fn wait_amount(wait: Duration) -> (u64, &'static str) {
     let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
-    let (n, unit) = if secs < 60 {
-        (secs.max(1), "second")
+    if secs < 60 {
+        (secs.max(1), i18n::key!("auth.duration.second"))
     } else {
-        (secs.div_ceil(60), "minute")
+        (secs.div_ceil(60), i18n::key!("auth.duration.minute"))
+    }
+}
+
+/// "Too many sign-in attempts. Try again in 3 minutes.", in `locale`.
+pub(crate) fn too_many(locale: &Locale, attempts: Attempts, wait: Option<Duration>) -> String {
+    let (with_wait, no_wait, _) = attempts.keys();
+    let Some(wait) = wait else {
+        return locale.t(no_wait);
     };
-    let plural = if n == 1 { "" } else { "s" };
-    format!("Too many {noun}. Try again in {n} {unit}{plural}.")
+    let (n, unit) = wait_amount(wait);
+    let wait = locale.t_n(unit, i64::try_from(n).unwrap_or(i64::MAX), &[]);
+    locale.t_with(with_wait, &[("wait", &wait)])
 }
 
 /// The message of a refusal, as the page shows it.
-pub(crate) fn message(limited: &Limited, attempts: Attempts) -> String {
+pub(crate) fn message(locale: &Locale, limited: &Limited, attempts: Attempts) -> String {
     if limited.is_unavailable() {
-        let (_, title) = attempts.noun();
-        return format!("{title} is temporarily unavailable. Try again in a moment.");
+        let (_, _, unavailable) = attempts.keys();
+        return locale.t(unavailable);
     }
-    too_many(attempts, limited.retry_after())
+    too_many(locale, attempts, limited.retry_after())
 }
 
 /// The answer to a refusal of a form: the 429 (or the 503 of a limit that fails closed while its
 /// database fails) with the message on the `email` field. The shared-props layer turns it into a
 /// redirect back to the page for a form posted from one, as a wrong password; other requests keep
 /// the JSON.
-pub(crate) fn refused(limited: Limited, attempts: Attempts) -> Response {
-    refused_on(limited, attempts, "email")
+pub(crate) fn refused(state: &AppState, limited: Limited, attempts: Attempts) -> Response {
+    refused_on(state, limited, attempts, "email")
 }
 
 /// [`refused`] with the message on `field`.
-pub(crate) fn refused_on(limited: Limited, attempts: Attempts, field: &str) -> Response {
-    let errors = HashMap::from([(field.to_string(), vec![message(&limited, attempts)])]);
+pub(crate) fn refused_on(
+    state: &AppState,
+    limited: Limited,
+    attempts: Attempts,
+    field: &str,
+) -> Response {
+    let message = message(&crate::locale_of(state), &limited, attempts);
+    let errors = HashMap::from([(field.to_string(), vec![message])]);
     if limited.is_unavailable() {
         let mut response = AppError::from(limited).into_response();
         response.extensions_mut().insert(ValidationFailed(errors));
@@ -185,7 +230,7 @@ impl SignIn {
             .rate(LOGIN_IP)
             .hit_ip(ip)
             .await
-            .map_err(|limited| refused(limited, Attempts::SignIn))?;
+            .map_err(|limited| refused(state, limited, Attempts::SignIn))?;
         Self::for_account(state, ip, email).await
     }
 
@@ -202,12 +247,12 @@ impl SignIn {
             .rate(LOGIN_EMAIL_IP)
             .hit_with_ip(&email, ip)
             .await
-            .map_err(|limited| refused(limited, Attempts::SignIn))?;
+            .map_err(|limited| refused(state, limited, Attempts::SignIn))?;
         let account = match limits.rate(LOGIN_EMAIL).hit(&email).await {
             Ok(hit) => hit,
             Err(limited) => {
                 pair.undo().await;
-                return Err(refused(limited, Attempts::SignIn));
+                return Err(refused(state, limited, Attempts::SignIn));
             }
         };
         Ok(Self {
@@ -265,7 +310,7 @@ pub(crate) async fn by_ip(
         .hit_ip(ip)
         .await
         .map(|_| ())
-        .map_err(|limited| refused_on(limited, attempts, field))
+        .map_err(|limited| refused_on(state, limited, attempts, field))
 }
 
 /// Count `name` by an email's canonical form.
@@ -282,7 +327,7 @@ pub(crate) async fn by_email(
         .hit(&rwfw_core::auth::email_key(email))
         .await
         .map(|_| ())
-        .map_err(|limited| refused_on(limited, attempts, field))
+        .map_err(|limited| refused_on(state, limited, attempts, field))
 }
 
 /// An extractor that counts a POST in a limit by address before its form is read: the refusal
@@ -352,7 +397,7 @@ impl FromRequestParts<AppState> for SignUpCounted {
             .rate(REGISTER_IP)
             .hit_ip(&ip)
             .await
-            .map_err(|limited| refused(limited, Attempts::SignUp))?;
+            .map_err(|limited| refused(state, limited, Attempts::SignUp))?;
         Ok(Self)
     }
 }
@@ -361,37 +406,17 @@ impl FromRequestParts<AppState> for SignUpCounted {
 mod tests {
     use super::*;
 
+    /// The sentences themselves are checked against the catalog in
+    /// `crates/rwfw-app/tests/auth_i18n.rs`.
     #[test]
     fn the_wait_is_in_minutes_or_seconds_rounded_up() {
-        let at = |secs: f64| too_many(Attempts::SignIn, Some(Duration::from_secs_f64(secs)));
-        assert_eq!(at(0.2), "Too many sign-in attempts. Try again in 1 second.");
-        assert_eq!(
-            at(59.0),
-            "Too many sign-in attempts. Try again in 59 seconds."
-        );
-        assert_eq!(
-            at(59.5),
-            "Too many sign-in attempts. Try again in 1 minute."
-        );
-        assert_eq!(
-            at(60.0),
-            "Too many sign-in attempts. Try again in 1 minute."
-        );
-        assert_eq!(
-            at(61.0),
-            "Too many sign-in attempts. Try again in 2 minutes."
-        );
-        assert_eq!(
-            at(899.0),
-            "Too many sign-in attempts. Try again in 15 minutes."
-        );
-        assert_eq!(
-            too_many(Attempts::SignUp, None),
-            "Too many sign-up attempts."
-        );
-        assert_eq!(
-            too_many(Attempts::Reset, Some(Duration::from_secs(700))),
-            "Too many reset requests. Try again in 12 minutes."
-        );
+        let at = |secs: f64| wait_amount(Duration::from_secs_f64(secs));
+        assert_eq!(at(0.2), (1, "auth.duration.second"));
+        assert_eq!(at(59.0), (59, "auth.duration.second"));
+        assert_eq!(at(59.5), (1, "auth.duration.minute"));
+        assert_eq!(at(60.0), (1, "auth.duration.minute"));
+        assert_eq!(at(61.0), (2, "auth.duration.minute"));
+        assert_eq!(at(899.0), (15, "auth.duration.minute"));
+        assert_eq!(at(700.0), (12, "auth.duration.minute"));
     }
 }

@@ -1,0 +1,4 @@
+# What `access.why` says of an action the role does not allow (docs/AUTH.md).
+rwfw:
+  authz:
+    no_permission: "You do not have permission for this."

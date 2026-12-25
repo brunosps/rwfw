@@ -1,0 +1,18 @@
+# The texts of the app's layouts and components in Brazilian Portuguese: the same keys as
+# en.yaml. `rwfw new` copies this file into each app.
+app:
+
+  layout:
+    tagline: "Espaço de trabalho modular"
+    navigation: "Navegação"
+    sign_out: "Sair"
+    sign_in: "Entrar"
+    welcome: "Boas-vindas a"
+    pitch: "Um lugar calmo e bem cuidado para escrever, publicar e vender. Entre para continuar de onde você parou."
+    home: "Início"
+    blog: "Blog"
+    motto: "Palavras publicadas sem alarde."
+
+  components:
+    lazy:
+      error: "Não foi possível carregar esta seção."

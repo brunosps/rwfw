@@ -1,20 +1,19 @@
 {% extends "layouts/app.html.j2" %}
 
-{% block title %}Projects{% endblock %}
+{% block title %}{{ t("demo.projects.title") }}{% endblock %}
 
 {% block content %}
 <section class="mx-auto flex max-w-2xl flex-col gap-6 px-4 py-12">
   <div>
-    <h1 class="text-2xl font-semibold text-slate-900">Projects</h1>
+    <h1 class="text-2xl font-semibold text-slate-900">{{ t("demo.projects.title") }}</h1>
     <p class="mt-2 text-sm text-slate-600">
-      Authorization by resource: the list has the projects you have a role on, filtered in SQL, and each one
-      says what you may do there. The owner of an organization is the manager of its projects.
+      {{ t("demo.projects.intro") }}
     </p>
   </div>
 
   <form method="post" action="{{ route('/demo/projects/sample') }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-    <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Create sample data</button>
+    <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white">{{ t("demo.projects.create_sample") }}</button>
   </form>
 
   <div class="space-y-3">
@@ -22,20 +21,20 @@
     <div class="rounded-lg border border-slate-200 bg-white p-4" id="project-{{ row.project.id }}">
       <p class="text-sm text-slate-900">
         <a href="{{ route('/demo/projects/{id}', id=row.project.id) }}" class="font-semibold text-indigo-700">{{ row.project.name }}</a>
-        {% if row.project.archived %}<span class="text-slate-500">(archived)</span>{% endif %}
-        · roles: <span class="project-roles">{{ row.access.roles | join(", ") }}</span>
+        {% if row.project.archived %}<span class="text-slate-500">{{ t("demo.projects.archived_mark") }}</span>{% endif %}
+        · {{ t("demo.projects.roles") }} <span class="project-roles">{{ row.access.roles | join(", ") }}</span>
       </p>
       {% if row.access.can.publish %}
       <form method="post" action="{{ route('/demo/projects/{id}/publish', id=row.project.id) }}" class="mt-2">
         <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-        <button type="submit" class="rounded-lg bg-indigo-600 px-3 py-1 text-sm font-semibold text-white">Publish</button>
+        <button type="submit" class="rounded-lg bg-indigo-600 px-3 py-1 text-sm font-semibold text-white">{{ t("demo.projects.publish") }}</button>
       </form>
       {% else %}
       <p class="project-why mt-2 text-xs text-slate-500">{{ row.access.why.publish }}</p>
       {% endif %}
     </div>
     {% else %}
-    <p class="text-sm text-slate-500">You have no role on any project.</p>
+    <p class="text-sm text-slate-500">{{ t("demo.projects.empty") }}</p>
     {% endfor %}
   </div>
 </section>

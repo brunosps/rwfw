@@ -201,6 +201,9 @@ pub async fn shared_props_middleware(
         .map(|token| token.0.clone())
         .unwrap_or_default();
     let shared = build_shared_props(&state, current_user, carried, flash_key, csrf_token);
+    // What the error page reads (`auth`): kept apart from the request's, which an app middleware
+    // inside this one may edit and which the response never sees.
+    let for_error = shared.clone();
     request.extensions_mut().insert(SharedProps(shared));
 
     // Read before the request goes: an `AppError::Unauthenticated` answers JSON, and a browser
@@ -299,8 +302,16 @@ pub async fn shared_props_middleware(
     {
         response.headers_mut().append(SET_COOKIE, value);
     }
+    if response.status().as_u16() >= 400 {
+        response.extensions_mut().insert(ErrorShared(for_error));
+    }
     response
 }
+
+/// Response extension on an error answer (status 400 and up): a clone of the shared props, for the
+/// error page to show `auth`. A request the layer skips, or one that failed before it, has none.
+#[derive(Clone, Debug)]
+pub(crate) struct ErrorShared(pub serde_json::Value);
 
 /// What the request read from `rwfw_flash` before the handler.
 enum Reading {

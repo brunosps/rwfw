@@ -13,6 +13,7 @@ use rwfw_core::app::AppState;
 use rwfw_core::bus::Message;
 use rwfw_core::channel;
 use rwfw_core::error::AppError;
+use rwfw_core::i18n::{self, Locale};
 use rwfw_core::scope::ScopedDb;
 use rwfw_core::sql::{Sql, sql};
 use rwfw_core::streams::{Call, Socket, recheck_key};
@@ -294,6 +295,7 @@ struct NewJob {
 /// drop it before it reads.
 async fn send_job(
     State(state): State<AppState>,
+    locale: Locale,
     db: ScopedDb,
     Path(id): Path<i64>,
     Form(form): Form<NewJob>,
@@ -323,10 +325,8 @@ async fn send_job(
         .await?;
     let back = Redirect::to(&route!("/demo/devices"));
     Ok(if connected {
-        back.with_success(format!("Job {job} sent: the device is connected."))
+        back.with_success(locale.t_with(i18n::key!("demo.devices.job_sent"), &[("job", &job)]))
     } else {
-        back.with_info(format!(
-            "Job {job}: the device is not connected. It gets it at its next demo.pending."
-        ))
+        back.with_info(locale.t_with(i18n::key!("demo.devices.job_waiting"), &[("job", &job)]))
     })
 }

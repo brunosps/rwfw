@@ -179,6 +179,7 @@ async fn sigterm_gives_a_long_job_back_and_exits_zero() {
             rows: 40_000,
             user: None,
             notify: None,
+            locale: None,
         })
         .await
         .unwrap();

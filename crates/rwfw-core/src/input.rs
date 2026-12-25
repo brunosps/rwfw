@@ -266,7 +266,15 @@ pub async fn extract<T: Input>(request: Request, state: &AppState) -> Result<T, 
             crate::flash::content_type(&parts.headers),
             Bytes::from_request(Request::from_parts(parts.clone(), body), state)
                 .await
-                .map_err(|rejection| answer(rejection.into_response()))?,
+                .map_err(|rejection| {
+                    // A body over the limit is the framework's 413, which the error pages
+                    // render; any other failure to read it keeps axum's answer.
+                    answer(if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                        AppError::PayloadTooLarge("Payload too large".into()).into_response()
+                    } else {
+                        rejection.into_response()
+                    })
+                })?,
         ),
     };
     let only = precognitive
@@ -305,6 +313,8 @@ pub async fn extract<T: Input>(request: Request, state: &AppState) -> Result<T, 
         Err(error) => return Err(answer(error.into_response())),
     }
 
+    // The whole map, the errors of `check` included, before it goes to either answer.
+    crate::i18n::translate_errors(&mut errors);
     if precognitive {
         return Err(verdict(errors, only.as_deref()));
     }
@@ -382,16 +392,36 @@ fn field_error(path: String, message: String) -> AppError {
         .strip_prefix("missing field `")
         .and_then(|rest| rest.split_once('`'))
         .map(|(field, _)| field.to_string());
+    let locale = crate::i18n::current();
     let (field, text) = match (missing, named) {
         (Some(missing), parent) => {
             let field = match parent {
                 Some(parent) => format!("{parent}.{missing}"),
                 None => missing.clone(),
             };
-            (field, format!("The {missing} field is required."))
+            let text = match &locale {
+                Some(locale) => {
+                    let label = crate::i18n::label(locale, &[&field, &missing]);
+                    locale.t_with(
+                        crate::i18n::key!("rwfw.validation.missing_field"),
+                        &[("field", &label)],
+                    )
+                }
+                None => format!("The {missing} field is required."),
+            };
+            (field, text)
         }
         (None, Some(field)) => {
-            let text = format!("Invalid value for {field}");
+            let text = match &locale {
+                Some(locale) => {
+                    let label = crate::i18n::label(locale, &[&field]);
+                    locale.t_with(
+                        crate::i18n::key!("rwfw.validation.invalid_value"),
+                        &[("field", &label)],
+                    )
+                }
+                None => format!("Invalid value for {field}"),
+            };
             (field, text)
         }
         (None, None) => return AppError::BadRequest(message),

@@ -19,6 +19,10 @@ description: "Build RWFW pages: MiniJinja templates, layouts, forms and validati
      behavior goes in a Stimulus controller. The layout's `{{ importmap(..) }}` is the one inline script,
      allowed by its hash: keep it before `{% block head %}` and before any module (section "The import
      map" of the guide);
+   - text the user reads goes in the catalog, `web/locales/<locale>.yaml`, and the template reads it with
+     `{{ t("app.home.title") }}`, never a literal in one language. Rust uses the `Locale` extractor with
+     `i18n::key!("..")`, and a plural is `t("..", count=n)`. A field's name in an error is `fields.<field>`
+     (`rwfw docs i18n`);
    - every form carries `<input type="hidden" name="_csrf" value="{{ csrf_token }}">`. Its handler takes
      a struct marked `#[rwfw_macros::input(authorize = ..)]` (never a bare `Form<T>`), and returns
      `AppError::Validation` for an error found later; the form then goes back to its page, which reads

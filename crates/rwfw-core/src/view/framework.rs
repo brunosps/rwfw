@@ -40,6 +40,10 @@ const TEMPLATES: &[(&str, &str)] = &[
         include_str!("../../templates/rwfw/mail/notification.html.j2"),
     ),
     (
+        "rwfw/errors/default.html.j2",
+        include_str!("../../templates/rwfw/errors/default.html.j2"),
+    ),
+    (
         "rwfw/mail/notification.txt.j2",
         include_str!("../../templates/rwfw/mail/notification.txt.j2"),
     ),

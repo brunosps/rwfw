@@ -273,7 +273,8 @@ impl Authz {
     /// the template decides what to show, the barrier is the handler's `find`.
     ///
     /// `why` has a sentence for each action that is not allowed: the `Denied`'s own text when the
-    /// `refine` cut it, [`NO_PERMISSION`] when the role does not allow it.
+    /// `refine` cut it, the catalog's `rwfw.authz.no_permission`, in the request's language, when
+    /// the role does not allow it.
     pub async fn access<P: Policy>(
         &self,
         db: &impl ConnectionTrait,
@@ -358,8 +359,16 @@ impl Authz {
     }
 }
 
-/// What `access.why` says of an action the role does not allow, when no `Denied` says better.
-pub const NO_PERMISSION: &str = "You do not have permission for this.";
+/// What `access.why` says of an action the role does not allow, when no `Denied` says better:
+/// in the request's language, or this one outside a request.
+const NO_PERMISSION: &str = "You do not have permission for this.";
+
+fn no_permission() -> String {
+    crate::i18n::current().map_or_else(
+        || NO_PERMISSION.to_string(),
+        |locale| locale.t(crate::i18n::key!("rwfw.authz.no_permission")),
+    )
+}
 
 /// The `Access` of a resource for the principal with these `roles`: the role of each action (or
 /// the admin, where the type lets it pass) and then the `refine`.
@@ -407,9 +416,7 @@ fn access_with<P: Policy>(
             }
             Some(text) => {
                 access.can.insert(name, false);
-                access
-                    .why
-                    .insert(name, text.unwrap_or_else(|| NO_PERMISSION.to_string()));
+                access.why.insert(name, text.unwrap_or_else(no_permission));
             }
         }
     }

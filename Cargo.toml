@@ -43,6 +43,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 dotenvy = "0.15"
 config = "0.14"
+# The YAML of the message catalogs (R38): the event parser, for the line of each refusal. Already in
+# the tree through `config`; `config` itself does not read the catalogs.
+yaml-rust2 = "0.8"
 anyhow = "1"
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }

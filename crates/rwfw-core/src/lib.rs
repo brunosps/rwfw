@@ -20,6 +20,7 @@ pub mod events;
 pub mod flash;
 pub mod forms;
 pub mod health;
+pub mod i18n;
 pub mod input;
 pub mod jobs;
 pub mod limits;

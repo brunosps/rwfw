@@ -468,6 +468,7 @@ mod tests {
                 "distribution",
                 "events",
                 "frontend",
+                "i18n",
                 "jobs",
                 "limits",
                 "mail",

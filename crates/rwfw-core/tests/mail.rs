@@ -333,6 +333,55 @@ impl Mailable for Titled {
     }
 }
 
+/// A mail whose envelope and `failed` speak the mail's language, and whose `context` gives up.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Worded {
+    to: Address,
+    locale: Option<String>,
+}
+
+/// The language `Worded::failed` ran in, by recipient.
+static SPOKEN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn language() -> String {
+    rwfw_core::i18n::current()
+        .expect("a mail has a language")
+        .t("rwfw.locale.name")
+}
+
+#[mailable(
+    name = "shop.worded",
+    template = "shop/mail/plain",
+    attempts = 1,
+    ledger_subject = true
+)]
+impl Mailable for Worded {
+    fn envelope(&self) -> Envelope {
+        Envelope::to(self.to.clone()).subject(language())
+    }
+
+    async fn context(&self, _ctx: &mut MailContext) -> Result<Value, MailError> {
+        Err(MailError::fatal("the order is gone"))
+    }
+
+    fn preview() -> Self {
+        Worded {
+            to: Address::parse("ana@example.com").unwrap(),
+            locale: None,
+        }
+    }
+
+    fn locale(&self) -> Option<String> {
+        self.locale.clone()
+    }
+
+    async fn failed(self, _ctx: &MailContext, _failure: MailFailure) -> Result<(), MailError> {
+        let to = self.to.email().to_string();
+        SPOKEN.lock().unwrap().push((to, language()));
+        Ok(())
+    }
+}
+
 /// The same templates as `shop.titled`, sensitive with no subject in the ledger.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Hidden {
@@ -1740,6 +1789,34 @@ async fn the_locale_picks_the_subject_template(app: TestApp) {
     assert_eq!(mail.last_to("pt@example.com").subject(), "Pedido 7");
     // Neither fr-CA nor fr: the base template.
     assert_eq!(mail.last_to("fr@example.com").subject(), "Order 7");
+}
+
+/// Sent from outside a request, where there is no current locale, and dead at once.
+#[rwfw_macros::test(app = boot)]
+async fn the_envelope_and_failed_run_in_the_mails_language(app: TestApp) {
+    let mail = app.mail();
+    for (email, locale, name) in [
+        ("pt-worded@example.com", Some("pt-br"), "Português (Brasil)"),
+        ("en-worded@example.com", None, "English"),
+    ] {
+        let id = mail
+            .handle()
+            .send(Worded {
+                to: Address::parse(email).unwrap(),
+                locale: locale.map(str::to_string),
+            })
+            .await
+            .unwrap();
+        assert_eq!(mail.ledger(id).await.subject, name);
+        assert_eq!(app.jobs().run_due().await.dead(), 1);
+        // `failed` runs in the next pass.
+        app.jobs().run_due().await.assert_all_completed();
+        let spoken = SPOKEN.lock().unwrap().clone();
+        assert!(
+            spoken.contains(&(email.to_string(), name.to_string())),
+            "{spoken:?}"
+        );
+    }
 }
 
 #[rwfw_macros::test(app = boot)]

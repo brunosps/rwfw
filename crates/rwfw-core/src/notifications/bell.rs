@@ -4,7 +4,7 @@
 //! answer `Cache-Control: private, no-store`: the URL is the same for every user.
 
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::{Extension, Form};
 use serde::Deserialize;
@@ -15,6 +15,7 @@ use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::csrf::CsrfToken;
 use crate::error::AppError;
+use crate::i18n::Locale;
 use crate::streams::Listen;
 
 const TARGET: &str = "rwfw::notifications";
@@ -133,6 +134,8 @@ async fn bell(
     State(state): State<AppState>,
     headers: HeaderMap,
     csrf: Option<Extension<CsrfToken>>,
+    locale: Locale,
+    extensions: Extensions,
 ) -> Response {
     let notify = &state.notify;
     if !notify.has_database() {
@@ -176,8 +179,22 @@ async fn bell(
         seen_url => "/__rwfw/notifications/seen",
         read_all_url => "/__rwfw/notifications/read",
     };
-    match state.view.render_to_string(TEMPLATE, ctx) {
-        Ok(html) => private(Html(html).into_response()),
+    // The shared props skip this route, so `for_user` is asked here.
+    let speaks = crate::i18n::refine(
+        &state,
+        &user,
+        &headers,
+        locale,
+        crate::i18n::chosen(&extensions),
+    )
+    .await;
+    match speaks.sync_scope(|| state.view.render_to_string(TEMPLATE, ctx)) {
+        Ok(html) => {
+            let mut response = Html(html).into_response();
+            // Before the first phase, which keeps a `Content-Language` that is there.
+            crate::i18n::finish(&mut response, &speaks);
+            private(response)
+        }
         Err(error) => {
             tracing::error!(
                 target: TARGET,

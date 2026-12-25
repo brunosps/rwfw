@@ -96,7 +96,7 @@ async fn nobody_gets_a_401_json_from_an_api_client(app: TestApp) {
     let response = app.get("/pages/nobody").accept_json().send().await;
     assert_eq!(response.status().as_u16(), 401);
     assert_eq!(response.json_value()["error"], "Unauthenticated");
-    assert_eq!(response.json_value()["code"], serde_json::Value::Null);
+    assert_eq!(response.json_value()["code"], "unauthorized");
 }
 
 #[rwfw_macros::test(app = app)]
@@ -107,4 +107,5 @@ async fn a_pending_user_gets_the_confirmation_page_or_a_403_json(app: TestApp) {
     let response = app.get("/pages/pending").accept_json().send().await;
     assert_eq!(response.status().as_u16(), 403);
     assert_eq!(response.json_value()["error"], "email_not_confirmed");
+    assert_eq!(response.json_value()["code"], "email_not_confirmed");
 }

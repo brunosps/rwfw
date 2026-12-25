@@ -10,13 +10,13 @@ pub struct UpdatePostInput {
     // The edit form always sends both fields. An empty field arrives as `None`, so
     // `required` is what refuses an emptied title.
     #[validate(
-        required(message = "Title is required"),
-        length(min = 1, max = 200, message = "Title is required")
+        required(message = "blog.validation.title_required"),
+        length(min = 1, max = 200, message = "blog.validation.title_required")
     )]
     pub title: Option<String>,
     #[validate(
-        required(message = "Body must be at least 10 characters"),
-        length(min = 10, message = "Body must be at least 10 characters")
+        required(message = "blog.validation.body_too_short"),
+        length(min = 10, message = "blog.validation.body_too_short")
     )]
     pub body: Option<String>,
     pub published: Option<bool>,

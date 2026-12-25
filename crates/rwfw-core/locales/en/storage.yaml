@@ -1,0 +1,24 @@
+# What a form shows on a file or text field: `StorageError`, `storage::Form` and the upload's PUT.
+rwfw:
+  storage:
+    too_large: "the file is larger than {max} bytes"
+    type_not_allowed: "files of type {type} are not accepted"
+    type_mismatch: "the file is not {type}"
+    empty: "the file is empty"
+    not_pending: "the upload is no longer pending: send it again"
+    invalid_ticket: "the upload ticket is invalid"
+    upload_missing: "the file was not uploaded"
+    upload_mismatch: "the uploaded file does not match what was declared"
+    required: "choose a file"
+    no_rule: "this field does not take a file"
+    text_too_long: "the text is longer than 64 KiB"
+    text_total: "the form's text is longer than 1 MiB"
+    not_utf8: "the text is not UTF-8"
+    url_expired: "the link expired; reload the page"
+    link_expired: "the upload link expired; choose the file again"
+    ticket_mismatch: "the file does not match its upload ticket"
+    already_sent: "this upload was already sent"
+    too_many_tickets: "too many uploads waiting: finish or discard the ones in progress"
+    too_many_files:
+      one: "send one file"
+      other: "send at most {count} files"

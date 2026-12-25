@@ -60,6 +60,7 @@ works the same in dev, tests, and the production container.
 | `csrf_token` | the CSRF token for forms / the `<meta>` tag |
 | `modules` | navigation items from every registered module |
 | `app_title` | the app's name (`app.title`, default `RWFW`) |
+| `locale` | the language of the request, `app.locale` unless the app chooses ([I18N.md](I18N.md)) |
 | `app_url` | the app's public URL (`app.url`), without the trailing slash, or null |
 | `is_development` | `true` under `RWFW_ENV=development` |
 
@@ -73,9 +74,9 @@ middleware that runs inside it and edits the extension:
 use axum::{extract::Request, middleware::Next, response::Response};
 use rwfw_core::view::shared::SharedProps;
 
-async fn locale_prop(mut request: Request, next: Next) -> Response {
+async fn support_prop(mut request: Request, next: Next) -> Response {
     if let Some(SharedProps(props)) = request.extensions_mut().get_mut::<SharedProps>() {
-        props["locale"] = serde_json::json!("pt-BR");
+        props["support_email"] = serde_json::json!("help@example.com");
     }
     next.run(request).await
 }
@@ -348,7 +349,7 @@ A request is an HTML form when all of these hold:
 - the path is outside `/api/`.
 
 Anything else (a JSON body, `Accept: application/json`, `/api/*`) gets the 422 JSON:
-`{"errors": {"field": ["message", ...]}}`.
+`{"errors": {"field": ["message", ...]}, "code": "validation"}`.
 
 **The page to go back to**, in this order:
 
@@ -485,8 +486,8 @@ it without the controller:
   `Precognition-Validate-Only: title,body`. Without that header every field is validated; an empty one
   validates none.
 - **Valid:** `204 No Content` with `Precognition-Success: true`.
-- **Invalid:** `422` with `{"errors": {"field": ["message", ...]}}`, the body of any 422. A field covers the
-  ones inside it: `author` covers `author.name` and `tags` covers `tags[0]`.
+- **Invalid:** `422` with `{"errors": {"field": ["message", ...]}}`, the errors of any 422, without its
+  `code`. A field covers the ones inside it: `author` covers `author.name` and `tags` covers `tags[0]`.
 - **Every answer from the `#[input]`:** `Precognition: true`, `Vary: Precognition` and
   `Cache-Control: no-store`. Without permission: 401 or 403 JSON, with the same headers.
 

@@ -1,0 +1,326 @@
+# The texts of mod-auth in Brazilian Portuguese: the same keys, `{names}` and plural forms as
+# en.yaml.
+auth:
+
+  login:
+    title: "Entrar"
+    intro: "Informe seus dados para acessar sua conta."
+    continue_with: "Continuar com {provider}"
+    or_local: "ou entre com e-mail e senha"
+    email: "E-mail"
+    password: "Senha"
+    forgot: "Esqueceu a senha?"
+    submitting: "Entrando..."
+    submit: "Entrar"
+    unavailable: "Não é possível entrar por aqui."
+    no_account: "Ainda não tem conta?"
+    register: "Criar conta"
+
+  register:
+    title: "Criar conta"
+    intro: "Só alguns dados para você começar."
+    name: "Nome"
+    email: "E-mail"
+    password: "Senha"
+    password_confirmation: "Confirme a senha"
+    submitting: "Criando..."
+    submit: "Criar conta"
+    have_account: "Já tem uma conta?"
+    sign_in: "Entrar"
+    closed: "Novos cadastros estão fechados."
+
+  link:
+    invalid:
+      title: "Link inválido"
+      text: "Este link é inválido ou já expirou. Se você acabou de usá-lo, é só entrar."
+      sign_in: "Entrar"
+      again: "Pedir outro link"
+
+  password:
+    forgot:
+      title: "Esqueceu a senha?"
+      intro: "Informe o e-mail da sua conta e enviaremos um link para você criar uma senha nova."
+      email: "E-mail"
+      submitting: "Enviando..."
+      submit: "Enviar o link"
+      back: "Voltar para o login"
+    reset:
+      set:
+        title: "Crie sua senha"
+        submit: "Criar minha senha"
+      change:
+        title: "Redefina sua senha"
+        submit: "Alterar minha senha"
+      intro: "Escolha uma senha com pelo menos 8 caracteres."
+      email: "E-mail"
+      new_password: "Senha nova"
+      password_confirmation: "Confirme a senha"
+      submitting: "Salvando..."
+
+  email:
+    change:
+      title: "Alterar e-mail"
+      confirm_first:
+        title: "Primeiro, confirme seu e-mail"
+        text: "Você poderá alterar o e-mail depois de confirmar {email}."
+        button: "Confirmar meu e-mail"
+      sso: "Sua conta entra por SSO, e o e-mail dela vem do provedor."
+      password_first:
+        title: "Primeiro, crie sua senha"
+        text: "Você poderá alterar o e-mail depois que a conta tiver uma senha."
+        button: "Criar minha senha"
+      intro: "E-mail atual: {email}. Vamos enviar um link para o novo endereço, e a troca acontece quando você abrir o link."
+      new_email: "Novo e-mail"
+      current_password: "Senha atual"
+      submitting: "Enviando..."
+      submit: "Enviar o link"
+      back: "Voltar"
+    change_link:
+      title: "Alterar e-mail"
+      other_session:
+        title: "Outra conta está conectada"
+        sign_out: "Sair"
+      sign_in:
+        title: "Entre primeiro"
+        text: "Entre na sua conta e abra o link de novo."
+        button: "Entrar"
+      taken:
+        title: "Este e-mail já está em uso"
+        text: "Outra conta usa este endereço, então o e-mail da sua continua o mesmo."
+        button: "Continuar"
+      confirm:
+        text: "Você passará a entrar na sua conta com {email}."
+        submitting: "Alterando..."
+        submit: "Usar {email}"
+    confirm:
+      title: "Confirme seu e-mail"
+      email: "E-mail"
+      password_label: "Senha"
+      submitting: "Confirmando..."
+      other_session:
+        title: "Outra conta está conectada"
+        sign_out: "Sair"
+      confirmed:
+        title: "Seu e-mail já está confirmado"
+        text: "Entre para usar o app."
+        button: "Entrar"
+      sign_in:
+        title: "Entre primeiro"
+        text: "Entre na sua conta e abra o link de novo."
+        button: "Entrar"
+      signup:
+        title: "Crie sua conta"
+        text: "Digite a senha que você escolheu no cadastro."
+        submit: "Criar minha conta"
+      password:
+        text: "Digite sua senha para confirmar este e-mail e entrar."
+        submit: "Confirmar e entrar"
+      owner:
+        text: "Confirme que este e-mail é seu."
+        submit: "Confirmar meu e-mail"
+    pending:
+      title: "Confirme seu e-mail"
+      confirmed:
+        title: "Seu e-mail está confirmado"
+        text: "Você já pode usar o app."
+        button: "Continuar"
+      link_sent: "Enviamos um link para {email}. Abra o link para confirmar seu e-mail."
+      no_link: "Para usar o app, confirme que {email} é o seu e-mail."
+      submitting: "Enviando..."
+      send_another: "Enviar outro link"
+      send: "Enviar o link"
+      sign_out: "Sair"
+    revert:
+      title: "Desfazer a troca de e-mail"
+      taken:
+        title: "Este e-mail já está em uso"
+        text: "Outra conta usa o endereço antigo. Fale com um administrador."
+      text: "Desfazer a troca do e-mail da sua conta para {email}? Todos os dispositivos serão desconectados e você terá que criar uma senha nova."
+      submitting: "Desfazendo..."
+      submit: "Desfazer a troca"
+    sent:
+      title: "Confira seu e-mail"
+      text: "Abra o link que enviamos para continuar. Ele pode levar um minuto para chegar."
+      again: "Não chegou? Enviar de novo para"
+      submitting: "Enviando..."
+      submit: "Enviar o link"
+      back: "Voltar para o login"
+
+  mail:
+    link_works_for: "O link vale por {works_for}"
+    providers_or: " ou "
+    password_reset:
+      set:
+        subject: "Crie sua senha"
+        title: "Crie sua senha"
+        body: "Recebemos um pedido para criar uma senha para a conta deste e-mail. Para escolher a senha, abra este link. Ele vale por {works_for}."
+        body_text: "Recebemos um pedido para criar uma senha para a conta deste e-mail. Para escolher a senha, abra este link. Ele vale por {works_for}:"
+        button: "Criar senha"
+      change:
+        subject: "Redefina sua senha"
+        title: "Redefina sua senha"
+        body: "Recebemos um pedido para redefinir a senha da conta deste e-mail. Para escolher uma senha nova, abra este link. Ele vale por {works_for}."
+        body_text: "Recebemos um pedido para redefinir a senha da conta deste e-mail. Para escolher uma senha nova, abra este link. Ele vale por {works_for}:"
+        button: "Redefinir senha"
+      ignore: "Se você não fez esse pedido, ignore este e-mail: sua senha continua a mesma."
+    sso_only:
+      subject: "Como você entra na sua conta"
+      title: "Como você entra na sua conta"
+      body: "Recebemos um pedido para redefinir a senha da conta deste e-mail. Essa conta não tem senha: você entra com {providers}."
+      button: "Entrar"
+      sign_in_at: "Entre em {url}"
+      ignore: "Se você não fez esse pedido, ignore este e-mail."
+    password_changed:
+      subject: "Sua senha foi alterada"
+      title: "Sua senha foi alterada"
+      body: "A senha da sua conta foi alterada em {at}, e todos os dispositivos foram desconectados."
+      reset_html: "Se não foi você, redefina sua senha agora: <a href=\"{url}\">{url}</a>."
+      reset_text: "Se não foi você, redefina sua senha agora: {url}"
+      contact: "Se não foi você, fale agora com o administrador do app."
+    invite:
+      subject: "Crie sua senha"
+      title: "Crie sua senha"
+      body: "Olá, {name}. Criamos uma conta para você em {app_title}. Para começar, escolha sua senha. O link vale por {works_for}."
+      body_text: "Olá, {name}. Criamos uma conta para você em {app_title}. Para começar, escolha sua senha. O link vale por {works_for}:"
+      button: "Criar senha"
+      ignore: "Se você não esperava este convite, ignore este e-mail."
+    email_confirmation:
+      signup:
+        subject: "Conclua seu cadastro"
+        title: "Conclua seu cadastro"
+        body: "Este e-mail foi usado em um cadastro em {app_title}. Para criar a conta, abra este link e digite a senha escolhida no cadastro. Ele vale por {works_for}."
+        body_text: "Este e-mail foi usado em um cadastro em {app_title}. Para criar a conta, abra este link e digite a senha escolhida no cadastro. Ele vale por {works_for}:"
+        button: "Criar minha conta"
+        ignore: "Se você não se cadastrou, ignore este e-mail: nenhuma conta será criada."
+      confirm:
+        subject: "Confirme seu e-mail"
+        title: "Confirme seu e-mail"
+        body: "Para confirmar que este e-mail é seu, abra este link. Ele vale por {works_for}."
+        body_text: "Para confirmar que este e-mail é seu, abra este link. Ele vale por {works_for}:"
+        button: "Confirmar meu e-mail"
+        ignore: "Se você não conhece essa conta, ignore este e-mail."
+    account_exists:
+      subject: "Você já tem uma conta"
+      title: "Você já tem uma conta"
+      signup: "Alguém tentou se cadastrar em {app_title} com este e-mail. Ele já tem uma conta, então nada mudou."
+      email_change: "Alguém pediu para mudar o e-mail de outra conta em {app_title} para este endereço. Ele já tem uma conta, então nada mudou."
+      providers: "Você entra na sua conta com {providers}."
+      button: "Entrar"
+      sign_in_at: "Entre em {url}"
+      reset_html: "Esqueceu a senha? <a href=\"{url}\">Redefina aqui</a>."
+      reset_text: "Esqueceu a senha? Redefina em {url}"
+      ignore: "Se não foi você, ignore este e-mail."
+    email_change:
+      subject: "Confirme seu novo e-mail"
+      title: "Confirme seu novo e-mail"
+      body: "Alguém pediu para usar este e-mail em uma conta de {app_title}. A troca acontece quando você abrir este link conectado a essa conta. Ele vale por {works_for}."
+      body_text: "Alguém pediu para usar este e-mail em uma conta de {app_title}. A troca acontece quando você abrir este link conectado a essa conta. Ele vale por {works_for}:"
+      button: "Usar este e-mail"
+      ignore: "Se você não fez esse pedido, ignore este e-mail: nada muda."
+    email_change_requested:
+      subject: "Pediram a troca do seu e-mail"
+      title: "Pediram a troca do seu e-mail"
+      body: "Alguém conectado à sua conta pediu para mudar o e-mail dela para {new_email}. A troca só acontece quando o link enviado para esse endereço for aberto."
+      reset_html: "Se não foi você, <a href=\"{url}\">redefina sua senha</a>: isso cancela a troca."
+      reset_text: "Se não foi você, redefina sua senha: isso cancela a troca. {url}"
+      contact: "Se não foi você, entre na sua conta e altere a senha, ou fale com o administrador do app."
+    email_changed:
+      subject: "Seu e-mail foi alterado"
+      title: "Seu e-mail foi alterado"
+      body: "O e-mail da sua conta em {app_title} agora é {new_email}. Este endereço não serve mais para entrar nela."
+      undo: "Se não foi você, desfaça a troca. O link vale por {works_for}: ele devolve a conta a este endereço, desconecta todos os dispositivos e pede uma senha nova."
+      button: "Desfazer a troca"
+      first_link: "Se não foi você, use o link para desfazer que está no primeiro e-mail sobre essa troca."
+
+  duration:
+    second:
+      one: "{count} segundo"
+      other: "{count} segundos"
+    minute:
+      one: "{count} minuto"
+      other: "{count} minutos"
+    hour:
+      one: "{count} hora"
+      other: "{count} horas"
+    day:
+      one: "{count} dia"
+      other: "{count} dias"
+
+  flash:
+    check_email: "Confira seu e-mail: enviamos um link para {email} para você continuar."
+    confirmation_resent: "Se este e-mail precisar de confirmação, enviamos um novo link."
+    reset_sent: "Se houver uma conta com este e-mail, enviamos um link para redefinir a senha. O link vale por {works_for}."
+    password_changed: "Sua senha foi alterada. Entre com a senha nova."
+    password_set: "Sua senha foi criada. Entre com ela."
+    sign_in_then_open: "Entre na sua conta e abra o link de novo."
+    email_is_now: "Seu e-mail agora é {email}."
+    change_link_sent: "Enviamos um link para o novo endereço. A troca acontece quando você abrir o link."
+    change_undone: "A troca foi desfeita. Crie uma senha nova para entrar."
+    already_confirmed: "Seu e-mail já está confirmado."
+    account_exists: "Este e-mail já tem uma conta. É só entrar."
+    account_ready: "Sua conta está pronta."
+    email_confirmed: "Seu e-mail foi confirmado."
+    unknown_provider: "Provedor de SSO desconhecido"
+    sso_start_failed: "Não foi possível iniciar o login com SSO"
+    sso_cancelled: "O login com SSO foi cancelado ou negado"
+    sso_missing_code: "O provedor de SSO não enviou o código de autorização"
+    sso_missing_state: "O provedor de SSO não enviou o estado do login"
+    sso_expired_state: "O login com SSO expirou ou é inválido"
+    sso_invalid_state: "Estado do login com SSO inválido"
+    sso_failed: "Não foi possível entrar com SSO"
+    sso_not_allowed: "Este usuário do SSO não tem permissão para entrar"
+    sso_usual_method: "Já existe uma conta com este e-mail. Entre do jeito que você costuma entrar."
+    sso_password_first: "Já existe uma conta com este e-mail. Entre com a senha dela e depois use {provider} de novo."
+    sso_ask_admin: "Já existe uma conta com este e-mail. Fale com um administrador."
+    session_failed: "Não foi possível abrir a sessão"
+    signed_in_sso: "Você entrou com SSO"
+
+  limits:
+    sign_in:
+      wait: "Muitas tentativas de login. Tente de novo em {wait}."
+      no_wait: "Muitas tentativas de login."
+      unavailable: "O login está temporariamente indisponível. Tente de novo em instantes."
+    sign_up:
+      wait: "Muitas tentativas de cadastro. Tente de novo em {wait}."
+      no_wait: "Muitas tentativas de cadastro."
+      unavailable: "O cadastro está temporariamente indisponível. Tente de novo em instantes."
+    reset:
+      wait: "Muitos pedidos para redefinir a senha. Tente de novo em {wait}."
+      no_wait: "Muitos pedidos para redefinir a senha."
+      unavailable: "A redefinição de senha está temporariamente indisponível. Tente de novo em instantes."
+    new_password:
+      wait: "Muitas tentativas de criar a senha. Tente de novo em {wait}."
+      no_wait: "Muitas tentativas de criar a senha."
+      unavailable: "A redefinição de senha está temporariamente indisponível. Tente de novo em instantes."
+    confirm:
+      wait: "Muitas tentativas de confirmação. Tente de novo em {wait}."
+      no_wait: "Muitas tentativas de confirmação."
+      unavailable: "A confirmação de e-mail está temporariamente indisponível. Tente de novo em instantes."
+    resend:
+      wait: "Muitos pedidos de link. Tente de novo em {wait}."
+      no_wait: "Muitos pedidos de link."
+      unavailable: "O envio de links está temporariamente indisponível. Tente de novo em instantes."
+    change:
+      wait: "Muitos pedidos de troca de e-mail. Tente de novo em {wait}."
+      no_wait: "Muitos pedidos de troca de e-mail."
+      unavailable: "A troca de e-mail está temporariamente indisponível. Tente de novo em instantes."
+    revert:
+      wait: "Muitas tentativas de desfazer a troca. Tente de novo em {wait}."
+      no_wait: "Muitas tentativas de desfazer a troca."
+      unavailable: "A opção de desfazer a troca está temporariamente indisponível. Tente de novo em instantes."
+
+  errors:
+    invalid_email: "Endereço de e-mail inválido"
+    password_required: "Informe a senha"
+    name_required: "Informe o nome"
+    password_too_short: "A senha precisa ter pelo menos 8 caracteres"
+    passwords_mismatch: "As senhas não são iguais"
+    email_taken: "Este e-mail já está em uso"
+    invalid_credentials: "E-mail ou senha incorretos"
+    email_required: "Informe o e-mail"
+    invalid_password: "Senha incorreta"
+    same_email: "Este já é o seu e-mail"
+    other_session:
+      change: "Você está conectado como {email}. Saia para alterar o e-mail da outra conta."
+      create: "Você está conectado como {email}. Saia para criar outra conta."
+      confirm: "Você está conectado como {email}. Saia para confirmar a outra conta."

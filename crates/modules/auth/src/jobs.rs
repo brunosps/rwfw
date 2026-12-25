@@ -33,6 +33,10 @@ pub struct LinkRequest {
     /// The throttle's key: [`LinkRequest::new`] makes it.
     pub key: String,
     pub request: Request,
+    /// The language of who asked, which the mail takes. A job of before has none, nor has a
+    /// command: `app.locale`.
+    #[serde(default)]
+    pub locale: Option<String>,
 }
 
 /// What was asked.
@@ -81,12 +85,13 @@ impl Request {
 }
 
 impl LinkRequest {
-    /// The job of `request`, with its throttle's key.
+    /// The job of `request`, with its throttle's key and the locale of the running request.
     pub fn new(config: &AppConfig, request: Request) -> Self {
         let value = format!("{}|{}", request.purpose(), request.subject());
         LinkRequest {
             key: keyed_hash(config, "auth.link_request", &value),
             request,
+            locale: rwfw_core::i18n::current().map(|locale| locale.tag().to_string()),
         }
     }
 }
@@ -111,22 +116,29 @@ impl Job for LinkRequest {
             tracing::warn!(error = %error, "Failed to sweep the dead auth tokens");
         }
         let first = ctx.attempt() == 1;
-        match self.request {
-            Request::PasswordReset { email, support } => {
-                password_reset(&ctx, &state, &email, support, first).await
+        let locale = match &self.locale {
+            Some(tag) => state.locale_for(tag),
+            None => state.default_locale(),
+        };
+        let work = async {
+            match self.request {
+                Request::PasswordReset { email, support } => {
+                    password_reset(&ctx, &state, &email, support, first).await
+                }
+                Request::Signup {
+                    email,
+                    name,
+                    password_hash,
+                } => signup(&ctx, &state, &email, &name, &password_hash, first).await,
+                Request::EmailConfirmation { email } => {
+                    email_confirmation(&ctx, &state, &email, first).await
+                }
+                Request::EmailChange { user_id, new_email } => {
+                    email_change(&ctx, &state, user_id, &new_email, first).await
+                }
             }
-            Request::Signup {
-                email,
-                name,
-                password_hash,
-            } => signup(&ctx, &state, &email, &name, &password_hash, first).await,
-            Request::EmailConfirmation { email } => {
-                email_confirmation(&ctx, &state, &email, first).await
-            }
-            Request::EmailChange { user_id, new_email } => {
-                email_change(&ctx, &state, user_id, &new_email, first).await
-            }
-        }
+        };
+        locale.scope(work).await
     }
 }
 
@@ -203,9 +215,10 @@ async fn password_reset(
         return Ok(());
     };
     if sso_only && !config.password_reset_for_sso {
+        // To whoever owns the address: the app's locale, never the one of who asked.
         state
-            .mail
-            .send_in(&txn, mail::SsoOnly { to, providers })
+            .default_locale()
+            .scope(state.mail.send_in(&txn, mail::SsoOnly { to, providers }))
             .await?;
     } else {
         send_reset(state, &txn, &account, to).await?;
@@ -279,7 +292,11 @@ async fn signup(
             has_password: account.has_password(),
             providers,
         };
-        state.mail.send_in(&txn, exists).await?;
+        // To the owner of the address: the app's locale, never the one of who signed up.
+        state
+            .default_locale()
+            .scope(state.mail.send_in(&txn, exists))
+            .await?;
         txn.commit().await?;
         return Ok(());
     }
@@ -424,7 +441,11 @@ async fn email_change(
                     has_password: owner.has_password(),
                     providers,
                 };
-                state.mail.send_in(&txn, exists).await?;
+                // To the owner of the address: the app's locale, never the one of who asked.
+                state
+                    .default_locale()
+                    .scope(state.mail.send_in(&txn, exists))
+                    .await?;
             }
             None => {
                 let ttl = config.ttl(Purpose::EmailChange);

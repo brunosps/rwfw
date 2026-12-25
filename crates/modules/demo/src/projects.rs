@@ -20,6 +20,7 @@ use rwfw_core::authz::{
     VerifyAuthorized, Who,
 };
 use rwfw_core::error::AppError;
+use rwfw_core::i18n;
 use rwfw_core::routes::declare;
 use rwfw_core::scope::ScopedDb;
 use rwfw_core::sql::{Sql, get_bool, sql};
@@ -146,7 +147,10 @@ impl Load for Project {
 }
 
 fn archived() -> Denied {
-    Denied::conflict("project_archived", "The project is archived.")
+    let key = i18n::key!("demo.projects.is_archived");
+    // A `refine` runs in jobs and commands too, where nobody chose a language.
+    let text = i18n::current().map_or_else(|| "The project is archived.".into(), |l| l.t(key));
+    Denied::conflict("project_archived", text)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, authz::Action)]

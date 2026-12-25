@@ -15,6 +15,7 @@ use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::client_ip::ClientIp;
 use rwfw_core::error::AppError;
+use rwfw_core::i18n::{self, Locale};
 use rwfw_core::view::{RedirectExt, View};
 use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde_json::json;
@@ -85,20 +86,20 @@ fn shown(token: &Token, account: Option<&Account>, session: &Session) -> Shown {
     }
 }
 
-fn other_session(v: View, json: bool, email: &str, signup: bool) -> Response {
+fn other_session(v: View, json: bool, locale: &Locale, email: &str, signup: bool) -> Response {
     if json {
         return pages::error(StatusCode::FORBIDDEN, "other_session");
     }
-    let action = if signup {
-        "create another account"
+    let key = if signup {
+        i18n::key!("auth.errors.other_session.create")
     } else {
-        "confirm the other account"
+        i18n::key!("auth.errors.other_session.confirm")
     };
     pages::page(
         StatusCode::FORBIDDEN,
         v,
         "auth/email/confirm",
-        json!({ "shown": "other", "message": format!("You are signed in as {email}. Sign out to {action}.") }),
+        json!({ "shown": "other", "message": locale.t_with(key, &[("email", &email)]) }),
     )
 }
 
@@ -109,6 +110,7 @@ async fn get(
     session: Session,
     asked: Asked,
     v: View,
+    locale: Locale,
 ) -> Result<Response, AppError> {
     let found = tokens::find(&state.db, &token, PURPOSES)
         .await
@@ -133,7 +135,7 @@ async fn get(
     let shown = shown(&token, account.as_ref(), &session);
     let signup = token.purpose == Purpose::Signup;
     if let Shown::Other(email) = &shown {
-        return Ok(other_session(v, asked.json, email, signup));
+        return Ok(other_session(v, asked.json, &locale, email, signup));
     }
     if asked.json {
         return Ok(pages::json(
@@ -163,7 +165,7 @@ async fn get(
 fn wrong_password(json: bool) -> AppError {
     let errors = HashMap::from([(
         "password".to_string(),
-        vec!["Invalid password".to_string()],
+        vec![i18n::key!("auth.errors.invalid_password").to_string()],
     )]);
     if json {
         AppError::Unauthorized("invalid_password".into())
@@ -210,6 +212,7 @@ async fn post(
     session: Session,
     asked: Asked,
     v: View,
+    locale: Locale,
     input: ConfirmInput,
 ) -> Result<Response, AppError> {
     let found = tokens::find(&state.db, &raw, PURPOSES)
@@ -230,6 +233,7 @@ async fn post(
             return Ok(other_session(
                 v,
                 asked.json,
+                &locale,
                 &email,
                 token.purpose == Purpose::Signup,
             ));
@@ -246,18 +250,19 @@ async fn post(
             if asked.json {
                 return Ok(pages::error(StatusCode::UNAUTHORIZED, "sign_in_first"));
             }
-            return Ok(Redirect::to(&asked.path).with_info("Sign in, then open the link again."));
+            return Ok(Redirect::to(&asked.path)
+                .with_info(locale.t(i18n::key!("auth.flash.sign_in_then_open"))));
         }
         _ => {}
     }
     if token.purpose == Purpose::Signup {
-        return signup(&state, &raw, &token, &ip, v, asked, input).await;
+        return signup(&state, &raw, &token, &ip, v, asked, &locale, input).await;
     }
     if let Shown::Confirmed = shown {
         if asked.json {
             return Ok(pages::json(StatusCode::OK, json!({ "status": "confirmed" })));
         }
-        return Ok(Redirect::to(HOME).with_info("Your email is already confirmed."));
+        return Ok(Redirect::to(HOME).with_info(locale.t(i18n::key!("auth.flash.already_confirmed"))));
     }
     let account = account.expect("a confirmation token has its account here");
     if let Shown::Password = shown {
@@ -275,10 +280,11 @@ async fn post(
             return Ok(refused);
         }
     }
-    confirm(&state, &raw, &account, &session, v, asked).await
+    confirm(&state, &raw, &account, &session, v, asked, &locale).await
 }
 
 /// A sign-up: the password chosen then, the account made with the mark, a session.
+#[allow(clippy::too_many_arguments)]
 async fn signup(
     state: &AppState,
     raw: &str,
@@ -286,6 +292,7 @@ async fn signup(
     ip: &ClientIp,
     v: View,
     asked: Asked,
+    locale: &Locale,
     input: ConfirmInput,
 ) -> Result<Response, AppError> {
     let hash = token.data_str("password_hash").unwrap_or_default().to_string();
@@ -326,7 +333,7 @@ async fn signup(
             return Ok(pages::error(StatusCode::CONFLICT, "account_exists"));
         }
         return Ok(Redirect::to(&rwfw_macros::route!("/auth/login"))
-            .with_info("This email already has an account. Sign in."));
+            .with_info(locale.t(i18n::key!("auth.flash.account_exists"))));
     }
     tokens::forget_signups(&txn, &spent.email_key)
         .await
@@ -342,7 +349,7 @@ async fn signup(
     let response = if asked.json {
         pages::json(StatusCode::OK, json!({ "status": "created" }))
     } else {
-        Redirect::to(HOME).with_success("Your account is ready.")
+        Redirect::to(HOME).with_success(locale.t(i18n::key!("auth.flash.account_ready")))
     };
     Ok(pages::signed_in(state, response, &session))
 }
@@ -356,6 +363,7 @@ async fn confirm(
     session: &Session,
     v: View,
     asked: Asked,
+    locale: &Locale,
 ) -> Result<Response, AppError> {
     let txn = state.db.begin().await.map_err(db_error)?;
     let locked = accounts::lock(&txn, account.id).await.map_err(db_error)?;
@@ -411,7 +419,7 @@ async fn confirm(
     let response = if asked.json {
         pages::json(StatusCode::OK, json!({ "status": "confirmed" }))
     } else {
-        Redirect::to(HOME).with_success("Your email is confirmed.")
+        Redirect::to(HOME).with_success(locale.t(i18n::key!("auth.flash.email_confirmed")))
     };
     Ok(match new_session {
         Some(token) => pages::signed_in(state, response, &token),

@@ -36,6 +36,15 @@ const FORBIDDEN = new Set([
 
 class UploadError extends Error {}
 
+// The messages of the data-* of the component, for a copy of its template that has none.
+const TEXTS = {
+  empty: "The file is empty.",
+  failed: "The upload failed. Try again.",
+  uploading: "Uploading…",
+  busy: "Wait for the upload to finish.",
+};
+const textOf = (el, name) => el.dataset[name] || TEXTS[name];
+
 const states = new WeakMap();
 const pending = new WeakMap(); // form -> { submitter }: a save clicked while uploading
 
@@ -100,7 +109,7 @@ function addToken(el, token) {
 }
 
 async function requestTicket(el, file, signal) {
-  const failed = new UploadError(el.dataset.failed);
+  const failed = new UploadError(textOf(el, "failed"));
   let response;
   try {
     response = await fetch(el.dataset.url, {
@@ -140,7 +149,7 @@ async function requestTicket(el, file, signal) {
     } catch (error) {
       if (signal.aborted) throw error;
     }
-    throw new UploadError(fileError(text) || el.dataset.failed);
+    throw new UploadError(fileError(text) || textOf(el, "failed"));
   }
   throw failed;
 }
@@ -166,9 +175,9 @@ function send(el, state, ticket, file, onProgress) {
     };
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) resolve();
-      else reject(new UploadError(fileError(xhr.responseText) || el.dataset.failed));
+      else reject(new UploadError(fileError(xhr.responseText) || textOf(el, "failed")));
     };
-    xhr.onerror = xhr.ontimeout = () => reject(new UploadError(el.dataset.failed));
+    xhr.onerror = xhr.ontimeout = () => reject(new UploadError(textOf(el, "failed")));
     xhr.onabort = () => reject(new DOMException("aborted", "AbortError"));
     xhr.send(file);
   });
@@ -222,8 +231,8 @@ async function run(el, input) {
   const names = [];
   try {
     for (const file of files) {
-      if (file.size === 0) throw new UploadError(el.dataset.empty);
-      say(el, `${el.dataset.uploading} ${file.name}`);
+      if (file.size === 0) throw new UploadError(textOf(el, "empty"));
+      say(el, `${textOf(el, "uploading")} ${file.name}`);
       if (progress) {
         progress.removeAttribute("value"); // indeterminate until the first byte
         progress.hidden = false;
@@ -249,7 +258,7 @@ async function run(el, input) {
     state.failed = true;
     clearTokens(el);
     input.value = "";
-    say(el, error instanceof UploadError ? error.message : el.dataset.failed);
+    say(el, error instanceof UploadError ? error.message : textOf(el, "failed"));
     if (form) pending.delete(form);
     return;
   }
@@ -279,7 +288,7 @@ if (!window.__rwfwUpload) {
       if (busy.length > 0) {
         event.preventDefault();
         pending.set(form, { submitter: event.submitter });
-        say(busy[0], busy[0].dataset.busy);
+        say(busy[0], textOf(busy[0], "busy"));
       } else if (formFailed(form)) {
         // The error stays on the screen: the person chooses the files again.
         event.preventDefault();

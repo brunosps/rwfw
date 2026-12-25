@@ -5,12 +5,12 @@
 {% block content %}
 <section class="mx-auto flex max-w-2xl flex-col gap-6 px-4 py-12">
   <div>
-    <a href="{{ route('/demo/projects') }}" class="text-sm text-indigo-700">All projects</a>
+    <a href="{{ route('/demo/projects') }}" class="text-sm text-indigo-700">{{ t("demo.projects.all") }}</a>
     <h1 class="mt-2 text-2xl font-semibold text-slate-900">{{ project.name }}</h1>
     <p class="mt-2 text-sm text-slate-600">
-      Your roles: <span id="roles">{{ access.roles | join(", ") }}</span> · releases:
+      {{ t("demo.projects.your_roles") }} <span id="roles">{{ access.roles | join(", ") }}</span> · {{ t("demo.projects.releases") }}
       <span id="releases">{{ project.releases }}</span>
-      {% if project.archived %}· archived{% endif %}
+      {% if project.archived %}· {{ t("demo.projects.archived") }}{% endif %}
     </p>
   </div>
 
@@ -18,29 +18,29 @@
     {% if access.can.publish %}
     <form method="post" action="{{ route('/demo/projects/{id}/publish', id=project.id) }}">
       <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-      <button id="publish" type="submit" class="rounded-lg bg-indigo-600 px-3 py-1 text-sm font-semibold text-white">Publish</button>
+      <button id="publish" type="submit" class="rounded-lg bg-indigo-600 px-3 py-1 text-sm font-semibold text-white">{{ t("demo.projects.publish") }}</button>
     </form>
     {% else %}
-    <p id="publish-why" class="text-sm text-slate-500">Publish: {{ access.why.publish }}</p>
+    <p id="publish-why" class="text-sm text-slate-500">{{ t("demo.projects.publish_why", why=access.why.publish) }}</p>
     {% endif %}
     {% if access.can.manage %}
     <form method="post" action="{{ route('/demo/projects/{id}/archive', id=project.id) }}">
       <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-      <button id="archive" type="submit" class="rounded-lg border border-red-300 px-3 py-1 text-sm text-red-700">Archive</button>
+      <button id="archive" type="submit" class="rounded-lg border border-red-300 px-3 py-1 text-sm text-red-700">{{ t("demo.projects.archive") }}</button>
     </form>
     {% else %}
-    <p id="archive-why" class="text-sm text-slate-500">Archive: {{ access.why.manage }}</p>
+    <p id="archive-why" class="text-sm text-slate-500">{{ t("demo.projects.archive_why", why=access.why.manage) }}</p>
     {% endif %}
   </div>
 
   <div class="space-y-3">
-    <h2 class="text-lg font-semibold text-slate-900">Prototypes</h2>
+    <h2 class="text-lg font-semibold text-slate-900">{{ t("demo.projects.prototypes") }}</h2>
     {% for prototype in prototypes %}
     <p class="rounded-lg border border-slate-200 bg-white p-4 text-sm" id="prototype-{{ prototype.id }}">
       <a href="{{ route('/demo/prototypes/{id}', id=prototype.id) }}" class="font-semibold text-indigo-700">{{ prototype.title }}</a>
     </p>
     {% else %}
-    <p class="text-sm text-slate-500">No prototype you may see.</p>
+    <p class="text-sm text-slate-500">{{ t("demo.projects.no_prototype") }}</p>
     {% endfor %}
   </div>
 </section>

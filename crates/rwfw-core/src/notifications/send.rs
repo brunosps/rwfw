@@ -3,7 +3,7 @@
 use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use sea_orm::{DatabaseConnection, TransactionTrait};
@@ -18,6 +18,7 @@ use super::{
     NotifyError, Recipient, prefs,
 };
 use crate::bus::{Bus, Message};
+use crate::i18n::{I18n, Locale};
 use crate::jobs::{Enqueue, JobConnection, Jobs, Prepared, QueueError};
 use crate::scope::Scope;
 
@@ -47,6 +48,8 @@ pub(crate) struct Inner {
     pub(crate) missing: AtomicBool,
     probed_at: Mutex<Option<Instant>>,
     pub(crate) recorder: Recorder,
+    /// The app's locales: set at the boot, after the catalogs load.
+    i18n: OnceLock<Arc<I18n>>,
 }
 
 impl std::fmt::Debug for Notifications {
@@ -120,8 +123,23 @@ impl Notifications {
                 missing: AtomicBool::new(false),
                 probed_at: Mutex::new(None),
                 recorder: Recorder::new(recording),
+                i18n: OnceLock::new(),
             }),
         }
+    }
+
+    pub(crate) fn set_i18n(&self, i18n: Arc<I18n>) {
+        let _ = self.inner.i18n.set(i18n);
+    }
+
+    /// The language a notification speaks to `to`: the recipient's, else the sender's (its
+    /// request, or its `Locale::scope`), else `app.locale`.
+    fn speaks(&self, to: &Recipient) -> Option<Locale> {
+        let i18n = self.inner.i18n.get()?;
+        Some(match to.language() {
+            Some(tag) => i18n.locale_for(crate::i18n::locale_tag(tag).as_deref()),
+            None => crate::i18n::current().unwrap_or_else(|| i18n.default.clone()),
+        })
     }
 
     /// The `notifications:` section the app runs with.
@@ -225,16 +243,19 @@ impl Notifications {
                 }
             }
             let database = match (via.database, recipient.user_id()) {
-                (true, Some(_)) => Some(
-                    notify
-                        .notification
-                        .to_database(&recipient)
-                        .checked(N::NAME)
-                        .map_err(|reason| NotifyError::InvalidMessage {
+                (true, Some(_)) => {
+                    let write = || notify.notification.to_database(&recipient);
+                    let message = match self.speaks(&recipient) {
+                        Some(locale) => locale.sync_scope(write),
+                        None => write(),
+                    };
+                    Some(message.checked(N::NAME).map_err(|reason| {
+                        NotifyError::InvalidMessage {
                             name: N::NAME,
                             reason,
-                        })?,
-                ),
+                        }
+                    })?)
+                }
                 _ => None,
             };
             if database.is_some() && !channels.contains(&DATABASE) {

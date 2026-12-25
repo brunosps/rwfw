@@ -6,13 +6,13 @@
     With `multiple`, upload.js creates one hidden field a file, all named `name`. `required` is
     on the hidden field: a browser does not validate a hidden field, so the server is the one that
     asks for the file. The ids come from `name`: two uploads on a page need two names (they
-    would send the same field otherwise). The messages are in data-*, in English; an app that
-    wants other words replaces this component, as it does the bell. -#}
-<rwfw-upload data-url="{{ url }}" data-name="{{ name }}" data-empty="The file is empty." data-failed="The upload failed. Try again." data-uploading="Uploading…" data-busy="Wait for the upload to finish."{{ __attrs | attrs }}>
+    would send the same field otherwise). The messages go to upload.js in data-*, from the
+    catalog (rwfw.upload.*): an app that wants other words writes those keys. -#}
+<rwfw-upload data-url="{{ url }}" data-name="{{ name }}" data-empty="{{ t('rwfw.upload.empty') }}" data-failed="{{ t('rwfw.upload.failed') }}" data-uploading="{{ t('rwfw.upload.uploading') }}" data-busy="{{ t('rwfw.upload.busy') }}"{{ __attrs | attrs }}>
 <input type="file"{% if accept %} accept="{{ accept }}"{% endif %}{% if multiple %} multiple{% endif %} aria-describedby="rwfw-upload-{{ name }}-status">
 {% if not multiple %}<input type="hidden" name="{{ name }}" data-rwfw-upload-token{% if required %} required{% endif %}>
-{% endif %}<progress max="100" value="0" aria-label="Uploading…" hidden></progress>
+{% endif %}<progress max="100" value="0" aria-label="{{ t('rwfw.upload.uploading') }}" hidden></progress>
 <output id="rwfw-upload-{{ name }}-status" aria-live="polite"></output>
-<noscript>Uploading a file needs JavaScript.</noscript>
+<noscript>{{ t('rwfw.upload.noscript') }}</noscript>
 </rwfw-upload>
 <script type="module" src="{{ rwfw_asset('upload.js') }}"></script>

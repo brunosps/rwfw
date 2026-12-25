@@ -70,6 +70,8 @@ pub struct AppState {
     pub(crate) events: crate::events::Recorder,
     /// The resource types of `RwfwApp::resource` (`docs/AUTH.md`).
     pub(crate) authz: Arc<crate::authz::Registry>,
+    /// The catalogs, `app.locale` and the app's resolver (`docs/I18N.md`).
+    pub(crate) i18n: Arc<crate::i18n::I18n>,
 }
 
 /// A hook of [`RwfwApp::on_worker`].
@@ -90,6 +92,24 @@ pub struct ModuleNav {
 }
 
 impl AppState {
+    /// The locale of `app.locale`: what a request gets when the app chooses none, and what a
+    /// job, a command or a mail without a locale of its own translates with.
+    pub fn default_locale(&self) -> crate::i18n::Locale {
+        self.i18n.default.clone()
+    }
+
+    /// The locale of `tag` (`pt-br` is `pt-BR`), for a job that kept the language of who asked:
+    /// `app.locale` for a tag that is not one or that no catalog has.
+    pub fn locale_for(&self, tag: &str) -> crate::i18n::Locale {
+        self.i18n
+            .locale_for(crate::i18n::locale_tag(tag).as_deref())
+    }
+
+    /// The app's catalogs: the framework's, the modules' and the app's.
+    pub fn catalog(&self) -> &crate::i18n::Catalog {
+        &self.i18n.catalog
+    }
+
     pub fn modules_nav(&self) -> &[ModuleNav] {
         &self.modules_nav
     }
@@ -151,6 +171,8 @@ pub struct RwfwApp {
     hosts: Vec<(String, Router<AppState>)>,
     app_hosts: Vec<String>,
     resources: Vec<crate::authz::Registration>,
+    locale_resolver: crate::i18n::LocaleResolver,
+    locale_embed: Option<crate::view::TemplateEmbed>,
 }
 
 type ScheduleHook = Box<dyn FnOnce(&mut crate::schedule::Schedule) + Send>;
@@ -178,6 +200,8 @@ impl RwfwApp {
             hosts: Vec::new(),
             app_hosts: Vec::new(),
             resources: Vec::new(),
+            locale_resolver: crate::i18n::LocaleResolver::default(),
+            locale_embed: None,
         }
     }
 
@@ -190,6 +214,21 @@ impl RwfwApp {
     ) -> Self {
         self.resources
             .push(crate::authz::Registration::of::<P>(memberships.into()));
+        self
+    }
+
+    /// How a request chooses its locale (`docs/I18N.md`). Without it, every request has
+    /// `app.locale`.
+    pub fn locale(mut self, resolver: crate::i18n::LocaleResolver) -> Self {
+        self.locale_resolver = resolver;
+        self
+    }
+
+    /// The app's catalogs compiled into the binary (`web/locales/<locale>.yaml`), keyed by the
+    /// file name: the packaged fallback when `web/locales` is not on disk, as
+    /// [`template_embed`](Self::template_embed) is for the templates.
+    pub fn locale_embed(mut self, embed: crate::view::TemplateEmbed) -> Self {
+        self.locale_embed = Some(embed);
         self
     }
 
@@ -276,9 +315,10 @@ impl RwfwApp {
 
     /// Serve another host from this process with a router of its own, without the app's
     /// layers: no session, CSRF, flash, security headers, `/health` or framework routes. The
-    /// router gets the app's state and the infrastructure every request of the app runs in: the
-    /// `ClientIp` and the app's clock (the `TestApp`'s, with `travel`, in a test). It shares the
-    /// server and its graceful shutdown; the app adds its own tower layers to it.
+    /// router gets the app's state and the infrastructure every request of the app runs in:
+    /// `app.locale` as the current locale, the `ClientIp` and the app's clock (the `TestApp`'s,
+    /// with `travel`, in a test). It shares the server and its graceful shutdown; the app adds
+    /// its own tower layers to it.
     ///
     /// `pattern` is a host (`files.example.com`) or `*.` and a domain (`*.example.com`), which
     /// matches any subdomain at any depth, not the apex. The `Host` header decides (the URI's
@@ -445,6 +485,9 @@ impl RwfwApp {
         // and the boot refuses what would switch the policies off for them.
         crate::scope::role::prepare(&self.config).await?;
         let role = self.config.role()?;
+        // The locale: `app.locale` is a tag, checked before anything connects.
+        let app_locale = self.config.locale()?;
+        let i18n_strict = self.config.i18n_strict();
         // Mail: the transports and the app's URL, checked before anything connects.
         let mailables = crate::mail::job::registered(&self.config);
         let mail_config = crate::mail::boot::setup(&self.config, &mailables, role)?;
@@ -678,6 +721,7 @@ impl RwfwApp {
         let mut modules_nav = Vec::new();
         let mut template_roots: Vec<TemplateRoot> = Vec::new();
         let mut module_templates: Vec<crate::view::ModuleTemplates> = Vec::new();
+        let mut module_catalogs: Vec<crate::i18n::ModuleSource> = Vec::new();
         let mut watch_roots: Vec<PathBuf> = Vec::new();
         let mut api_prefixes: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
@@ -699,6 +743,18 @@ impl RwfwApp {
             if let Some(web) = module.web_root() {
                 template_roots.push(TemplateRoot::module(&name, web.join("templates")));
                 watch_roots.push(web);
+            }
+            let locales = module.locales();
+            let locales_dir = module
+                .web_root()
+                .map(|web| web.join("locales"))
+                .filter(|dir| dir.is_dir());
+            if !locales.is_empty() || locales_dir.is_some() {
+                module_catalogs.push(crate::i18n::ModuleSource {
+                    name: name.clone(),
+                    disk: locales_dir,
+                    embedded: locales,
+                });
             }
             let embedded = module.templates();
             if !embedded.is_empty() {
@@ -781,11 +837,39 @@ impl RwfwApp {
             self.asset_embed.clone(),
         ));
 
+        // The message catalogs, before the checks that read them: the framework's, the modules'
+        // and the app's, of the disk, the overlay and the embed (`docs/I18N.md`). A file that
+        // does not parse, or a module's key outside its own prefix, stops the boot.
+        let catalog = crate::i18n::Catalog::load(
+            crate::i18n::Sources {
+                overlay: overlay_root.as_ref().map(|root| root.join("locales")),
+                app: self.app_web_root.as_ref().map(|web| web.join("locales")),
+                app_embed: self.locale_embed.clone(),
+                modules: module_catalogs,
+                framework: crate::i18n::framework_files(),
+            },
+            crate::i18n::Policy {
+                mode: crate::i18n::mode_of(&self.config),
+                strict: i18n_strict,
+                default: app_locale.clone(),
+            },
+        )?;
+        if !catalog.has_catalog(&app_locale) && app_locale != "en" {
+            tracing::warn!(
+                target: "rwfw::i18n",
+                locale = %app_locale,
+                "app.locale has no catalog in any layer: the texts come in English"
+            );
+        }
+
         // Every `route!` in the binary and every `route('…')` with a literal path in the
         // templates must name a route, and every `asset('…')` with a literal path a file: a
         // broken link stops the boot, not the user.
         let templates = crate::view::template_sources(&layers);
         crate::routes::check(&routes, &templates, crate::routes::route_uses())?;
+        // The same for every `t('…')` with a literal key and every `i18n::key!`: in a catalog of
+        // `app.locale`'s chain, with the arguments its text asks for.
+        crate::i18n::check(&catalog, &app_locale, &templates, crate::i18n::key_uses())?;
         tracing::debug!(routes = routes.len(), "Route table checked");
         crate::assets::check(&assets, &templates)?;
         crate::streams::template::check(
@@ -804,6 +888,13 @@ impl RwfwApp {
         let view = ViewRenderer::layered_for_app(layers, Arc::new(routes), assets.clone());
         view.set_app_url(app_url.clone());
         view.set_streams(streams.clone());
+        view.set_catalog(catalog.clone());
+        let i18n = Arc::new(crate::i18n::I18n::new(
+            catalog,
+            &app_locale,
+            std::mem::take(&mut self.locale_resolver),
+        ));
+        notify.set_i18n(i18n.clone());
         crate::mail::boot::check_templates(&view, &mailables)?;
         let mail = match mail_config {
             Some(config) => {
@@ -821,6 +912,7 @@ impl RwfwApp {
                     app_title: self.config.app_title(),
                     app_url,
                     table_seen: std::sync::atomic::AtomicBool::new(table_seen),
+                    i18n: i18n.clone(),
                 })
             }
             None => crate::mail::Mail::default(),
@@ -871,6 +963,7 @@ impl RwfwApp {
             storage,
             events: crate::events::Recorder::new(under_test()),
             authz: Arc::new(authz),
+            i18n,
         };
 
         // Dev-only: watch the app + module `web/` dirs and push reload signals to
@@ -886,6 +979,12 @@ impl RwfwApp {
         // Innermost: the request's transaction ends when the handler is done, before shared
         // props store the flash and the errors of the next page.
         router = router.layer(middleware::from_fn(crate::scope::scope_middleware));
+        // The locale's second phase: the user is known by now, so `for_user` can choose, and the
+        // `locale` prop comes from the extension (`docs/I18N.md`).
+        router = router.layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::i18n::second_phase,
+        ));
         router = router.layer(middleware::from_fn_with_state(
             state.clone(),
             crate::view::shared::shared_props_middleware,
@@ -906,6 +1005,11 @@ impl RwfwApp {
         router = router.layer(middleware::from_fn_with_state(
             crate::csrf::CsrfIdle(std::time::Duration::from_secs(idle.max(1))),
             crate::csrf::csrf_with_config,
+        ));
+        // The locale's first phase, outside the CSRF check, so even its 403 knows the locale.
+        router = router.layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::i18n::first_phase,
         ));
 
         // Security response headers (opt-out via `security.headers_enabled`).
@@ -973,11 +1077,15 @@ impl RwfwApp {
                 .into_iter()
                 .map(|(pattern, router)| {
                     // The infrastructure of every request, as the app's router has it: how
-                    // `verify_authorized` answers, the client's address, and outermost the app's
-                    // clock.
+                    // `verify_authorized` answers, the locale (`app.locale`), the client's address,
+                    // and outermost the app's clock.
                     let router = router
                         .with_state(state.clone())
                         .layer(axum::Extension(crate::authz::VerifyMode::of(&state.config)))
+                        .layer(middleware::from_fn_with_state(
+                            state.clone(),
+                            crate::i18n::host_phase,
+                        ))
                         .layer(middleware::from_fn_with_state(
                             state.client_ip.clone(),
                             crate::client_ip::middleware,
@@ -994,10 +1102,15 @@ impl RwfwApp {
                 app_hosts: Arc::new(app_hosts),
             })
         };
+        let error_pages = state
+            .config
+            .error_pages()
+            .then(|| crate::view::error_pages::ErrorPages::new(&state, &security, uses_import_map));
         Ok(App {
             router,
             state,
             hosts,
+            error_pages,
         })
     }
 }
@@ -1122,6 +1235,9 @@ pub struct App {
     /// The routers of [`RwfwApp::host`] and the patterns of [`RwfwApp::app_host`], put in front
     /// of `router` when it leaves the `App`.
     hosts: Option<Hosts>,
+    /// The layer of the error pages, put around `router` when it leaves the `App`: none with
+    /// `app.error_pages: false`.
+    error_pages: Option<Arc<crate::view::error_pages::ErrorPages>>,
 }
 
 /// The host split of an [`App`], kept apart from its router until the router leaves it.
@@ -1162,9 +1278,18 @@ impl App {
     }
 
     fn assembled(&self) -> Router {
-        match &self.hosts {
-            Some(split) => by_host(self.router.clone(), split),
+        // The error pages go around what `map_router` left, inside the host split: the app's
+        // own layers see the answers as they were, and the other hosts and the 421 get no page.
+        let router = match &self.error_pages {
+            Some(pages) => self.router.clone().layer(middleware::from_fn_with_state(
+                pages.clone(),
+                crate::view::error_pages::layer,
+            )),
             None => self.router.clone(),
+        };
+        match &self.hosts {
+            Some(split) => by_host(router, split),
+            None => router,
         }
     }
 }

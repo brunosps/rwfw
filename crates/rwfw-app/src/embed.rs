@@ -10,6 +10,11 @@ use rwfw_core::view::{AssetEmbed, TemplateEmbed};
 #[folder = "$OUT_DIR/embed_templates"]
 struct Templates;
 
+/// The app's message catalogs, keyed by file name (`pt-BR.yaml`).
+#[derive(RustEmbed)]
+#[folder = "$OUT_DIR/embed_locales"]
+struct Locales;
+
 /// Vendored JS (Turbo, Stimulus). Locked — never overridable by the disk overlay.
 #[derive(RustEmbed)]
 #[folder = "$OUT_DIR/embed_vendor"]
@@ -25,6 +30,14 @@ pub fn template_embed() -> TemplateEmbed {
     TemplateEmbed::new(
         |name| Templates::get(name).map(|f| f.data),
         || Templates::iter().collect(),
+    )
+}
+
+/// The embedded catalogs passed to `RwfwApp::locale_embed`.
+pub fn locale_embed() -> TemplateEmbed {
+    TemplateEmbed::new(
+        |name| Locales::get(name).map(|f| f.data),
+        || Locales::iter().collect(),
     )
 }
 

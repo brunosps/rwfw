@@ -1,0 +1,15 @@
+# The texts of the home module in English: without `app.locale` they are what its page has always
+# written, byte for byte.
+home:
+
+  index:
+    title: "Welcome to RWFW"
+    description: "A modular Rust web framework — Hotwire + MiniJinja, zero npm"
+    modules_title: "Modular Architecture"
+    modules_text: "Each module is self-contained with its own routes, models, and templates."
+    hotwire_title: "Hotwire + MiniJinja"
+    hotwire_text: "Server-rendered HTML with Turbo navigation — no hydration, no npm."
+    streams_title: "Turbo Streams"
+    streams_text: "Real-time partial updates over SSE/WebSocket without a JS framework."
+    binary_title: "Single Binary Deploy"
+    binary_text: "All assets embedded in one Rust binary for simple deployment."

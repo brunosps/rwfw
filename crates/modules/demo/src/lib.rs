@@ -190,6 +190,12 @@ impl Module for DemoModule {
         ]
     }
 
+    /// The catalogs in the binary (`web/locales`): an app overrides any `demo.*` key in its
+    /// `web/locales/<locale>.yaml`.
+    fn locales(&self) -> &'static [(&'static str, &'static str)] {
+        rwfw_macros::embed_locales!("web/locales")
+    }
+
     fn web_root(&self) -> Option<std::path::PathBuf> {
         Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web"))
     }

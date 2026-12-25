@@ -51,35 +51,33 @@ impl Templates {
     }
 }
 
-/// A BCP 47 tag, normalized: `pt-br` → `pt-BR`, `zh-hant-tw` → `zh-Hant-TW`. `None` for one
-/// out of the simple form `[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*`.
-pub(crate) fn locale_tag(tag: &str) -> Option<String> {
-    let tag = tag.trim().replace('_', "-");
-    let mut subtags = tag.split('-');
-    let language = subtags.next()?;
-    if !(2..=3).contains(&language.len()) || !language.chars().all(|c| c.is_ascii_alphabetic()) {
-        return None;
-    }
-    let mut out = language.to_ascii_lowercase();
-    for subtag in subtags {
-        if !(2..=8).contains(&subtag.len()) || !subtag.chars().all(|c| c.is_ascii_alphanumeric()) {
-            return None;
+/// A BCP 47 tag, normalized: `pt-br` → `pt-BR`, `zh-hant-tw` → `zh-Hant-TW` ([`crate::i18n::locale_tag`]).
+pub(crate) use crate::i18n::locale_tag;
+
+/// The tag a mail is rendered in: the Mailable's `own`, else the one `stamped` when it was
+/// enqueued, else `app.locale` (`app_locale`). `None` renders the templates without a locale:
+/// that is the case when none of the first two says anything but the `en` of an app whose
+/// `app.locale` is `en`, so the default does not start to prefer `<base>.en.html.j2`.
+pub(crate) fn template_tag(
+    mailable: &str,
+    own: Option<String>,
+    stamped: Option<&str>,
+    app_locale: &str,
+) -> Option<String> {
+    let own = own.and_then(|tag| {
+        let found = locale_tag(&tag);
+        if found.is_none() {
+            tracing::warn!(target: super::run::TARGET, mail = mailable, locale = %tag,
+                "the locale of the Mailable is not a BCP 47 tag; it is left aside");
         }
-        out.push('-');
-        let alphabetic = subtag.chars().all(|c| c.is_ascii_alphabetic());
-        if (subtag.len() == 2 && alphabetic)
-            || (subtag.len() == 3 && subtag.chars().all(|c| c.is_ascii_digit()))
-        {
-            out.push_str(&subtag.to_ascii_uppercase());
-        } else if subtag.len() == 4 && alphabetic {
-            let lower = subtag.to_ascii_lowercase();
-            out.push_str(&lower[..1].to_ascii_uppercase());
-            out.push_str(&lower[1..]);
-        } else {
-            out.push_str(&subtag.to_ascii_lowercase());
-        }
-    }
-    Some(out)
+        found
+    });
+    own.or_else(|| {
+        let tag = stamped
+            .and_then(locale_tag)
+            .unwrap_or_else(|| app_locale.to_string());
+        (tag != "en" || app_locale != "en").then_some(tag)
+    })
 }
 
 /// The names tried for one part, the most specific first: `billing/mail/receipt.pt-BR.html.j2`,
@@ -181,14 +179,18 @@ pub(crate) struct Parts {
     pub(crate) subject: Option<String>,
 }
 
-/// Render the parts. The error is the MiniJinja error's `Display`, never its `Debug`, which
-/// prints the variables' values.
+/// Render the parts, the subject first: the others read it as `subject`, in place of the
+/// envelope's (`envelope_subject`), unless the mail's context has a `subject` of its own.
+///
+/// The error is the MiniJinja error's `Display`, never its `Debug`, which prints the variables'
+/// values.
 pub(crate) fn render_templates(
     view: &ViewRenderer,
     templates: &Templates,
     context: &Value,
+    envelope_subject: &str,
 ) -> anyhow::Result<Parts> {
-    let render = |name: &Option<String>| -> anyhow::Result<Option<String>> {
+    let render = |name: &Option<String>, context: &Value| -> anyhow::Result<Option<String>> {
         let Some(name) = name else {
             return Ok(None);
         };
@@ -196,20 +198,30 @@ pub(crate) fn render_templates(
             .map(Some)
             .map_err(|error| anyhow::anyhow!("template {name}: {}", template_error(&error)))
     };
-    let subject = match (&templates.subject, render(&templates.subject)?) {
+    let subject = match (&templates.subject, render(&templates.subject, context)?) {
         (Some(name), Some(rendered)) => Some(clean_subject(name, &rendered)?),
         _ => None,
     };
+    let ours = context
+        .get_attr("subject")
+        .is_ok_and(|value| value.as_str() == Some(envelope_subject));
+    let context = match &subject {
+        Some(subject) if ours => {
+            minijinja::value::merge_maps([context.clone(), context! { subject => subject }])
+        }
+        _ => context.clone(),
+    };
     Ok(Parts {
-        html: render(&templates.html)?,
-        text: render(&templates.text)?,
+        html: render(&templates.html, &context)?,
+        text: render(&templates.text, &context)?,
         subject,
     })
 }
 
 /// The subject a template rendered, as `Envelope::subject` keeps one: trimmed, a line break
-/// a space, and at most 998 bytes. `name` is the template, for the message.
+/// a space, no NUL, and at most 998 bytes. `name` is the template, for the message.
 fn clean_subject(name: &str, rendered: &str) -> anyhow::Result<String> {
+    let rendered = rendered.replace('\0', "");
     let subject: String = rendered
         .trim()
         .chars()

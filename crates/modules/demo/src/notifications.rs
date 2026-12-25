@@ -2,6 +2,7 @@
 //! who asked for it, in the bell and by mail, and an address of the tests by mail alone. The mail
 //! is the Mailable `demo.export_ready` (`src/mail.rs`), through `MailOut::mailable`.
 
+use rwfw_core::i18n;
 use rwfw_core::notification;
 use rwfw_core::notifications::{DatabaseMessage, MailOut, MailTo, Notification, Recipient, Via};
 use rwfw_macros::route;
@@ -25,8 +26,11 @@ impl Notification for ExportReadyNotice {
     }
 
     fn to_database(&self, _to: &Recipient) -> DatabaseMessage {
-        DatabaseMessage::new(format!("Export #{} is ready", self.export_id))
-            .body(format!("{} rows", self.rows))
+        // The core calls this in the recipient's language (docs/NOTIFICATIONS.md).
+        let locale = i18n::current().expect("a notification has a language");
+        let (id, rows) = (self.export_id, self.rows);
+        DatabaseMessage::new(locale.t_with(i18n::key!("demo.bell.export_ready"), &[("id", &id)]))
+            .body(locale.t_with(i18n::key!("demo.bell.export_rows"), &[("rows", &rows)]))
             .url(route!("/demo/exports/{id}", id = self.export_id))
     }
 

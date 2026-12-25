@@ -86,6 +86,11 @@ async fn the_fourth_sign_in_is_refused(app: TestApp) {
 `.config(key, value)` changes one key, a dotted path, for that app only. Never use
 `std::env::set_var` in a test: it changes every test running at the same time.
 
+**Another language.** `.config("app.locale", "pt-BR")` runs the app in Portuguese. In a test a key that
+is missing, or that falls back to `en`, fails: a 500 from a template, a panic from `Locale::t`
+(`i18n.strict: false` accepts the fallback). `app.error_pages: false` gives the JSON and the text of an
+error to a request that asks for HTML. See [I18N.md](I18N.md#tests).
+
 ### The configuration
 
 The test app reads, in order:

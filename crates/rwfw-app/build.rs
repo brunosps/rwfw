@@ -1,7 +1,7 @@
 //! Flatten the app + module web roots into `$OUT_DIR` by canonical key so they
 //! can be embedded (via `rust-embed`) into the binary. Templates are keyed by
 //! the MiniJinja lookup name (module pages prefixed with `<module>/`, app pages
-//! at the root); vendor + assets are copied verbatim.
+//! at the root); the message catalogs by file name; vendor + assets are copied verbatim.
 
 use std::path::{Path, PathBuf};
 
@@ -29,6 +29,14 @@ fn main() {
             rerun(&src);
         }
     }
+
+    // The app's message catalogs (`web/locales/<locale>.yaml`) -> canonical root. The folder is
+    // there even when the app has none, for the embed.
+    let ldst = out.join("embed_locales");
+    let _ = std::fs::remove_dir_all(&ldst);
+    std::fs::create_dir_all(&ldst).unwrap();
+    copy_tree(&app_web.join("locales"), &ldst);
+    rerun(&app_web.join("locales"));
 
     // Vendor (locked JS) + assets, copied verbatim.
     let vdst = out.join("embed_vendor");

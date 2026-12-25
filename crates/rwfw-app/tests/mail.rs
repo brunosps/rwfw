@@ -20,6 +20,7 @@ async fn an_export_that_ends_sends_its_mail(app: TestApp) {
             rows: 4,
             user: None,
             notify: Some(Address::parse("ana@example.com").unwrap()),
+            locale: None,
         })
         .await
         .unwrap();
@@ -59,6 +60,7 @@ async fn an_export_without_notify_sends_nothing(app: TestApp) {
             rows: 4,
             user: None,
             notify: None,
+            locale: None,
         })
         .await
         .unwrap();

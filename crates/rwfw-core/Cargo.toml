@@ -63,6 +63,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 dotenvy = { workspace = true }
 config = { workspace = true }
+yaml-rust2 = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true }
@@ -221,6 +222,10 @@ required-features = ["testing"]
 
 [[test]]
 name = "authz_harness"
+required-features = ["testing"]
+
+[[test]]
+name = "i18n_texts"
 required-features = ["testing"]
 
 [dev-dependencies]

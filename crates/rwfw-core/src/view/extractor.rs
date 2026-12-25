@@ -362,6 +362,8 @@ impl FromRequestParts<AppState> for View {
             .map(|props| props.0.clone())
             .unwrap_or_else(|| Value::Object(Map::new()));
 
+        crate::i18n::warn_if_prop_differs(&parts.extensions);
+
         let url = parts
             .extensions
             .get::<OriginalUri>()

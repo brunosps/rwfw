@@ -6,7 +6,8 @@
 //! - **Request:** `Precognition: true`, and `Precognition-Validate-Only: title,body` to validate
 //!   only those fields (the ones the user touched).
 //! - **Valid:** `204 No Content` with `Precognition-Success: true`.
-//! - **Invalid:** `422` with `{"errors": {"field": ["message"]}}`, the body of any 422.
+//! - **Invalid:** `422` with `{"errors": {"field": ["message"]}}`, the errors of any 422,
+//!   without its `code`.
 //! - **Every answer:** `Precognition: true`, `Vary: Precognition` and `Cache-Control: no-store`.
 //!
 //! [`precognition_middleware`] keeps the body of a precognitive request away from every
@@ -106,7 +107,7 @@ pub(crate) fn success() -> Response {
 }
 
 /// The answer to an invalid precognitive request: the `422` of `AppError::Validation`, without
-/// the mark that sends a form back to its page.
+/// its `code` and without the mark that sends a form back to its page.
 pub(crate) fn failed(errors: HashMap<String, Vec<String>>) -> Response {
     answer(
         (
@@ -140,7 +141,8 @@ pub async fn precognition_middleware(request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
     let (mut parts, body) = request.into_parts();
     let Ok(body) = axum::body::to_bytes(body, crate::csrf::FORM_FIELD_LIMIT).await else {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        return crate::error::ErrorInfo::framework(StatusCode::PAYLOAD_TOO_LARGE, "too_large")
+            .mark(StatusCode::PAYLOAD_TOO_LARGE.into_response());
     };
     let content_type = crate::flash::content_type(&parts.headers);
     parts.extensions.insert(Precognitive { body, content_type });

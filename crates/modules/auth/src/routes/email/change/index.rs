@@ -9,6 +9,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing;
 use rwfw_core::app::AppState;
 use rwfw_core::error::AppError;
+use rwfw_core::i18n::{self, Locale};
 use rwfw_core::view::{RedirectExt, View};
 use rwfw_macros::route;
 use serde_json::json;
@@ -117,6 +118,7 @@ async fn post(
     State(state): State<AppState>,
     session: Session,
     asked: Asked,
+    locale: Locale,
     input: ChangeEmailInput,
 ) -> Result<Response, AppError> {
     let Some(account) = account_of(&state, &session).await? else {
@@ -129,7 +131,7 @@ async fn post(
         .hit(&account.id.to_string())
         .await
     {
-        return Ok(limits::refused_on(limited, Attempts::Change, "email"));
+        return Ok(limits::refused_on(&state, limited, Attempts::Change, "email"));
     }
     match offer(&state, &account).await? {
         Offer::Form => {}
@@ -149,10 +151,16 @@ async fn post(
         if asked.json {
             return Err(AppError::Unauthorized("invalid_password".into()));
         }
-        return Err(field_error("password", "Invalid password"));
+        return Err(field_error(
+            "password",
+            i18n::key!("auth.errors.invalid_password"),
+        ));
     }
     if rwfw_core::auth::email_key(&input.email) == account.email_key() {
-        return Err(field_error("email", "This is already your email"));
+        return Err(field_error(
+            "email",
+            i18n::key!("auth.errors.same_email"),
+        ));
     }
     let request = LinkRequest::new(
         &state.config,
@@ -173,5 +181,5 @@ async fn post(
         ));
     }
     Ok(Redirect::to(&route!("/auth/email/change"))
-        .with_success("We sent a link to the new address. The change happens when you open it."))
+        .with_success(locale.t(i18n::key!("auth.flash.change_link_sent"))))
 }

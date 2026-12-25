@@ -1,0 +1,4 @@
+# O que o `access.why` diz de uma ação que o papel não permite (docs/AUTH.md).
+rwfw:
+  authz:
+    no_permission: "Você não tem permissão para isto."

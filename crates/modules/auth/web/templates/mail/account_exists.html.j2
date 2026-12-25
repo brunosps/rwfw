@@ -1,11 +1,11 @@
 {% extends "rwfw/mail/layout.html.j2" %}
 {% block content %}
-<h1>You already have an account</h1>
-<p>{% if signup %}Someone tried to sign up on {{ app_title }} with this email.{% else %}Someone asked to change the email of another account on {{ app_title }} to this one.{% endif %} This email already has an account, so nothing changed.</p>
+<h1>{{ t("auth.mail.account_exists.title") }}</h1>
+<p>{% if signup %}{{ t("auth.mail.account_exists.signup", app_title=app_title) }}{% else %}{{ t("auth.mail.account_exists.email_change", app_title=app_title) }}{% endif %}</p>
 {% if providers and not has_password %}
-<p>Your account signs in with {{ providers }}.</p>
+<p>{{ t("auth.mail.account_exists.providers", providers=providers) }}</p>
 {% endif %}
-<p><a class="button" href="{{ route('/auth/login') }}">Sign in</a></p>
-{% if reset %}<p>Forgot your password? <a href="{{ route('/auth/password/forgot') }}">Reset it</a>.</p>{% endif %}
-<p>If it was not you, ignore this email.</p>
+<p><a class="button" href="{{ route('/auth/login') }}">{{ t("auth.mail.account_exists.button") }}</a></p>
+{% if reset %}<p>{{ t("auth.mail.account_exists.reset_html", url=route('/auth/password/forgot')) }}</p>{% endif %}
+<p>{{ t("auth.mail.account_exists.ignore") }}</p>
 {% endblock %}

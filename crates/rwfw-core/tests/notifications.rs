@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use rwfw_core::app::{AppState, RwfwApp};
 use rwfw_core::config::AppConfig;
 use rwfw_core::error::AppError;
+use rwfw_core::i18n;
 use rwfw_core::jobs::QueueError;
 use rwfw_core::mail::{
     Address, Envelope, MailContext, MailError, Mailable, Value, context, mailable,
@@ -59,6 +60,29 @@ impl Notification for OrderShipped {
                 .line("It arrives in 5 days.")
                 .action("See the order", format!("/shop/orders/{}", self.order)),
         )
+    }
+}
+
+/// Says the language it is called in: in the bell's title and in the mail's subject.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Speaking {}
+
+fn spoken() -> String {
+    i18n::current().map_or_else(|| "none".into(), |locale| locale.tag().to_string())
+}
+
+#[notification(name = "shop.speaking")]
+impl Notification for Speaking {
+    fn via(&self, _to: &Recipient) -> Via<Self> {
+        Via::new().database().mail()
+    }
+
+    fn to_database(&self, _to: &Recipient) -> DatabaseMessage {
+        DatabaseMessage::new(spoken())
+    }
+
+    fn to_mail(&self, _to: &MailTo) -> MailOut {
+        MailOut::message(MailMessage::new(spoken()).line("Hello."))
     }
 }
 
@@ -731,6 +755,42 @@ async fn the_language_of_the_recipient_reaches_to_database(app: TestApp) {
         .await;
     let jobs = jobs_named(&app, "notification:shop.order_shipped").await;
     assert_eq!(jobs[0].1["to"]["locale"], "pt-BR");
+}
+
+/// The recipient's language, else the sender's, else `app.locale`; the job keeps the sender's.
+#[rwfw_macros::test(app = boot)]
+async fn a_notification_speaks_to_the_recipient_then_as_the_sender_then_as_the_app(app: TestApp) {
+    let notify = app.notifications().handle().clone();
+    let portuguese = app.state().locale_for("pt-BR");
+    let english = app.state().default_locale();
+    for (sender, recipient, spoken) in [
+        (None, None, "en"),
+        (Some(portuguese.clone()), None, "pt-BR"),
+        (Some(english), Some("pt-br"), "pt-BR"),
+        (Some(portuguese), Some("en"), "en"),
+        // No catalog has it: `app.locale`.
+        (None, Some("ja"), "en"),
+    ] {
+        let user = UserFactory::new().create(&app).await;
+        let mut to = Recipient::user(user.id);
+        if let Some(tag) = recipient {
+            to = to.locale(tag);
+        }
+        let send = notify.send(to, Speaking {});
+        match sender.clone() {
+            Some(locale) => locale.scope(send).await,
+            None => send.await,
+        }
+        .unwrap();
+        app.jobs().drain().await.assert_all_completed();
+        let case = format!("{sender:?} to {recipient:?}");
+        assert_eq!(
+            app.notifications().stored(user.id).await[0].title,
+            spoken,
+            "{case}"
+        );
+        assert_eq!(app.mail().last_to(&user.email).subject(), spoken, "{case}");
+    }
 }
 
 #[rwfw_macros::test(app = boot)]
