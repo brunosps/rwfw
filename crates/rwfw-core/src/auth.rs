@@ -473,16 +473,21 @@ pub async fn credentials_changed_at(
 
 /// The boot's check: with `auth_users`, the core reads `email_verified_at`, which mod-auth's
 /// migration 202612180001 adds, and the two columns of the session that 202612250001 adds.
-/// Without them every session would fail to load.
+/// Without them every session would fail to load. An app with accounts and no `auth_sessions` has
+/// no session to load.
 pub(crate) async fn check_columns(db: &DatabaseConnection) -> anyhow::Result<()> {
     if !table_exists(db, "auth", "users").await? {
         return Ok(());
     }
+    let sessions = table_exists(db, "auth", "sessions").await?;
     for (table, column, migration) in [
         ("auth_users", "email_verified_at", "202612180001"),
         ("auth_sessions", "auth_method", "202612250001"),
         ("auth_sessions", "authenticated_at", "202612250001"),
     ] {
+        if table == "auth_sessions" && !sessions {
+            continue;
+        }
         let found = match db.get_database_backend() {
             sea_orm::DatabaseBackend::Sqlite => {
                 sql!("SELECT 1 FROM pragma_table_info({table}) WHERE name = {column}")

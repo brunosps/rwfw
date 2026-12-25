@@ -110,10 +110,15 @@ async fn post(
         .begin()
         .await
         .map_err(|error| AppError::Internal(error.into()))?;
+    // The account's lock comes before the token's row, as in every flow that takes both.
+    let found = tokens::find(&txn, &token, PURPOSES)
+        .await
+        .map_err(|error| AppError::Internal(error.into()))?;
+    let found = valid(&txn, found).await?;
     let spent = tokens::spend(&txn, &token, PURPOSES)
         .await
         .map_err(|error| AppError::Internal(error.into()))?;
-    let Some((_, account)) = valid(&txn, spent).await? else {
+    let (Some((_, account)), Some(_)) = (found, spent) else {
         return Ok(pages::invalid_link(&state, v, asked.json, Again::Reset));
     };
     let internal = |error: anyhow::Error| AppError::Internal(error);

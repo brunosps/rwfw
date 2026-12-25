@@ -1,5 +1,4 @@
 use crate::config::AuthConfig;
-use crate::entry::{self, Method};
 use crate::pages::Session;
 use crate::sso;
 use crate::repositories::oauth_repo::OauthRepository;
@@ -136,12 +135,12 @@ async fn callback(
     };
 
     let ttl = config.session_ttl;
-    let method = Method::Sso {
-        provider: &provider,
-        id_token: &id_token,
-    };
-    let token = match entry::enter(&state, &state.db, user_id, method).await {
-        Ok(token) => token,
+    let token = match sso::enter(&state, &identity, &id_token, user_id).await {
+        Ok(Some(token)) => token,
+        Ok(None) => {
+            return Redirect::to(&route!("/auth/login"))
+                .with_error(locale.t(i18n::key!("auth.flash.sso_not_allowed")));
+        }
         Err(error) => {
             tracing::warn!(error = %error, provider = %provider, "Failed to create RWFW session");
             return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.session_failed")));

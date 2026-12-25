@@ -6,6 +6,7 @@
 //!   with this email and a password of theirs, and waits. The link alone does not enter: the page asks
 //!   for the password, or for a new one in its place. Without `auth.password_login` no password signs
 //!   in, so the button says that the old one goes.
+//! - The first way in gives the mark and ends the account's invites.
 //! - Another account's session signs out first.
 //! - An account held to SSO does not enter, and the job never mails it a link.
 
@@ -278,6 +279,10 @@ async fn post(
         accounts::sessions_revoked(&state.bus, &txn, locked.id)
             .await
             .map_err(internal)?;
+        // An invite lives for days and its mail may be forwarded: the first way in ends it.
+        tokens::forget_purpose(&txn, locked.id, Purpose::Invite)
+            .await
+            .map_err(db_error)?;
     }
     if asks == Asks::Discard {
         accounts::set_password(&txn, locked.id, None)

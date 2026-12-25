@@ -290,7 +290,9 @@ login page itself has the form that asks for the link. An app with its own `auth
 
 1. `POST /auth/link` counts its limits, enqueues the request and gives the same answer for any email: "If
    an account uses this email, we sent a link to sign in. If you asked a moment ago, use the last email. The
-   link works for 15 minutes." A `return_to` that is a path of the app goes with the link.
+   link works for 15 minutes." A `return_to` that is a path of the app goes with the link. Anyone may ask for
+   a link to any address, so anyone may choose that path: as with every `return_to`, no `GET` of the app
+   should change anything.
 2. The worker mails `auth.login_link` to the account. An email without an account gets nothing, and no
    account is made. An account that already has three sign-in links alive gets nothing and loses none: who
    asks without end does not keep the owner out, who signs in by any of the three. An account that signs in
@@ -324,8 +326,10 @@ the page is shown again (409 `account_changed` in JSON).
 
 **"Only by SSO"** is an account with an identity of a provider that is on now (`auth.sso`, and the provider
 in `oidc.providers`) and confirmed the email, and with no password that signs in: it has none, or
-`password_login` is off. A link would go past the provider's block and its second factor. The `admin`
-account follows the same rules as any other.
+`password_login` is off. In an account without the mark, the confirmation counts only for the account's own
+address: a stranger who made the account by SSO may have changed the email at the provider to one of
+theirs. A link would go past the provider's block and its second factor. The `admin` account follows the
+same rules as any other.
 
 ### Email confirmation
 
@@ -461,10 +465,11 @@ this email. Sign in with its password, then use Google again." (or "Sign in with
 
 When an account gets the mark, by any path:
 
-- its SSO identities whose provider did not confirm the email are deleted, but the identity of the
-  provider that confirmed it. An identity that is the only way in (no password, no other identity) stays,
+- its SSO identities whose provider did not confirm the account's address are deleted, but the identity of
+  the provider that confirmed it. An identity that is the only way in (no password, no other identity) stays,
   marked as confirmed, unless the mark comes from a sign-in link or an invite that signs in, which are
   another way in;
+- a sign-in link or an invite that signs in also ends the invites of the account that still work;
 - its other sessions are signed out, `credentials_changed_at` is written and the event is published. A
   session that signed in by an identity someone planted does not outlive it.
 

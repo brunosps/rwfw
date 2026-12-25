@@ -17,11 +17,12 @@ compatibility shim for one alpha when that is cheap; the section says when the s
 3. **Replace `rwfw_core::auth::create_session` with `mod_auth::entry::enter`** where the app creates a session,
    so the session says how it started. `create_session` still works and records `other`.
 4. **A `match` on `mod_auth::tokens::Purpose`, `mod_auth::config::LinkKind` or `mod_auth::jobs::Request` needs a
-   `_` arm**: they are `#[non_exhaustive]` now and have new variants.
+   `_` arm**: they are `#[non_exhaustive]` now and have new variants. `mod_auth::pages::Again` has `Login`.
 5. **Handle `LinkError::TooMany`.** The fourth invite of an account in 24 hours is refused, with and without
    `password_login`: an app with a "send again" button shows a message for it.
 6. **Code that builds `mod_auth::mail::Invite`** adds `signs_in` and `from`; `mail::SsoOnly` takes `link`, and a
-   `config::Links` built field by field takes `login` and `invite`.
+   `config::Links` built field by field takes `login` and `invite`. An `accounts::Proof` takes `other_way_in`
+   (`..Proof::default()` covers it), and an `accounts::Identity` takes `email`.
 7. **An app that copied mod-auth into its tree** copies the migration of the two columns too.
 8. **Tests of the app that create `auth_sessions` by hand** need the columns `auth_method` and
    `authenticated_at` in the table they create.

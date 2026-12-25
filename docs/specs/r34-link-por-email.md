@@ -144,6 +144,8 @@ Valem para as duas partes e não são opção do app.
   provedor, com texto próprio, e a tela é a mesma.
 - "Só de SSO" é a conta com uma identidade de um provedor **ligado hoje**, que **confirmou** o e-mail, e sem senha que
   sirva para entrar. Com `password_login` desligado, nenhuma senha serve.
+- Enquanto a conta não tem a marca, só vale como confirmada a identidade cujo e-mail é o da conta: um estranho pode
+  criar a conta por SSO e trocar o e-mail no provedor por um dele, confirmado.
 - Entrar por link pela primeira vez apaga as identidades não confirmadas, sem exceção: com o link, elas deixam de ser o
   único jeito de entrar. Só pesa em app com `require_verified_email: false`.
 - A conta `admin` entra por link. O reset por e-mail já dá o mesmo poder.
@@ -157,6 +159,8 @@ ganharia a marca e a senha do estranho continuaria valendo.
   do login, ou oferece "Criar uma senha nova" ali mesmo: a nova troca a antiga e as outras sessões caem.
 - **Com `password_login` desligado**, a senha guardada não serve para entrar. A página avisa que a conta tem uma senha
   antiga nunca confirmada, e o botão é "Entrar e descartar a senha antiga".
+- O login por senha ou SSO que estava no meio do caminho não cria sessão: confere de novo com a conta travada.
+- A primeira entrada por link encerra os convites vivos da conta, com e sem senha.
 - Nos dois casos a conta ganha a marca (`accounts::proved`) e entra. A identidade de SSO que um estranho tenha ligado
   cai junto.
 - **Conta com a marca:** entra direto, sem chamar `proved`. Entrar no computador não derruba o celular.

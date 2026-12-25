@@ -15,6 +15,7 @@ use mod_auth::tokens::{self, Purpose};
 use rwfw_core::mail::Mailable;
 use rwfw_core::sql::sql;
 use rwfw_core::testing::{TestApp, TestAppBuilder, TestResponse, TestUser, UserFactory};
+use sea_orm::TransactionTrait;
 use serde_json::json;
 
 const PASSWORD: &str = "supersecret123";
@@ -107,13 +108,23 @@ async fn sign_in(app: &TestApp, password: &str) -> TestResponse {
 }
 
 async fn add_identity(app: &TestApp, user_id: uuid::Uuid, provider: &str, verified: bool) {
+    add_identity_of(app, user_id, provider, EMAIL, verified).await;
+}
+
+async fn add_identity_of(
+    app: &TestApp,
+    user_id: uuid::Uuid,
+    provider: &str,
+    email: &str,
+    verified: bool,
+) {
     let id = uuid::Uuid::new_v4();
     let subject = format!("{provider}-{user_id}");
     let issuer = format!("https://{provider}.example.com");
     sql!(
         "INSERT INTO auth_oauth_identities (id, user_id, provider, issuer, subject, email, \
-         email_verified) VALUES ({id}, {user_id}, {provider}, {issuer}, {subject}, \
-         'ana@example.com', {verified})"
+         email_verified) VALUES ({id}, {user_id}, {provider}, {issuer}, {subject}, {email}, \
+         {verified})"
     )
     .execute(app.db())
     .await
@@ -513,6 +524,70 @@ async fn the_link_takes_out_a_planted_identity_and_its_session() {
     assert!(account(&app, user_id).await.verified);
 }
 
+/// The stranger who made the account by SSO changed the email at the provider for one of theirs,
+/// which the provider confirmed.
+#[rwfw_macros::test]
+async fn an_identity_confirmed_for_another_address_does_not_hold_the_account_and_goes() {
+    let (_idp, app) = links_with_idp(with_links()).await;
+    let user_id = accounts::create_without_password(app.db(), "Ana", EMAIL)
+        .await
+        .unwrap();
+    add_identity_of(&app, user_id, PROVIDER, "stranger@example.com", true).await;
+    let planted = elsewhere(&app, user_id).await;
+    let path = mailed_link(&app, EMAIL).await;
+    enter(&app, &path).await.assert_redirect("/home");
+    let left = accounts::identities(app.db(), user_id).await.unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(session_of(&app, &planted).await.is_none());
+}
+
+#[rwfw_macros::test]
+async fn a_new_password_takes_out_an_identity_confirmed_for_another_address() {
+    let (_idp, app) = links_with_idp(with_links()).await;
+    let user = unconfirmed_ana(&app).await;
+    add_identity_of(&app, user.id, PROVIDER, "stranger@example.com", true).await;
+    let path = mailed_link(&app, EMAIL).await;
+    app.post(&path)
+        .from_ip(IP)
+        .form(&[
+            ("_back", path.as_str()),
+            ("new_password", NEW_PASSWORD),
+            ("new_password_confirmation", NEW_PASSWORD),
+        ])
+        .await
+        .assert_redirect("/home");
+    let left = accounts::identities(app.db(), user.id).await.unwrap();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+async fn links_and_invites() -> TestApp {
+    boot_with(with_links().config("auth.invites", true)).await
+}
+
+#[rwfw_macros::test(app = links_and_invites)]
+async fn the_first_way_in_by_a_link_ends_the_invites_of_the_account(app: TestApp) {
+    let user_id = accounts::create_without_password(app.db(), "Ana", EMAIL)
+        .await
+        .unwrap();
+    let invite = tokens::issue(app.db(), Purpose::Invite, Some(user_id), EMAIL, None, 3600)
+        .await
+        .unwrap();
+    let invite = format!("/auth/password/reset/{}", invite.token);
+    app.get(&invite).await.assert_ok();
+    let path = mailed_link(&app, EMAIL).await;
+    enter(&app, &path).await.assert_redirect("/home");
+    app.sign_out().await;
+    app.get(&invite).await.assert_not_found();
+    app.post(&invite)
+        .form(&[
+            ("password", NEW_PASSWORD),
+            ("password_confirmation", NEW_PASSWORD),
+        ])
+        .await
+        .assert_not_found();
+    assert!(!account(&app, user_id).await.has_password());
+}
+
 // --- a password nobody proved ---------------------------------------------------------------
 
 #[rwfw_macros::test(app = links)]
@@ -601,6 +676,31 @@ async fn without_the_password_sign_in_the_old_password_goes(app: TestApp) {
     let after = account(&app, user.id).await;
     assert!(after.password_hash.is_none());
     assert!(after.verified);
+}
+
+/// A sign-in by the old password, under way when the password changes, makes no session: with the
+/// account locked it finds another hash. On SQLite, with one connection, it reads the new one.
+#[rwfw_macros::test(app = links)]
+async fn a_sign_in_under_way_does_not_outlive_the_change_of_the_password(app: TestApp) {
+    let user = unconfirmed_ana(&app).await;
+    let new_hash = rwfw_core::auth::hash_password(NEW_PASSWORD).unwrap();
+    let txn = app.db().begin().await.unwrap();
+    accounts::lock(&txn, user.id).await.unwrap();
+    let under_way = tokio::spawn(
+        app.post("/auth/login")
+            .from_ip(IP)
+            .accept_json()
+            .form(&[("email", EMAIL), ("password", PASSWORD)])
+            .into_future(),
+    );
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert!(!under_way.is_finished(), "it waits for the account");
+    accounts::set_password(&txn, user.id, Some(&new_hash))
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+    under_way.await.unwrap().assert_status(422);
+    app.assert_database_count("auth_sessions", 0).await;
 }
 
 // --- sessions -------------------------------------------------------------------------------

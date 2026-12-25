@@ -1,4 +1,5 @@
-use crate::strategies::{AuthError, AuthRequest, AuthStrategy};
+use crate::strategies::local::LocalAuthStrategy;
+use crate::strategies::{AuthError, AuthRequest, AuthResult, AuthStrategy};
 use rwfw_core::error::AppError;
 use rwfw_core::i18n;
 use validator::Validate;
@@ -31,37 +32,61 @@ impl LoginUserUseCase {
         db: &sea_orm::DatabaseConnection,
         input: LoginUserInput,
     ) -> Result<LoginUserOutput, AppError> {
-        input
-            .validate()
-            .map_err(rwfw_core::validation::into_app_error)?;
-
-        let req = AuthRequest {
-            email: input.email,
-            password: input.password,
-        };
-
-        // Only wrong credentials say "Invalid email or password"; a failure of the database keeps
-        // its 500 (and the password check busy, its 503).
-        let result = strategy
-            .authenticate(db, &req)
-            .await
-            .map_err(|error| match error {
-                AuthError::InvalidCredentials => AppError::Validation(
-                    [(
-                        "email".into(),
-                        vec![i18n::key!("auth.errors.invalid_credentials").into()],
-                    )]
-                    .into_iter()
-                    .collect(),
-                ),
-                AuthError::Infra(error) => error,
-            })?;
-
-        tracing::info!(user_id = %result.user_id, "User logged in");
-        Ok(LoginUserOutput {
-            user_id: result.user_id,
-            name: result.name,
-            email: result.email,
-        })
+        let req = request(input)?;
+        let result = strategy.authenticate(db, &req).await.map_err(refusal)?;
+        Ok(logged_in(result))
     }
+
+    /// [`execute`](Self::execute) by the account's password, with the hash it matched.
+    pub(crate) async fn by_password(
+        &self,
+        db: &sea_orm::DatabaseConnection,
+        input: LoginUserInput,
+    ) -> Result<(LoginUserOutput, String), AppError> {
+        let req = request(input)?;
+        let (result, hash) = LocalAuthStrategy::new()
+            .check(db, &req)
+            .await
+            .map_err(refusal)?;
+        Ok((logged_in(result), hash))
+    }
+}
+
+fn request(input: LoginUserInput) -> Result<AuthRequest, AppError> {
+    input
+        .validate()
+        .map_err(rwfw_core::validation::into_app_error)?;
+    Ok(AuthRequest {
+        email: input.email,
+        password: input.password,
+    })
+}
+
+fn logged_in(result: AuthResult) -> LoginUserOutput {
+    tracing::info!(user_id = %result.user_id, "User logged in");
+    LoginUserOutput {
+        user_id: result.user_id,
+        name: result.name,
+        email: result.email,
+    }
+}
+
+/// Only wrong credentials say "Invalid email or password"; a failure of the database keeps its 500
+/// (and the password check busy, its 503).
+fn refusal(error: AuthError) -> AppError {
+    match error {
+        AuthError::InvalidCredentials => invalid_credentials(),
+        AuthError::Infra(error) => error,
+    }
+}
+
+pub(crate) fn invalid_credentials() -> AppError {
+    AppError::Validation(
+        [(
+            "email".into(),
+            vec![i18n::key!("auth.errors.invalid_credentials").into()],
+        )]
+        .into_iter()
+        .collect(),
+    )
 }

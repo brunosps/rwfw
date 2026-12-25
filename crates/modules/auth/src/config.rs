@@ -313,7 +313,7 @@ impl AuthConfig {
         }
         let names: Vec<String> = identities
             .iter()
-            .filter(|identity| identity.email_verified && self.signs_in_with(&identity.provider))
+            .filter(|identity| identity.confirms(account) && self.signs_in_with(&identity.provider))
             .map(|identity| identity.provider.clone())
             .collect();
         self.provider_names(&names)
@@ -876,6 +876,7 @@ mod tests {
         let identity = |provider: &str, email_verified: bool| crate::accounts::Identity {
             id: uuid::Uuid::nil(),
             provider: provider.into(),
+            email: Some("ana@example.com".into()),
             email_verified,
         };
         let confirmed = [identity("acme", true)];
@@ -898,6 +899,16 @@ mod tests {
             assert!(auth.held_by_sso(&account(false), &[other]).is_empty());
         }
         assert!(auth.held_by_sso(&account(false), &[]).is_empty());
+
+        // The provider confirmed another address: it holds only an account that has the mark.
+        let mut elsewhere = identity("acme", true);
+        elsewhere.email = Some("stranger@example.com".into());
+        let mut unproved = account(false);
+        assert_eq!(auth.held_by_sso(&unproved, &[elsewhere.clone()]), ["Acme"]);
+        unproved.verified = false;
+        assert!(auth.held_by_sso(&unproved, &[elsewhere]).is_empty());
+        assert_eq!(auth.held_by_sso(&unproved, &confirmed), ["Acme"]);
+
         auth.sso = false;
         assert!(auth.held_by_sso(&account(false), &confirmed).is_empty());
     }

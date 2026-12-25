@@ -33,12 +33,18 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 - The boot stops when a column of the session is missing, naming the column and the migration (UPGRADING).
   (R34)
 - `mod_auth::mail::Invite` has the fields `signs_in` and `from`, `mail::SsoOnly` has `link`, and
-  `config::Links` has `login` and `invite` (UPGRADING). (R34)
+  `config::Links` has `login` and `invite`; `accounts::Proof` has `other_way_in`, `accounts::Identity` has
+  `email` and `pages::Again` has `Login` (UPGRADING). (R34)
 - `rwfw-core` no longer depends on `axum-extra` and `tower-sessions`, and `rwfw-shared` no longer depends on
   `chrono` and `serde_json`: none of them was used there.
 
 ### Fixed
 
+- An SSO identity whose provider confirmed another address no longer counts as confirmed for an account that
+  nobody confirmed: a reset, a confirmation or a sign-in link takes it out with the others. Only an app with
+  `require_verified_email: false` could have one. (R34)
+- A sign-in by password or by SSO under way while a link changes the password or takes the identity out makes
+  no session: it is checked again with the account locked. (R34)
 - A build without the `postgres` feature no longer warns about dead code in the job queue.
 - The 403 of `require_permission` and the 415 of an `#[input]` body are an error page for a browser, and their
   JSON has `code` (`forbidden`, `unsupported_media_type`).

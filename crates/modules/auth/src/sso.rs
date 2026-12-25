@@ -14,6 +14,7 @@ use sea_orm::{
 use uuid::Uuid;
 
 use crate::accounts::{self, Account, Proof};
+use crate::entry::{self, Method};
 use crate::models::oauth_identity::{
     ActiveModel as IdentityActiveModel, Column as IdentityColumn, Entity as IdentityEntity,
 };
@@ -154,15 +155,16 @@ pub async fn resolve(
         .await?;
     if let Some(existing) = existing {
         let user_id = existing.user_id;
+        // Before the identity's row, as every flow that takes both.
+        let Some(account) = accounts::lock(&txn, user_id).await? else {
+            anyhow::bail!("the identity's account is gone");
+        };
         let mut active: IdentityActiveModel = existing.into();
         active.email = Set(Some(identity.email.clone()));
         active.email_verified = Set(identity.email_verified);
         active.claims = Set(identity.claims.clone());
         active.updated_at = Set(rwfw_core::clock::now().fixed_offset());
         active.update(&txn).await?;
-        let Some(account) = accounts::lock(&txn, user_id).await? else {
-            anyhow::bail!("the identity's account is gone");
-        };
         // The path of the SSO-only accounts made before the mark existed: the provider confirms
         // the account's own email, and no password could be someone else's.
         if identity.email_verified
@@ -233,6 +235,34 @@ pub async fn resolve(
     }
     txn.commit().await?;
     Ok(Outcome::SignIn(account.id))
+}
+
+/// The session of a resolved identity, with the account locked: `None` when the identity went away
+/// after [`resolve`] (a link proved the mailbox and took it out), which signed every session out.
+pub(crate) async fn enter(
+    state: &AppState,
+    identity: &ExternalIdentity,
+    id_token: &str,
+    user_id: Uuid,
+) -> anyhow::Result<Option<String>> {
+    let txn = state.db.begin().await?;
+    accounts::lock(&txn, user_id).await?;
+    let linked = IdentityEntity::find()
+        .filter(IdentityColumn::Provider.eq(identity.provider.as_str()))
+        .filter(IdentityColumn::Subject.eq(identity.subject.as_str()))
+        .filter(IdentityColumn::UserId.eq(user_id))
+        .one(&txn)
+        .await?;
+    if linked.is_none() {
+        return Ok(None);
+    }
+    let method = Method::Sso {
+        provider: &identity.provider,
+        id_token,
+    };
+    let token = entry::enter(state, &txn, user_id, method).await?;
+    txn.commit().await?;
+    Ok(Some(token))
 }
 
 /// The account proved its mailbox by the provider: the mark, the identities that did not confirm
