@@ -1190,8 +1190,9 @@ let grant = guests::invite(
   `GuestError::TooManyToEmail` or `TooManyFromInviter`. As an `AppError` they are a 429 with the message
   on `email`, an invalid email is a 422 on `email`, and the other cases are a 500.
 - On Postgres an invite holds the email until the transaction ends. A transaction that invites several
-  people goes through them in the order of their emails, and invites before it revokes. Two transactions in
-  opposite orders wait for each other, and Postgres ends one of them.
+  people goes through them in the order of their emails, and invites before it revokes. One that revokes or
+  sends again several grants, one by one, goes in the order of their ids. Two transactions in opposite orders
+  wait for each other, and Postgres ends one of them.
 - A grant needs a type registered with `RwfwApp::resource` and without `PARENT`. In an app with tenants,
   `Resource::tenant` gives one. Else `invite` answers `GuestError::Resource`.
 

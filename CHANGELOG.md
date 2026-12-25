@@ -20,6 +20,7 @@ Guests (R34, part 2). Nothing changes for an app that does not turn `auth.guests
 - A core migration, `202612250001`, with the tables `rwfw_grants`, `rwfw_grant_links` and
   `rwfw_guest_sessions`. (R34)
 - `TestApp::guest`, `TestApp::guest_as` and `authz::testing::assert_filter_matches_guest`. (R34)
+- `Scope::guest_only`, for a scope resolver of the app that lets a guest in. (R34)
 - `Authorize::grants`, `ScopeResolver::names_tenant`, `MailContext::is_preview` and `AppConfig::guests`.
   (R34)
 - The rate limits `auth.guest.open`, `auth.guest.again.ip`, `auth.guest.again.hour` and
