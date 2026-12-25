@@ -8,8 +8,10 @@ use axum::http::HeaderMap;
 use rwfw_core::app::AppState;
 use rwfw_core::auth::email_key;
 use rwfw_core::i18n::{self, Locale};
+use rwfw_core::sql::{Sql, sql};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, Set,
+    TransactionTrait,
 };
 use uuid::Uuid;
 
@@ -135,13 +137,14 @@ impl Refusal {
 }
 
 /// Resolve the identity to an account, in a transaction with the email's key locked.
-/// `signed_in` is the account of the callback's session (a pending one included), never a datum
-/// kept at the start.
+/// `session` is the token of the callback's session (a pending one included), never a datum kept at
+/// the start. It is read again with the account locked: a link that proved the mailbox while the
+/// provider answered signed it out.
 pub async fn resolve(
     state: &AppState,
     identity: &ExternalIdentity,
     require_verified_email: bool,
-    signed_in: Option<Uuid>,
+    session: Option<&str>,
 ) -> anyhow::Result<Outcome> {
     let password_login = crate::config::AuthConfig::from_state(state).password_login;
     let key = email_key(&identity.email);
@@ -190,7 +193,10 @@ pub async fn resolve(
     let account_id = match ids.as_slice() {
         [] => None,
         [one] => Some(*one),
-        many => match signed_in.filter(|id| many.contains(id)) {
+        many => match signed_in(&txn, session)
+            .await?
+            .filter(|id| many.contains(id))
+        {
             Some(id) => Some(id),
             None => return Ok(Outcome::Refused(Refusal::UsualMethod)),
         },
@@ -214,7 +220,7 @@ pub async fn resolve(
     let Some(account) = accounts::lock(&txn, account_id).await? else {
         anyhow::bail!("the account went away");
     };
-    let here = signed_in == Some(account.id);
+    let here = signed_in(&txn, session).await? == Some(account.id);
     let marks = if !identity.email_verified {
         if !here {
             return Ok(Outcome::Refused(Refusal::UsualMethod));
@@ -235,6 +241,19 @@ pub async fn resolve(
     }
     txn.commit().await?;
     Ok(Outcome::SignIn(account.id))
+}
+
+/// The account of the session `token`, as the database has it now.
+async fn signed_in(db: &impl ConnectionTrait, token: Option<&str>) -> Result<Option<Uuid>, DbErr> {
+    let Some(token) = token else {
+        return Ok(None);
+    };
+    let (hash, now) = (rwfw_core::auth::session_token_hash(token), Sql::now());
+    sql!("SELECT user_id FROM auth_sessions WHERE token = {hash} AND expires_at > {now}")
+        .optional(db)
+        .await?
+        .map(|row| row.try_get("", "user_id"))
+        .transpose()
 }
 
 /// The session of a resolved identity, with the account locked: `None` when the identity went away
@@ -266,23 +285,14 @@ pub(crate) async fn enter(
 }
 
 /// The account proved its mailbox by the provider: the mark, the identities that did not confirm
-/// the email go (but this provider's), the sessions go and the event leaves.
+/// the email go (another one of this provider too), the sessions go and the event leaves.
 async fn mark(
     state: &AppState,
     db: &impl ConnectionTrait,
     account: &Account,
     provider: &str,
 ) -> anyhow::Result<()> {
-    accounts::proved(
-        db,
-        account.id,
-        Proof {
-            keep_session: None,
-            keep_provider: Some(provider),
-            other_way_in: false,
-        },
-    )
-    .await?;
+    accounts::proved(db, account.id, Proof::default()).await?;
     accounts::sessions_revoked(&state.bus, db, account.id).await?;
     tracing::info!(user_id = %account.id, provider, "Email confirmed by the SSO provider");
     Ok(())

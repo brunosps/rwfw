@@ -114,8 +114,7 @@ async fn callback(
         }
     };
 
-    let signed_in = session.user().map(|user| user.id);
-    let user_id = match sso::resolve(&state, &identity, provider_config.require_verified_email, signed_in).await {
+    let user_id = match sso::resolve(&state, &identity, provider_config.require_verified_email, session.token()).await {
         Ok(sso::Outcome::SignIn(user_id)) => user_id,
         Ok(sso::Outcome::Refused(refusal)) => {
             tracing::info!(provider = %provider, ?refusal, "SSO sign-in refused");

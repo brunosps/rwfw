@@ -8,6 +8,8 @@
 mod idp;
 
 use idp::{Claims, Idp, PROVIDER, callback, key, start, with_idp};
+use mod_auth::repositories::oauth_repo::ExternalIdentity;
+use mod_auth::sso::{self as rules, Outcome, Refusal};
 use mod_auth::tokens::{self, Purpose};
 use rwfw_core::sql::sql;
 use rwfw_core::testing::{TestApp, TestAppBuilder, TestResponse, UserFactory};
@@ -283,6 +285,76 @@ async fn an_unconfirmed_email_links_only_in_a_browser_signed_in_to_the_account()
     app.sign_in(user.id).await;
     sign_in_with_sso(&app, &idp).await.assert_redirect("/home");
     assert_eq!(identities(&app).await, 1);
+}
+
+/// A link or a reset may sign the browser out while the provider answers: the session of the
+/// callback counts as the database has it then.
+#[rwfw_macros::test]
+async fn a_session_that_ended_meanwhile_links_no_unconfirmed_identity() {
+    let (_idp, app) = lenient().await;
+    let user = UserFactory::new()
+        .email(EMAIL)
+        .password(PASSWORD)
+        .create(&app)
+        .await;
+    let identity = ExternalIdentity {
+        provider: PROVIDER.into(),
+        issuer: "https://idp.example.com".into(),
+        subject: "planted".into(),
+        email: EMAIL.into(),
+        email_verified: false,
+        name: "Ana".into(),
+        claims: serde_json::json!({}),
+    };
+    let session = rwfw_core::auth::create_session(app.db(), user.id, 3600, None, None)
+        .await
+        .unwrap();
+    rwfw_core::auth::revoke_sessions(app.db(), user.id, None)
+        .await
+        .unwrap();
+    let outcome = rules::resolve(app.state(), &identity, false, Some(&session))
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, Outcome::Refused(Refusal::UsualMethod)),
+        "{outcome:?}"
+    );
+    assert_eq!(identities(&app).await, 0);
+
+    let session = rwfw_core::auth::create_session(app.db(), user.id, 3600, None, None)
+        .await
+        .unwrap();
+    let outcome = rules::resolve(app.state(), &identity, false, Some(&session))
+        .await
+        .unwrap();
+    assert!(matches!(outcome, Outcome::SignIn(id) if id == user.id));
+}
+
+#[rwfw_macros::test]
+async fn the_mark_takes_out_an_unconfirmed_identity_of_the_same_provider() {
+    let (idp, app) = lenient().await;
+    let planted = || Claims {
+        subject: "planted".into(),
+        ..unconfirmed()
+    };
+    idp.signs_in(planted());
+    sign_in_with_sso(&app, &idp).await.assert_redirect("/home");
+    app.sign_out().await;
+
+    idp.signs_in(Claims::default());
+    sign_in_with_sso(&app, &idp).await.assert_redirect("/home");
+    assert!(account(&app).await.unwrap().email_verified);
+    assert_eq!(identities(&app).await, 1);
+    app.sign_out().await;
+
+    idp.signs_in(planted());
+    sign_in_with_sso(&app, &idp)
+        .await
+        .assert_redirect("/auth/login")
+        .assert_flash(
+            "error",
+            "An account already uses this email. Sign in with your usual method.",
+        );
 }
 
 #[rwfw_macros::test]
