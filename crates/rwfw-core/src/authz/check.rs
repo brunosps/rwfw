@@ -273,7 +273,7 @@ impl Authz {
     /// the template decides what to show, the barrier is the handler's `find`.
     ///
     /// `why` has a sentence for each action that is not allowed: the `Denied`'s own text when the
-    /// `refine` cut it, [`NO_PERMISSION`] when the role does not allow it.
+    /// `refine` cut it, "You do not have permission for this." when the role does not allow it.
     pub async fn access<P: Policy>(
         &self,
         db: &impl ConnectionTrait,
@@ -359,7 +359,7 @@ impl Authz {
 }
 
 /// What `access.why` says of an action the role does not allow, when no `Denied` says better.
-pub const NO_PERMISSION: &str = "You do not have permission for this.";
+const NO_PERMISSION: &str = "You do not have permission for this.";
 
 /// The `Access` of a resource for the principal with these `roles`: the role of each action (or
 /// the admin, where the type lets it pass) and then the `refine`.
