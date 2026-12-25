@@ -4,7 +4,10 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
-## Unreleased
+## 0.1.0-alpha.34 (2026-12-25)
+
+Sign in by a link in an email, part 1 of R34 ([docs/AUTH.md](docs/AUTH.md)), and what alpha.33 left pending. See
+[UPGRADING.md](UPGRADING.md).
 
 ### Added
 

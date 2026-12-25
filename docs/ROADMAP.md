@@ -506,7 +506,7 @@ Na mesma alpha também saíram:
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
 | R33 | Autorização por recurso: papel por tenant ou por recurso (um projeto, por exemplo), além dos papéis globais, declarado sobre a tabela do app; um "principal" (o usuário agora, o token no R35) que o handler, o `#[input]`, os canais, os jobs e os templates checam | R17 | ✅ | [spec](specs/r33-autorizacao-por-recurso.md) |
-| R34 | Link mágico por e-mail: login sem senha, uso único, validade curta, só o hash guardado, limite por e-mail e por IP; serve ao convidado de fora | R21, R22 | ⬜ | — |
+| R34 | Link mágico por e-mail: login sem senha, uso único, validade curta, só o hash guardado, limite por e-mail e por IP; serve ao convidado de fora. Parte 1 (login por link e convite sem senha) na alpha.34; parte 2 (convidado) na seguinte | R21, R22, R33 | 🟨 | [spec](specs/r34-link-por-email.md) |
 | R35 | Tokens de API com escopo: Bearer por tenant e recurso, com papel ou permissões, nome, validade e último uso; mostrado uma vez, guardado como hash, revogável e rotacionável, limite por token, nunca no log | R17, R21, R33 | ⬜ | — |
 | R36 | SSO por tenant no banco: OIDC por organização (issuer, client id, secret cifrado), domínio de e-mail verificado que leva ao IdP certo, SSO obrigatório opcional | R17 | ⬜ | — |
 | R38 | Catálogo de mensagens por locale: os textos do framework e dos módulos em inglês por padrão, com override do app por locale; o idioma escolhido por requisição, usuário, e-mail e notificação; as páginas de erro em HTML com código estável | — | ✅ | [spec](specs/r38-catalogo-de-mensagens.md) |
