@@ -412,6 +412,64 @@ impl TestApp {
         }
     }
 
+    /// Make the jar a guest's (R34): a grant of `role` on `resource` to `guest@example.com`, and its
+    /// access in the cookie, as if they had opened the link of the mail. A second call adds to the
+    /// same cookie. The page is one with `.guests()`; signed in too, the account answers first.
+    ///
+    /// ```ignore
+    /// app.guest(&quote, QuoteRole::Filler).await;
+    /// app.get("/quotes/1/form").await.assert_ok();
+    /// ```
+    #[track_caller]
+    pub fn guest<'a, P: crate::authz::Policy>(
+        &'a self,
+        resource: &'a P,
+        role: P::Role,
+    ) -> impl Future<Output = crate::authz::Grant> + 'a {
+        self.guest_as("guest@example.com", resource, role)
+    }
+
+    /// [`guest`](Self::guest) with another email. A cookie is of one email: the grants of the one
+    /// before leave it.
+    #[track_caller]
+    pub fn guest_as<'a, P: crate::authz::Policy>(
+        &'a self,
+        email: &'a str,
+        resource: &'a P,
+        role: P::Role,
+    ) -> impl Future<Output = crate::authz::Grant> + 'a {
+        use crate::authz::guests::{cookie_name, store};
+        let caller = Location::caller();
+        async move {
+            let target = store::Target::granted(self.state(), resource)
+                .unwrap_or_else(|error| panic!("{caller}: guest({email}): {error}"));
+            let name = cookie_name(self.config());
+            let token = crate::auth::random_token();
+            let given = async {
+                let now = crate::clock::now();
+                let mut terms = store::Terms::new(role, email, now + chrono::Duration::days(30));
+                terms.title = target.kind.to_string();
+                let key = crate::auth::email_key(email);
+                let grant = match store::lock_one(self.db(), &target, &key).await? {
+                    Some(grant) => store::renew(self.db(), grant, &terms).await?,
+                    None => store::insert(self.db(), &target, &terms).await?,
+                };
+                let old = self.cookie(name).map(|old| crate::auth::token_hash(&old));
+                let new = crate::auth::token_hash(&token);
+                let until = now + chrono::Duration::days(7);
+                store::open(self.db(), &grant, until, &new, old.as_deref()).await?;
+                Ok::<_, sea_orm::DbErr>(grant)
+            };
+            let grant = self
+                .clock()
+                .scope(given)
+                .await
+                .unwrap_or_else(|error| panic!("{caller}: guest({email}): {error}"));
+            self.set_cookie(name, &token);
+            grant
+        }
+    }
+
     /// A pool on the test's database, for the test to read and write.
     pub fn db(&self) -> &DatabaseConnection {
         &self.inner.db

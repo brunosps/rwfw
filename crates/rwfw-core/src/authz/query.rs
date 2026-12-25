@@ -545,6 +545,38 @@ impl<'a> Builder<'a> {
         tenant: &str,
         names: &[&'static str],
     ) -> Result<Option<Sql>, String> {
+        let (hops, root) = self.climb(registration)?;
+        let Some(ids) = self.root_ids(root, user, tenant, names)? else {
+            return Ok(None);
+        };
+        // The id of the root as its memberships keep it: the app's column for a table, text for
+        // the framework's.
+        let as_text = matches!(root.memberships.source, Source::Framework).then_some(root.id_kind);
+        Ok(Some(self.under(registration, alias, &hops, ids, as_text)))
+    }
+
+    /// `alias.id IN (..)`: the rows of `registration`'s table under the one root whose id is
+    /// `canonical`, as [`visible`](Self::visible) climbs to it. For a guest's grant: no membership
+    /// is read, and nothing comes from the type above.
+    pub(crate) fn within(
+        &mut self,
+        registration: &Registration,
+        alias: &'static str,
+        canonical: &str,
+    ) -> Result<Sql, String> {
+        let (hops, root) = self.climb(registration)?;
+        let id = canonical.to_string();
+        Ok(self.under(registration, alias, &hops, sql!("{id}"), Some(root.id_kind)))
+    }
+
+    /// The hops from `registration` to its root, and the root.
+    fn climb<'r>(
+        &self,
+        registration: &'r Registration,
+    ) -> Result<(Vec<Hop>, &'r Registration), String>
+    where
+        'a: 'r,
+    {
         let hops = hops(self.registry, registration)?;
         let root = self.root_of(registration)?;
         if hops.last().is_some_and(|hop| hop.to_kind != root.kind) {
@@ -553,18 +585,26 @@ impl<'a> Builder<'a> {
                 registration.kind, root.kind
             ));
         }
-        let Some(mut ids) = self.root_ids(root, user, tenant, names)? else {
-            return Ok(None);
-        };
-        // The id of the root as its memberships keep it: the app's column for a table, text for
-        // the framework's.
-        let compare = |builder: &Self, column: Sql| match root.memberships.source {
-            Source::Framework => builder.canonical(root.id_kind, column),
-            _ => column,
+        Ok((hops, root))
+    }
+
+    /// The rows of `registration`'s table whose root is in `ids`, with one subquery per level.
+    /// `as_text` when `ids` are the root's ids in canonical text.
+    fn under(
+        &mut self,
+        registration: &Registration,
+        alias: &'static str,
+        hops: &[Hop],
+        mut ids: Sql,
+        as_text: Option<IdKind>,
+    ) -> Sql {
+        let compare = |builder: &Self, column: Sql| match as_text {
+            Some(kind) => builder.canonical(kind, column),
+            None => column,
         };
         if hops.is_empty() {
             let column = compare(self, aref(alias, registration.id_column));
-            return Ok(Some(sql!("{column} IN ({ids})")));
+            return sql!("{column} IN ({ids})");
         }
         for (level, hop) in hops.iter().enumerate().rev() {
             let from_alias = if level == 0 { alias } else { self.alias() };
@@ -574,7 +614,7 @@ impl<'a> Builder<'a> {
             }
             let condition = sql!("{column} IN ({ids})");
             if level == 0 {
-                return Ok(Some(condition));
+                return condition;
             }
             let id_column = aref(from_alias, hop.from_id_column);
             let table = Sql::ident(hop.from_table);

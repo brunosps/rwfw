@@ -58,6 +58,9 @@ pub struct Scope {
     /// `Cow`, because a job's scope comes back from its row ([`Scope::restore`]).
     values: BTreeMap<Cow<'static, str>, String>,
     unscoped: Option<&'static str>,
+    /// Who a guest's upload tickets belong to ([`ticket_owner`](Self::ticket_owner)). It goes
+    /// neither to the database nor to a job.
+    guest: Option<String>,
 }
 
 impl Scope {
@@ -145,6 +148,17 @@ impl Scope {
 
     pub fn user_id(&self) -> Option<&str> {
         self.user.as_deref()
+    }
+
+    /// The request is a guest's, and `owner` names them for the upload tickets.
+    pub(crate) fn of_guest(mut self, owner: String) -> Self {
+        self.guest = Some(owner);
+        self
+    }
+
+    /// Whose an upload ticket is: the user, else the guest.
+    pub(crate) fn ticket_owner(&self) -> Option<&str> {
+        self.user.as_deref().or(self.guest.as_deref())
     }
 
     /// The value of one of the app's keys.

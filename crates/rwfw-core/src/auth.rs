@@ -220,10 +220,21 @@ pub(crate) fn login_redirect(headers: &axum::http::HeaderMap, app_url: Option<&s
     login_redirect_to(&crate::flash::back_url(headers, &[], app_url))
 }
 
+/// Response extension of a redirect to the login: the routes of the guests (`authz::Guests`) send
+/// to their own page instead.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LoginRedirect;
+
 /// The login page, coming back to `back`, a path of this app.
 pub(crate) fn login_redirect_to(back: &str) -> Response {
     let query = serde_urlencoded::to_string([("return_to", back)]).unwrap_or_default();
-    refused(Redirect::to(&format!("/auth/login?{query}")).into_response())
+    to_login(&format!("/auth/login?{query}"))
+}
+
+fn to_login(page: &str) -> Response {
+    let mut response = refused(Redirect::to(page).into_response());
+    response.extensions_mut().insert(LoginRedirect);
+    response
 }
 
 /// The 403 of a user without a confirmed email, with the body `Authz` gives. It is not the
@@ -255,7 +266,7 @@ pub fn pending_refusal(path: &str, headers: &axum::http::HeaderMap, json: bool) 
 /// The answer of a user who has to sign in: a 303 to `/auth/login`, marked as a refusal, so
 /// that `verify_authorized` does not take it for a route that forgot to check.
 pub(crate) fn sign_in_redirect() -> Response {
-    refused(Redirect::to("/auth/login").into_response())
+    to_login("/auth/login")
 }
 
 /// `response` marked [`Refused`](crate::authz::Refused): an answer that refuses, whatever its

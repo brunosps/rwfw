@@ -215,7 +215,7 @@ impl Storage {
             return Err(StorageError::DirectUploadOff(disk));
         }
         let tenant = scope.tenant_id().unwrap_or_default();
-        let user = scope.user_id();
+        let user = scope.ticket_owner();
         if let Some(user) = user
             && shared.table.open_tickets(tenant, user).await?
                 >= u64::from(shared.config.open_tickets_per_user)
@@ -311,7 +311,7 @@ impl Storage {
     /// transaction. Call it before `db.begin()`: it reads the row through the storage's pool and
     /// reads the start of the object.
     ///
-    /// - A token whose signature fails, or of another user or tenant than `scope`'s:
+    /// - A token whose signature fails, or of another user, guest or tenant than `scope`'s:
     ///   [`StorageError::InvalidTicket`].
     /// - A row gone, expired or being swept: [`StorageError::NotPending`].
     /// - No object: [`StorageError::UploadMissing`]; another size: [`StorageError::UploadMismatch`];
@@ -329,7 +329,7 @@ impl Storage {
             .await?
             .ok_or(StorageError::NotPending)?;
         if ticket.tenant != scope.tenant_id().unwrap_or_default()
-            || ticket.user.as_deref() != scope.user_id()
+            || ticket.user.as_deref() != scope.ticket_owner()
         {
             return Err(StorageError::InvalidTicket);
         }

@@ -304,6 +304,9 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
         "CREATE TABLE rwfw_flash (id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL, \
          expires_at TEXT NOT NULL)"
             .to_string(),
+        "DROP TABLE rwfw_guest_sessions".to_string(),
+        "DROP TABLE rwfw_grant_links".to_string(),
+        "DROP TABLE rwfw_grants".to_string(),
         "DROP TABLE rwfw_memberships".to_string(),
         "DROP TABLE rwfw_job_batches".to_string(),
         "DROP TABLE rwfw_storage_disks".to_string(),
@@ -356,6 +359,7 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
             "rwfw:202612230001 add_job_chains_and_batches",
             "rwfw:202612230002 add_shown_to_rwfw_flash",
             "rwfw:202612240001 create_rwfw_memberships",
+            "rwfw:202612250001 create_rwfw_grants",
             "a:1 create_mg_a1"
         ]
     );
@@ -392,6 +396,7 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
             ("rwfw", Some(2)),
             ("rwfw", Some(2)),
             ("rwfw", Some(2)),
+            ("rwfw", Some(2)),
             ("a", Some(2))
         ],
         "{backend:?}"
@@ -405,6 +410,7 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
         names(plan.migrations()),
         [
             "a:1 create_mg_a1",
+            "rwfw:202612250001 create_rwfw_grants",
             "rwfw:202612240001 create_rwfw_memberships",
             "rwfw:202612230002 add_shown_to_rwfw_flash",
             "rwfw:202612230001 add_job_chains_and_batches",

@@ -17,6 +17,7 @@ use super::Scope;
 use super::resolver::{ErasedResolver, ScopeResolver, user_scope};
 use crate::app::AppState;
 use crate::auth::CurrentUser;
+use crate::authz::guests::GuestAccess;
 use crate::error::AppError;
 use crate::input::Authorize;
 
@@ -53,6 +54,13 @@ impl Scoping {
 
     pub(crate) fn resolver_of(resolver: impl ScopeResolver) -> Arc<dyn ErasedResolver> {
         Arc::new(resolver)
+    }
+
+    /// Whether the app's requests have a tenant, as far as its resolver says.
+    pub(crate) fn names_tenant(&self) -> bool {
+        self.resolver
+            .as_ref()
+            .is_some_and(|resolver| resolver.names_tenant())
     }
 
     /// The pool of the requests' transactions: `None` on SQLite and in an app that serves no
@@ -133,6 +141,10 @@ pub(crate) async fn resolve(parts: &mut Parts, state: &AppState) -> Result<Scope
             result?
         }
         None => user_scope(parts.extensions.get::<CurrentUser>()),
+    };
+    let scope = match parts.extensions.get::<Arc<GuestAccess>>() {
+        Some(guest) => scope.of_guest(guest.ticket_owner()),
+        None => scope,
     };
     parts.extensions.insert(ResolvedScope(scope.clone()));
     Ok(scope)

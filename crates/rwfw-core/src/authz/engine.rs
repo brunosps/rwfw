@@ -9,9 +9,13 @@ use sea_orm::{ConnectionTrait, Value};
 use uuid::Uuid;
 
 use super::check::{Authz, Cache, Change};
+use super::guests::{GuestAccess, store};
 use super::memberships::Source;
 use super::query::{Builder, RootId, warn_unknown_role};
-use super::{AuthzId, IdKind, Load, Named, Policy, Principal, Registration, Resource, Who};
+use super::{
+    Actor, AuthzId, Denied, Grant, IdKind, Load, Named, Policy, Principal, Registration, Resource,
+    Who,
+};
 use crate::error::AppError;
 use crate::sql::{Sql, sql};
 
@@ -56,12 +60,101 @@ fn map_role<P: Policy>(
     }
 }
 
+/// One who may answer for the request on a resource: the signed-in account, or the guest's grant on
+/// it. A check has one actor, so the roles of the two never add up.
+#[derive(Clone, Debug)]
+pub(crate) struct Voice<R> {
+    pub(crate) who: Who<R>,
+    pub(crate) actor: Actor,
+}
+
+impl<R: Named> Voice<R> {
+    /// The account of `principal` with its roles; `None` when no account is signed in.
+    pub(crate) fn account(principal: &Principal, roles: Vec<R>) -> Option<Self> {
+        let id = principal.user_id()?;
+        Some(Voice {
+            who: Who::new(principal.clone(), roles),
+            actor: Actor::User(id),
+        })
+    }
+
+    pub(crate) fn grant(grant: &Grant, role: R) -> Self {
+        Voice {
+            who: grant.who(vec![role]),
+            actor: grant.actor(),
+        }
+    }
+
+    /// Whether a role allows `action`, or the global admin passes it.
+    fn passes<P: Policy<Role = R>>(&self, action: P::Action) -> bool {
+        (self.who.is_admin() && P::admin_passes(action))
+            || self.who.roles().iter().any(|role| P::allows(*role, action))
+    }
+}
+
+/// The roles a page shows: the account's, or the grant's where the account has none.
+pub(crate) fn roles_of<R: Named>(voices: &[Voice<R>]) -> &[R] {
+    voices
+        .iter()
+        .map(|voice| voice.who.roles())
+        .find(|roles| !roles.is_empty())
+        .unwrap_or_default()
+}
+
+/// Why a check says no.
+#[derive(Clone, Debug)]
+pub(crate) enum Refusal {
+    /// Nobody of the request sees the resource.
+    Unseen,
+    /// Someone sees it, and no role allows the action.
+    NoRole,
+    /// The `refine` of who answered.
+    Denied(Denied),
+}
+
+impl From<Refusal> for AppError {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Unseen => not_found(),
+            Refusal::NoRole => forbidden(),
+            Refusal::Denied(denied) => denied.into(),
+        }
+    }
+}
+
+/// Who of `voices` answers for `action` on `resource`: the first whose role allows it, and the
+/// `refine` of that one is final. The rule of every check, of `access` and of the filter.
+pub(crate) fn decide<'v, P: Policy>(
+    resource: &P,
+    voices: &'v [Voice<P::Role>],
+    action: P::Action,
+) -> Result<&'v Voice<P::Role>, Refusal> {
+    let mut seen = false;
+    for voice in voices {
+        if !voice.passes::<P>(P::VIEW) {
+            continue;
+        }
+        if !voice.passes::<P>(action) {
+            seen = true;
+            continue;
+        }
+        return refined(resource, &voice.who, action)
+            .map(|()| voice)
+            .map_err(Refusal::Denied);
+    }
+    Err(if seen {
+        Refusal::NoRole
+    } else {
+        Refusal::Unseen
+    })
+}
+
 /// The `refine` of `action`, after the one of `VIEW`.
 pub(crate) fn refined<P: Policy>(
     resource: &P,
     who: &Who<P::Role>,
     action: P::Action,
-) -> Result<(), super::Denied> {
+) -> Result<(), Denied> {
     if action != P::VIEW {
         resource.refine(who, P::VIEW)?;
     }
@@ -82,14 +175,29 @@ fn internal(message: String) -> AppError {
 }
 
 impl Authz {
-    /// The user who asks, or the refusal: `Unauthenticated` for nobody, `pending` for a user who
-    /// has to confirm the email.
-    fn user(&self) -> Result<(Uuid, bool), AppError> {
-        match &self.principal {
-            Principal::User { id, admin } => Ok((*id, *admin)),
-            _ => Err(AppError::Unauthenticated {
-                pending: self.pending,
-            }),
+    /// The refusal when neither an account nor a guest asks: `Unauthenticated`, `pending` for a
+    /// user who has to confirm the email.
+    fn someone(&self) -> Result<(), AppError> {
+        if self.principal.user_id().is_some() || self.guest.is_some() {
+            return Ok(());
+        }
+        Err(AppError::Unauthenticated {
+            pending: self.pending,
+        })
+    }
+
+    /// What the guest's cookie opens: read once per request, and again on `db` after
+    /// [`fresh`](Authz::fresh).
+    async fn guest_now(
+        &self,
+        db: &impl ConnectionTrait,
+    ) -> Result<Option<Arc<GuestAccess>>, AppError> {
+        match &self.guest {
+            Some(guest) if self.fresh => {
+                let opened = store::opened(db, &guest.cookie).await?;
+                Ok(GuestAccess::new(guest.cookie.clone(), opened.live).map(Arc::new))
+            }
+            guest => Ok(guest.clone()),
         }
     }
 
@@ -305,10 +413,10 @@ impl Authz {
             .collect())
     }
 
-    /// The roles on each of `resources`: what `access_many` runs each row's `refine` with. One
-    /// query for every 500 roots, and for a child type one more for every 500 rows, to climb to
-    /// them. The cache of the request serves what it has.
-    pub(crate) async fn roles_many_impl<P: Policy>(
+    /// The account's roles on each of `resources`: what `access_many` runs each row's `refine`
+    /// with. One query for every 500 roots, and for a child type one more for every 500 rows, to
+    /// climb to them. The cache of the request serves what it has.
+    async fn account_roles_many<P: Policy>(
         &self,
         db: &impl ConnectionTrait,
         resources: &[P],
@@ -422,30 +530,76 @@ impl Authz {
         Ok(out)
     }
 
-    /// The decision on a resource already loaded: 404 for whoever may not `VIEW`, 403 for whoever
-    /// sees and may not act, the `Denied` of `refine` for whoever the role allowed. The `refine`
-    /// runs in every form by id, for `VIEW` first: a resource it hides takes no other action, and
-    /// the answer does not say it is there.
+    /// Who may answer on `resource`: the account with its roles, then the guest's grant on its
+    /// root, when there is one.
+    pub(crate) async fn voices<P: Policy>(
+        &self,
+        db: &impl ConnectionTrait,
+        resource: &P,
+    ) -> Result<Vec<Voice<P::Role>>, AppError> {
+        let id = resource.id();
+        let tenant = resource.tenant().unwrap_or_default();
+        let roles = self.read_roles::<P>(db, &id, &tenant).await?;
+        let mut voices: Vec<_> = Voice::account(&self.principal, roles).into_iter().collect();
+        if let Some(guest) = self.guest_now(db).await?
+            && guest.reaches::<P>()
+        {
+            let registration = self.registration::<P>()?;
+            if let Some(root) = self.root_id::<P>(db, registration, &id).await?
+                && let Some((grant, role)) = guest.on::<P>(&root.canonical, &tenant)
+            {
+                voices.push(Voice::grant(grant, role));
+            }
+        }
+        Ok(voices)
+    }
+
+    /// [`voices`](Self::voices) of each of `resources`, with the reads of
+    /// [`account_roles_many`](Self::account_roles_many).
+    pub(crate) async fn voices_many<P: Policy>(
+        &self,
+        db: &impl ConnectionTrait,
+        resources: &[P],
+    ) -> Result<HashMap<P::Id, Vec<Voice<P::Role>>>, AppError> {
+        let mut out: HashMap<P::Id, Vec<Voice<P::Role>>> = HashMap::new();
+        for (id, roles) in self.account_roles_many::<P>(db, resources).await? {
+            let account = Voice::account(&self.principal, roles).into_iter().collect();
+            out.insert(id, account);
+        }
+        let Some(guest) = self.guest_now(db).await? else {
+            return Ok(out);
+        };
+        if !guest.reaches::<P>() {
+            return Ok(out);
+        }
+        let registration = self.registration::<P>()?;
+        let climbed = self.root_ids::<P>(db, registration, resources).await?;
+        for resource in resources {
+            let id = resource.id();
+            let Some(Some(root)) = climbed.get(&id.canonical()) else {
+                continue;
+            };
+            let tenant = resource.tenant().unwrap_or_default();
+            if let Some((grant, role)) = guest.on::<P>(&root.canonical, &tenant) {
+                out.entry(id).or_default().push(Voice::grant(grant, role));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The decision on a resource already loaded, and who answered: 404 when nobody of the request
+    /// may `VIEW` it, 403 when one sees it and no role allows the action, the `Denied` of `refine`
+    /// of who the role allowed. The `refine` runs in every form by id, for `VIEW` first: a resource
+    /// it hides takes no other action, and the answer does not say it is there.
     pub(crate) async fn check_impl<P: Policy>(
         &self,
         db: &impl ConnectionTrait,
         resource: &P,
         action: P::Action,
-    ) -> Result<(), AppError> {
-        let (_, admin) = self.user()?;
-        let tenant = resource.tenant().unwrap_or_default();
-        let roles = self.read_roles::<P>(db, &resource.id(), &tenant).await?;
-        let passes = |action: P::Action| {
-            (admin && P::admin_passes(action)) || roles.iter().any(|role| P::allows(*role, action))
-        };
-        if !passes(P::VIEW) {
-            return Err(not_found());
-        }
-        if !passes(action) {
-            return Err(forbidden());
-        }
-        let who = Who::new(self.principal.clone(), roles);
-        refined(resource, &who, action).map_err(AppError::from)
+    ) -> Result<Actor, AppError> {
+        self.someone()?;
+        let voices = self.voices(db, resource).await?;
+        Ok(decide(resource, &voices, action)?.actor.clone())
     }
 
     pub(crate) async fn find_impl<P: Load>(
@@ -456,7 +610,7 @@ impl Authz {
     ) -> Result<P, AppError> {
         self.mark();
         // The refusal of nobody comes before the row is read, so it says nothing of it.
-        self.user()?;
+        self.someone()?;
         let resource = P::load(db, id).await?.ok_or_else(not_found)?;
         self.check_impl(db, &resource, action).await?;
         Ok(resource)
@@ -470,7 +624,7 @@ impl Authz {
     ) -> bool {
         self.mark();
         match self.check_impl(db, resource, action).await {
-            Ok(()) => true,
+            Ok(_) => true,
             Err(error) => {
                 if error.parts().0.is_server_error() {
                     tracing::error!(
@@ -489,52 +643,102 @@ impl Authz {
         db: &impl ConnectionTrait,
         resource: &P,
     ) -> Result<Vec<P::Role>, AppError> {
-        let tenant = resource.tenant().unwrap_or_default();
-        self.read_roles::<P>(db, &resource.id(), &tenant).await
+        Ok(roles_of(&self.voices(db, resource).await?).to_vec())
     }
 
-    /// The condition of a list. `refine` adds the type's `refine_sql`.
+    pub(crate) async fn roles_many_impl<P: Policy>(
+        &self,
+        db: &impl ConnectionTrait,
+        resources: &[P],
+    ) -> Result<HashMap<P::Id, Vec<P::Role>>, AppError> {
+        Ok(self
+            .voices_many(db, resources)
+            .await?
+            .into_iter()
+            .map(|(id, voices)| (id, roles_of(&voices).to_vec()))
+            .collect())
+    }
+
+    /// The condition of a list. `refine` adds the type's `refine_sql`. As in [`decide`], a row is
+    /// the account's when a role of it allows `action`, and the grant's only where none does.
     fn condition<P: Policy>(
         &self,
         alias: &'static str,
         action: P::Action,
         refine: bool,
+        guest: Option<&GuestAccess>,
     ) -> Result<Sql, AppError> {
         assert!(
             Sql::is_ident(alias) && !alias.contains('.'),
             "Authz::filter({alias:?}): the alias is [A-Za-z_][A-Za-z0-9_]*"
         );
-        let Principal::User { id: user, admin } = &self.principal else {
+        if self.principal.user_id().is_none() && guest.is_none() {
             return Ok(sql!("(1=0)"));
-        };
-        let registration = self.registration::<P>()?;
-        let who = Who::new(self.principal.clone(), Vec::new());
-        // `VIEW`'s cut too, as the check does.
-        let mut cuts = Vec::new();
-        if refine {
-            if action != P::VIEW {
-                cuts.extend(P::refine_sql(&who, P::VIEW, alias).map(|cut| sql!("({cut})")));
-            }
-            cuts.extend(P::refine_sql(&who, action, alias).map(|cut| sql!("({cut})")));
         }
-        let refinement = (!cuts.is_empty()).then(|| Sql::join(cuts, " AND "));
-        let condition = if *admin && P::admin_passes(action) {
-            Some(sql!("1=1"))
-        } else {
-            let names: Vec<&'static str> = <P::Role as Named>::ALL
-                .iter()
-                .filter(|role| P::allows(**role, action))
-                .map(|role| role.name())
-                .collect();
-            let tenant = self.tenant.clone().unwrap_or_default();
-            self.builder(self.state.db.get_database_backend())
-                .visible(registration, alias, *user, &tenant, &names)
-                .map_err(internal)?
+        let registration = self.registration::<P>()?;
+        let backend = self.state.db.get_database_backend();
+        let tenant = self.tenant.clone().unwrap_or_default();
+        // The rows of who answers, less what its `refine_sql` cuts: `VIEW`'s cut too, as the check
+        // does.
+        let cut = |condition: &Sql, who: &Who<P::Role>| {
+            let mut all = vec![condition.clone()];
+            if refine {
+                if action != P::VIEW {
+                    all.extend(P::refine_sql(who, P::VIEW, alias).map(|cut| sql!("({cut})")));
+                }
+                all.extend(P::refine_sql(who, action, alias).map(|cut| sql!("({cut})")));
+            }
+            let all = Sql::join(all, " AND ");
+            sql!("({all})")
         };
-        Ok(match (condition, refinement) {
-            (Some(condition), Some(refinement)) => sql!("({condition} AND {refinement})"),
-            (Some(condition), None) => sql!("({condition})"),
-            (None, _) => sql!("(1=0)"),
+
+        let mut parts = Vec::new();
+        let mut of_account = None;
+        if let Principal::User { id: user, admin } = &self.principal {
+            of_account = if *admin && P::admin_passes(action) {
+                Some(sql!("1=1"))
+            } else {
+                let names: Vec<&'static str> = <P::Role as Named>::ALL
+                    .iter()
+                    .filter(|role| P::allows(**role, action))
+                    .map(|role| role.name())
+                    .collect();
+                self.builder(backend)
+                    .visible(registration, alias, *user, &tenant, &names)
+                    .map_err(internal)?
+            };
+            if let Some(condition) = &of_account {
+                let who = Who::new(self.principal.clone(), Vec::new());
+                parts.push(cut(condition, &who));
+            }
+        }
+        // One condition for each grant, since the `refine_sql` may look at the account behind it.
+        let mut of_grants = Vec::new();
+        for grant in guest
+            .into_iter()
+            .flat_map(|guest| guest.allowing::<P>(&tenant, action))
+        {
+            let condition = self
+                .builder(backend)
+                .within(registration, alias, &grant.resource_id)
+                .map_err(internal)?;
+            of_grants.push(cut(&condition, &grant.who(Vec::new())));
+        }
+        if !of_grants.is_empty() {
+            let granted = Sql::join(of_grants, " OR ");
+            parts.push(match &of_account {
+                // Not `NOT (..)`: a NULL in the account's condition is no role, and the row stays.
+                Some(account) => sql!("(({granted}) AND ({account}) IS NOT TRUE)"),
+                None => sql!("({granted})"),
+            });
+        }
+        Ok(match parts.len() {
+            0 => sql!("(1=0)"),
+            1 => parts.remove(0),
+            _ => {
+                let any = Sql::join(parts, " OR ");
+                sql!("({any})")
+            }
         })
     }
 
@@ -545,7 +749,7 @@ impl Authz {
         refine: bool,
     ) -> Sql {
         self.mark();
-        match self.condition::<P>(alias, action, refine) {
+        match self.condition::<P>(alias, action, refine, self.guest.as_deref()) {
             Ok(condition) => condition,
             Err(error) => {
                 tracing::error!(
@@ -569,10 +773,11 @@ impl Authz {
         if ids.is_empty() {
             return Ok(allowed);
         }
-        if let Principal::Anonymous = self.principal {
+        let guest = self.guest_now(db).await?;
+        if self.principal.user_id().is_none() && guest.is_none() {
             return Ok(allowed);
         }
-        let condition = self.condition::<P>("rwfw_row", action, false)?;
+        let condition = self.condition::<P>("rwfw_row", action, false, guest.as_deref())?;
         for batch in ids.chunks(BATCH) {
             let values: Vec<Value> = batch.iter().map(AuthzId::value).collect();
             let query = super::query::candidates(P::TABLE, P::ID_COLUMN, &values, &condition);

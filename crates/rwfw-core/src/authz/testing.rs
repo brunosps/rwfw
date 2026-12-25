@@ -8,7 +8,11 @@ use crate::error::AppError;
 use crate::sql::{Sql, sql};
 #[cfg(feature = "testing")]
 use {
-    super::Principal, crate::scope::Scope, crate::testing::TestApp, std::panic::Location,
+    super::guests::GuestAccess,
+    super::{Grant, Principal},
+    crate::scope::Scope,
+    crate::testing::TestApp,
+    std::panic::Location,
     uuid::Uuid,
 };
 
@@ -145,25 +149,84 @@ async fn assert_in<P: Load>(
             .unwrap_or_else(|error| {
                 panic!("{caller}: assert_filter_matches, user {user}: {error:?}")
             });
-        for difference in differences {
-            let says = if difference.in_filter {
-                "the filter lists it and find refuses it"
-            } else {
-                "find lets it through and the filter leaves it out"
-            };
-            lines.push(format!(
-                "  user {user}, action {}, {} {:?}: {says}",
-                action.name(),
-                P::KIND,
-                difference.id
-            ));
-        }
+        lines.extend(
+            differences
+                .iter()
+                .map(|difference| difference.line::<P>(user, action)),
+        );
     }
+    agree(lines, caller);
+}
+
+#[cfg(feature = "testing")]
+impl<I: std::fmt::Debug> Disagreement<I> {
+    fn line<P: Policy>(&self, who: impl std::fmt::Display, action: P::Action) -> String {
+        let says = if self.in_filter {
+            "the filter lists it and find refuses it"
+        } else {
+            "find lets it through and the filter leaves it out"
+        };
+        format!(
+            "  user {who}, action {}, {} {:?}: {says}",
+            action.name(),
+            P::KIND,
+            self.id
+        )
+    }
+}
+
+#[cfg(feature = "testing")]
+fn agree(lines: Vec<String>, caller: &Location<'_>) {
     assert!(
         lines.is_empty(),
         "{caller}: the filter and find disagree (a refine without its refine_sql?):\n{}",
         lines.join("\n")
     );
+}
+
+/// [`assert_filter_matches`] for a guest with `grants` ([`TestApp::guest`] gives one), as a request
+/// of a route with `.guests()`: in the tenant of the first grant, when it has one. With `account`,
+/// that user is signed in too, and answers where a role of theirs allows the action.
+///
+/// ```ignore
+/// let grant = app.guest(&quote, QuoteRole::Filler).await;
+/// assert_filter_matches_guest::<Quote>(&app, &[grant], None, QuoteAction::Fill).await;
+/// ```
+#[cfg(feature = "testing")]
+#[track_caller]
+pub fn assert_filter_matches_guest<'a, P: Load>(
+    app: &'a TestApp,
+    grants: &'a [Grant],
+    account: Option<Uuid>,
+    action: P::Action,
+) -> impl Future<Output = ()> + 'a {
+    let caller = Location::caller();
+    async move {
+        let Some(guest) = GuestAccess::new(String::new(), grants.to_vec()) else {
+            panic!("{caller}: assert_filter_matches_guest compares nothing without a grant");
+        };
+        let who = guest.guest().email;
+        let compared = async {
+            let tenant = grants[0].tenant.as_deref();
+            let mut authz = match account {
+                Some(user) => authz_of(app, tenant, user).await?,
+                None => {
+                    let principal = Principal::Guest(guest.guest());
+                    Authz::new(app.state(), principal, tenant.map(str::to_string))
+                }
+            };
+            authz.guest = Some(std::sync::Arc::new(guest));
+            compare::<P>(app, &authz, tenant, account, action).await
+        };
+        let differences = app.clock().scope(compared).await.unwrap_or_else(|error| {
+            panic!("{caller}: assert_filter_matches_guest, {who}: {error:?}")
+        });
+        let lines = differences
+            .iter()
+            .map(|difference| difference.line::<P>(&who, action))
+            .collect();
+        agree(lines, caller);
+    }
 }
 
 #[cfg(feature = "testing")]
@@ -173,26 +236,47 @@ async fn differences_of<P: Load>(
     user: Uuid,
     action: P::Action,
 ) -> Result<Vec<Disagreement<P::Id>>, AppError> {
+    let authz = authz_of(app, tenant, user).await?;
+    compare::<P>(app, &authz, tenant, Some(user), action).await
+}
+
+/// The checks of `user`, read as a request reads them when they have a row in `auth_users`.
+#[cfg(feature = "testing")]
+async fn authz_of(app: &TestApp, tenant: Option<&str>, user: Uuid) -> Result<Authz, AppError> {
     let state = app.state();
     // Read before the transaction opens, so a small pool is enough.
     let known = crate::auth::existing_users(&state.db, &[user])
         .await?
         .is_some_and(|found| found.contains(&user));
-    let authz = if known {
-        Authz::of_user_id(state, user, tenant).await?
-    } else {
-        let principal = Principal::User {
-            id: user,
-            admin: false,
-        };
-        Authz::new(state, principal, tenant.map(str::to_string))
+    if known {
+        return Authz::of_user_id(state, user, tenant).await;
+    }
+    let principal = Principal::User {
+        id: user,
+        admin: false,
     };
+    Ok(Authz::new(state, principal, tenant.map(str::to_string)))
+}
+
+/// [`filter_vs_find`] in a transaction with the scope of the request.
+#[cfg(feature = "testing")]
+async fn compare<P: Load>(
+    app: &TestApp,
+    authz: &Authz,
+    tenant: Option<&str>,
+    user: Option<Uuid>,
+    action: P::Action,
+) -> Result<Vec<Disagreement<P::Id>>, AppError> {
     let scope = match tenant {
         Some(tenant) => Scope::new().tenant(tenant),
         None => Scope::unscoped("authz::testing::assert_filter_matches"),
     };
-    let tx = scope.user(user).begin(&state.db).await?;
-    let differences = filter_vs_find::<P>(&authz, &tx, action).await?;
+    let scope = match user {
+        Some(user) => scope.user(user),
+        None => scope,
+    };
+    let tx = scope.begin(&app.state().db).await?;
+    let differences = filter_vs_find::<P>(authz, &tx, action).await?;
     tx.rollback().await?;
     Ok(differences)
 }

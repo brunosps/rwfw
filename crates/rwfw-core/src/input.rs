@@ -99,8 +99,22 @@ impl<'a> Authorize<'a> {
         crate::authz::Authz::of_parts(self.parts, self.state)
     }
 
+    /// What the guest of the request may open, the last link opened first: empty without one, and
+    /// on a route without `.guests()` ([`Guests`](crate::authz::Guests)). A scope resolver of the
+    /// app reads it to find the tenant before it reads a row.
+    pub fn grants(&self) -> &[crate::authz::Grant] {
+        self.guest()
+            .map(|guest| guest.grants.as_slice())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn guest(&self) -> Option<&std::sync::Arc<crate::authz::guests::GuestAccess>> {
+        self.parts.extensions.get()
+    }
+
     /// Tell `verify_authorized` that this request was authorized: what `anyone`, `can("x")` and
-    /// `can_on` do. A rule of the app's own that decides without `auth.authz()` calls it too.
+    /// `can_on` do. A rule of the app's own that decides without `auth.authz()` calls it too. A
+    /// guest still needs the check of a resource.
     pub fn mark_authorized(&self) {
         if let Some(marker) = self.parts.extensions.get::<crate::authz::Marker>() {
             marker.mark();
@@ -202,9 +216,9 @@ pub mod rules {
         ready(Ok(auth.can(permission)))
     }
 
-    /// A signed-in user with a role on the resource that allows `action`: the route's parameter
-    /// `param` is the resource's `Id`, and the check is `require_id`, with the `refine`
-    /// (`#[input(authorize = can_on(Action::X, Type, "param"))]`).
+    /// A signed-in user with a role on the resource that allows `action`, or a guest whose grant
+    /// does: the route's parameter `param` is the resource's `Id`, and the check is `require_id`,
+    /// with the `refine` (`#[input(authorize = can_on(Action::X, Type, "param"))]`).
     ///
     /// - A `param` the route does not have, or that does not convert to the `Id`: 404.
     /// - Nobody, or a pending user: `Ok(false)`, which is the login or a 401.
@@ -221,7 +235,7 @@ pub mod rules {
         P::Id: FromStr,
     {
         auth.mark_authorized();
-        if auth.user().is_none() {
+        if auth.user().is_none() && auth.guest().is_none() {
             return Ok(false);
         }
         let id = auth
@@ -334,11 +348,15 @@ fn verdict(errors: HashMap<String, Vec<String>>, only: Option<&[String]>) -> Res
     }
 }
 
-/// Nobody signed in: the login page (coming back to the form's page) or 401. Signed in: 403.
+/// Nobody signed in: the login page (coming back to the form's page) or 401. Signed in, or a
+/// guest: 403.
 /// Signed in without the confirmed email `required` asks for: the confirmation's page, or a 403
 /// `email_not_confirmed`. Live validation always gets the JSON.
 fn denied(parts: &Parts, state: &AppState, precognitive: bool) -> Response {
-    if parts.extensions.get::<CurrentUser>().is_some() {
+    let guest = parts
+        .extensions
+        .get::<std::sync::Arc<crate::authz::guests::GuestAccess>>();
+    if parts.extensions.get::<CurrentUser>().is_some() || guest.is_some() {
         return AppError::Forbidden("Forbidden".into()).into_response();
     }
     if parts.extensions.get::<crate::auth::PendingUser>().is_some() {
