@@ -1,7 +1,8 @@
 //! R38, C0: the golden files of everything the user of mod-auth (and the core's error answers)
 //! reads, written with the code as it was before the message catalog. After the migration an
 //! app with no `app.locale` must give the same bytes, so this test stays and the files do not
-//! change.
+//! change. The one exception so far is in `core.txt`: the CSRF refusal of a request that wants
+//! JSON is JSON since the R38.
 //!
 //! `RWFW_GOLDEN=record cargo test -p rwfw-app --test auth_golden` writes the files in
 //! `tests/golden/`; without it the test compares byte by byte and a difference names the file

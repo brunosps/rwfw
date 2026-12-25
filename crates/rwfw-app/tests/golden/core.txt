@@ -98,8 +98,8 @@ body: "CSRF token missing or invalid"
 
 ## csrf.missing_token.json
 status: 403
-content-type: text/plain; charset=utf-8
-body: "CSRF token missing or invalid"
+content-type: application/json
+body: "{\"error\":\"CSRF token missing or invalid\"}"
 
 ## method_override.too_large
 status: 413
