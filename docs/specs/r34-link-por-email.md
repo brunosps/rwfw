@@ -1,8 +1,7 @@
 # R34: link por e-mail (login, convite sem senha e convidado)
 
-Status: revisada em 25/12/2026. O Bruno respondeu as três entrevistas, mas **ainda não aprovou o texto**. O código da
-parte 1 começou por ordem dele ("seguirem tudo o que for recomendado em caso de duvida", 25/12, 02h19). A publicação
-espera a aprovação. As escolhas que ele não viu estão em "Para o Bruno rever". Depende do R21 (limites), do R22 e do R22a (e-mail,
+Status: **aprovada pelo Bruno em 25/12/2026**, junto com as escolhas de "Para o Bruno rever". A parte 1 sai na
+alpha.34 e a parte 2 na alpha.35. Depende do R21 (limites), do R22 e do R22a (e-mail,
 tokens e links do mod-auth) e do R33 (autorização por recurso), todos prontos. A spec é curta, por escolha do Bruno: o
 detalhe fica no código e nos testes.
 
@@ -88,8 +87,8 @@ Escolhas do agente, com o motivo. Cada uma pode mudar antes da publicação.
 - **Entrar por link apaga a ligação de SSO que o provedor não confirmou.** Estende a escolha 9 do R22a, e só pesa em
   app com `require_verified_email: false`.
 - **A senha nova pelo link de redefinição apaga também a ligação de SSO que o provedor não confirmou**, mesmo em conta
-  já confirmada (alpha.35). A escolha 9 do R22a só fazia isso quando a conta ganhava a marca. Só pesa em app com
-  `require_verified_email: false`: quem usava o provedor o liga de novo, entrando com a senha.
+  já confirmada (decisão do Bruno em 25/12, na alpha.35). A escolha 9 do R22a só fazia isso quando a conta ganhava a
+  marca. Só pesa em app com `require_verified_email: false`: quem usava o provedor o liga de novo, entrando com a senha.
 - **O portão do app** (recusar uma conta bloqueada em toda porta) ficou para o R39: nenhum app usa hoje.
 - **O quarto convite em 24 horas para a mesma conta dá erro**, também nos apps com senha.
 - **Limites:** os números da tabela da parte 1, 10 convites por dia por caixa e 200 por quem convida, e a concessão de
