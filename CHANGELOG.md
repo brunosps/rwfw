@@ -4,10 +4,10 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
-## 0.1.0-alpha.35 (unreleased)
+## 0.1.0-alpha.35 (2026-12-25)
 
-Guests (R34, part 2). Nothing changes for an app that does not turn `auth.guests` on. See
-[UPGRADING.md](UPGRADING.md).
+Guests (R34, part 2), and a fix in the budgets with `concurrency`. An app that does not turn `auth.guests`
+on changes nothing. See [UPGRADING.md](UPGRADING.md).
 
 ### Added
 
