@@ -104,7 +104,8 @@ impl TestRequest {
     }
 
     /// Send no `Host` header, as an HTTP/1.0 client does. By default a request names
-    /// `localhost`; `.header("host", ..)` names another host.
+    /// `localhost`, or the host of an absolute URL (`app.get("http://a.example.com/x")`);
+    /// `.header("host", ..)` names another host.
     pub fn without_host(mut self) -> Self {
         self.no_host = true;
         self
@@ -184,7 +185,20 @@ impl TestRequest {
         if no_host {
             headers.remove(HOST);
         } else if !headers.contains_key(HOST) {
-            headers.insert(HOST, HeaderValue::from_static(HOST_NAME));
+            // An absolute URL names its host, as a browser sends it: the host routers of
+            // `RwfwApp::host` see that one, not `localhost`.
+            let named = path.parse::<axum::http::Uri>().ok().and_then(|uri| {
+                let host = uri.host()?.to_string();
+                let host = match uri.port_u16() {
+                    Some(port) => format!("{host}:{port}"),
+                    None => host,
+                };
+                HeaderValue::from_str(&host).ok()
+            });
+            headers.insert(
+                HOST,
+                named.unwrap_or_else(|| HeaderValue::from_static(HOST_NAME)),
+            );
         }
         let in_body = csrf && csrf_in_body && is_mutating(&method);
         if let Some(mut multipart) = multipart {

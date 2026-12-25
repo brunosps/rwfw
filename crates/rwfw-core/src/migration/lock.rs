@@ -35,7 +35,9 @@ impl Session {
     pub(super) async fn open(db: &DatabaseConnection) -> anyhow::Result<Self> {
         #[cfg(feature = "postgres")]
         if db.get_database_backend() == DatabaseBackend::Postgres {
-            let options = (*db.get_postgres_connection_pool().connect_options()).clone();
+            let options = crate::db::without_statement_timeout(
+                (*db.get_postgres_connection_pool().connect_options()).clone(),
+            );
             let pool = sea_orm::sqlx::postgres::PgPoolOptions::new()
                 .max_connections(1)
                 .min_connections(1)

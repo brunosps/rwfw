@@ -474,3 +474,23 @@ async fn map_router_changes_only_the_apps_hosts() {
     assert_eq!(response.text(), "mapped");
     assert_eq!(response.header("x-mapped"), Some("1"));
 }
+
+/// A test that asks for an absolute URL reaches the router of that URL's host, as a browser's
+/// request does; an absolute-form target wins over a `Host` that says otherwise (RFC 9112).
+#[tokio::test]
+async fn an_absolute_url_names_the_host() {
+    let app = boot().await;
+    let response = app.get("http://a.cliausercontent.com/pages").send().await;
+    assert_eq!(response.text(), "content");
+    let response = app.get("http://files.example.com:8080/pages").send().await;
+    assert_eq!(response.text(), "files");
+    let response = app
+        .get("http://a.cliausercontent.com/pages")
+        .header("host", "files.example.com")
+        .send()
+        .await;
+    assert_eq!(response.text(), "content");
+    // A path alone is still `localhost`, the app.
+    let response = app.get("/pages").send().await;
+    assert_eq!(response.text(), "app");
+}
