@@ -629,15 +629,7 @@ pub async fn create_session(
     oidc_provider: Option<&str>,
     id_token: Option<&str>,
 ) -> anyhow::Result<String> {
-    create_session_by(
-        db,
-        user_id,
-        ttl_seconds,
-        "other",
-        oidc_provider,
-        id_token,
-    )
-    .await
+    create_session_by(db, user_id, ttl_seconds, "other", oidc_provider, id_token).await
 }
 
 /// [`create_session`], with how the user signed in (`auth_sessions.auth_method`).
@@ -1571,6 +1563,42 @@ mod find_user_by_id_tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn a_session_says_how_and_when_it_started() {
+        let (db, user_id) = banco_com_usuario().await;
+        db.execute_unprepared(
+            "CREATE TABLE auth_sessions (token TEXT PRIMARY KEY NOT NULL, user_id TEXT NOT NULL, \
+             expires_at TEXT NOT NULL, oidc_provider TEXT, id_token TEXT, auth_method TEXT, \
+             authenticated_at TEXT)",
+        )
+        .await
+        .expect("ddl");
+
+        let plain = create_session(&db, user_id, 3600, None, None)
+            .await
+            .expect("session");
+        let by_link = create_session_by(&db, user_id, 3600, "email_link", None, None)
+            .await
+            .expect("session");
+        for (token, method) in [(plain, "other"), (by_link, "email_link")] {
+            let user = find_current_user(&db, &token).await.unwrap().unwrap();
+            assert_eq!(user.auth_method.as_deref(), Some(method));
+            assert!(user.authenticated_at.is_some());
+        }
+
+        let token_hash = session_token_hash("old");
+        sql!(
+            "INSERT INTO auth_sessions (token, user_id, expires_at) \
+             VALUES ({token_hash}, {user_id}, '2999-01-01T00:00:00.000Z')"
+        )
+        .execute(&db)
+        .await
+        .expect("seed");
+        let user = find_current_user(&db, "old").await.unwrap().unwrap();
+        assert_eq!(user.auth_method, None);
+        assert_eq!(user.authenticated_at, None);
     }
 
     /// S01: o banco guarda so o hash do token. Quem copia a tabela e usa o valor

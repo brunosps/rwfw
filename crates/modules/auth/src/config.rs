@@ -780,4 +780,125 @@ mod tests {
         auth.sso = false;
         assert!(auth.login_providers().is_empty());
     }
+
+    #[test]
+    fn o_prazo_do_link_de_login_vai_de_300_a_3600_e_o_padrao_e_900() {
+        assert_eq!(AuthConfig::read(&config()).unwrap().login_link_ttl, 900);
+        let with = |ttl: i64| {
+            AuthConfig::read(&config().with_override("auth.login_link_ttl", ttl).unwrap())
+        };
+        for ttl in [299, 3_601] {
+            assert_eq!(
+                with(ttl).unwrap_err().to_string(),
+                format!("auth.login_link_ttl is {ttl}: it goes from 300 to 3600 seconds")
+            );
+        }
+        for ttl in [300, 3_600] {
+            assert_eq!(with(ttl).unwrap().login_link_ttl, ttl as u64);
+        }
+    }
+
+    #[test]
+    fn invites_pede_senha_ou_link_de_login_e_cada_um_tem_a_sua_pagina() {
+        let with = |password_login: bool, login_link: bool| {
+            let config = config()
+                .with_override("auth.invites", true)
+                .and_then(|c| c.with_override("auth.password_login", password_login))
+                .and_then(|c| c.with_override("auth.login_link", login_link))
+                .unwrap();
+            assert!(AuthConfig::check(&config).is_ok());
+            AuthConfig::read(&config).unwrap()
+        };
+        for login_link in [false, true] {
+            let auth = with(true, login_link);
+            assert!(auth.invites && auth.password_page_on());
+            assert!(!auth.invite_page_on());
+        }
+        let auth = with(false, true);
+        assert!(auth.invites && auth.invite_page_on());
+        assert!(!auth.password_page_on());
+        let auth = with(false, false);
+        assert!(!auth.invites && !auth.invite_page_on() && !auth.password_page_on());
+    }
+
+    #[test]
+    fn os_links_de_login_e_de_convite_seguem_a_mesma_regra() {
+        for (key, kind, default) in [
+            ("auth.links.login", LinkKind::Login, "/auth/link/abc"),
+            ("auth.links.invite", LinkKind::Invite, "/auth/invite/abc"),
+        ] {
+            let with = |link: &str| AuthConfig::read(&config().with_override(key, link).unwrap());
+            assert_eq!(
+                AuthConfig::read(&config()).unwrap().link(kind, "abc"),
+                default
+            );
+            assert_eq!(
+                with("/go?t={token}").unwrap().link(kind, "abc"),
+                "/go?t=abc"
+            );
+            assert!(with("https://app.example.com/g/{token}").is_ok());
+            assert_eq!(
+                with("/go").unwrap_err().to_string(),
+                format!("{key} is `/go`: it carries `{{token}}` exactly once")
+            );
+            assert!(with("/a/{token}/{token}").is_err());
+            assert!(with("//evil.example/{token}").is_err());
+            assert!(with("javascript:{token}").is_err());
+        }
+    }
+
+    #[test]
+    fn so_o_link_de_login_ja_manda_email() {
+        let config = config().with_override("auth.login_link", true).unwrap();
+        assert!(AuthConfig::read(&config).unwrap().sends_mail());
+    }
+
+    #[test]
+    fn a_conta_so_de_sso_e_a_que_nao_tem_senha_que_sirva() {
+        let provider = OidcProviderConfig {
+            provider: "oidc".into(),
+            display_name: Some("Acme".into()),
+            issuer_url: "https://idp.test".into(),
+            client_id_env: "ID".into(),
+            client_secret_env: "SECRET".into(),
+            scopes: default_scopes(),
+            require_verified_email: true,
+        };
+        let mut auth = AuthConfig::default();
+        auth.oidc.providers.insert("acme".into(), provider);
+        let account = |password: bool| crate::accounts::Account {
+            id: uuid::Uuid::nil(),
+            name: "Ana".into(),
+            email: "ana@example.com".into(),
+            password_hash: password.then(|| "hash".into()),
+            verified: true,
+        };
+        let identity = |provider: &str, email_verified: bool| crate::accounts::Identity {
+            id: uuid::Uuid::nil(),
+            provider: provider.into(),
+            email_verified,
+        };
+        let confirmed = [identity("acme", true)];
+
+        for (password_login, password, held) in [
+            (true, true, false),
+            (true, false, true),
+            (false, true, true),
+            (false, false, true),
+        ] {
+            auth.password_login = password_login;
+            assert_eq!(
+                !auth.held_by_sso(&account(password), &confirmed).is_empty(),
+                held,
+                "password_login {password_login}, password {password}"
+            );
+        }
+        assert_eq!(auth.held_by_sso(&account(false), &confirmed), ["Acme"]);
+        for other in [identity("acme", false), identity("gone", true)] {
+            assert!(auth.held_by_sso(&account(false), &[other]).is_empty());
+        }
+        assert!(auth.held_by_sso(&account(false), &[]).is_empty());
+        auth.sso = false;
+        assert!(auth.held_by_sso(&account(false), &confirmed).is_empty());
+    }
 }

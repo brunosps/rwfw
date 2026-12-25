@@ -135,11 +135,17 @@ where
 }
 
 /// A text someone typed, for a mail to an address nobody proved: one line, short, and no address of
-/// a site, which a mail client would turn into a link.
+/// a site (`https://a.test`, `a.test/b`, `x@a.test`), which a mail client would turn into a link.
 fn plain(text: &str) -> Option<String> {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let lower = text.to_lowercase();
-    if text.is_empty() || lower.contains("://") || lower.contains("www.") {
+    let address = |word: &str| {
+        word.contains("://")
+            || word
+                .split('.')
+                .skip(1)
+                .any(|after| after.chars().take_while(|c| c.is_alphabetic()).count() >= 2)
+    };
+    if text.is_empty() || text.split(' ').any(address) {
         return None;
     }
     Some(text.chars().take(120).collect())
@@ -242,4 +248,54 @@ where
     crate::jobs::send_confirmation(state, conn, &account, to).await?;
     sweep_later(state);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain;
+
+    #[test]
+    fn a_text_becomes_one_line() {
+        assert_eq!(
+            plain("  Marina,\r\nof\n\tStudio   North ").as_deref(),
+            Some("Marina, of Studio North")
+        );
+    }
+
+    #[test]
+    fn an_empty_text_or_one_with_a_site_is_left_out() {
+        for text in [
+            "",
+            " \n\t ",
+            "https://evil.test",
+            "go to HTTP://evil.test now",
+            "ftp://evil.test",
+            "www.evil.test",
+            "see WWW.evil.test",
+            "evil.test",
+            "go to evil.test/b",
+            "write to x@evil.test",
+        ] {
+            assert_eq!(plain(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_dot_of_an_abbreviation_is_not_a_site() {
+        assert_eq!(
+            plain("Dr. J.R. Silva, 2.5 km away.").as_deref(),
+            Some("Dr. J.R. Silva, 2.5 km away.")
+        );
+    }
+
+    #[test]
+    fn a_long_text_is_cut_at_120_characters_and_not_bytes() {
+        assert_eq!(plain(&"é".repeat(500)), Some("é".repeat(120)));
+        assert_eq!(plain(&"a".repeat(120)), Some("a".repeat(120)));
+    }
+
+    #[test]
+    fn markup_is_kept_for_the_template_to_escape() {
+        assert_eq!(plain("<script>").as_deref(), Some("<script>"));
+    }
 }
