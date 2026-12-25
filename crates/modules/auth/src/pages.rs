@@ -49,9 +49,9 @@ pub fn json(status: StatusCode, value: serde_json::Value) -> Response {
     (status, axum::Json(value)).into_response()
 }
 
-/// `{"error": code}` with a status.
+/// `{"error": code, "code": code}` with a status.
 pub fn error(status: StatusCode, code: &str) -> Response {
-    json(status, json!({ "error": code }))
+    json(status, json!({ "error": code, "code": code }))
 }
 
 /// Where a link that does not work sends to ask for another.
@@ -66,12 +66,16 @@ pub enum Again {
 }
 
 /// "This link is invalid or has expired. If you just used it, sign in.": a 404, the page or
-/// `{"error": "invalid_token", "hint": "sign_in_if_used"}`.
+/// `{"error": "invalid_token", "code": "invalid_token", "hint": "sign_in_if_used"}`.
 pub fn invalid_link(state: &AppState, v: View, json: bool, again: Again) -> Response {
     if json {
         return self::json(
             StatusCode::NOT_FOUND,
-            json!({ "error": "invalid_token", "hint": "sign_in_if_used" }),
+            json!({
+                "error": "invalid_token",
+                "code": "invalid_token",
+                "hint": "sign_in_if_used",
+            }),
         );
     }
     let config = crate::config::AuthConfig::from_state(state);

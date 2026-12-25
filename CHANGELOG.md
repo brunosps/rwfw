@@ -18,6 +18,7 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
   JSON has `code` (`forbidden`, `unsupported_media_type`).
 - `require_permission` and `require_auth` of `rwfw_core::auth` can be used as axum middleware: their future was
   not `Send`.
+- The JSON errors that mod-auth writes itself have `code`, with the same string as `error`.
 
 ## 0.1.0-alpha.33 (2026-12-25)
 
