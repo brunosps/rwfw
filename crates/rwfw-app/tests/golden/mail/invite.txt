@@ -1,0 +1,11 @@
+Set your password
+
+Hello, Ana. An account on RWFW was made for you. To start, choose your password. The link works for 3 days:
+
+http://localhost/auth/password/reset/preview-token-not-a-real-one
+
+If you were not expecting this, ignore this email.
+
+-- 
+RWFW
+http://localhost

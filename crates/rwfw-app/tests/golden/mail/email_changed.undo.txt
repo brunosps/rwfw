@@ -1,0 +1,12 @@
+Your email was changed
+
+The email of your account on RWFW is now n***@example.org. This address no longer signs in to it.
+
+If you did not make this change, undo it. The link works for 7 days: it gives the account back to this address, signs out every device and asks for a new password.
+
+http://localhost/auth/email/revert/preview-token-not-a-real-one
+
+
+-- 
+RWFW
+http://localhost

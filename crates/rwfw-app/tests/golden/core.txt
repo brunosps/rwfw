@@ -1,0 +1,148 @@
+## app_error.not_found
+status: 404
+content-type: application/json
+body: "{\"error\":\"Post\"}"
+
+## app_error.unauthorized
+status: 401
+content-type: application/json
+body: "{\"error\":\"who are you\"}"
+
+## app_error.forbidden
+status: 403
+content-type: application/json
+body: "{\"error\":\"not yours\"}"
+
+## app_error.validation
+status: 422
+content-type: application/json
+body: "{\"errors\":{\"title\":[\"Title is required\"]}}"
+
+## app_error.bad_request
+status: 400
+content-type: application/json
+body: "{\"error\":\"a bad one\"}"
+
+## app_error.conflict
+status: 409
+content-type: application/json
+body: "{\"error\":\"key taken\"}"
+
+## app_error.bad_gateway
+status: 502
+content-type: application/json
+body: "{\"error\":\"Bad gateway\"}"
+
+## app_error.payload_too_large
+status: 413
+content-type: application/json
+body: "{\"error\":\"the file is over 10 MB\"}"
+
+## app_error.internal
+status: 500
+content-type: application/json
+body: "{\"error\":\"Internal server error\"}"
+
+## app_error.too_many_requests.no_wait
+status: 429
+content-type: application/json
+body: "{\"error\":\"Too many requests.\"}"
+
+## app_error.too_many_requests.wait
+status: 429
+content-type: application/json
+retry-after: 2
+body: "{\"error\":\"Too many requests. Try again in 2 s.\"}"
+
+## app_error.too_many_requests.errors
+status: 429
+content-type: application/json
+retry-after: 90
+body: "{\"error\":\"Too many requests. Try again in 90 s.\",\"errors\":{\"email\":[\"Too many sign-in attempts. Try again in 2 minutes.\"]}}"
+
+## app_error.unavailable.no_wait
+status: 503
+content-type: application/json
+body: "{\"error\":\"The service is busy. Try again later.\"}"
+
+## app_error.unavailable.wait
+status: 503
+content-type: application/json
+retry-after: 7
+body: "{\"error\":\"The service is busy. Try again in 7 s.\"}"
+
+## router.not_found.html
+status: 404
+content-type: -
+body: ""
+
+## router.not_found.json
+status: 404
+content-type: -
+body: ""
+
+## router.method_not_allowed
+status: 405
+content-type: -
+body: ""
+
+## router.method_not_allowed.json
+status: 405
+content-type: -
+body: ""
+
+## csrf.missing_token
+status: 403
+content-type: text/plain; charset=utf-8
+body: "CSRF token missing or invalid"
+
+## csrf.missing_token.json
+status: 403
+content-type: text/plain; charset=utf-8
+body: "CSRF token missing or invalid"
+
+## method_override.too_large
+status: 413
+content-type: -
+body: ""
+
+## input.unsupported_media_type
+status: 415
+content-type: application/json
+body: "{\"error\":\"Expected a form or JSON body\"}"
+
+## input.malformed_json
+status: 400
+content-type: application/json
+body: "{\"error\":\"Malformed JSON body: EOF while parsing a value at line 1 column 9\"}"
+
+## input.json_of_the_wrong_type
+status: 422
+content-type: application/json
+body: "{\"errors\":{\"email\":[\"Invalid value for email\"]}}"
+
+## input.json_missing_field
+status: 422
+content-type: application/json
+body: "{\"errors\":{\"password\":[\"The password field is required.\"]}}"
+
+## guard.signed_out.html
+status: 303
+content-type: -
+body: ""
+
+## guard.signed_out.json
+status: 303
+content-type: -
+body: ""
+
+## guard.forbidden.html
+status: 403
+content-type: application/json
+body: "{\"error\":\"Forbidden\"}"
+
+## guard.forbidden.json
+status: 403
+content-type: application/json
+body: "{\"error\":\"Forbidden\"}"
+

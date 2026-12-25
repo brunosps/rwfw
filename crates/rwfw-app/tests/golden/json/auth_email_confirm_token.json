@@ -1,0 +1,40 @@
+{
+  "invalid_link": {
+    "body": {
+      "error": "invalid_token",
+      "hint": "sign_in_if_used"
+    },
+    "status": 404
+  },
+  "invalid_link_on_get": {
+    "body": {
+      "error": "invalid_token",
+      "hint": "sign_in_if_used"
+    },
+    "status": 404
+  },
+  "no_password": {
+    "body": {
+      "error": "invalid_password"
+    },
+    "status": 401
+  },
+  "other_session": {
+    "body": {
+      "error": "other_session"
+    },
+    "status": 403
+  },
+  "sign_in_first": {
+    "body": {
+      "error": "sign_in_first"
+    },
+    "status": 401
+  },
+  "wrong_password": {
+    "body": {
+      "error": "invalid_password"
+    },
+    "status": 401
+  }
+}

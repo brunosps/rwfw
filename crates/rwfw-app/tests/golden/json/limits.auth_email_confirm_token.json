@@ -1,0 +1,13 @@
+{
+  "confirmation_attempts": {
+    "body": {
+      "error": "Too many requests. Try again in 2 s.",
+      "errors": {
+        "password": [
+          "Too many confirmation attempts. Try again in 2 seconds."
+        ]
+      }
+    },
+    "status": 429
+  }
+}

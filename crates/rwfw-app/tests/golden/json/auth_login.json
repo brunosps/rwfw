@@ -1,0 +1,55 @@
+{
+  "invalid_email_and_empty_password": {
+    "body": {
+      "errors": {
+        "email": [
+          "Invalid email address"
+        ],
+        "password": [
+          "Password is required"
+        ]
+      }
+    },
+    "status": 422
+  },
+  "no_fields": {
+    "body": {
+      "errors": {
+        "email": [
+          "The email field is required."
+        ]
+      }
+    },
+    "status": 422
+  },
+  "return_to_of_the_wrong_type": {
+    "body": {
+      "errors": {
+        "email": [
+          "Invalid value for email"
+        ]
+      }
+    },
+    "status": 422
+  },
+  "unknown_email": {
+    "body": {
+      "errors": {
+        "email": [
+          "Invalid email or password"
+        ]
+      }
+    },
+    "status": 422
+  },
+  "wrong_password": {
+    "body": {
+      "errors": {
+        "email": [
+          "Invalid email or password"
+        ]
+      }
+    },
+    "status": 422
+  }
+}
