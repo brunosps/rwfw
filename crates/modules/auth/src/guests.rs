@@ -420,7 +420,7 @@ async fn room(
     key: &str,
     inviter: Option<Uuid>,
 ) -> Result<(), GuestError> {
-    tokens::lock_key(conn, &format!("guest:{key}")).await?;
+    hold(conn, key).await?;
     let day = rwfw_core::clock::now() - Duration::hours(24);
     let most = config.guest_links_per_email;
     if store::sent_to(conn, &mailbox(state, key), day, most).await? >= most as usize {
@@ -433,6 +433,11 @@ async fn room(
         }
     }
     Ok(())
+}
+
+/// Hold the email `key` until the transaction ends: its links are counted one flow at a time.
+async fn hold(conn: &impl ConnectionTrait, key: &str) -> Result<(), DbErr> {
+    tokens::lock_key(conn, &format!("guest:{key}")).await
 }
 
 /// How the links keep whose they are once the grant is deleted: no email in it.
@@ -569,7 +574,7 @@ pub(crate) async fn open(
     if let Some(user_id) = found.grant.user_id {
         accounts::lock(&txn, user_id).await?;
     }
-    let Some(grant) = store::lock(&txn, found.grant.id)
+    let Some(grant) = store::lock_to_open(&txn, found.grant.id, old.as_deref())
         .await?
         .filter(Grant::is_live)
     else {
@@ -617,7 +622,8 @@ pub(crate) async fn open(
     })
 }
 
-/// Sign out the account of the session `token`, and tell its open pages.
+/// Sign out the account of the session `token`, and tell its open pages. The session of an SSO
+/// provider stays: ending it leaves the app, and the person is on the way to the guest's page.
 pub(crate) async fn end_session(
     state: &AppState,
     conn: &impl ConnectionTrait,
@@ -634,6 +640,8 @@ pub(crate) async fn end_session(
 /// is the same: any of them opens.
 pub(crate) async fn again(state: &AppState, grant_id: Uuid) -> Result<(), GuestError> {
     let txn = state.db.begin().await?;
+    let grant = live(find(&txn, grant_id).await?)?;
+    hold(&txn, &grant.email_key()).await?;
     if store::live_links(&txn, grant_id).await? >= tokens::LIVE {
         tracing::info!("A guest link was left out: the grant has enough of them alive");
         return Ok(());

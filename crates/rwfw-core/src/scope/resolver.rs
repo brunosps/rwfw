@@ -183,8 +183,8 @@ macro_rules! member {
             /// is, as an `Err` of a `.check(..)` does.
             ///
             /// A guest (R34) enters on a route with `.guests()` alone, by a live grant on anything
-            /// of the tenant. The scope then has the tenant and no user, also when an account that
-            /// is no member is signed in.
+            /// of the tenant. The scope then has the tenant and no user. An account that is signed in
+            /// and is no member is not there for that request: only the grant answers.
             ///
             /// ```ignore
             /// RwfwApp::new(config)

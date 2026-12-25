@@ -376,6 +376,9 @@ async fn guests_middleware(
         }
         request.extensions_mut().insert(access.clone());
         request.extensions_mut().insert(checked.clone());
+        if request.extensions().get::<CurrentUser>().is_some() {
+            request = without_a_stranger(request, &state).await;
+        }
     }
     let mode = request
         .extensions()
@@ -416,6 +419,18 @@ async fn guests_middleware(
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
     response
+}
+
+/// An account that is no member of the tenant came in by the guest's grant: it is not there for this
+/// request, or a role it still has in the tenant would answer again. The scope tells, with a tenant
+/// and no user. A resolver that refuses does it again when the route asks for the scope.
+async fn without_a_stranger(request: Request, state: &AppState) -> Request {
+    let (mut parts, body) = request.into_parts();
+    let scope = crate::scope::resolve(&mut parts, state).await;
+    if scope.is_ok_and(|scope| scope.tenant_id().is_some() && scope.user_id().is_none()) {
+        parts.extensions.remove::<CurrentUser>();
+    }
+    Request::from_parts(parts, body)
 }
 
 /// The 500 of a route that forgot: it names the route only in the tests.

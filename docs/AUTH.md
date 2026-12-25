@@ -1341,7 +1341,8 @@ spends it and puts the cookie (`__Host-rwfw_guest`, `rwfw_guest` in development)
 used or late, with the grant alive, offers a new one to the same email, masked. At most 3 links of a grant
 are alive by that way. A revoked or expired grant answers 404, as a link that never existed. In JSON a used
 link is a **410** `link_used`. A browser open for one email that opens the link of another changes to it.
-With another account signed in, the page shows both and the person picks.
+With another account signed in, the page shows both and the person picks. "Sign out" there ends the app's
+session: the one at an SSO provider stays, and the app's own logout ends both.
 
 Each browser keeps up to 20 grants of the same email. The paths under `/auth/guest/` carry the token: keep
 them out of the proxy's logs.
@@ -1350,10 +1351,11 @@ them out of the proxy's logs.
 
 The grant keeps the resource's tenant, and the check compares the two. A guest's request has no user in
 the scope. The tenant comes from the app's resolver: `member::<R>()` lets a guest in on a marked route, by
-a live grant on something of that tenant, and answers 404 elsewhere. A resolver of the app reads
-`auth.grants()` to find the tenant before it reads a row, and returns `true` from
-`ScopeResolver::names_tenant` so that `invite` refuses a resource without a tenant. The three tables have
-no RLS, as the other `rwfw_*` tables.
+a live grant on something of that tenant, and answers 404 elsewhere. An account that is signed in and is no
+member of the tenant is not there for that request: `CurrentUser` is empty, and only the grant answers. A
+resolver of the app reads `auth.grants()` to find the tenant before it reads a row, gives the scope no user
+for whoever is no member, and returns `true` from `ScopeResolver::names_tenant` so that `invite` refuses a
+resource without a tenant. The three tables have no RLS, as the other `rwfw_*` tables.
 
 ### Testing
 

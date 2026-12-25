@@ -162,6 +162,19 @@ fn for_update(db: &impl ConnectionTrait) -> &'static str {
     }
 }
 
+/// Lock the grants `ids`, in the order of every flow that takes more than one.
+async fn lock_all(db: &impl ConnectionTrait, ids: &[Uuid]) -> Result<(), DbErr> {
+    let lock = for_update(db);
+    if lock.is_empty() || ids.is_empty() {
+        return Ok(());
+    }
+    let list = ids.to_vec();
+    sql!("SELECT id FROM rwfw_grants WHERE id IN ({list:list}) ORDER BY id{lock:raw}")
+        .all(db)
+        .await?;
+    Ok(())
+}
+
 fn context_text(context: &serde_json::Value) -> Option<String> {
     (!context.is_null()).then(|| context.to_string())
 }
@@ -172,6 +185,29 @@ pub async fn grant(db: &impl ConnectionTrait, id: Uuid) -> Result<Option<Grant>,
         .optional(db)
         .await?;
     row.as_ref().map(grant_of).transpose()
+}
+
+/// The grant `id`, locked to be opened in the browser whose cookie is `old`, with the ones that
+/// cookie opened: [`open`] copies those accesses, and one that is closing must not come back.
+pub async fn lock_to_open(
+    db: &impl ConnectionTrait,
+    id: Uuid,
+    old: Option<&str>,
+) -> Result<Option<Grant>, DbErr> {
+    let (old, lock) = (old.unwrap_or_default(), for_update(db));
+    for row in sql!(
+        "SELECT {COLUMNS:raw} FROM rwfw_grants g WHERE g.id = {id} OR g.id IN \
+         (SELECT s.grant_id FROM rwfw_guest_sessions s WHERE s.token_hash = {old}) \
+         ORDER BY g.id{lock:raw}"
+    )
+    .all(db)
+    .await?
+    {
+        if row.try_get::<Uuid>("", "id")? == id {
+            return grant_of(&row).map(Some);
+        }
+    }
+    Ok(None)
 }
 
 /// [`grant`], locked until the transaction ends.
@@ -295,6 +331,7 @@ pub async fn revoke(db: &impl ConnectionTrait, ids: &[Uuid]) -> Result<u64, DbEr
     if ids.is_empty() {
         return Ok(0);
     }
+    lock_all(db, ids).await?;
     let now = Sql::now();
     let list = ids.to_vec();
     let revoked = sql!(
@@ -303,13 +340,18 @@ pub async fn revoke(db: &impl ConnectionTrait, ids: &[Uuid]) -> Result<u64, DbEr
     )
     .execute(db)
     .await?;
-    close(db, ids).await?;
+    close_locked(db, ids).await?;
     Ok(revoked)
 }
 
 /// Close the links and the accesses of the grants `ids`, which stay: whoever has one asks for
-/// another link.
+/// another link. The grants are locked first: an access that is opening is closed too.
 pub async fn close(db: &impl ConnectionTrait, ids: &[Uuid]) -> Result<(), DbErr> {
+    lock_all(db, ids).await?;
+    close_locked(db, ids).await
+}
+
+async fn close_locked(db: &impl ConnectionTrait, ids: &[Uuid]) -> Result<(), DbErr> {
     if ids.is_empty() {
         return Ok(());
     }
@@ -355,7 +397,7 @@ pub async fn forget(db: &impl ConnectionTrait, target: &Target) -> Result<u64, D
     if ids.is_empty() {
         return Ok(0);
     }
-    close(db, &ids).await?;
+    close_locked(db, &ids).await?;
     let list = ids.clone();
     sql!("UPDATE rwfw_grant_links SET grant_id = NULL WHERE grant_id IN ({list:list})")
         .execute(db)
@@ -576,7 +618,7 @@ pub async fn account_matches(db: &impl ConnectionTrait, grant: &Grant) -> Result
 
 /// Open `grant` until `until` in the cookie of `new`, with the other grants of the same email the
 /// cookie of `old` had, each with its own time, up to [`GRANTS_PER_COOKIE`]. The old value opens
-/// nothing any more.
+/// nothing any more. The grants are locked by [`lock_to_open`].
 pub async fn open(
     db: &impl ConnectionTrait,
     grant: &Grant,

@@ -92,6 +92,10 @@ Escolhas do agente, com o motivo. Cada uma pode mudar antes da publicação.
 - **Limites:** os números da tabela da parte 1, 10 convites por dia por caixa e 200 por quem convida, e a concessão de
   até 365 dias.
 - **O convite do clia studio e o link do comprador do TripHosts ficam nos apps.**
+- **Quem saiu da organização não volta pelo convite.** Conta conectada que não é membro, com um convite para uma coisa
+  de lá, vale só como convidado naquela página: os papéis antigos dela não respondem.
+- **"Sair da conta e abrir" encerra a sessão do app, não a do provedor de SSO**: encerrar a do provedor levaria a pessoa
+  para fora da página do convite.
 - **A chave `auth.guests` existe** porque o e-mail do convite precisa saber no boot se está ligado. Ligada, pede
   `RWFW_SECRET_KEY` em todo ambiente que não seja desenvolvimento ou teste.
 

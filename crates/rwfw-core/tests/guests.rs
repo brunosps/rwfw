@@ -24,7 +24,7 @@ use rwfw_core::scope::{self, ScopedDb};
 use rwfw_core::sql::{Sql, sql};
 use rwfw_core::testing::{TestApp, TestAppBuilder, TestResponse};
 use rwfw_macros::input;
-use sea_orm::ConnectionTrait;
+use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -1128,6 +1128,25 @@ async fn member_lets_the_guest_into_the_tenant_of_the_grant_on_a_marked_route(ap
     assert_eq!(status_as(&app, "/gs/org/1/folders/1", CAL).await, 200);
 }
 
+/// Whoever left the tenant may still have a role on something in it: `member` kept them out, and a
+/// grant on another thing does not give that role back.
+#[rwfw_macros::test(app = tenant_app)]
+async fn a_grant_does_not_bring_back_the_roles_of_who_is_no_member(app: TestApp) {
+    app.grant(CAL, &folder_of(2, "1"), FolderRole::Editor).await;
+    app.grant(ANA, &Org { id: 1 }, FolderRole::Reader).await;
+    app.grant(ANA, &folder_of(2, "1"), FolderRole::Reader).await;
+    assert_eq!(status_as(&app, "/gs/org/1/folders/2", CAL).await, 404);
+
+    app.guest(&folder_of(1, "1"), FolderRole::Reader).await;
+    assert_eq!(status_as(&app, "/gs/org/1/folders/1", CAL).await, 200);
+    assert_eq!(status_as(&app, "/gs/org/1/folders/2", CAL).await, 404);
+    let seen = list(&app, "/gs/org/1/folders", Some(CAL)).await;
+    assert_eq!(seen, json!([1]));
+    // A member keeps their roles beside the grant.
+    let seen = list(&app, "/gs/org/1/folders", Some(ANA)).await;
+    assert_eq!(seen, json!([1, 2]));
+}
+
 #[rwfw_macros::test(app = tenant_app)]
 async fn a_grant_of_another_tenant_is_refused(app: TestApp) {
     app.guest(&folder_of(1, "1"), FolderRole::Reader).await;
@@ -1173,6 +1192,38 @@ async fn the_grants_of_another_email_do_not_come_along(app: TestApp) {
         .await;
     assert_eq!(status(&app, "/gs/bookings/2").await, 200);
     assert_eq!(status(&app, "/gs/bookings/1").await, 404);
+}
+
+/// A reset closes the accesses of the account's grants while the browser opens another one: the copy
+/// of the closed access does not outlive it.
+#[rwfw_macros::test(app = app)]
+async fn an_access_closed_while_another_opens_does_not_come_along(app: TestApp) {
+    let first = open_grant(&app, 1, "guest@example.com", None).await;
+    let until = first.expires_at;
+    let terms = store::Terms::new(BookingRole::Traveler, "guest@example.com", until);
+    let second = store::insert(app.db(), &store::Target::of(&booking(2)), &terms)
+        .await
+        .unwrap();
+    let old = token_hash("a-cookie-of-the-test");
+    let new = token_hash("another-cookie");
+
+    let txn = app.db().begin().await.unwrap();
+    let locked = store::lock_to_open(&txn, second.id, Some(&old)).await;
+    assert_eq!(locked.unwrap().unwrap().id, second.id);
+    store::open(&txn, &second, until, &new, Some(&old))
+        .await
+        .unwrap();
+    let opening = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        txn.commit().await.unwrap();
+    };
+    let ids = [first.id];
+    let (closed, ()) = tokio::join!(store::close(app.db(), &ids), opening);
+    closed.unwrap();
+
+    let opened = store::opened(app.db(), &new).await.unwrap();
+    let live: Vec<Uuid> = opened.live.iter().map(|grant| grant.id).collect();
+    assert_eq!(live, [second.id]);
 }
 
 #[rwfw_macros::test(app = app)]
