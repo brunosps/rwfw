@@ -31,7 +31,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      # Fixed: tests/ui compares the text of the compiler's errors, which changes between
+      # versions. To move it, record those texts again with the same version (TRYBUILD=overwrite).
+      - uses: dtolnay/rust-toolchain@1.98.1
 
       - name: Check framework
         run: cargo check --workspace
