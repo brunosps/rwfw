@@ -5,6 +5,8 @@
 //! `RWFW_TEST_DATABASE_URL`.
 
 mod idp;
+#[path = "common/race.rs"]
+mod race;
 
 use axum::http::Method;
 use idp::{Idp, PROVIDER, key, with_idp};
@@ -707,7 +709,10 @@ async fn a_sign_in_under_way_does_not_outlive_the_change_of_the_password(app: Te
 /// A change of email under way when the job of the request runs: no link of the account goes to the
 /// address it leaves.
 #[rwfw_macros::test(app = links)]
-async fn a_change_of_email_under_way_sends_no_link_to_the_old_address(app: TestApp) {
+async fn on_postgres_a_change_of_email_under_way_sends_no_link_to_the_old_address(app: TestApp) {
+    if !race::postgres(&app) {
+        return;
+    }
     let user = ana(&app).await;
     ask(&app, EMAIL, IP).await;
     let txn = app.state().db.begin().await.unwrap();
@@ -716,10 +721,11 @@ async fn a_change_of_email_under_way_sends_no_link_to_the_old_address(app: TestA
         .await
         .unwrap();
     let change = async {
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        race::someone_waits(&app).await;
         txn.commit().await.unwrap();
     };
-    let (jobs, ()) = tokio::join!(app.jobs().drain(), change);
+    let worker = app.jobs();
+    let (jobs, ()) = tokio::join!(worker.drain(), change);
     jobs.assert_all_completed();
     app.mail().assert_nothing_sent();
 }

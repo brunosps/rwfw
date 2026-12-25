@@ -6,13 +6,17 @@
 //! `RWFW_TEST_DATABASE_URL`.
 
 mod idp;
+#[path = "common/race.rs"]
+mod race;
 
 use idp::{Claims, Idp, PROVIDER, callback, key, start, with_idp};
+use mod_auth::accounts;
 use mod_auth::repositories::oauth_repo::ExternalIdentity;
 use mod_auth::sso::{self as rules, Outcome, Refusal};
 use mod_auth::tokens::{self, Purpose};
 use rwfw_core::sql::sql;
 use rwfw_core::testing::{TestApp, TestAppBuilder, TestResponse, UserFactory};
+use sea_orm::TransactionTrait;
 
 const PASSWORD: &str = "supersecret123";
 const EMAIL: &str = "sso@example.com";
@@ -287,6 +291,18 @@ async fn an_unconfirmed_email_links_only_in_a_browser_signed_in_to_the_account()
     assert_eq!(identities(&app).await, 1);
 }
 
+fn external(email_verified: bool) -> ExternalIdentity {
+    ExternalIdentity {
+        provider: PROVIDER.into(),
+        issuer: "https://idp.example.com".into(),
+        subject: "another".into(),
+        email: EMAIL.into(),
+        email_verified,
+        name: "Ana".into(),
+        claims: serde_json::json!({}),
+    }
+}
+
 /// A link or a reset may sign the browser out while the provider answers: the session of the
 /// callback counts as the database has it then.
 #[rwfw_macros::test]
@@ -297,15 +313,7 @@ async fn a_session_that_ended_meanwhile_links_no_unconfirmed_identity() {
         .password(PASSWORD)
         .create(&app)
         .await;
-    let identity = ExternalIdentity {
-        provider: PROVIDER.into(),
-        issuer: "https://idp.example.com".into(),
-        subject: "planted".into(),
-        email: EMAIL.into(),
-        email_verified: false,
-        name: "Ana".into(),
-        claims: serde_json::json!({}),
-    };
+    let identity = external(false);
     let session = rwfw_core::auth::create_session(app.db(), user.id, 3600, None, None)
         .await
         .unwrap();
@@ -328,6 +336,72 @@ async fn a_session_that_ended_meanwhile_links_no_unconfirmed_identity() {
         .await
         .unwrap();
     assert!(matches!(outcome, Outcome::SignIn(id) if id == user.id));
+}
+
+#[rwfw_macros::test]
+async fn on_postgres_a_session_that_ends_while_the_account_is_locked_links_nothing() {
+    let (_idp, app) = lenient().await;
+    if !race::postgres(&app) {
+        return;
+    }
+    let user = UserFactory::new()
+        .email(EMAIL)
+        .password(PASSWORD)
+        .create(&app)
+        .await;
+    let session = rwfw_core::auth::create_session(app.db(), user.id, 3600, None, None)
+        .await
+        .unwrap();
+    let txn = app.state().db.begin().await.unwrap();
+    accounts::lock(&txn, user.id).await.unwrap();
+    rwfw_core::auth::revoke_sessions(&txn, user.id, None)
+        .await
+        .unwrap();
+    let ending = async {
+        race::someone_waits(&app).await;
+        txn.commit().await.unwrap();
+    };
+    let identity = external(false);
+    let callback = rules::resolve(app.state(), &identity, false, Some(&session));
+    let (outcome, ()) = tokio::join!(callback, ending);
+    let outcome = outcome.unwrap();
+    assert!(
+        matches!(outcome, Outcome::Refused(Refusal::UsualMethod)),
+        "{outcome:?}"
+    );
+    assert_eq!(identities(&app).await, 0);
+}
+
+/// Whoever has the old address does not enter the account that is leaving it.
+#[rwfw_macros::test]
+async fn on_postgres_an_account_that_is_changing_its_email_is_not_linked_by_the_old_one() {
+    let (_idp, app) = sso().await;
+    if !race::postgres(&app) {
+        return;
+    }
+    let user = UserFactory::new()
+        .email(EMAIL)
+        .password(PASSWORD)
+        .create(&app)
+        .await;
+    let txn = app.state().db.begin().await.unwrap();
+    accounts::lock(&txn, user.id).await.unwrap();
+    accounts::set_email(&txn, user.id, "new@example.com")
+        .await
+        .unwrap();
+    let changing = async {
+        race::someone_waits(&app).await;
+        txn.commit().await.unwrap();
+    };
+    let identity = external(true);
+    let callback = rules::resolve(app.state(), &identity, true, None);
+    let (outcome, ()) = tokio::join!(callback, changing);
+    let outcome = outcome.unwrap();
+    assert!(
+        matches!(outcome, Outcome::Refused(Refusal::UsualMethod)),
+        "{outcome:?}"
+    );
+    assert_eq!(identities(&app).await, 0);
 }
 
 #[rwfw_macros::test]
