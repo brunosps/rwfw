@@ -308,6 +308,7 @@ async fn the_mails_with_the_reset_on(app: TestApp) {
         SsoOnly {
             to: to(),
             providers: vec!["Google".into()],
+            link: false,
         },
     )
     .await;
@@ -318,6 +319,7 @@ async fn the_mails_with_the_reset_on(app: TestApp) {
         SsoOnly {
             to: to(),
             providers: vec!["Google".into(), "GitHub".into()],
+            link: false,
         },
     )
     .await;
@@ -340,6 +342,8 @@ async fn the_mails_with_the_reset_on(app: TestApp) {
             name: NAME.into(),
             token: token(),
             expires_at: in_secs(259_200),
+            signs_in: false,
+            from: None,
         },
     )
     .await;

@@ -24,7 +24,7 @@ pub fn route() -> axum::routing::MethodRouter<AppState> {
     routing::get(get).post(post)
 }
 
-/// GET: the form, with the email typed on the login page.
+/// GET: the form, with the `email` and the `return_to` of the query.
 async fn get(_on: LoginLinkOn, Query(query): Query<HashMap<String, String>>, v: View) -> Response {
     let email = query.get("email").cloned().unwrap_or_default();
     let return_to = query

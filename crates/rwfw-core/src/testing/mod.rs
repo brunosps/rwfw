@@ -505,6 +505,46 @@ impl TestApp {
         }
     }
 
+    /// Sign in by the link mod-auth mails to `email`: ask for it, run the due jobs and post its
+    /// page. It needs `auth.login_link` and an account that the link alone lets in. The limits of
+    /// the request count: a second call for the same email within a minute sends no new link.
+    #[track_caller]
+    pub fn sign_in_by_link<'a>(&'a self, email: &'a str) -> impl Future<Output = ()> + 'a {
+        let caller = Location::caller();
+        async move {
+            let asked = self.post("/auth/link").form(&[("email", email)]).await;
+            let status = asked.status();
+            if !status.is_redirection() {
+                panic!("{caller}: sign_in_by_link({email}): the request answered {status}");
+            }
+            self.jobs().drain().await;
+            let link = self
+                .mail()
+                .sent()
+                .iter()
+                .rev()
+                .find(|mail| mail.is_to(email))
+                .and_then(|mail| mail.link_containing("/auth/link/"));
+            let Some(link) = link else {
+                panic!(
+                    "{caller}: sign_in_by_link({email}): no sign-in link in the last mail to it"
+                );
+            };
+            let path = &link[link.find("/auth/link/").unwrap_or_default()..];
+            let entered = self.post(path).form(&[("_back", path)]).await;
+            let status = entered.status();
+            let session = format!("{}=", crate::auth::SESSION_COOKIE);
+            let has_session = entered
+                .headers()
+                .get_all(axum::http::header::SET_COOKIE)
+                .iter()
+                .any(|cookie| cookie.as_bytes().starts_with(session.as_bytes()));
+            if !status.is_redirection() || !has_session {
+                panic!("{caller}: sign_in_by_link({email}): the link did not sign in ({status})");
+            }
+        }
+    }
+
     /// Sign in as an admin ([`ADMIN_EMAIL`], with the `admin` role), created on first use.
     /// Returns the admin's id.
     #[track_caller]

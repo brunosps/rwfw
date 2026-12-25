@@ -375,6 +375,7 @@ mod tests {
             Purpose::EmailConfirmation,
             Purpose::EmailChange,
             Purpose::EmailRevert,
+            Purpose::Login,
         ] {
             assert_eq!(Purpose::parse(purpose.as_str()), Some(purpose));
         }
