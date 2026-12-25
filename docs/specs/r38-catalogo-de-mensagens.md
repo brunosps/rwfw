@@ -104,7 +104,7 @@ RwfwApp::new(config).locale(
   - Uma chave numérica ou booleana vira texto.
   - Um mapa é plural quando todos os filhos são categorias do CLDR (`zero`, `one`, `two`, `few`, `many` e `other`) e
     existe `other`.
-  - A interpolação é `{nome}`, e `{{` escreve uma chave literal. Um valor que começa com `{` vai entre aspas.
+  - A interpolação é `{nome}`, e `{{` e `}}` escrevem uma chave literal, como no `sql!`. Um valor que começa com `{` vai entre aspas.
 - **Camadas e dono:**
   - **Framework:** chaves `rwfw.*`, em `crates/rwfw-core/locales/{en,pt-BR}.yaml`, por `include_str!`, como os
     templates do framework.

@@ -479,7 +479,7 @@ async fn a_catalog_that_does_not_parse_stops_the_boot_with_its_line() {
 #[rwfw_macros::test]
 async fn a_t_call_to_a_key_that_is_nowhere_stops_the_boot() {
     // `shop.only_en`, `shop.greeting` and the rest are in the templates; this catalog has none.
-    const NOTHING: &[(&str, &str)] = &[("en.yaml", "shop:\n  other: fine\n")];
+    const NOTHING: &[(&str, &str)] = &[("en.yaml", "shop:\n  unused: fine\n")];
     let error = boot_error("en", Shop::with_locales(NOTHING)).await;
     assert!(error.contains("t(\"shop.greeting\")"), "{error}");
     assert!(error.contains("greet.html.j2"), "{error}");

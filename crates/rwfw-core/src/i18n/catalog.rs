@@ -41,13 +41,16 @@ fn is_name(name: &str) -> bool {
 }
 
 impl Template {
-    /// `{name}` is a placeholder and `{{` writes a `{`. A lone `}` is itself.
+    /// `{name}` is a placeholder, `{{` writes a `{` and `}}` a `}`. A lone `}` is itself.
     fn parse(text: &str) -> Result<Template, String> {
         let mut parts = Vec::new();
         let mut literal = String::new();
         let mut chars = text.char_indices().peekable();
         while let Some((at, c)) = chars.next() {
             if c != '{' {
+                if c == '}' && chars.peek().map(|(_, next)| *next) == Some('}') {
+                    chars.next();
+                }
                 literal.push(c);
                 continue;
             }
@@ -1303,13 +1306,19 @@ mod tests {
     #[test]
     fn a_double_brace_writes_a_brace() {
         let catalog = catalog_with(
-            &[("app", "en", "a: \"{{name}} and {x}\"\nb: \"1 } 2\"\n")],
+            &[(
+                "app",
+                "en",
+                "a: \"{{name}} and {x}\"\nb: \"1 } 2\"\nc: \"{{{x}}}\"\n",
+            )],
             Mode::Test,
         )
         .unwrap();
         let found = catalog.raw("en", "a", Count::None, &[arg("x", "X")]);
         assert_eq!(found.text, "{name} and X");
         assert_eq!(text(&catalog, "en", "b"), "1 } 2");
+        let around = catalog.raw("en", "c", Count::None, &[arg("x", "X")]);
+        assert_eq!(around.text, "{X}");
     }
 
     #[test]

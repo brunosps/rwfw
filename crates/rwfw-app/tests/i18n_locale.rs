@@ -10,6 +10,7 @@ use rwfw_core::i18n::{self, Locale, LocaleResolver};
 use rwfw_core::module::Module;
 use rwfw_core::routes::declare;
 use rwfw_core::testing::{TestApp, UserFactory};
+use uuid::Uuid;
 
 struct Probe;
 
@@ -68,8 +69,11 @@ async fn app() -> TestApp {
     TestApp::boot(build, rwfw_app::run_migrations).await
 }
 
-async fn tags(app: &TestApp, email: &str, header: Option<&str>) -> String {
-    let user = UserFactory::new().email(email).create(app).await;
+/// What the probe says to a new user whose e-mail starts with `name`, which is what `for_user`
+/// chooses by.
+async fn tags(app: &TestApp, name: &str, header: Option<&str>) -> String {
+    let email = format!("{name}@{}.test", Uuid::new_v4());
+    let user = UserFactory::new().email(&email).create(app).await;
     app.sign_in(user.id).await;
     let mut request = app.get("/probe/locale");
     if let Some(tag) = header {
@@ -91,25 +95,16 @@ async fn without_a_user_the_first_phase_decides() {
 #[rwfw_macros::test]
 async fn for_user_replaces_what_the_first_phase_chose() {
     let app = app().await;
-    assert_eq!(tags(&app, "pt@example.test", None).await, "pt-BR|pt-BR");
-    assert_eq!(
-        tags(&app, "pt@example.test", Some("en")).await,
-        "pt-BR|pt-BR"
-    );
+    assert_eq!(tags(&app, "pt", None).await, "pt-BR|pt-BR");
+    assert_eq!(tags(&app, "pt", Some("en")).await, "pt-BR|pt-BR");
 }
 
 #[rwfw_macros::test]
 async fn for_user_that_chooses_nothing_keeps_the_first_phase() {
     let app = app().await;
-    assert_eq!(
-        tags(&app, "other@example.test", Some("pt-BR")).await,
-        "pt-BR|pt-BR"
-    );
-    assert_eq!(
-        tags(&app, "keep@example.test", Some("pt_br")).await,
-        "pt-BR|pt-BR"
-    );
-    assert_eq!(tags(&app, "other@example.test", None).await, "en|en");
+    assert_eq!(tags(&app, "other", Some("pt-BR")).await, "pt-BR|pt-BR");
+    assert_eq!(tags(&app, "keep", Some("pt_br")).await, "pt-BR|pt-BR");
+    assert_eq!(tags(&app, "other", None).await, "en|en");
 }
 
 #[rwfw_macros::test]
@@ -117,30 +112,18 @@ async fn for_user_gets_what_the_first_phase_chose_canonical() {
     // `chosen` is the canonical tag, or `None` when the first phase chose nothing; the hook
     // returns its Debug, which is not a tag, so the request has `app.locale`.
     let app = app().await;
-    assert_eq!(
-        tags(&app, "chosen@example.test", Some("pt_br")).await,
-        "en|en"
-    );
+    assert_eq!(tags(&app, "chosen", Some("pt_br")).await, "en|en");
 }
 
 #[rwfw_macros::test]
 async fn a_tag_that_is_not_one_or_has_no_catalog_is_the_apps_locale() {
     let app = app().await;
-    assert_eq!(
-        tags(&app, "invalid@example.test", Some("pt-BR")).await,
-        "en|en"
-    );
-    assert_eq!(
-        tags(&app, "nocatalog@example.test", Some("pt-BR")).await,
-        "en|en"
-    );
+    assert_eq!(tags(&app, "invalid", Some("pt-BR")).await, "en|en");
+    assert_eq!(tags(&app, "nocatalog", Some("pt-BR")).await, "en|en");
 }
 
 #[rwfw_macros::test]
 async fn a_for_user_that_panics_is_none() {
     let app = app().await;
-    assert_eq!(
-        tags(&app, "boom@example.test", Some("pt-BR")).await,
-        "pt-BR|pt-BR"
-    );
+    assert_eq!(tags(&app, "boom", Some("pt-BR")).await, "pt-BR|pt-BR");
 }

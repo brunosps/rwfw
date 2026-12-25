@@ -626,6 +626,7 @@ async fn the_channel_lets_a_member_listen_and_stops_who_is_not(app: TestApp) {
     app.sign_in(ana.id).await;
     let token = app.channel_token("az.docs.{id}", &[("id", "1")], Some(ana.id));
     let mut stream = app.stream(&[&token]).open().await;
+    stream.wait_for("rwfw-open").await;
     stream.assert_quiet(Duration::from_millis(500)).await;
 
     app.sign_in(bia.id).await;
@@ -655,6 +656,7 @@ async fn a_revoke_with_no_connection_open_counts_at_the_next_opening(app: TestAp
     let token = app.channel_token("az.docs.{id}", &[("id", "1")], Some(ana.id));
 
     let mut open = app.stream(&[&token]).open().await;
+    open.wait_for("rwfw-open").await;
     open.assert_quiet(Duration::from_millis(300)).await;
     drop(open);
 

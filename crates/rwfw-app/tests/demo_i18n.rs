@@ -88,7 +88,7 @@ async fn the_pages_of_the_demo_are_in_portuguese(app: TestApp) {
         .form(&[("name", "kiosk")])
         .await
         .assert_ok()
-        .assert_see_text("Token de kiosk, mostrado uma única vez")
+        .assert_see("Token de <strong>kiosk</strong>, mostrado uma única vez")
         .assert_see_text("máquina: desconhecida");
     app.post("/demo/batch/chain").form(&[("ms", "0")]).await;
     app.get("/demo/batch?run=1")

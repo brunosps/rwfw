@@ -726,9 +726,9 @@ impl Authz {
                         }
                     }
                 }
-                // No one, and a column that may keep the id in another form (a UUID as text):
-                // not a proof that the group is empty.
-                if members.is_empty() && tables.iter().any(|table| Some(table.kind) != kind) {
+                // No one, in a column that may keep the id in another form (a UUID as text): not
+                // a proof that the group is empty.
+                if members.is_empty() && any {
                     crate::streams::recheck_all(&self.state.bus, db).await?;
                     return Ok(());
                 }

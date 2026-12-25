@@ -189,26 +189,39 @@ impl Module for Accounts {
                 "CREATE TABLE auth_sessions (token VARCHAR(64) PRIMARY KEY, user_id UUID NOT NULL,
                      expires_at TIMESTAMPTZ NOT NULL)",
             ),
-            Migration::new(
+            Migration::with_sqlite(
                 "202612240103",
                 "create_auth_roles",
-                "CREATE TABLE auth_roles (id UUID PRIMARY KEY, name VARCHAR(255) NOT NULL)",
+                "CREATE TABLE auth_roles (id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                     name VARCHAR(255) NOT NULL UNIQUE, description TEXT,
+                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
+                "CREATE TABLE auth_roles (
+                     id TEXT PRIMARY KEY NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+                     name TEXT NOT NULL UNIQUE, description TEXT,
+                     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))",
             ),
             Migration::new(
                 "202612240104",
                 "create_auth_user_roles",
-                "CREATE TABLE auth_user_roles (user_id UUID NOT NULL, role_id UUID NOT NULL)",
+                "CREATE TABLE auth_user_roles (user_id UUID NOT NULL, role_id UUID NOT NULL,
+                     PRIMARY KEY (user_id, role_id))",
             ),
-            Migration::new(
+            Migration::with_sqlite(
                 "202612240105",
                 "create_auth_permissions",
-                "CREATE TABLE auth_permissions (id UUID PRIMARY KEY, name VARCHAR(255) NOT NULL)",
+                "CREATE TABLE auth_permissions (id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                     name VARCHAR(255) NOT NULL UNIQUE, description TEXT,
+                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
+                "CREATE TABLE auth_permissions (
+                     id TEXT PRIMARY KEY NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+                     name TEXT NOT NULL UNIQUE, description TEXT,
+                     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))",
             ),
             Migration::new(
                 "202612240106",
                 "create_auth_role_permissions",
                 "CREATE TABLE auth_role_permissions (role_id UUID NOT NULL,
-                     permission_id UUID NOT NULL)",
+                     permission_id UUID NOT NULL, PRIMARY KEY (role_id, permission_id))",
             ),
         ]
     }
