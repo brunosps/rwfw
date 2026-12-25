@@ -243,6 +243,12 @@ impl ScopeResolver for Broker {
 app's state and the signed-in user, plus `header(name)`. A resolver cannot use the request's
 `ScopedDb`, which needs the scope it is making; it reads with `Scope::begin` on `state.db`.
 
+On a route with `.guests()` (`rwfw docs auth`), a resolver may let in who is no member of the tenant by a
+grant of `auth.grants()`. End that scope with `.guest_only()`: without it, an account signed in in the same
+browser answers beside the grant, with any role it still has in that tenant. With an account and a guest's
+cookie in the request, the resolver also runs before the layers inside the marked group: when something they
+add is missing, give an empty scope or a 4xx. An error of the server becomes the answer of the request.
+
 ### No resolver, and admin
 
 - Without `.scope(..)`, a request's scope is the signed-in user, or nothing.

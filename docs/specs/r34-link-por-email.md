@@ -86,13 +86,18 @@ Escolhas do agente, com o motivo. Cada uma pode mudar antes da publicação.
 - **Conta só de SSO não entra por link**, sem chave para liberar: o link passaria por cima do provedor.
 - **Entrar por link apaga a ligação de SSO que o provedor não confirmou.** Estende a escolha 9 do R22a, e só pesa em
   app com `require_verified_email: false`.
-- **A senha nova de uma conta já confirmada vai apagar também a ligação de SSO que o provedor não confirmou, na
-  alpha.35** (decisão do Bruno em 25/12). Na alpha.34 vale a escolha 9 do R22a: só quando a conta ganha a marca.
+- **A senha nova pelo link de redefinição apaga também a ligação de SSO que o provedor não confirmou**, mesmo em conta
+  já confirmada (decisão do Bruno em 25/12, na alpha.35). A escolha 9 do R22a só fazia isso quando a conta ganhava a
+  marca. Só pesa em app com `require_verified_email: false`: quem usava o provedor o liga de novo, entrando com a senha.
 - **O portão do app** (recusar uma conta bloqueada em toda porta) ficou para o R39: nenhum app usa hoje.
 - **O quarto convite em 24 horas para a mesma conta dá erro**, também nos apps com senha.
 - **Limites:** os números da tabela da parte 1, 10 convites por dia por caixa e 200 por quem convida, e a concessão de
   até 365 dias.
 - **O convite do clia studio e o link do comprador do TripHosts ficam nos apps.**
+- **Quem saiu da organização não volta pelo convite.** Conta conectada que não é membro, com um convite para uma coisa
+  de lá, vale só como convidado naquela página: os papéis antigos dela não respondem.
+- **"Sair da conta e abrir" encerra a sessão do app, não a do provedor de SSO**: encerrar a do provedor levaria a pessoa
+  para fora da página do convite.
 - **A chave `auth.guests` existe** porque o e-mail do convite precisa saber no boot se está ligado. Ligada, pede
   `RWFW_SECRET_KEY` em todo ambiente que não seja desenvolvimento ou teste.
 
@@ -321,6 +326,8 @@ Dentro dele, quando há um convidado:
 - `member::<R>()` nega o convidado com 404, salvo numa rota marcada: ali ele passa com uma concessão viva naquele
   tenant. O escopo fica com o tenant e sem usuário, e a exigência de checagem cobre o que a RLS não corta.
 - Um resolver próprio do app lê as concessões por `auth.grants()`, para achar o tenant antes de ler uma linha.
+- Conta conectada que não é membro e passa só pela concessão fica fora do pedido: `member` faz isso sozinho, e o
+  resolver do app diz com `Scope::guest_only()`.
 - As três tabelas não têm RLS, como as outras `rwfw_*`, e entram nas exceções do `tenant_guard`.
 
 ### A conta por trás da concessão

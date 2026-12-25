@@ -16,6 +16,7 @@ use serde_json::json;
 
 use crate::accounts;
 use crate::config::{AuthConfig, EmailChangeOn, LinkKind};
+use crate::guests;
 use crate::limits::RevertCounted;
 use crate::pages::{self, Again, Asked};
 use crate::tokens::{self, Purpose};
@@ -116,6 +117,9 @@ async fn post(
         .await
         .map_err(db_error)?;
     tokens::forget_all(&txn, account.id)
+        .await
+        .map_err(db_error)?;
+    guests::close_account(&txn, account.id)
         .await
         .map_err(db_error)?;
     rwfw_core::auth::revoke_sessions(&txn, account.id, None)

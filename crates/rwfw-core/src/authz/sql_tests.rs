@@ -246,6 +246,31 @@ fn a_chain_of_three_levels_has_a_subquery_for_each_hop() {
 }
 
 #[test]
+fn a_grant_climbs_to_its_one_root_and_reads_no_membership() {
+    let registry = registry();
+    let id = "00000000000000000000000000000007";
+    let mut postgres = Builder::new(&registry, DatabaseBackend::Postgres);
+    let own = postgres
+        .within(&registry.types["project"], "p", id)
+        .unwrap();
+    assert_eq!(
+        render(&own, DatabaseBackend::Postgres),
+        "replace(CAST(p.\"id\" AS TEXT), '-', '') IN ($1)"
+    );
+
+    let mut sqlite = Builder::new(&registry, DatabaseBackend::Sqlite);
+    let screen = sqlite.within(&registry.types["screen"], "s", id).unwrap();
+    let text = render(&screen, DatabaseBackend::Sqlite);
+    assert!(text.starts_with("s.\"prototype_id\" IN (SELECT"), "{text}");
+    assert!(
+        text.contains("WHERE lower(hex(rwfw_m0.\"project_id\")) IN (?)"),
+        "{text}"
+    );
+    // Neither the project's memberships nor the organization's: a guest inherits nothing.
+    assert!(!text.contains("roles"), "{text}");
+}
+
+#[test]
 fn no_role_that_can_means_no_condition() {
     let registry = registry();
     let mut builder = Builder::new(&registry, DatabaseBackend::Sqlite);

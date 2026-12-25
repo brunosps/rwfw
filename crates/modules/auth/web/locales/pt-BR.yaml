@@ -52,6 +52,39 @@ auth:
     from: "Olá, {name}. Você recebeu um convite de {from}."
     submit: "Aceitar e entrar"
 
+  guest:
+    open:
+      title: "Abrir o convite"
+      text: "Este link abre {title} para {email}."
+      text_untitled: "Este link abre um convite para {email}."
+      submitting: "Abrindo..."
+      submit: "Abrir"
+      signed_in_as: "Você está conectado como {session}, e este convite é para {email}."
+      stay: "Abrir e continuar na conta"
+      sign_out: "Sair da conta e abrir como {email}"
+      open_for: "Este navegador está aberto para {current}. Se continuar, ele passa para {email}."
+    used:
+      title: "Este link já foi usado"
+      text: "Ele funciona uma vez só, ou o prazo dele acabou. Podemos enviar um novo para {email}."
+      submitting: "Enviando..."
+      submit: "Receber um link novo"
+      opened_here: "Acabei de abrir neste navegador"
+    invalid:
+      title: "Link inválido"
+      text: "Este link não é válido, ou o convite terminou. Se você ainda precisa dele, fale com quem convidou você."
+    index:
+      title: "Abra o link do seu e-mail"
+      text: "Esta página é para convidados. Abra o link que enviamos para o seu e-mail; ele libera este navegador também."
+      as: "Este navegador está aberto para {email}."
+      live: "O que você pode abrir"
+      expired: "O seu acesso terminou. Podemos enviar um link novo para {email}."
+      untitled: "Seu convite"
+      submitting: "Enviando..."
+      submit: "Receber um link novo"
+      have_account: "Tem uma conta?"
+      sign_in: "Entrar"
+      leave: "Sair deste navegador"
+
   register:
     title: "Criar conta"
     intro: "Só alguns dados para você começar."
@@ -236,6 +269,16 @@ auth:
         body: "Olá, {name}. Criamos uma conta para você em {app_title}. Para aceitar e entrar, abra este link. Ele funciona uma vez só e vale por {works_for}."
         body_text: "Olá, {name}. Criamos uma conta para você em {app_title}. Para aceitar e entrar, abra este link. Ele funciona uma vez só e vale por {works_for}:"
         button: "Aceitar o convite"
+    guest_invite:
+      subject: "Seu link para {title}"
+      subject_untitled: "Você tem um convite em {app_title}"
+      title: "Você tem um convite"
+      hello: "Olá, {name}."
+      body: "Você foi convidado a abrir {title} em {app_title}. Não é preciso ter conta. O link funciona uma vez só e vale por {works_for}."
+      body_untitled: "Você recebeu um convite em {app_title}. Não é preciso ter conta. O link funciona uma vez só e vale por {works_for}."
+      button: "Abrir"
+      private: "Não encaminhe este e-mail: quem abrir o link entra no seu lugar."
+      ignore: "Se você não esperava este convite, ignore este e-mail."
     email_confirmation:
       signup:
         subject: "Conclua seu cadastro"
@@ -307,6 +350,8 @@ auth:
     password_replaced: "Sua nova senha está valendo, e você já entrou."
     password_removed: "Você entrou, e a senha antiga foi descartada."
     login_link_sent: "Se houver uma conta com esse e-mail, enviamos um link para entrar. Se você pediu há pouco, use o último e-mail. O link vale por {works_for}."
+    guest_link_sent: "Enviamos um link novo para {email}. Se você pediu há pouco, use o último e-mail."
+    guest_left: "Você saiu deste navegador. Para voltar, abra o link do seu e-mail: ele oferece um novo."
     sign_in_then_open: "Entre na sua conta e abra o link de novo."
     email_is_now: "Seu e-mail agora é {email}."
     change_link_sent: "Enviamos um link para o novo endereço. A troca acontece quando você abrir o link."
@@ -359,6 +404,10 @@ auth:
       wait: "Muitos pedidos de link. Tente de novo em {wait}."
       no_wait: "Muitos pedidos de link."
       unavailable: "O envio de links está temporariamente indisponível. Tente de novo em instantes."
+    guest:
+      wait: "Muitas tentativas. Tente de novo em {wait}."
+      no_wait: "Muitas tentativas."
+      unavailable: "Abrir links está temporariamente indisponível. Tente de novo em instantes."
     change:
       wait: "Muitos pedidos de troca de e-mail. Tente de novo em {wait}."
       no_wait: "Muitos pedidos de troca de e-mail."

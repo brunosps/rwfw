@@ -136,7 +136,7 @@ where
 
 /// A text someone typed, for a mail to an address nobody proved: one line, short, and no address of
 /// a site (`https://a.test`, `a.test/b`, `x@a.test`), which a mail client would turn into a link.
-fn plain(text: &str) -> Option<String> {
+pub(crate) fn plain(text: &str) -> Option<String> {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let address = |word: &str| {
         word.contains("://")

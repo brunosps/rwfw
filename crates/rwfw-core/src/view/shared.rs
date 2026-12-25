@@ -210,19 +210,7 @@ pub async fn shared_props_middleware(
     // gets what `#[input]` gives it instead.
     let wants_json = flash::wants_json(&path, request.headers());
     let request_headers = request.headers().clone();
-    // A page asked for by its address (a link in an email) comes back to itself after the login;
-    // a form and a frame, to the page they are on.
-    let asked_page = (request.method() == Method::GET
-        && !request.headers().contains_key(super::TURBO_FRAME))
-    .then(|| {
-        let uri = match request.extensions().get::<OriginalUri>() {
-            Some(original) => &original.0,
-            None => request.uri(),
-        };
-        uri.path_and_query()
-            .and_then(|page| flash::local_path(page.as_str()))
-    })
-    .flatten();
+    let asked_page = asked_page(&request);
     let mut response = next.run(request).await;
     if precognitive {
         return response;
@@ -401,6 +389,20 @@ async fn keep_form_body(request: Request) -> Request {
         }
         Err(_) => Request::from_parts(parts, Body::empty()),
     }
+}
+
+/// Where the login comes back to for a page asked for by its address (a link in an email): itself.
+/// `None` for a form and a frame, which come back to the page they are on.
+pub(crate) fn asked_page(request: &Request) -> Option<String> {
+    if request.method() != Method::GET || request.headers().contains_key(super::TURBO_FRAME) {
+        return None;
+    }
+    let uri = match request.extensions().get::<OriginalUri>() {
+        Some(original) => &original.0,
+        None => request.uri(),
+    };
+    uri.path_and_query()
+        .and_then(|page| flash::local_path(page.as_str()))
 }
 
 fn build_shared_props(

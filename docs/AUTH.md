@@ -6,7 +6,7 @@ cookie (`HttpOnly`, `SameSite=Lax`, `Secure` outside development).
 
 It also mails links (0.1.0-alpha.24): "Forgot your password?", invites, the confirmation of the email, its
 change and, since 0.1.0-alpha.34, a link to sign in, each turned on in the `auth:` config ("Links by mail"
-below).
+below). Since 0.1.0-alpha.35 it also lets someone without an account open one resource ("Guests" below).
 
 ## What the database keeps
 
@@ -213,9 +213,10 @@ The login page shows "Forgot your password?" when `passwordReset` is in its cont
 4. `POST /auth/password/reset/{token}` checks the new password (8 characters at least, and the
    confirmation) before it spends the token, so a mistake comes back to the same page. Then, in one
    transaction: it spends the token, writes the hash, writes the mark if the account had none (the link
-   proved the mailbox), signs every session out, deletes the account's links (a pending change of email
-   too, but not the undo of one), writes `credentials_changed_at` and publishes `auth.sessions_revoked`.
-   An account that had a password gets `auth.password_changed`.
+   proved the mailbox), deletes the SSO identities whose provider did not confirm the email (since
+   0.1.0-alpha.35 also in an account that had the mark), signs every session out, deletes the account's
+   links (a pending change of email too, but not the undo of one), writes `credentials_changed_at` and
+   publishes `auth.sessions_revoked`. An account that had a password gets `auth.password_changed`.
 5. The sign-in limits of the email start over from this address, and the login page says "Your password
    was changed. Sign in with the new one." (or "Your password is set. Sign in with it.").
 
@@ -540,7 +541,7 @@ at a time ([I18N.md](I18N.md)).
 
 ### The mails
 
-Ten Mailables, all `sensitive`, each on while its switch is:
+Eleven Mailables, all `sensitive`, each on while its switch is:
 
 | Name | To | Sent when |
 |---|---|---|
@@ -554,6 +555,7 @@ Ten Mailables, all `sensitive`, each on while its switch is:
 | `auth.email_change` | the new address | a change is asked |
 | `auth.email_change_requested` | the current address | a change is asked |
 | `auth.email_changed` | the old address | a change was made; it carries the undo |
+| `auth.guest_invite` | the email invited | `guests::invite`, `guests::resend`, a new link asked by the guest ("Guests" below) |
 
 - Each mail is `auth/mail/<name>.html.j2`, `.txt.j2` and `.subject.txt.j2` in mod-auth's crate, and its
   texts are the `auth.mail.*` keys of the catalog, in `en` and `pt-BR`. To change a text, or to add a
@@ -567,7 +569,7 @@ Ten Mailables, all `sensitive`, each on while its switch is:
   `password_login`, and `from` says who invites), `auth/mail/email_confirmation`
   (`auth.email_confirmation`), `auth/mail/account_exists` (`auth.account_exists`), `auth/mail/email_change`
   (`auth.email_change`), `auth/mail/email_change_requested` (`auth.email_change_requested`) and
-  `auth/mail/email_changed` (`auth.email_changed`).
+  `auth/mail/email_changed` (`auth.email_changed`). `auth.guest_invite` is in "Guests" below.
 - A template with a link gets `works_for`, the sentence ("60 minutes", "3 dias"), and also
   `works_for_count` and `works_for_unit` (`minute`, `hour` or `day`) for a text of its own.
   `auth.email_changed` has none of the three when it carries no undo link.
@@ -696,8 +698,9 @@ sign-in does.
 
 ## Rate limits on sign-in, sign-up and SSO
 
-mod-auth declares twenty rate limits in its `Module::limits`, on by default: the six of sign-in, sign-up
-and SSO below, and fourteen for the links by mail ("Their limits" under "Links by mail"). Each counts by its
+mod-auth declares twenty-four rate limits in its `Module::limits`, on by default: the six of sign-in, sign-up
+and SSO below, fourteen for the links by mail ("Their limits" under "Links by mail") and four for guests
+([LIMITS.md](LIMITS.md)). Each counts by its
 key: a limit of N per period lets N through at once, then one every period ÷ N. The limits themselves, the
 client's address and the config are in [LIMITS.md](LIMITS.md) (`rwfw docs limits`).
 
@@ -710,7 +713,7 @@ client's address and the config are in [LIMITS.md](LIMITS.md) (`rwfw docs limits
 | `auth.register.check.ip` | the live check of the sign-up email (`Precognition`), by address | 60 a minute | counts in memory |
 | `auth.sso.ip` | the start of `/auth/sso/*`, and a callback with an invalid `state`, by address | 30 a minute | counts in memory |
 
-All twenty are sensitive: the stored key is an HMAC of the address or the email, keyed from the app's
+All of them are sensitive: the stored key is an HMAC of the address or the email, keyed from the app's
 `secret_key` (`RWFW_SECRET_KEY`), never the address or the email as they are. Without `secret_key` the
 key is a plain SHA-256, which a list of emails reverses, and the boot warns in production.
 
@@ -1125,6 +1128,261 @@ rwfw authz revoke vault <id> ana@example.com admin --tenant <tenant>
 from the row. They run inside the app's binary (`__rwfw authz:roles` and the others), which builds the app
 to know its types, so `main.rs` uses `rwfw_core::process::run`. On SQLite the notice to open pages does not
 leave the command's process.
+
+## Guests
+
+Someone with no account opens one resource by a link in an email: a customer who fills a form, a
+companion who sends a document. The app gives a **grant**: a role of the resource's type, on one
+resource, for one email, until a date. The guest never becomes a user. The same grant can be tied to an
+existing account, which then opens only that resource without signing in ("An account limited to one
+resource" below).
+
+Use an account and a role (`authz.grant`, or the app's table) for someone who comes back to many things.
+Use a guest for someone who needs one thing for a while.
+
+### Turning it on
+
+```yaml
+auth:
+  guests: true                  # off by default
+  guest_link_ttl: 259200        # seconds a link works: 3600 to 604800
+  guest_session_ttl: 604800     # seconds a browser keeps the access: 3600 to 2592000
+  guest_links_per_email: 10     # links one address gets in 24 hours: 1 to 1000
+  guest_links_per_inviter: 200  # links one invited_by sends in 24 hours: 1 to 100000
+  links:
+    guest: /open/{token}        # optional: another front. Default /auth/guest/{token}
+```
+
+It does not need `password_login`, `login_link` or `invites`. It needs what every mail with a link needs:
+a mail transport, `app.url` and a worker on the `mail` queue. It also needs `RWFW_SECRET_KEY` in every
+environment but development and test, because `guests::link` makes its token with it. Run `migrate` (core
+`202612250001`: `rwfw_grants`, `rwfw_grant_links`, `rwfw_guest_sessions`). A value out of its range stops
+the boot. `links.guest` follows the rules of the other `auth.links`.
+
+Declare the type as for any authorization by resource (`Resource`, `Policy`, `Load`, `RwfwApp::resource`).
+A type that only guests use can register with `Memberships::framework()`.
+
+### Inviting
+
+```rust
+use mod_auth::guests::{self, GuestInvite};
+
+let grant = guests::invite(
+    &state,
+    &tx,
+    GuestInvite::new(&quote, QuoteRole::Filler, "ana@example.com")
+        .name("Ana")                                  // how the mail greets them
+        .title("Quote 42")                            // in the mail, its subject and the link's page
+        .expires_at(quote.due_at)                     // required, at most 365 days away
+        .opens(format!("/quotes/{}/form", quote.id))  // required: where the link leads
+        .invited_by(user.id)                          // for the limit per inviter
+        .context(json!({ "host": user.name }))        // for the app's mail template
+        .locale("pt-BR"),                             // else the language of the request
+)
+.await?;
+```
+
+- The grant, the link and the mail go in the caller's transaction. A rollback takes all of them.
+- `opens` is a path of the app under `.guests()`. The database keeps it in the clear: put no secret in it.
+- A resource has one grant that is not revoked for each email. Inviting again keeps its id, changes the
+  role, the date and the rest, and sends another link. That is how the app extends the end. When the
+  account behind changes, the old grant is revoked and a new one is given.
+- The limits count every link, also the ones of a revoked grant. Over them the app gets
+  `GuestError::TooManyToEmail` or `TooManyFromInviter`. As an `AppError` they are a 429 with the message
+  on `email`, an invalid email is a 422 on `email`, and the other cases are a 500.
+- On Postgres an invite holds the email until the transaction ends. A transaction that invites several
+  people goes through them in the order of their emails, and invites before it revokes. One that revokes or
+  sends again several grants, one by one, goes in the order of their ids. Two transactions in opposite orders
+  wait for each other, and Postgres ends one of them.
+- A grant needs a type registered with `RwfwApp::resource` and without `PARENT`. In an app with tenants,
+  `Resource::tenant` gives one. Else `invite` answers `GuestError::Resource`.
+
+### Marking the routes
+
+A guest exists only on the routes marked with `.guests()` (`use rwfw_core::authz::Guests`). It covers the
+routes added before it, as `.verify_authorized()` does:
+
+```rust
+Router::new()
+    .route("/quotes/{id}/form", get(show).post(fill))
+    .guests()
+```
+
+On any other route the cookie is not read and the guest is nobody. With `auth.guests` off the mark does
+nothing. On a marked route:
+
+- **Every answer to a guest has checked a resource:** `find`, `require`, `require_id`, `actor`, `can`,
+  `can_many`, `filter` or `#[input(authorize = can_on(..))]`. `skip`, `anyone`, `can("x")`, `roles` and
+  `access` do not count. An answer without a check is a **500**, in production too.
+- Every answer to a guest goes out with `Cache-Control: private, no-store`.
+- Whoever comes with neither an account nor a cookie goes to `/auth/guest`, not to the login. That page
+  says to open the link of the email and has the way to the login. JSON gets the 401.
+- Whoever comes with an access past its days goes there too, in place of the 401, 403, 404 or login. The
+  page knows whose the access was and offers a new link. A refusal on what another access of the same
+  browser, still live, sees goes out as it is.
+
+A handler that takes `CurrentUser` still asks for an account: a guest is sent to the login.
+
+### Who answers: the account or the guest
+
+With an account signed in and a grant in the cookie, each check has **one** actor:
+
+- The account answers when a role of it allows the action. Its `refine` is final: a no from it does not
+  pass the question to the grant.
+- Where no role of the account allows it, the grant answers.
+- Their roles never add up. `filter` lists the account's rows, plus the grant's rows where the account has
+  no role for the action. `access.roles` shows the account's roles, or the grant's where the account has
+  none.
+
+`authz.actor(&db, &resource, action)` is `require` that says who answered. Write it in the app's record:
+
+```rust
+use rwfw_core::authz::Actor;
+
+match authz.actor(&tx, &quote, QuoteAction::Approve).await? {
+    Actor::User(id) => { /* the account */ }
+    Actor::Guest(guest) => { /* guest.grant, guest.email, guest.name, guest.account */ }
+    _ => {}
+}
+```
+
+`Actor::user_id()` is the signed-in account, or the account behind the grant. `Actor::grant_id()` is the
+grant, for a guest.
+
+`authz.principal()` is the account, else `Principal::Guest`, else anonymous. `Principal::user_id()` is
+`None` for a guest. In a `refine`, `who.user_id()` gives the account behind the grant when there is one, so
+"who wrote it does not approve it" holds through a link too. A guest is never `CurrentUser` nor admin. An
+account that has not confirmed its email counts as nobody. Signing out also closes the guest of that
+browser.
+
+In a template of a marked route, `guest.email` and `guest.name` are set when the browser has a guest
+access, also with an account signed in. `auth.user` is null without an account.
+
+### An account limited to one resource
+
+```rust
+GuestInvite::for_account(&project, ProjectRole::Approver, approver_id)
+```
+
+The email and the name come from the account. The link opens only this resource and signs nobody in. A
+reset of the password, a change of email and its undo close its links and accesses. A deleted account, or
+another email, cuts the grant.
+
+**The grant does not follow the roles of the account.** Taking a person out of a project leaves their
+grant working. Revoke in the same transaction. `guests::revoke_user(&tx, user_id)` ends every grant with
+that account behind, on every resource. For one resource only, revoke the ones of `guests::list` with that
+`user_id`. A grant given to an email with `GuestInvite::new` has no `user_id`, also when the address has an
+account. The other way is to read the account's role again in the handler, with `actor.user_id()`.
+
+### Revoking, listing, sending again
+
+| Function (`mod_auth::guests`) | Does |
+|---|---|
+| `find(&db, grant_id)` | the grant, revoked or past its date too |
+| `list(&db, &resource)` | the grants that are not revoked, past their date too, the oldest first |
+| `resend(&state, &tx, grant_id)` | another link to the email of a live grant; the ones before still work |
+| `revoke(&tx, grant_id)` | ends it; the next request is refused. The row stays with its id. `false` if it was revoked already |
+| `revoke_user(&tx, user_id)` | ends every grant with that account behind; how many |
+| `forget(&tx, &resource)` | deletes every grant of the resource, with names and emails |
+| `link(ctx, grant_id)` | a link for another mail of the app |
+
+`revoke` takes any grant id. When the id comes from a URL, check that it is in `list` of the resource the
+user may manage, as the demo does.
+
+**Call `forget` in the transaction that deletes a resource.** Else the grants stay, and a resource that
+reuses the id gets them. Give a resource that takes guests a `Uuid` id.
+
+### Links in the app's own mails
+
+A reminder, or "send your documents", carries a link made in the `context` of the `Mailable`:
+
+```rust
+let link = guests::link(ctx, self.grant_id).await?;
+Ok(context! { link })   // in the template: {{ absolute_url(link) }}
+```
+
+Send that mail to the grant's email and to no one else: whoever opens the link is the guest. The attempts
+of one mail give the same link. A grant that ended, or whose account changed, skips the mail. The link
+counts among the links of the email in a day but is never refused. In a preview it is an example address.
+
+### Reach
+
+A grant is given on a type **without `PARENT`** and counts on it and on its children. The child's `allows`
+and `refine` run for the guest as for anyone.
+
+It does not go up, and it does not go through `.inherit`: a guest of a trip does not get the trip's
+participations when those are a root of their own.
+
+A type that needs guests of its own and also takes roles from above is a **root** with `.inherit`.
+`.inherit` needs a table of the app (`Memberships::table`), also with no rows in it, and brings only the
+direct roles of the type above. Its own children hang from it with `PARENT`.
+
+### What a guest does not use
+
+| Point | Guest, on a marked route |
+|---|---|
+| Handler with `Authz` (`find`, `require`, `can`, `filter`, `access`) | yes |
+| `#[input]` with `can_on` or `anyone` | yes; without the action, 403 |
+| `#[input]` with `authenticated` or `can("x")` | no |
+| Direct upload | yes: the ticket stays with the guest's email, with the cap of a user |
+| `require_auth`, `require_permission`, `CurrentUser` | no |
+| Channel, stream, socket | no |
+| Job | runs with no person: pass the grant id in the arguments |
+
+**Serve files with `storage`'s `respond`** after the check, not by a signed URL: a signed URL works for
+whoever holds it, also after the grant is revoked.
+
+### What the link proves
+
+It proves that someone with access to that message pressed the button. It does not prove who the person
+is, and a mail can be forwarded. When the app needs a record of an acceptance (who, when, IP, version of
+the text), it writes it at that moment.
+
+The GET of the link shows what it opens and spends nothing, because mail scanners open links. The button
+spends it and puts the cookie (`__Host-rwfw_guest`, `rwfw_guest` in development) in that browser. A link
+used or late, with the grant alive, offers a new one to the same email, masked. At most 3 links of a grant
+are alive by that way. A revoked or expired grant answers 404, as a link that never existed. In JSON a used
+link is a **410** `link_used`. A browser open for one email that opens the link of another changes to it.
+With another account signed in, the page shows both and the person picks. "Sign out" there ends the app's
+session: the one at an SSO provider stays, and the app's own logout ends both.
+
+Each browser keeps up to 20 grants of the same email. The paths under `/auth/guest/` carry the token: keep
+them out of the proxy's logs.
+
+### Tenants
+
+The grant keeps the resource's tenant, and the check compares the two. A guest's request has no user in
+the scope. The tenant comes from the app's resolver: `member::<R>()` lets a guest in on a marked route, by
+a live grant on something of that tenant, and answers 404 elsewhere. An account that is signed in and is no
+member of the tenant is not there for that request: `CurrentUser` is empty, and only the grant answers. A
+resolver of the app reads `auth.grants()` to find the tenant before it reads a row, lets the guest in with
+`Scope::new().tenant(id).guest_only()`, which leaves the account out in the same way, and returns `true` from `ScopeResolver::names_tenant` so that `invite` refuses a
+resource without a tenant. The three tables have no RLS, as the other `rwfw_*` tables.
+
+### Testing
+
+```rust
+let app = TestApp::builder().config("auth.guests", true) /* .boot(..) */;
+
+let grant = app.guest(&quote, QuoteRole::Filler).await;  // guest@example.com, cookie in the jar
+app.get("/quotes/42/form").await.assert_ok();
+
+assert_filter_matches_guest::<Quote>(&app, &[grant], None, QuoteAction::Fill).await;
+```
+
+`app.guest` writes the grant and the access, without a mail. `app.guest_as(email, ..)` uses another email.
+`rwfw_core::authz::testing::assert_filter_matches_guest` compares the filter and the check for a guest,
+with an account signed in when the third argument is `Some`. To test the mail and the button, run
+`app.jobs().drain()`, take the link with `app.mail().last_to(email).link_containing("/auth/guest/")` and
+`POST` its path.
+
+### The text of the mail
+
+The mail is `auth.guest_invite`. Change its words with the `auth.mail.guest_invite.*` keys of the catalog,
+or replace it with `auth/mail/guest_invite.html.j2`, `.txt.j2` and `.subject.txt.j2` under
+`crates/app/web/templates/`. The template gets `link`, `works_for` (with `works_for_count` and
+`works_for_unit`), `resource_kind`, `title`, `name`, `role`, `context` and `ends_at` (RFC 3339). A name or
+a title with the address of a site is left out. The pages are `auth/guest` and `auth/guest_open`.
 
 ## SSO buttons and the logout form
 

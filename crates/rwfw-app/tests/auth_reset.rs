@@ -479,6 +479,40 @@ async fn the_login_page_links_to_the_reset(app: TestApp) {
         .assert_select(r#"a[href="/auth/password/forgot"]"#);
 }
 
+/// Whoever linked a provider to someone else's account does not get in after the owner sets a new
+/// password, also when the account already had the mark.
+#[rwfw_macros::test(app = resets)]
+async fn a_new_password_takes_out_the_identities_that_did_not_confirm_the_email(app: TestApp) {
+    let user = ana(&app).await;
+    let found = rwfw_core::auth::find_user_by_id(app.db(), user.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(found.email_verified, "the account had the mark");
+    add_identity(&app, user.id, "google", true).await;
+    add_identity(&app, user.id, "github", false).await;
+    forgot(&app, "ana@example.com").await;
+    app.jobs().drain().await;
+    let path = link_in(&app, "ana@example.com", "/auth/password/reset/");
+    app.post(&path)
+        .form(&[
+            ("password", NEW_PASSWORD),
+            ("password_confirmation", NEW_PASSWORD),
+        ])
+        .await
+        .assert_redirect("/auth/login");
+    let id = user.id;
+    let left = sql!("SELECT provider FROM auth_oauth_identities WHERE user_id = {id}")
+        .all(app.db())
+        .await
+        .unwrap();
+    let left: Vec<String> = left
+        .iter()
+        .map(|row| row.try_get("", "provider").unwrap())
+        .collect();
+    assert_eq!(left, ["google"]);
+}
+
 // --- invite --------------------------------------------------------------------------------
 
 async fn invites_only() -> TestApp {

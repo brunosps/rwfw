@@ -210,6 +210,23 @@ async fn concurrency_holds_n_slots_per_partition(app: TestApp) {
     assert_eq!(budgets.show("test.pool").await.slots_taken, 0);
 }
 
+/// The first callers find no row of the slots: only one of them makes the rows, and the other
+/// still takes its slot.
+#[rwfw_macros::test(app = boot)]
+async fn the_first_callers_at_once_take_every_slot(app: TestApp) {
+    let budget = app.budgets().get("test.pool");
+    for round in 0..20 {
+        let partition = format!("tenant-{round}");
+        let (first, second) = tokio::join!(
+            async { budget.acquire().partition(&partition).await },
+            async { budget.acquire().partition(&partition).await },
+        );
+        for permit in [first, second] {
+            permit.expect("a slot is free").finish(Outcome::Ok).await;
+        }
+    }
+}
+
 #[rwfw_macros::test(app = boot)]
 async fn missing_slot_rows_are_made_again(app: TestApp) {
     let budget = app.budgets().get("test.pool");

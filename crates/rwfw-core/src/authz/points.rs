@@ -2,8 +2,8 @@
 //! socket's call and the job's context (R33, stage B).
 //!
 //! - In a request, the principal is the admitted [`CurrentUser`]: a pending user and nobody are
-//!   the `Anonymous`. The cache is the request's, shared with every other `Authz` of it, and the
-//!   marker is the one `verify_authorized` put.
+//!   the `Anonymous`, or the guest on a route with `.guests()`. The cache is the request's, shared
+//!   with every other `Authz` of it, and the markers are the ones the layers put.
 //! - Where there is only the user's id (a job, a socket) the user is read again, so the roles are
 //!   the ones of the moment. A user that is gone, an id that is not a `Uuid` and a user who has
 //!   to confirm the email are the `Anonymous`, and the first two say so with a `warn!`. A read
@@ -16,6 +16,7 @@ use axum::http::request::Parts;
 use uuid::Uuid;
 
 use super::check::Cache;
+use super::guests::{Checked, GuestAccess, GuestOnly};
 use super::{Authz, Marker, Principal};
 use crate::app::AppState;
 use crate::auth::{CurrentUser, EmailConfirmation, admit_in};
@@ -25,9 +26,13 @@ impl Authz {
     /// The checks of the request `parts`: its admitted user, its cache and its marker. The
     /// tenant is the one of the scope when the request's scope was resolved already.
     pub(crate) fn of_parts(parts: &mut Parts, state: &AppState) -> Authz {
-        let principal = match parts.extensions.get::<CurrentUser>() {
-            Some(user) => Principal::user(user),
-            None => Principal::Anonymous,
+        let guest = parts.extensions.get::<Arc<GuestAccess>>().cloned();
+        let left_out = parts.extensions.get::<GuestOnly>().is_some();
+        let user = parts.extensions.get::<CurrentUser>().filter(|_| !left_out);
+        let principal = match (user, &guest) {
+            (Some(user), _) => Principal::user(user),
+            (None, Some(guest)) => Principal::Guest(guest.guest()),
+            (None, None) => Principal::Anonymous,
         };
         // A user who still has to confirm the email is refused with the confirmation's page.
         let principal_is_pending = principal == Principal::Anonymous
@@ -50,6 +55,11 @@ impl Authz {
                 .extensions
                 .get::<Marker>()
                 .map(|marker| marker.0.clone()),
+            guest,
+            guest_marker: parts
+                .extensions
+                .get::<Checked>()
+                .map(|checked| checked.0.clone()),
             pending: principal_is_pending,
             reads: Arc::default(),
         }

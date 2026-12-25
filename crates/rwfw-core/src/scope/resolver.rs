@@ -22,7 +22,8 @@ use crate::input::Authorize;
 /// Gives the scope of a request: `RwfwApp::new(config).scope(resolver)`. It runs once per
 /// request, the first time something asks for the scope (a [`ScopedDb`](super::ScopedDb), the
 /// [`Scope`] extractor, `auth.db()`), with the same [`Authorize`] that `#[input(authorize)]`
-/// sees.
+/// sees. On a route with `.guests()`, a request with an account and a guest's cookie runs it once
+/// more, before the handler.
 ///
 /// ```ignore
 /// struct Broker;
@@ -47,6 +48,12 @@ pub trait ScopeResolver: Send + Sync + 'static {
         &self,
         auth: &mut Authorize<'_>,
     ) -> impl Future<Output = Result<Scope, AppError>> + Send;
+
+    /// Whether the scopes it gives may have a tenant: then a grant to a guest needs the tenant of
+    /// its resource. The framework's own say it; one of the app's may.
+    fn names_tenant(&self) -> bool {
+        false
+    }
 }
 
 type ResolveFuture<'a> = Pin<Box<dyn Future<Output = Result<Scope, AppError>> + Send + 'a>>;
@@ -54,11 +61,16 @@ type ResolveFuture<'a> = Pin<Box<dyn Future<Output = Result<Scope, AppError>> + 
 /// A [`ScopeResolver`] behind a pointer, as the app keeps it.
 pub(crate) trait ErasedResolver: Send + Sync {
     fn resolve_boxed<'a, 'p>(&'a self, auth: &'a mut Authorize<'p>) -> ResolveFuture<'a>;
+    fn names_tenant(&self) -> bool;
 }
 
 impl<R: ScopeResolver> ErasedResolver for R {
     fn resolve_boxed<'a, 'p>(&'a self, auth: &'a mut Authorize<'p>) -> ResolveFuture<'a> {
         Box::pin(self.resolve(auth))
+    }
+
+    fn names_tenant(&self) -> bool {
+        ScopeResolver::names_tenant(self)
     }
 }
 
@@ -171,6 +183,10 @@ macro_rules! member {
             /// or was removed, or is nobody, gets 404; a `Denied` of the `refine` goes out as it
             /// is, as an `Err` of a `.check(..)` does.
             ///
+            /// A guest (R34) enters on a route with `.guests()` alone, by a live grant on anything
+            /// of the tenant. The scope then has the tenant and no user. An account that is signed in
+            /// and is no member is not there for that request: only the grant answers.
+            ///
             /// ```ignore
             /// RwfwApp::new(config)
             ///     .resource::<Org>(Memberships::table("org_members").resource("org_id")
@@ -181,13 +197,53 @@ macro_rules! member {
             where
                 R: Load<Id = T>,
             {
-                self.check(is_member::<R, T>)
+                Member {
+                    source: self,
+                    resource: PhantomData::<fn() -> R>,
+                }
             }
         }
     };
 }
 member!(FromPath);
 member!(FromHeader);
+
+/// The resolver of `member::<R>()`.
+struct Member<S, R> {
+    source: S,
+    resource: PhantomData<fn() -> R>,
+}
+
+impl<S, R> ScopeResolver for Member<S, R>
+where
+    S: TenantSource,
+    R: Load<Id = S::Tenant>,
+{
+    async fn resolve(&self, auth: &mut Authorize<'_>) -> Result<Scope, AppError> {
+        let user = auth.user().cloned();
+        let scope = user_scope(user.as_ref());
+        let Some(tenant) = self.source.claim(auth).await? else {
+            return Ok(scope);
+        };
+        let check = TenantCheck {
+            tenant: tenant.clone(),
+            user,
+            state: auth.state().clone(),
+        };
+        if is_member::<R, _>(check).await? {
+            return Ok(scope.tenant(tenant));
+        }
+        let text = tenant.to_string();
+        if auth.guest().is_some_and(|guest| guest.enters(&text)) {
+            return Ok(Scope::new().tenant(tenant).guest_only());
+        }
+        Err(AppError::NotFound("Not found".into()))
+    }
+
+    fn names_tenant(&self) -> bool {
+        true
+    }
+}
 
 /// The check of `member::<R>()`.
 async fn is_member<R, T>(check: TenantCheck<T>) -> Result<bool, AppError>
@@ -297,6 +353,10 @@ where
             Err(AppError::NotFound("Not found".into()))
         }
     }
+
+    fn names_tenant(&self) -> bool {
+        true
+    }
 }
 
 /// The tenant of the signed-in user, for apps with one tenant per user: the function finds it
@@ -345,6 +405,10 @@ where
             Some(tenant) => scope.tenant(tenant),
             None => scope,
         })
+    }
+
+    fn names_tenant(&self) -> bool {
+        true
     }
 }
 

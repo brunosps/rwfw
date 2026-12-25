@@ -1,0 +1,10 @@
+{% extends "rwfw/mail/layout.html.j2" %}
+{% block preheader %}{{ t("auth.mail.link_works_for", works_for=works_for) }}{% endblock %}
+{% block content %}
+<h1>{% if title %}{{ title }}{% else %}{{ t("auth.mail.guest_invite.title") }}{% endif %}</h1>{% if name %}
+<p>{{ t("auth.mail.guest_invite.hello", name=name) }}</p>{% endif %}
+<p>{% if title %}{{ t("auth.mail.guest_invite.body", title=title, app_title=app_title, works_for=works_for) }}{% else %}{{ t("auth.mail.guest_invite.body_untitled", app_title=app_title, works_for=works_for) }}{% endif %}</p>
+<p><a class="button" href="{{ absolute_url(link) }}">{{ t("auth.mail.guest_invite.button") }}</a></p>
+<p>{{ t("auth.mail.guest_invite.private") }}</p>
+<p>{{ t("auth.mail.guest_invite.ignore") }}</p>
+{% endblock %}

@@ -92,11 +92,11 @@ fn verify<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Router<S> {
 
 /// The routes already named in the log, so a route that forgets on every request is one line.
 #[derive(Default)]
-struct Logged(Mutex<HashSet<String>>);
+pub(super) struct Logged(Mutex<HashSet<String>>);
 
 impl Logged {
     /// Whether `route` was not logged yet (and there is room for it).
-    fn first(&self, route: &str) -> bool {
+    pub(super) fn first(&self, route: &str) -> bool {
         let mut seen = self
             .0
             .lock()
@@ -165,7 +165,7 @@ async fn verify_middleware(
 }
 
 /// Whether `response` to `method` `route` is an answer that should have checked something.
-fn forgot(method: &Method, route: &str, response: &Response) -> bool {
+pub(super) fn forgot(method: &Method, route: &str, response: &Response) -> bool {
     if method == Method::HEAD || method == Method::OPTIONS {
         return false;
     }

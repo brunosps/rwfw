@@ -5,7 +5,7 @@
 {% block content %}
 <section class="mx-auto flex max-w-2xl flex-col gap-6 px-4 py-12">
   <div>
-    <a href="{{ route('/demo/projects') }}" class="text-sm text-indigo-700">{{ t("demo.projects.all") }}</a>
+    {% if auth.user %}<a href="{{ route('/demo/projects') }}" class="text-sm text-indigo-700">{{ t("demo.projects.all") }}</a>{% endif %}
     <h1 class="mt-2 text-2xl font-semibold text-slate-900">{{ project.name }}</h1>
     <p class="mt-2 text-sm text-slate-600">
       {{ t("demo.projects.your_roles") }} <span id="roles">{{ access.roles | join(", ") }}</span> · {{ t("demo.projects.releases") }}
@@ -14,6 +14,8 @@
     </p>
   </div>
 
+  {#- A guest has no button and no reason why. #}
+  {% if auth.user %}
   <div class="flex flex-wrap items-center gap-3">
     {% if access.can.publish %}
     <form method="post" action="{{ route('/demo/projects/{id}/publish', id=project.id) }}">
@@ -31,13 +33,18 @@
     {% else %}
     <p id="archive-why" class="text-sm text-slate-500">{{ t("demo.projects.archive_why", why=access.why.manage) }}</p>
     {% endif %}
+    {% if guests_on and access.can.manage %}
+    <a id="guests" href="{{ route('/demo/projects/{id}/guests', id=project.id) }}" class="text-sm text-indigo-700">{{ t("demo.projects.guests") }}</a>
+    {% endif %}
   </div>
+  {% endif %}
 
   <div class="space-y-3">
     <h2 class="text-lg font-semibold text-slate-900">{{ t("demo.projects.prototypes") }}</h2>
     {% for prototype in prototypes %}
     <p class="rounded-lg border border-slate-200 bg-white p-4 text-sm" id="prototype-{{ prototype.id }}">
-      <a href="{{ route('/demo/prototypes/{id}', id=prototype.id) }}" class="font-semibold text-indigo-700">{{ prototype.title }}</a>
+      {#- The prototype's page is not under .guests(). #}
+      {% if auth.user %}<a href="{{ route('/demo/prototypes/{id}', id=prototype.id) }}" class="font-semibold text-indigo-700">{{ prototype.title }}</a>{% else %}<span class="font-semibold text-slate-900">{{ prototype.title }}</span>{% endif %}
     </p>
     {% else %}
     <p class="text-sm text-slate-500">{{ t("demo.projects.no_prototype") }}</p>

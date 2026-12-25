@@ -1047,6 +1047,11 @@ impl RwfwApp {
         // How `verify_authorized` answers a route that forgot to check, for the module's own
         // router, which has no state (R33).
         router = router.layer(axum::Extension(crate::authz::VerifyMode::of(&state.config)));
+        // The app, for the layer of the guests' routes, whose router has no state either (R34).
+        let guests = state.config.guests()?;
+        if guests {
+            router = router.layer(axum::Extension(crate::authz::guests::Door(state.clone())));
+        }
         // The client's address and the limits, for the extractors and `limits::layer`, in a
         // module's `route_layer` too, whose router has no state.
         router = router.layer(axum::Extension(state.limits.clone())).layer(
@@ -1079,8 +1084,12 @@ impl RwfwApp {
                     // The infrastructure of every request, as the app's router has it: how
                     // `verify_authorized` answers, the locale (`app.locale`), the client's address,
                     // and outermost the app's clock.
+                    let mut router = router.with_state(state.clone());
+                    if guests {
+                        router = router
+                            .layer(axum::Extension(crate::authz::guests::Door(state.clone())));
+                    }
                     let router = router
-                        .with_state(state.clone())
                         .layer(axum::Extension(crate::authz::VerifyMode::of(&state.config)))
                         .layer(middleware::from_fn_with_state(
                             state.clone(),

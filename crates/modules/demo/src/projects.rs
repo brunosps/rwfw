@@ -8,16 +8,21 @@
 //!
 //! The routes are under `.verify_authorized()`. "Create sample data" gives whoever asks a role
 //! of each kind.
+//!
+//! With `auth.guests` on, a manager invites an email as a viewer of one project (R34). The project
+//! and its guests are under `.guests()`: a guest sees the page without the manager's buttons.
 
 use axum::Router;
-use axum::extract::Path;
+use axum::extract::{Path, State};
 use axum::response::{Redirect, Response};
 use axum::routing::{get, post};
+use mod_auth::config::AuthConfig;
+use mod_auth::guests::{self, GuestInvite};
 use rwfw_core::app::{AppState, RwfwApp};
 use rwfw_core::auth::CurrentUser;
 use rwfw_core::authz::{
-    self, Access, Authz, Change, Denied, Load, Memberships, Named, Parent, Policy, Resource,
-    VerifyAuthorized, Who,
+    self, Access, Authz, Change, Denied, Guests, Load, Memberships, Named, Parent, Policy,
+    Resource, VerifyAuthorized, Who,
 };
 use rwfw_core::error::AppError;
 use rwfw_core::i18n;
@@ -29,6 +34,7 @@ use rwfw_macros::route;
 use sea_orm::{ConnectionTrait, QueryResult, TransactionTrait};
 use serde::Serialize;
 use uuid::Uuid;
+use validator::Validate;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, authz::Role)]
 pub enum OrgRole {
@@ -261,15 +267,28 @@ pub fn resources(app: RwfwApp) -> RwfwApp {
 
 /// The pages, mounted at `/demo`, each of which has to check something.
 pub fn page_routes() -> Router<AppState> {
+    // What a guest may reach: each handler checks the project.
+    let shared = Router::new()
+        .route(declare("/projects/{id}"), get(show))
+        .route(
+            declare("/projects/{id}/guests"),
+            get(guest_list).post(invite),
+        )
+        .route(
+            declare("/projects/{id}/guests/{grant}/revoke"),
+            post(revoke_guest),
+        )
+        .guests()
+        .verify_authorized();
     Router::new()
         .route(declare("/projects"), get(index))
         .route(declare("/projects/sample"), post(sample))
-        .route(declare("/projects/{id}"), get(show))
         .route(declare("/projects/{id}/publish"), post(publish))
         .route(declare("/projects/{id}/archive"), post(archive))
         .route(declare("/prototypes/{id}"), get(prototype))
         .route(declare("/prototypes/{id}/revise"), post(revise))
         .verify_authorized()
+        .merge(shared)
 }
 
 /// A project of the list, with what its buttons show.
@@ -316,6 +335,7 @@ async fn index(
 
 /// `GET /demo/projects/{id}`: absent and forbidden are the same 404.
 async fn show(
+    State(state): State<AppState>,
     authz: Authz,
     db: ScopedDb,
     Path(id): Path<i64>,
@@ -336,8 +356,99 @@ async fn show(
     .collect::<Result<Vec<_>, _>>()?;
     Ok(v.render(
         "demo/projects/show",
-        serde_json::json!({ "project": project, "access": access, "prototypes": prototypes }),
+        serde_json::json!({
+            "project": project,
+            "access": access,
+            "prototypes": prototypes,
+            "guests_on": AuthConfig::from_state(&state).guests,
+        }),
     ))
+}
+
+fn guests_on(state: &AppState) -> Result<(), AppError> {
+    if AuthConfig::from_state(state).guests {
+        Ok(())
+    } else {
+        Err(AppError::NotFound("Not found".into()))
+    }
+}
+
+/// `GET /demo/projects/{id}/guests`: who was invited, for the manager.
+async fn guest_list(
+    State(state): State<AppState>,
+    authz: Authz,
+    db: ScopedDb,
+    Path(id): Path<i64>,
+    v: View,
+) -> Result<Response, AppError> {
+    guests_on(&state)?;
+    let project = authz
+        .find::<Project>(&db, id, ProjectAction::Manage)
+        .await?;
+    let invited: Vec<_> = guests::list(&db, &project)
+        .await?
+        .into_iter()
+        .map(|grant| serde_json::json!({ "id": grant.id, "email": grant.email }))
+        .collect();
+    Ok(v.render(
+        "demo/projects/guests",
+        serde_json::json!({ "project": project, "guests": invited }),
+    ))
+}
+
+#[rwfw_macros::input(authorize = can_on(ProjectAction::Manage, Project, "id"))]
+#[derive(Debug, serde::Deserialize, Validate)]
+pub struct InviteGuest {
+    #[validate(email)]
+    pub email: String,
+}
+
+/// `POST /demo/projects/{id}/guests`: a viewer of this project, for 30 days.
+async fn invite(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    authz: Authz,
+    db: ScopedDb,
+    Path(id): Path<i64>,
+    input: InviteGuest,
+) -> Result<Redirect, AppError> {
+    guests_on(&state)?;
+    let project = authz
+        .find::<Project>(&db, id, ProjectAction::Manage)
+        .await?;
+    let invite = GuestInvite::new(&project, ProjectRole::Viewer, input.email)
+        .title(project.name.clone())
+        .opens(route!("/demo/projects/{id}", id = id))
+        .expires_at(rwfw_core::clock::now() + chrono::Days::new(30))
+        .invited_by(user.id);
+    let tx = db.begin().await?;
+    guests::invite(&state, &tx, invite).await?;
+    tx.commit().await?;
+    Ok(Redirect::to(&route!("/demo/projects/{id}/guests", id = id)))
+}
+
+async fn revoke_guest(
+    State(state): State<AppState>,
+    authz: Authz,
+    db: ScopedDb,
+    Path((id, grant)): Path<(i64, Uuid)>,
+) -> Result<Redirect, AppError> {
+    guests_on(&state)?;
+    let project = authz
+        .find::<Project>(&db, id, ProjectAction::Manage)
+        .await?;
+    let tx = db.begin().await?;
+    // The grant in the URL has to be one of this project.
+    if !guests::list(&tx, &project)
+        .await?
+        .iter()
+        .any(|listed| listed.id == grant)
+    {
+        return Err(AppError::NotFound("Not found".into()));
+    }
+    guests::revoke(&tx, grant).await?;
+    tx.commit().await?;
+    Ok(Redirect::to(&route!("/demo/projects/{id}/guests", id = id)))
 }
 
 async fn publish(authz: Authz, db: ScopedDb, Path(id): Path<i64>) -> Result<Redirect, AppError> {

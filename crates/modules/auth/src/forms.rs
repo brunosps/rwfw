@@ -66,6 +66,32 @@ impl LoginLinkInput {
 #[derive(Debug, Default, serde::Deserialize, Validate)]
 pub struct InviteInput {}
 
+/// The page of a guest's link: a button, and with another account signed in, whether it signs out
+/// (`sign_out=1`).
+#[rwfw_macros::input(authorize = anyone)]
+#[derive(Debug, Default, serde::Deserialize, Validate)]
+pub struct GuestOpenInput {
+    #[serde(default)]
+    pub sign_out: Option<String>,
+}
+
+/// "Send me a new link", by a guest whose link was used.
+#[rwfw_macros::input(authorize = anyone)]
+#[derive(Debug, Default, serde::Deserialize, Validate)]
+pub struct GuestAgainInput {}
+
+/// "Send me a new link", by a guest whose access ended: which one, of the browser's.
+#[rwfw_macros::input(authorize = anyone)]
+#[derive(Debug, serde::Deserialize, Validate)]
+pub struct GuestGrantInput {
+    pub grant: uuid::Uuid,
+}
+
+/// A guest leaves this browser: a button.
+#[rwfw_macros::input(authorize = anyone)]
+#[derive(Debug, Default, serde::Deserialize, Validate)]
+pub struct GuestLeaveInput {}
+
 /// "Send me a link": the email only when nobody is signed in.
 #[rwfw_macros::input(authorize = anyone)]
 #[derive(Debug, Default, serde::Deserialize, Validate)]

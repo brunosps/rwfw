@@ -224,9 +224,16 @@ pub struct MailContext {
     pub(crate) attempt: u32,
     pub(crate) locale: Option<String>,
     pub(crate) attachments: Vec<Attachment>,
+    pub(crate) preview: bool,
 }
 
 impl MailContext {
+    /// The mail is only shown (`/__rwfw/mail`, a test of its preview): its value is an example, and
+    /// what `context` writes rolls back.
+    pub fn is_preview(&self) -> bool {
+        self.preview
+    }
+
     /// The app's state: config, views, clock, `state.mail`.
     pub fn state(&self) -> &AppState {
         &self.state

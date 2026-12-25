@@ -11,7 +11,7 @@ use rwfw_core::app::AppState;
 use rwfw_core::client_ip::ClientIp;
 use rwfw_core::error::AppError;
 use rwfw_core::i18n;
-use rwfw_core::view::View;
+use rwfw_core::view::{RedirectExt, View};
 use serde_json::json;
 use std::collections::HashMap;
 
@@ -184,6 +184,36 @@ pub(crate) async fn check_password(
             Err(error)
         }
     }
+}
+
+/// "Send me a new link", by a guest: count it by the grant, mail the link to the grant's email, and
+/// answer `back` with one text, also when nothing went because enough links live. JSON: 202.
+pub(crate) async fn guest_link_sent(
+    state: &AppState,
+    grant: &rwfw_core::authz::Grant,
+    json: bool,
+    locale: &rwfw_core::i18n::Locale,
+    back: axum::response::Redirect,
+) -> Result<Response, AppError> {
+    use crate::limits::{self, Attempts};
+    for name in [limits::GUEST_HOUR, limits::GUEST_DAY] {
+        if let Err(limited) = state.limits.rate(name).hit(&grant.id.to_string()).await {
+            return Ok(limits::refused(state, limited, Attempts::Link));
+        }
+    }
+    crate::guests::again(state, grant.id).await?;
+    if json {
+        return Ok(self::json(
+            StatusCode::ACCEPTED,
+            json!({ "status": "accepted" }),
+        ));
+    }
+    let email = crate::accounts::masked(&grant.email);
+    let text = locale.t_with(
+        i18n::key!("auth.flash.guest_link_sent"),
+        &[("email", &email)],
+    );
+    Ok(back.with_success(text))
 }
 
 /// The session cookie of a session just made, on `response`.

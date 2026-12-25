@@ -9,6 +9,8 @@ publish = false
 [dependencies]
 rwfw-core = { path = "../../rwfw-core" }
 rwfw-macros = { path = "../../rwfw-macros" }
+mod-auth = { path = "../auth" }
+chrono = { workspace = true }
 axum = { workspace = true }
 async-trait = { workspace = true }
 inventory = { workspace = true }

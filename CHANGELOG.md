@@ -4,6 +4,43 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.35 (2026-12-25)
+
+Guests (R34, part 2), and a fix in the budgets with `concurrency`. An app that does not turn `auth.guests`
+on changes nothing. See [UPGRADING.md](UPGRADING.md).
+
+### Added
+
+- Guests (`auth.guests`, off by default; [docs/AUTH.md](docs/AUTH.md#guests)): `mod_auth::guests` gives a
+  grant of a role on one resource to an email, or to an account limited to it, and mails a link that
+  works once. `/auth/guest`, the mail `auth.guest_invite`, `auth.links.guest`, `auth.guest_link_ttl`,
+  `auth.guest_session_ttl`, `auth.guest_links_per_email` and `auth.guest_links_per_inviter`. (R34)
+- `Router::guests()` (`rwfw_core::authz::Guests`), the routes where a guest exists, and `Authz::actor`,
+  with `Actor`, `Guest` and `Grant`. (R34)
+- A core migration, `202612250001`, with the tables `rwfw_grants`, `rwfw_grant_links` and
+  `rwfw_guest_sessions`. (R34)
+- `TestApp::guest`, `TestApp::guest_as` and `authz::testing::assert_filter_matches_guest`. (R34)
+- `Scope::guest_only`, for a scope resolver of the app that lets a guest in. (R34)
+- `Authorize::grants`, `ScopeResolver::names_tenant`, `MailContext::is_preview` and `AppConfig::guests`.
+  (R34)
+- The rate limits `auth.guest.open`, `auth.guest.again.ip`, `auth.guest.again.hour` and
+  `auth.guest.again.day`. (R34)
+
+### Changed
+
+- `rwfw_core::authz::Principal` has the variant `Guest`. It is `#[non_exhaustive]`. (R34)
+- A password set from a reset link deletes the SSO identities whose provider did not confirm the email, also
+  in an account whose email was already confirmed. Only an app with `require_verified_email: false` has them.
+  (R34)
+
+### Fixed
+
+- The first callers of a budget with `concurrency` that come at once no longer get a false
+  `Reason::Concurrency` while a slot is free. The same happened after its idle slots were swept.
+- A stream's refresh of the page keeps an error of live validation and its field together. Before, the message
+  went away and the field stayed marked as invalid until the person typed again, or an error of the server came
+  back beside a field already fixed. It comes in `stream.js`, with the crate: an app copies nothing.
+
 ## 0.1.0-alpha.34 (2026-12-25)
 
 Sign in by a link in an email, part 1 of R34 ([docs/AUTH.md](docs/AUTH.md)), and what alpha.33 left pending. See

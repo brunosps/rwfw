@@ -196,6 +196,7 @@ pub(crate) async fn run<M: Mailable>(job: MailJob<M>, ctx: JobContext) -> Result
         attempt: ctx.attempt(),
         locale: locale.clone(),
         attachments: Vec::new(),
+        preview: false,
     };
     let value = match speaks.clone().scope(job.data.context(&mut mctx)).await {
         Ok(value) => value,

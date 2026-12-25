@@ -150,6 +150,12 @@ demo:
     the_project: "O projeto"
     prototypes: "Protótipos"
     no_prototype: "Nenhum protótipo que você possa ver."
+    guests: "Convidados"
+    guests_intro: "Um convidado abre este projeto por um link no e-mail, e só pode ver."
+    guest_email: "E-mail"
+    invite: "Convidar"
+    revoke: "Revogar"
+    no_guest: "Ninguém foi convidado."
 
   refresh:
     title: "Atualização por morph"

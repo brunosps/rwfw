@@ -2683,6 +2683,173 @@ async fn a_refresh_keeps_the_field_in_focus_and_what_was_typed() {
     handler_task.abort();
 }
 
+/// `/blog/posts/create` for the admin, with its stream open and a count of the page's loads
+/// (`window.__loads`), which each refresh adds to.
+async fn open_create(page: &chromiumoxide::Page, app: &rwfw_core::testing::TestApp, base: &str) {
+    app.sign_in_admin().await;
+    let session = app
+        .cookie(rwfw_core::auth::SESSION_COOKIE)
+        .expect("the admin's session");
+    let mut cookie = chromiumoxide::cdp::browser_protocol::network::CookieParam::new(
+        rwfw_core::auth::SESSION_COOKIE,
+        session,
+    );
+    cookie.url = Some(format!("{base}/"));
+    page.set_cookie(cookie).await.expect("the admin's session");
+    page.evaluate_on_new_document(
+        "window.__loads = 0; document.addEventListener('turbo:load', () => window.__loads++);",
+    )
+    .await
+    .expect("count the loads");
+    open_live(page, base, "/blog/posts/create").await;
+    wait_for_precognition(page).await;
+    page.evaluate("window.__mark = 'same document'")
+        .await
+        .expect("mark the document");
+}
+
+/// A gap of the bus, which refreshes the whole page, until its morph ends.
+async fn refresh_whole(page: &chromiumoxide::Page, bus: &rwfw_core::testing::TestBus) {
+    let loads = eval(page, "window.__loads").await.as_u64().expect("loads");
+    bus.gap().await;
+    wait_until(page, &format!("window.__loads > {loads}")).await;
+}
+
+/// A field's error as the page shows it: the message (null when hidden), and the field's mark and
+/// red border, which go with it.
+async fn field_error(page: &chromiumoxide::Page, name: &str) -> serde_json::Value {
+    eval(
+        page,
+        &format!(
+            "(() => {{
+               const field = document.querySelector('[name={name}]');
+               const place = document.querySelector('#{name}-error');
+               return {{ message: place.hidden ? null : place.innerText.trim(),
+                         invalid: field.getAttribute('aria-invalid') === 'true',
+                         red: field.classList.contains('border-rose-300'),
+                         value: field.value }};
+             }})()"
+        ),
+    )
+    .await
+}
+
+fn shows_an_error(state: &serde_json::Value) -> bool {
+    state["message"]
+        .as_str()
+        .is_some_and(|text| !text.is_empty())
+        && state["invalid"] == true
+        && state["red"] == true
+}
+
+fn shows_no_error(state: &serde_json::Value) -> bool {
+    state["message"].is_null() && state["invalid"] == false && state["red"] == false
+}
+
+#[rwfw_macros::test]
+async fn a_refresh_keeps_an_error_of_live_validation_with_its_field() {
+    e2e_only!();
+    let (app, base, bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_create(&page, &app, &base).await;
+
+    // A body too short, left: a refresh knows nothing of its error, and it stays.
+    let body = click_into(&page, "textarea[name=body]").await;
+    body.type_str("short").await.expect("type body");
+    body.press_key("Tab").await.expect("leave body");
+    wait_until(&page, "!document.querySelector('#body-error').hidden").await;
+    let shown = field_error(&page, "body").await;
+    assert!(shows_an_error(&shown), "{shown}");
+    refresh_whole(&page, &bus).await;
+    assert_eq!(field_error(&page, "body").await, shown);
+
+    // The same with the person back in the field, about to fix it.
+    let body = click_into(&page, "textarea[name=body]").await;
+    refresh_whole(&page, &bus).await;
+    assert_eq!(field_error(&page, "body").await, shown);
+
+    // The fix clears the message and the mark, and a refresh brings neither back.
+    body.type_str(" but now long enough")
+        .await
+        .expect("fix body");
+    wait_until(&page, "document.querySelector('#body-error').hidden").await;
+    let fixed = field_error(&page, "body").await;
+    assert!(shows_no_error(&fixed), "{fixed}");
+    refresh_whole(&page, &bus).await;
+    assert_eq!(field_error(&page, "body").await, fixed);
+
+    // A title typed and then erased is again the empty one of the page's HTML, and has not the
+    // focus: its error still holds, and stays.
+    let title = click_into(&page, "input[name=title]").await;
+    title.type_str("x").await.expect("type title");
+    title.press_key("Tab").await.expect("leave title");
+    let title = click_into(&page, "input[name=title]").await;
+    title.press_key("Backspace").await.expect("erase title");
+    title.press_key("Tab").await.expect("leave title again");
+    wait_until(&page, "!document.querySelector('#title-error').hidden").await;
+    let shown = field_error(&page, "title").await;
+    assert!(shows_an_error(&shown), "{shown}");
+    assert_eq!(shown["value"], "");
+    assert_ne!(eval(&page, "document.activeElement.name").await, "title");
+    refresh_whole(&page, &bus).await;
+    assert_eq!(field_error(&page, "title").await, shown);
+
+    assert_eq!(eval(&page, "window.__mark").await, "same document");
+    assert_eq!(eval(&page, "window.__errors").await, serde_json::json!([]));
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+#[rwfw_macros::test]
+async fn a_refresh_keeps_the_servers_error_until_the_field_is_fixed() {
+    e2e_only!();
+    let (app, base, bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    open_create(&page, &app, &base).await;
+
+    // The server refuses the form: its error is in the HTML, and in each refresh's.
+    page.evaluate(
+        "document.querySelector('[name=title]').value = 'Refused';
+         document.querySelector('[name=body]').value = 'short';
+         document.querySelector(\"form[action='/blog/posts'] button[type=submit]\").click();",
+    )
+    .await
+    .expect("send the form");
+    wait_until(
+        &page,
+        "document.querySelector('[name=body]').defaultValue === 'short'
+         && !document.querySelector('#body-error').hidden",
+    )
+    .await;
+    let shown = field_error(&page, "body").await;
+    assert!(shows_an_error(&shown), "{shown}");
+    refresh_whole(&page, &bus).await;
+    assert_eq!(field_error(&page, "body").await, shown);
+
+    // Fixed here and not sent yet: the refresh's HTML still has the error, which is not the
+    // field's any more.
+    let body = click_into(&page, "textarea[name=body]").await;
+    body.type_str(" but now long enough")
+        .await
+        .expect("fix body");
+    body.press_key("Tab").await.expect("leave body");
+    wait_until(&page, "document.querySelector('#body-error').hidden").await;
+    let fixed = field_error(&page, "body").await;
+    assert!(shows_no_error(&fixed), "{fixed}");
+    refresh_whole(&page, &bus).await;
+    assert_eq!(field_error(&page, "body").await, fixed);
+
+    assert_eq!(eval(&page, "window.__errors").await, serde_json::json!([]));
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
 #[rwfw_macros::test]
 async fn a_failed_refresh_keeps_the_page_and_the_next_one_updates_it() {
     e2e_only!();
@@ -2933,7 +3100,18 @@ async fn a_logout_in_another_tab_takes_this_one_to_the_login() {
     page.set_cookie(cookie).await.expect("the session's cookie");
     open_live(&page, &base, "/live/private/out").await;
 
-    let other = browser.new_page("about:blank").await.expect("another tab");
+    // In a window of its own: a tab behind another one is hidden, and a render of Turbo caught
+    // half way there waits until it comes back.
+    let other = browser
+        .new_page(
+            chromiumoxide::cdp::browser_protocol::target::CreateTargetParams::builder()
+                .url("about:blank")
+                .new_window(true)
+                .build()
+                .expect("a window"),
+        )
+        .await
+        .expect("another tab");
     other
         .goto(format!("{base}/home"))
         .await

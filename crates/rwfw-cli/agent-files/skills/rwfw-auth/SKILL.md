@@ -28,7 +28,8 @@ description: "Work on sign-in, registration, sessions, users, roles and permissi
      `config/<env>.yaml` instead of deleting routes;
    - mod-auth limits sign-in, sign-up and the SSO start by itself, with six rate limits on by default
      (`auth.login.ip`, `auth.login.email_ip`, `auth.login.email`, `auth.register.ip`,
-     `auth.register.check.ip`, `auth.sso.ip`), and the links by mail have fourteen more, four of them of
+     `auth.register.check.ip`, `auth.sso.ip`), guests have four (`auth.guest.*`), and the links by mail
+     have fourteen more, four of them of
      the sign-in link and the invite that signs in (`auth.link.ip`, `auth.link.email_ip`, `auth.link.to`,
      `auth.link.open`). Change or turn one off in `limits.rates.<name>` of the
      config (section "Rate limits on sign-in, sign-up and SSO" of the auth guide); never write a sign-in
@@ -54,6 +55,12 @@ description: "Work on sign-in, registration, sessions, users, roles and permissi
      Method::Other("name"))` and `entry::signed_in`, not with `rwfw_core::auth::create_session`.
      `CurrentUser::auth_method` and `authenticated_at` (both `Option`) say how and when the session
      started, to ask for the password again before a strong action;
+   - someone without an account who opens one resource is a guest (`auth.guests`, off by default; section
+     "Guests" of the auth guide): `mod_auth::guests::invite` gives the grant and mails the link, and only
+     the routes marked with `.guests()` see it. Each of those checks a resource, or the answer is a 500.
+     Never write a magic link or an access token of the app's own for this. A grant does not follow the
+     roles of the account: call `guests::revoke_user` (or `revoke`) in the transaction that takes the
+     person out, and `guests::forget` in the one that deletes the resource;
    - a route that needs a confirmed email takes `rwfw_core::auth::Verified` (not with
      `email_confirmation: off`); a page a user who has not confirmed yet must reach takes `SignedIn`. A
      user the app builds itself (a device token, an API key) goes through `rwfw_core::auth::admit`, and

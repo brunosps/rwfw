@@ -18,6 +18,7 @@ use serde_json::json;
 use crate::accounts::{self, Proof};
 use crate::config::PasswordPageOn;
 use crate::forms::NewPasswordInput;
+use crate::guests;
 use crate::limits::{self, NewPasswordCounted};
 use crate::pages::{self, Again, Asked};
 use crate::tokens::{self, Purpose, Token};
@@ -89,9 +90,10 @@ async fn get(
 }
 
 /// POST: count, check the password (before the token is spent), then, in one transaction with
-/// the account locked: spend the token, set the password, the mark when it had none, every
-/// session and every token of the account out (not its undo), `credentials_changed_at`, the
-/// event, and the notice to an account that had a password. Then to the login page.
+/// the account locked: spend the token, set the password, the mark when it had none, the SSO
+/// identities whose provider did not confirm the email out, every session and every token of the
+/// account out (not its undo), `credentials_changed_at`, the event, and the notice to an account
+/// that had a password. Then to the login page.
 #[allow(clippy::too_many_arguments)]
 async fn post(
     _on: PasswordPageOn,
@@ -125,12 +127,15 @@ async fn post(
     accounts::set_password(&txn, account.id, Some(&hash))
         .await
         .map_err(|error| AppError::Internal(error.into()))?;
-    if !account.verified {
-        // The link proved the mailbox.
-        accounts::proved(&txn, account.id, Proof::default())
-            .await
-            .map_err(internal)?;
-    }
+    // Before the sessions, as whoever signs out to open a guest's link does.
+    guests::close_account(&txn, account.id)
+        .await
+        .map_err(|error| AppError::Internal(error.into()))?;
+    // The link proved the mailbox. Also in an account that had the mark: whoever resets the
+    // password may be closing the door to someone who linked a provider to it.
+    accounts::proved(&txn, account.id, Proof::default())
+        .await
+        .map_err(internal)?;
     rwfw_core::auth::revoke_sessions(&txn, account.id, None)
         .await
         .map_err(internal)?;

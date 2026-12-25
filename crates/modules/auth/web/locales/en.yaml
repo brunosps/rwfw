@@ -53,6 +53,39 @@ auth:
     from: "Hello, {name}. {from} invited you."
     submit: "Accept and sign in"
 
+  guest:
+    open:
+      title: "Open your invite"
+      text: "This link opens {title} for {email}."
+      text_untitled: "This link opens an invite to {email}."
+      submitting: "Opening..."
+      submit: "Open"
+      signed_in_as: "You are signed in as {session}, and this invite is for {email}."
+      stay: "Open and stay signed in"
+      sign_out: "Sign out and open as {email}"
+      open_for: "This browser is open for {current}. If you go on, it changes to {email}."
+    used:
+      title: "This link was used"
+      text: "It works once, or its time ended. We can send a new one to {email}."
+      submitting: "Sending..."
+      submit: "Send me a new link"
+      opened_here: "I just opened it in this browser"
+    invalid:
+      title: "Invalid link"
+      text: "This link is invalid, or the invite ended. If you still need it, ask whoever invited you."
+    index:
+      title: "Open the link in your email"
+      text: "This page is for guests. Open the link we sent to your email; it opens this browser too."
+      as: "This browser is open for {email}."
+      live: "What you can open"
+      expired: "Your access ended. We can send a new link to {email}."
+      untitled: "Your invite"
+      submitting: "Sending..."
+      submit: "Send me a new link"
+      have_account: "Do you have an account?"
+      sign_in: "Sign in"
+      leave: "Leave this browser"
+
   register:
     title: "Create Account"
     intro: "Just a few details to get you started."
@@ -237,6 +270,16 @@ auth:
         body: "Hello, {name}. An account on {app_title} was made for you. To accept and sign in, open this link. It works once, for {works_for}."
         body_text: "Hello, {name}. An account on {app_title} was made for you. To accept and sign in, open this link. It works once, for {works_for}:"
         button: "Accept the invite"
+    guest_invite:
+      subject: "Your link to {title}"
+      subject_untitled: "You have an invite on {app_title}"
+      title: "You have an invite"
+      hello: "Hello, {name}."
+      body: "You were invited to open {title} on {app_title}. You do not need an account. The link works once, for {works_for}."
+      body_untitled: "You were invited to open something on {app_title}. You do not need an account. The link works once, for {works_for}."
+      button: "Open"
+      private: "Do not forward this email: whoever opens the link enters in your place."
+      ignore: "If you were not expecting this, ignore this email."
     email_confirmation:
       signup:
         subject: "Finish signing up"
@@ -308,6 +351,8 @@ auth:
     password_replaced: "Your new password is set, and you are signed in."
     password_removed: "You are signed in, and the old password was removed."
     login_link_sent: "If an account uses this email, we sent a link to sign in. If you asked a moment ago, use the last email. The link works for {works_for}."
+    guest_link_sent: "We sent a new link to {email}. If you asked a moment ago, use the last email."
+    guest_left: "You left this browser. To come back, open the link in your email: it offers a new one."
     sign_in_then_open: "Sign in, then open the link again."
     email_is_now: "Your email is now {email}."
     change_link_sent: "We sent a link to the new address. The change happens when you open it."
@@ -360,6 +405,10 @@ auth:
       wait: "Too many link requests. Try again in {wait}."
       no_wait: "Too many link requests."
       unavailable: "Sending links is temporarily unavailable. Try again in a moment."
+    guest:
+      wait: "Too many attempts. Try again in {wait}."
+      no_wait: "Too many attempts."
+      unavailable: "Opening links is temporarily unavailable. Try again in a moment."
     change:
       wait: "Too many email change requests. Try again in {wait}."
       no_wait: "Too many email change requests."

@@ -213,7 +213,7 @@ migrate`.
 
 ## mod-auth's limits
 
-mod-auth declares six limits, on by default and all sensitive:
+For sign-in, sign-up and SSO, mod-auth declares six limits, on by default and all sensitive:
 
 | name | counts | default | database down |
 |---|---|---|---|
@@ -247,6 +247,18 @@ limits:
 Behind a proxy with a public address and no `server.trusted_proxies`, every client shares the proxy's address:
 check `/health` after the deploy. The reasoning (enumeration, sign-up, school NAT and CGNAT) is in
 `docs/AUTH.md`.
+
+**Guests** (`auth.guests`, [AUTH.md](AUTH.md#guests)) add four:
+
+| name | counts | default |
+|---|---|---|
+| `auth.guest.open` | every `POST /auth/guest/{token}`, by address | 30 a minute |
+| `auth.guest.again.ip` | every request of a new link, by address | 20 per 15 min |
+| `auth.guest.again.hour` | every request of a new link, by grant | 3 an hour |
+| `auth.guest.again.day` | every request of a new link, by grant | 10 per 24 hours |
+
+How many links an address or an inviter gets in 24 hours is not a rate limit: it is
+`auth.guest_links_per_email` (10) and `auth.guest_links_per_inviter` (200).
 
 ## Outbound budgets
 

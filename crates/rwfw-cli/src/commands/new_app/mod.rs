@@ -1017,7 +1017,7 @@ The production compose stack builds `Dockerfile.prod` and listens on http://loca
 
 Migrations run automatically when the app container starts. Set `RWFW_RUN_MIGRATIONS=0` to disable that behavior.
 
-Before the first start, set what the sign-in mails need. `auth.password_reset`, `auth.invites`, `auth.login_link`, `auth.email_confirmation` and `auth.email_change` send mail, and in production the app boots only with all three of these, saying which is missing:
+Before the first start, set what the sign-in mails need. `auth.password_reset`, `auth.invites`, `auth.login_link`, `auth.guests`, `auth.email_confirmation` and `auth.email_change` send mail, and in production the app boots only with all three of these, saying which is missing:
 - `mail.transports` in `config/production.yaml` (an SMTP relay or SES; `rwfw docs mail`);
 - `app.url`, the public URL the links in the mails start with (or `RWFW__APP__URL`);
 - `RWFW_SECRET_KEY`.
@@ -1037,7 +1037,7 @@ The image bundles the app and serves on http://localhost:8080{root}; the SQLite 
 
 Migrations run automatically when the container starts. Set `RWFW_RUN_MIGRATIONS=0` to disable that behavior.
 
-Before the first start, set what the sign-in mails need. `auth.password_reset`, `auth.invites`, `auth.login_link`, `auth.email_confirmation` and `auth.email_change` send mail, and in production the app boots only with all three of these, saying which is missing:
+Before the first start, set what the sign-in mails need. `auth.password_reset`, `auth.invites`, `auth.login_link`, `auth.guests`, `auth.email_confirmation` and `auth.email_change` send mail, and in production the app boots only with all three of these, saying which is missing:
 - `mail.transports` in `config/production.yaml` (an SMTP relay or SES; `rwfw docs mail`);
 - `app.url`, the public URL the links in the mails start with (or `RWFW__APP__URL`);
 - `RWFW_SECRET_KEY`.
@@ -1216,6 +1216,8 @@ auth:
   # "Send me a link to sign in". Without password_login, invites sign in by their link.
   # login_link: true
   # login_link_ttl: 900
+  # A guest opens one resource by a link in an email (`rwfw docs auth`, "Guests").
+  # guests: true
   sso: true
   oidc:
     redirect_base_url: "http://localhost:3000"
@@ -1483,6 +1485,7 @@ fn main() -> anyhow::Result<()> {
         .with_override("auth.password_reset", false)?
         .with_override("auth.invites", false)?
         .with_override("auth.login_link", false)?
+        .with_override("auth.guests", false)?
         .with_override("auth.email_confirmation", "off")?
         .with_override("auth.email_change", false)?;
     rwfw_core::logging::init_default();
@@ -1575,6 +1578,8 @@ auth:
   # "Send me a link to sign in". Without password_login, invites sign in by their link.
   # login_link: true
   # login_link_ttl: 900
+  # A guest opens one resource by a link in an email (`rwfw docs auth`, "Guests").
+  # guests: true
   sso: true
   oidc:
     redirect_base_url: "http://localhost:8080"

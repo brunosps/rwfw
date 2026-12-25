@@ -63,6 +63,15 @@ pub const LINK_TO: &str = "auth.link.to";
 /// Every POST of the page of a sign-in link or of an invite that signs in, by address.
 pub const LINK_OPEN: &str = "auth.link.open";
 
+/// Every POST of the page of a guest's link, by address.
+pub const GUEST_OPEN: &str = "auth.guest.open";
+/// Every "Send me a new link" of a guest, by address.
+pub const GUEST_IP: &str = "auth.guest.again.ip";
+/// Every "Send me a new link" of a guest, by the grant: in an hour, and in a day. How many links an
+/// address gets, whoever asks, is `auth.guest_links_per_email`.
+pub const GUEST_HOUR: &str = "auth.guest.again.hour";
+pub const GUEST_DAY: &str = "auth.guest.again.day";
+
 /// The declaration, from `Module::limits`.
 pub fn declare(limits: &mut Limits) {
     limits.rate(LOGIN_IP, 20, 1.minutes()).sensitive();
@@ -94,6 +103,10 @@ pub fn declare(limits: &mut Limits) {
     limits.rate(LINK_EMAIL_IP, 3, 15.minutes()).sensitive();
     limits.rate(LINK_TO, 10, 1.hours()).sensitive();
     limits.rate(LINK_OPEN, 30, 1.minutes()).sensitive();
+    limits.rate(GUEST_OPEN, 30, 1.minutes()).sensitive();
+    limits.rate(GUEST_IP, 20, 15.minutes()).sensitive();
+    limits.rate(GUEST_HOUR, 3, 1.hours()).sensitive();
+    limits.rate(GUEST_DAY, 10, 24.hours()).sensitive();
 }
 
 /// What a refusal is about, for its message.
@@ -113,6 +126,8 @@ pub(crate) enum Attempts {
     Link,
     /// The page of a sign-in link.
     Open,
+    /// The page of a guest's link.
+    Guest,
 }
 
 impl Attempts {
@@ -164,6 +179,11 @@ impl Attempts {
                 i18n::key!("auth.limits.link.wait"),
                 i18n::key!("auth.limits.link.no_wait"),
                 i18n::key!("auth.limits.link.unavailable"),
+            ),
+            Attempts::Guest => (
+                i18n::key!("auth.limits.guest.wait"),
+                i18n::key!("auth.limits.guest.no_wait"),
+                i18n::key!("auth.limits.guest.unavailable"),
             ),
             Attempts::Open => (
                 i18n::key!("auth.limits.sign_in.wait"),
@@ -425,6 +445,21 @@ counted_by_ip!(
     LinkOpened,
     LINK_OPEN,
     Attempts::Open,
+    "email"
+);
+
+counted_by_ip!(
+    /// `POST /auth/guest/{token}`: `auth.guest.open`.
+    GuestOpened,
+    GUEST_OPEN,
+    Attempts::Guest,
+    "email"
+);
+counted_by_ip!(
+    /// `POST /auth/guest` and `POST /auth/guest/{token}/again`: `auth.guest.again.ip`.
+    GuestAsked,
+    GUEST_IP,
+    Attempts::Link,
     "email"
 );
 

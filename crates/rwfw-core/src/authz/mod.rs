@@ -9,11 +9,14 @@
 //! - **One way to ask**, the same in the handler, the `#[input]`, the channel, the socket, the
 //!   job and the template: [`Authz`]. From the declaration the framework writes the check and
 //!   the SQL filter of a list, and `testing::assert_filter_matches` compares the two.
+//! - **A guest** ([`guests`]) has no account: a grant gives a role on one resource to whoever opens
+//!   a link in an email, on the routes the app marks with `.guests()`.
 
 pub(crate) mod admin;
 pub(crate) mod boot;
 mod check;
 mod engine;
+pub mod guests;
 mod memberships;
 pub(crate) mod points;
 mod query;
@@ -36,6 +39,7 @@ pub use admin::run_for_test;
 #[doc(hidden)]
 pub use boot::index_warnings;
 pub use check::{Access, Authz, Change};
+pub use guests::{Actor, Grant, Guest, Guests};
 pub use memberships::{Groups, Memberships, TableMemberships};
 pub use rwfw_macros::{AuthzAction as Action, AuthzRole as Role};
 pub(crate) use verify::{Marker, VerifyMode};
@@ -44,7 +48,7 @@ pub use verify::{Refused, VerifyAuthorized};
 pub(crate) use check::Registry;
 pub(crate) use memberships::Registration;
 
-/// Who asks: nobody signed in, or a user. R35 adds the token, with its own roles and reach.
+/// Who asks: nobody signed in, a user, or a guest. R35 adds the token, with its own roles and reach.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Principal {
@@ -55,6 +59,9 @@ pub enum Principal {
         id: Uuid,
         admin: bool,
     },
+    /// Whoever opened a link in an email, on a route with `.guests()` (R34), and no account is
+    /// signed in; in a [`Policy::refine`], also with one, when the grant is what answers.
+    Guest(Guest),
 }
 
 impl Principal {
@@ -66,10 +73,20 @@ impl Principal {
         }
     }
 
+    /// The signed-in account. `None` for a guest, whose grant may have an account behind it
+    /// ([`Who::user_id`]).
     pub fn user_id(&self) -> Option<Uuid> {
         match self {
             Principal::User { id, .. } => Some(*id),
-            Principal::Anonymous => None,
+            Principal::Anonymous | Principal::Guest(_) => None,
+        }
+    }
+
+    /// The guest, when it is one.
+    pub fn guest(&self) -> Option<&Guest> {
+        match self {
+            Principal::Guest(guest) => Some(guest),
+            _ => None,
         }
     }
 
@@ -335,8 +352,13 @@ impl<R: Named> Who<R> {
         &self.principal
     }
 
+    /// The account that asks; for a guest, the account behind the grant, when there is one: "who
+    /// wrote it does not approve it" holds through a link too.
     pub fn user_id(&self) -> Option<Uuid> {
-        self.principal.user_id()
+        match &self.principal {
+            Principal::Guest(guest) => guest.account,
+            principal => principal.user_id(),
+        }
     }
 
     pub fn is_admin(&self) -> bool {

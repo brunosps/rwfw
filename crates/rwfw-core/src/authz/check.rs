@@ -11,8 +11,10 @@ use std::sync::{Arc, Mutex};
 use sea_orm::ConnectionTrait;
 use uuid::Uuid;
 
+use super::engine::{Refusal, Voice, decide};
+use super::guests::{Checks, GuestAccess};
 use super::query::RootId;
-use super::{AuthzId, IdKind, Load, Named, Policy, Principal, Registration, Who};
+use super::{Actor, AuthzId, IdKind, Load, Named, Policy, Principal, Registration};
 use crate::app::AppState;
 use crate::error::AppError;
 use crate::sql::Sql;
@@ -102,6 +104,11 @@ pub struct Authz {
     pub(crate) fresh: bool,
     /// The marker of `verify_authorized`, when the route is inside it.
     pub(crate) marker: Option<Arc<AtomicBool>>,
+    /// What the guest's cookie opened, on a route with `.guests()`: with an account signed in
+    /// too, it answers where no role of the account does.
+    pub(crate) guest: Option<Arc<GuestAccess>>,
+    /// Set by a check of a resource, for the guests' layer.
+    pub(crate) guest_marker: Option<Arc<Checks>>,
     /// A user who still has to confirm the email: refused as `pending_refusal` does.
     pub(crate) pending: bool,
     /// How many times the roles were read from the database, for the tests of "one query per
@@ -144,7 +151,8 @@ impl Change {
 }
 
 /// What a page shows of a resource: the roles, and for each action whether it may and, when
-/// not, why. Serialized for the template: `access.can.publish`, `access.why.publish`.
+/// not, why. Serialized for the template: `access.can.publish`, `access.why.publish`. The roles
+/// are the account's, or the grant's of a guest where the account has none.
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct Access {
     pub roles: Vec<&'static str>,
@@ -163,6 +171,8 @@ impl Authz {
             cache: Some(Arc::new(Cache::default())),
             fresh: false,
             marker: None,
+            guest: None,
+            guest_marker: None,
             pending: false,
             reads: Arc::default(),
         }
@@ -181,13 +191,16 @@ impl Authz {
         self.reads.roots.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Who asks: the signed-in account, else the guest, else the anonymous. With both an account
+    /// and a guest, the account; [`actor`](Self::actor) says which of them answers for an action.
     pub fn principal(&self) -> &Principal {
         &self.principal
     }
 
     /// The same checks without the cache: to read again inside the transaction that already
-    /// locked the row. A `grant`, `revoke`, `forget` or `changed` made with it still clears the
-    /// cache of the request.
+    /// locked the row. A guest's grants are read again too, in each check but
+    /// [`filter`](Self::filter), which has no connection. A `grant`, `revoke`, `forget` or
+    /// `changed` made with it still clears the cache of the request.
     pub fn fresh(&self) -> Authz {
         Authz {
             fresh: true,
@@ -195,17 +208,24 @@ impl Authz {
         }
     }
 
-    /// Mark the request as authorized, for `verify_authorized`.
+    /// A check of a resource: it marks the request for `verify_authorized` and for the guests'
+    /// layer.
     pub(crate) fn mark(&self) {
         if let Some(marker) = &self.marker {
             marker.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        if let Some(checks) = &self.guest_marker {
+            checks.ran.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
-    /// Say why the route needs no check, for `verify_authorized`: a public page.
+    /// Say why the route needs no check, for `verify_authorized`: a public page. It does not open
+    /// the route to a guest ([`Guests`](super::Guests)), whose every answer needs a check.
     pub fn skip(&self, reason: &'static str) {
         let _ = reason;
-        self.mark();
+        if let Some(marker) = &self.marker {
+            marker.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     /// Load `id` and check `action` on it: the way to check by id. Absent and forbidden to
@@ -226,6 +246,22 @@ impl Authz {
         resource: &P,
         action: P::Action,
     ) -> Result<(), AppError> {
+        self.actor(db, resource, action).await.map(|_| ())
+    }
+
+    /// [`require`](Self::require), saying who answered: the account, or the guest with the grant.
+    /// What an app writes in its own record.
+    ///
+    /// ```ignore
+    /// let actor = authz.actor(&tx, &quote, QuoteAction::Approve).await?;
+    /// sql!("INSERT INTO approvals (quote_id, user_id, grant_id) VALUES ({id}, {user}, {grant})")
+    /// ```
+    pub async fn actor<P: Policy>(
+        &self,
+        db: &impl ConnectionTrait,
+        resource: &P,
+        action: P::Action,
+    ) -> Result<Actor, AppError> {
         self.mark();
         self.check_impl(db, resource, action).await
     }
@@ -252,7 +288,8 @@ impl Authz {
         self.can_impl(db, resource, action).await
     }
 
-    /// The union of the roles on `resource`.
+    /// The union of the account's roles on `resource`; where it has none, the role of the guest's
+    /// grant.
     pub async fn roles<P: Policy>(
         &self,
         db: &impl ConnectionTrait,
@@ -282,34 +319,35 @@ impl Authz {
         db: &impl ConnectionTrait,
         resource: &P,
     ) -> Result<Access, AppError> {
-        let roles = self.roles(db, resource).await?;
+        let voices = self.voices(db, resource).await?;
         let no_permission = || no_permission(&self.state);
-        Ok(access_of(&self.principal, resource, roles, &no_permission))
+        Ok(access_of(resource, &voices, &no_permission))
     }
 
-    /// [`access`](Self::access) of each row, in one query for every 500 roots
-    /// ([`roles_many`](Self::roles_many)): the buttons of a table. Each row's `refine` runs with
-    /// the roles of that row. It does not mark the request.
+    /// [`access`](Self::access) of each row, in one query for every 500 roots: the buttons of a
+    /// table. Each row's `refine` runs with the roles of that row. It does not mark the request.
     pub async fn access_many<P: Policy>(
         &self,
         db: &impl ConnectionTrait,
         resources: &[P],
     ) -> Result<HashMap<P::Id, Access>, AppError> {
-        let roles = self.roles_many(db, resources).await?;
+        let voices = self.voices_many(db, resources).await?;
         let no_permission = || no_permission(&self.state);
         Ok(resources
             .iter()
             .map(|resource| {
-                let own = roles.get(&resource.id()).cloned().unwrap_or_default();
-                let access = access_of(&self.principal, resource, own, &no_permission);
-                (resource.id(), access)
+                let id = resource.id();
+                let own = voices.get(&id).map(Vec::as_slice).unwrap_or_default();
+                let access = access_of(resource, own, &no_permission);
+                (id, access)
             })
             .collect())
     }
 
     /// The condition of a list, in parentheses: `alias.id IN (SELECT ..)`, with the groups, the
     /// inheritance, the active memberships, the chain of parents and the `refine_sql`. `1=0` for
-    /// the anonymous, `1=1` for the admin where [`Policy::admin_passes`].
+    /// the anonymous, `1=1` for the admin where [`Policy::admin_passes`]. For a guest, the rows
+    /// under the grants, where the account signed in, if any, has no role for the action.
     pub fn filter<P: Policy>(&self, alias: &'static str, action: P::Action) -> Sql {
         self.filter_impl::<P>(alias, action, true)
     }
@@ -372,60 +410,30 @@ fn no_permission(state: &AppState) -> String {
         .t(crate::i18n::key!("rwfw.authz.no_permission"))
 }
 
-/// The `Access` of a resource for the principal with these `roles`: the role of each action (or
-/// the admin, where the type lets it pass) and then the `refine`. `no_permission` is the sentence
-/// of an action the role does not allow, asked for only when there is one.
+/// The `Access` of a resource for those who may answer: each action as the check decides it.
+/// `no_permission` is the sentence of an action no role allows, asked for only when there is one.
 fn access_of<P: Policy>(
-    principal: &Principal,
     resource: &P,
-    roles: Vec<P::Role>,
+    voices: &[Voice<P::Role>],
     no_permission: &dyn Fn() -> String,
 ) -> Access {
-    let allowed = |action: P::Action| {
-        roles.iter().any(|role| P::allows(*role, action))
-            || (principal.is_admin() && P::admin_passes(action))
-    };
-    let by_role: HashSet<&'static str> = <P::Action as Named>::ALL
-        .iter()
-        .filter(|action| allowed(**action))
-        .map(|action| action.name())
-        .collect();
-    let role_allows = |action: P::Action| by_role.contains(action.name());
-    access_with::<P>(principal, resource, roles, role_allows, no_permission)
-}
-
-/// [`access_of`] with the role's answer given: `role_allows` says whether the roles allow an
-/// action, and the `refine` of the resource says whether anything else cuts it.
-fn access_with<P: Policy>(
-    principal: &Principal,
-    resource: &P,
-    roles: Vec<P::Role>,
-    role_allows: impl Fn(P::Action) -> bool,
-    no_permission: &dyn Fn() -> String,
-) -> Access {
-    let who = Who::new(principal.clone(), roles);
     let mut access = Access {
-        roles: who.roles().iter().map(|role| role.name()).collect(),
+        roles: super::engine::roles_of(voices)
+            .iter()
+            .map(|role| role.name())
+            .collect(),
         ..Access::default()
     };
     for action in <P::Action as Named>::ALL {
         let name = action.name();
-        let refusal = if role_allows(*action) {
-            match super::engine::refined(resource, &who, *action) {
-                Ok(()) => None,
-                Err(denied) => Some(denied.text().map(str::to_string)),
-            }
-        } else {
-            Some(None)
-        };
-        match refusal {
-            None => {
-                access.can.insert(name, true);
-            }
-            Some(text) => {
-                access.can.insert(name, false);
-                access.why.insert(name, text.unwrap_or_else(no_permission));
-            }
+        let refusal = decide(resource, voices, *action).err();
+        access.can.insert(name, refusal.is_none());
+        if let Some(refusal) = refusal {
+            let text = match &refusal {
+                Refusal::Denied(denied) => denied.text().map(str::to_string),
+                Refusal::Unseen | Refusal::NoRole => None,
+            };
+            access.why.insert(name, text.unwrap_or_else(no_permission));
         }
     }
     access
@@ -444,7 +452,8 @@ mod tests {
     }
 
     fn access_of<P: Policy>(principal: &Principal, resource: &P, roles: Vec<P::Role>) -> Access {
-        super::access_of(principal, resource, roles, &no_permission)
+        let voices: Vec<_> = Voice::account(principal, roles).into_iter().collect();
+        super::access_of(resource, &voices, &no_permission)
     }
 
     fn user(admin: bool) -> Principal {
@@ -504,7 +513,11 @@ mod tests {
             true
         }
 
-        fn refine(&self, _: &Who<DocRole>, action: DocAction) -> Result<(), super::super::Denied> {
+        fn refine(
+            &self,
+            _: &super::super::Who<DocRole>,
+            action: DocAction,
+        ) -> Result<(), super::super::Denied> {
             match action {
                 DocAction::View => Err(super::super::Denied::not_found("hidden")),
                 DocAction::Edit => Ok(()),
@@ -514,7 +527,7 @@ mod tests {
 
     #[test]
     fn what_the_refine_hides_takes_no_other_action() {
-        let who = Who::new(user(false), vec![DocRole::Owner]);
+        let who = super::super::Who::new(user(false), vec![DocRole::Owner]);
         let refused = super::super::engine::refined(&Hidden, &who, DocAction::Edit).unwrap_err();
         assert_eq!(AppError::from(refused).parts().0.as_u16(), 404);
         let access = access_of(&user(false), &Hidden, vec![DocRole::Owner]);
@@ -549,16 +562,74 @@ mod tests {
         );
     }
 
+    /// The account's roles and the grant's, on one document.
+    fn both(account: Vec<DocRole>, grant: Option<DocRole>) -> Vec<Voice<DocRole>> {
+        let given = super::super::guests::tests::grant(5, "1", "reader");
+        Voice::account(&user(false), account)
+            .into_iter()
+            .chain(grant.map(|role| Voice::grant(&given, role)))
+            .collect()
+    }
+
+    fn who_edits(voices: &[Voice<DocRole>], archived: bool) -> Result<Option<Uuid>, u16> {
+        decide(&doc(archived), voices, DocAction::Edit)
+            .map(|voice| voice.actor.grant_id())
+            .map_err(|refusal| AppError::from(refusal).parts().0.as_u16())
+    }
+
     #[test]
-    fn a_row_answers_by_what_the_query_gave() {
-        // `access_many`: the role's answer comes from `can_many`, the refine from the row.
-        let view_only = |action: DocAction| action == DocAction::View;
-        let access =
-            access_with::<Doc>(&user(false), &doc(false), vec![], view_only, &no_permission);
-        assert_eq!(access.can["view"], true);
-        assert_eq!(access.can["edit"], false);
-        assert!(access.roles.is_empty());
-        let access = access_with::<Doc>(&user(false), &doc(true), vec![], |_| true, &no_permission);
-        assert_eq!(access.why["edit"], "The document is archived.");
+    fn the_account_answers_first_and_the_grant_where_no_role_of_it_does() {
+        let owner = Some(DocRole::Owner);
+        let grant = Some(Uuid::from_u128(5));
+        assert_eq!(
+            who_edits(&both(vec![DocRole::Owner], owner), false),
+            Ok(None)
+        );
+        assert_eq!(
+            who_edits(&both(vec![DocRole::Reader], owner), false),
+            Ok(grant)
+        );
+        assert_eq!(who_edits(&both(vec![], owner), false), Ok(grant));
+    }
+
+    #[test]
+    fn the_refusal_is_the_best_of_what_each_sees() {
+        let reader = Some(DocRole::Reader);
+        assert_eq!(
+            who_edits(&both(vec![DocRole::Reader], None), false),
+            Err(403)
+        );
+        assert_eq!(who_edits(&both(vec![], reader), false), Err(403));
+        assert_eq!(who_edits(&both(vec![], None), false), Err(404));
+        assert_eq!(who_edits(&[], false), Err(404));
+    }
+
+    #[test]
+    fn the_refine_of_who_answers_is_final() {
+        let owner = Some(DocRole::Owner);
+        // Archived: the account's own no does not pass the question on to the grant.
+        assert_eq!(
+            who_edits(&both(vec![DocRole::Owner], owner), true),
+            Err(409)
+        );
+        assert_eq!(who_edits(&both(vec![], owner), true), Err(409));
+    }
+
+    #[test]
+    fn the_page_shows_what_the_grant_allows_too() {
+        let voices = both(vec![DocRole::Reader], Some(DocRole::Owner));
+        let access = super::access_of(&doc(false), &voices, &no_permission);
+        assert_eq!(
+            access.roles,
+            ["reader"],
+            "the account's: they do not add up"
+        );
+        assert_eq!(access.can["edit"], true);
+        let access = super::access_of(
+            &doc(false),
+            &both(vec![], Some(DocRole::Owner)),
+            &no_permission,
+        );
+        assert_eq!(access.roles, ["owner"]);
     }
 }

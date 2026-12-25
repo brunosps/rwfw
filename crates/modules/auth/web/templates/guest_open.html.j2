@@ -1,0 +1,43 @@
+{% extends "layouts/auth.html.j2" %}
+{% block title %}{{ t("auth.guest.open.title") }}{% endblock %}
+{% block content %}
+{#- The page of a guest's link. `shown`: "open" (the button; two of them with an account of someone else
+    signed in, `signed_in_as`), "used" (the way to a new link, to the masked `email`) or "invalid".
+    `open_for` is the other email this browser is open for. `action` is the page's own path, sent again
+    in `_back`: no `Referer` leaves a link's page. #}
+<div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
+{% if shown == "open" %}
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.guest.open.title") }}</h2>
+    <p class="text-sm text-slate-600">{% if title %}{{ t("auth.guest.open.text", title=title, email=email) }}{% else %}{{ t("auth.guest.open.text_untitled", email=email) }}{% endif %}</p>
+    {% if open_for %}<p class="text-sm text-slate-600">{{ t("auth.guest.open.open_for", current=open_for, email=email) }}</p>{% endif %}
+    {% if signed_in_as %}<p class="text-sm text-slate-600">{{ t("auth.guest.open.signed_in_as", session=signed_in_as, email=email) }}</p>{% endif %}
+  </div>
+  {% if errors.email %}<p class="text-center text-sm text-red-600">{{ errors.email }}</p>{% endif %}
+  <form method="post" action="{{ action }}" data-turbo="false" class="space-y-3">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="_back" value="{{ action }}">
+    <button type="submit" data-turbo-submits-with="{{ t('auth.guest.open.submitting') }}" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{% if signed_in_as %}{{ t("auth.guest.open.stay") }}{% else %}{{ t("auth.guest.open.submit") }}{% endif %}</button>
+    {% if signed_in_as %}<button type="submit" name="sign_out" value="1" class="w-full rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.guest.open.sign_out", email=email) }}</button>{% endif %}
+  </form>
+{% elif shown == "used" %}
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.guest.used.title") }}</h2>
+    {% if title %}<p class="text-sm font-medium text-slate-900">{{ title }}</p>{% endif %}
+    <p class="text-sm text-slate-600">{{ t("auth.guest.used.text", email=email) }}</p>
+  </div>
+  {% if errors.email %}<p class="text-center text-sm text-red-600">{{ errors.email }}</p>{% endif %}
+  <form method="post" action="{{ action }}/again" data-turbo="false">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="_back" value="{{ action }}">
+    <button type="submit" data-turbo-submits-with="{{ t('auth.guest.used.submitting') }}" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.guest.used.submit") }}</button>
+  </form>
+  <p class="text-center text-sm text-slate-600"><a href="{{ action }}" data-turbo="false" class="font-medium text-slate-900 underline-offset-4 hover:underline">{{ t("auth.guest.used.opened_here") }}</a></p>
+{% else %}
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.guest.invalid.title") }}</h2>
+    <p class="text-sm text-slate-600">{{ t("auth.guest.invalid.text") }}</p>
+  </div>
+{% endif %}
+</div>
+{% endblock %}
