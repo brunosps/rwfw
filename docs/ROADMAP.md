@@ -184,6 +184,12 @@ Avisos enviados:
 | 24/12/2026 | alpha.31 | `brunosps-neodrive` | alpha.31 no ar; passos da alpha.30 antes; o conserto das expressões de componente; `App::router()` devolve `Router` |
 | 24/12/2026 | alpha.31 | `brunosps-vizzita` | alpha.31 no ar; passos da alpha.30 antes; o conserto das expressões de componente; `App::router()` devolve `Router`; o NestJS fica |
 | 24/12/2026 | alpha.31 | TripHost (sessão) | alpha.31 no ar; o conserto das expressões de componente avisado na alpha.30; `App::router()` devolve `Router` |
+| 24/12/2026 | alpha.32 | `brunosps-clia-wks` | alpha.32 no ar; o único passo: teste com URL absoluta agora cai no router daquele host (o studio usa `app_host`); `database.statement_timeout_ms` |
+| 24/12/2026 | alpha.32 | `brunosps-lettrebox` | alpha.32 no ar; `database.statement_timeout_ms`, desligado por padrão e abaixo de 8000; o `Host` do TestApp vem da URL absoluta |
+| 24/12/2026 | alpha.32 | `brunosps-coffrebox` | alpha.32 no ar; `database.statement_timeout_ms`, desligado por padrão e abaixo de 8000; o `Host` do TestApp vem da URL absoluta |
+| 24/12/2026 | alpha.32 | `brunosps-neodrive` | alpha.32 no ar; `database.statement_timeout_ms`, desligado por padrão e abaixo de 8000; o `Host` do TestApp vem da URL absoluta |
+| 24/12/2026 | alpha.32 | `brunosps-vizzita` | alpha.32 no ar; `database.statement_timeout_ms`, desligado por padrão e abaixo de 8000; o `Host` do TestApp vem da URL absoluta; o NestJS fica |
+| 24/12/2026 | alpha.32 | clia-studio e TripHost (sessões) | alpha.32 no ar; `database.statement_timeout_ms`, desligado por padrão e abaixo de 8000; o `Host` do TestApp vem da URL absoluta; o gate acabou e o Nitro ficou livre |
 
 ## Ordem
 
