@@ -24,6 +24,9 @@ rwfw:
     too_large:
       title: "Too large"
       text: "What you sent is larger than this page accepts."
+    unsupported_media_type:
+      title: "Format not accepted"
+      text: "This address does not accept what was sent in this format."
     rate_limited:
       title: "Too many attempts"
       text: "Wait a moment and try again."
