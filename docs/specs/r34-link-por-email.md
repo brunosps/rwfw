@@ -1,6 +1,8 @@
 # R34: link por e-mail (login, convite sem senha e convidado)
 
-Status: revisada em 25/12/2026, à espera da aprovação do Bruno. Depende do R21 (limites), do R22 e do R22a (e-mail,
+Status: revisada em 25/12/2026. O Bruno respondeu as três entrevistas, mas **ainda não aprovou o texto**. O código da
+parte 1 começou por ordem dele ("seguirem tudo o que for recomendado em caso de duvida", 25/12, 02h19). A publicação
+espera a aprovação. As escolhas que ele não viu estão em "Para o Bruno rever". Depende do R21 (limites), do R22 e do R22a (e-mail,
 tokens e links do mod-auth) e do R33 (autorização por recurso), todos prontos. A spec é curta, por escolha do Bruno: o
 detalhe fica no código e nos testes.
 
@@ -30,6 +32,7 @@ let grant = guests::invite(&state, &tx,
         .title("Viagem a Lisboa")               // na página do link e no assunto
         .expires_at(trip.ends_at)               // obrigatório, até 365 dias à frente
         .opens(format!("/participacoes/{id}"))  // para onde o link leva; sem segredo
+        .invited_by(host.id)                    // quem convida, para o limite de envios
         .context(json!({ "host": host.name })), // o que o template do app lê
 ).await?;
 
@@ -68,6 +71,24 @@ guests::revoke(&state, &tx, grant.id).await?; // a requisição seguinte já neg
 5. Na primeira versão o convidado usa páginas, listas, formulários e envio de arquivo. Atualização ao vivo, sockets e
    jobs em nome dele ficam para depois.
 6. Duas versões: a parte 1 com as pendências pequenas da alpha.33, e depois a parte 2.
+7. Com uma conta logada, vale a conta. Onde ela não tem permissão, vale o convite. Se o convite é de outro e-mail, a
+   página mostra os dois e oferece sair da conta antes de abrir.
+8. Num app sem senha, a conta que guarda uma senha nunca confirmada recebe o aviso e o botão "Entrar e descartar a
+   senha antiga".
+9. O convite sem senha fica, mesmo sem uso hoje no clia studio e no TripHosts.
+
+### Para o Bruno rever
+
+Escolhas do agente, com o motivo. Cada uma pode mudar antes da publicação.
+
+- **Conta só de SSO não entra por link**, sem chave para liberar: o link passaria por cima do provedor.
+- **Entrar por link apaga a ligação de SSO que o provedor não confirmou.** Estende a escolha 9 do R22a, e só pesa em
+  app com `require_verified_email: false`.
+- **O portão do app** (recusar uma conta bloqueada em toda porta) ficou para o R39: nenhum app usa hoje.
+- **O quarto convite em 24 horas para a mesma conta dá erro**, também nos apps com senha.
+- **Limites:** os números da tabela da parte 1, 10 convites por dia por caixa e 200 por quem convida, e a concessão de
+  até 365 dias.
+- **O convite do clia studio e o link do comprador do TripHosts ficam nos apps.**
 
 ## O que acontece hoje
 
@@ -119,10 +140,12 @@ Valem para as duas partes e não são opção do app.
 
 ### Conta só de SSO
 
-- Não entra por link: passaria por cima do bloqueio e do segundo fator do provedor. Recebe o e-mail que o reset já
-  manda, com o nome do provedor, e a tela é a mesma.
-- "Só de SSO" é a conta com identidade de um provedor **ligado hoje** e sem senha que sirva para entrar. Com
-  `password_login` desligado, nenhuma senha serve. Um provedor que saiu da config não prende ninguém.
+- Não entra por link: passaria por cima do bloqueio e do segundo fator do provedor. Recebe um e-mail com o nome do
+  provedor, com texto próprio, e a tela é a mesma.
+- "Só de SSO" é a conta com uma identidade de um provedor **ligado hoje**, que **confirmou** o e-mail, e sem senha que
+  sirva para entrar. Com `password_login` desligado, nenhuma senha serve.
+- Entrar por link pela primeira vez apaga as identidades não confirmadas, sem exceção: com o link, elas deixam de ser o
+  único jeito de entrar. Só pesa em app com `require_verified_email: false`.
 - A conta `admin` entra por link. O reset por e-mail já dá o mesmo poder.
 
 ### Conta com senha e sem a marca de e-mail confirmado
@@ -134,8 +157,8 @@ ganharia a marca e a senha do estranho continuaria valendo.
   do login, ou oferece "Criar uma senha nova" ali mesmo: a nova troca a antiga e as outras sessões caem.
 - **Com `password_login` desligado**, a senha guardada não serve para entrar. A página avisa que a conta tem uma senha
   antiga nunca confirmada, e o botão é "Entrar e descartar a senha antiga".
-- Nos dois casos a conta ganha a marca (`accounts::proved`) e entra. O `proved` roda **antes** de descartar a senha,
-  para a identidade de SSO que um estranho tenha ligado cair junto, e não ficar confirmada.
+- Nos dois casos a conta ganha a marca (`accounts::proved`) e entra. A identidade de SSO que um estranho tenha ligado
+  cai junto.
 - **Conta com a marca:** entra direto, sem chamar `proved`. Entrar no computador não derruba o celular.
 - **Conta sem senha e sem a marca:** entra e chama `proved`.
 
@@ -163,14 +186,15 @@ ganharia a marca e a senha do estranho continuaria valendo.
 
 ### Convite sem senha
 
-- `auth.invites` passa a valer com `password_login` **ou** `login_link`. Com senha, nada muda.
+- `auth.invites` passa a valer com `password_login` **ou** `login_link`. Com senha, só muda o limite de envios.
 - Sem senha, o link leva a `/auth/invite/{token}`, com texto e chave de `auth.links` próprios. A página mostra quem
   convidou, quando o app diz (`links::send_invite_from`), e o botão "Aceitar e entrar". A página de senha passa a
   exigir `password_login`.
 - O POST trava a conta e só entra se ela ainda não tem marca, senha nem SSO. Senão, manda pedir um link de login. O
   primeiro aceite grava a marca, e com isso os outros convites vivos param de valer.
 - Com outra conta logada, a página pede para sair antes.
-- O quarto convite em 24 horas para a mesma conta é recusado (`LinkError::TooMany`), com e sem senha.
+- O quarto convite em 24 horas para a mesma conta é recusado (`LinkError::TooMany`), com e sem senha. Se o convite
+  vale menos que isso, conta o prazo dele.
 
 ### Pendências da alpha.33, na mesma versão
 
@@ -188,21 +212,22 @@ São três tabelas do core, porque são três prazos.
 - **Concessão** (`rwfw_grants`): quem (e-mail, nome, idioma e, na conta limitada, `user_id`), o quê (tenant, tipo e id
   do recurso), o papel, quem deu (opcional: quem convida pode não ter conta), a data de fim, `revoked_at`, e o que o
   convite precisa para ser mandado de novo (título, `opens`, contexto).
-  - Há **uma concessão viva por recurso e e-mail**. Convidar de novo mantém o id, troca o papel e a data, e manda outro
-    link. É assim que o app estende o prazo.
+  - Há **uma concessão não revogada por recurso e e-mail**. Convidar de novo, mesmo uma vencida, mantém o id, troca o
+    papel e a data, e manda outro link. É assim que o app estende o prazo. Se a conta por trás muda, a antiga é
+    revogada e nasce outra.
 - **Link** (`rwfw_grant_links`): o hash, a concessão, o prazo de 3 dias e `used_at`. Um `UPDATE .. WHERE used_at IS
   NULL .. RETURNING` gasta. Usar um link marca os outros daquela concessão como usados.
 - **Acesso** (`rwfw_guest_sessions`): o hash do cookie, a concessão e o prazo de 7 dias.
 
-A faxina só apaga links e acessos de concessão vencida ou revogada. Enquanto ela vive, a página sabe de quem era o
+A faxina só apaga links e acessos de concessão vencida ou revogada há mais de 24 horas. Enquanto ela vive, a página sabe de quem era o
 link velho, e quem volta semanas depois recebe a oferta de um novo.
 
 **O cookie** é `__Host-rwfw_guest` (sem o prefixo no desenvolvimento), `HttpOnly`, `SameSite=Lax`, e dura até o fim da
 concessão. Quem decide os 7 dias é a linha do acesso.
 
 - **Um cookie, um e-mail.** Abrir o link de outro e-mail mostra os dois endereços e troca o convidado.
-- **Valor novo a cada link aberto.** Ele leva as outras concessões do mesmo e-mail (até 20; sai a mais antiga) e o
-  valor velho morre. Um cookie plantado não ganha nada.
+- **Valor novo a cada link aberto.** Ele leva as outras concessões do mesmo e-mail (até 20; sai a mais antiga), cada
+  uma com o seu prazo, e o valor velho morre. Um cookie plantado não ganha nada.
 
 ### Convidar e mandar e-mail
 
@@ -210,17 +235,21 @@ concessão. Quem decide os 7 dias é a linha do acesso.
   no e-mail. O app troca o texto substituindo o template do framework pelo caminho, como já faz com os do mod-auth; o
   template recebe o tipo do recurso, o título e o `context`.
 - **Outros e-mails do app** (um lembrete, "mande seus documentos") levam um link com `guests::link(&mut ctx, grant_id)`,
-  chamado no `context` do `Mailable`, dentro do worker.
+  chamado no `context` do `Mailable`, dentro do worker. O token sai de um HMAC do e-mail com a concessão: as novas
+  tentativas do mesmo e-mail dão o mesmo link. Na prévia, é um endereço de exemplo, sem gravar.
 - `guests::resend`, `guests::revoke`, `guests::list(&db, &recurso)`, `guests::revoke_user(&tx, user_id)` e
   `guests::forget(&tx, &recurso)` completam a API. Ela fica no mod-auth, que tem as páginas; as tabelas e o motor ficam
   no core.
-- **Limites de convite**, contados na própria tabela, na transação: 10 por dia por caixa e 200 por dia por quem
-  convida, ajustáveis na config. Estourou, o app recebe um erro. No e-mail padrão, um nome com endereço de site não sai.
+- **Limites de convite**, na transação e com a caixa travada: 10 envios por dia por caixa e 200 por dia por quem
+  convida (`invited_by`; sem ele, vale só o da caixa), ajustáveis na config. Conta cada link emitido, também o de uma
+  concessão revogada. Estourou, o app recebe um erro. No e-mail padrão, um
+  nome com endereço de site não sai.
 
 ### Abrir
 
 - `GET /auth/guest/{token}` mostra o título, o e-mail convidado e o botão "Abrir". `POST` gasta, grava o cookie e leva
-  ao `opens`. Se aquele navegador já tem o acesso, o link só leva ao recurso, sem gastar.
+  ao `opens`. Se aquele navegador já tem o acesso, e não há conta de outra pessoa logada, o link só leva ao recurso, sem
+  gastar.
 - **Link usado ou vencido, concessão viva:** "Mandar um link novo para a***@example.com". Vai sempre ao e-mail
   gravado, nunca a um digitado. No máximo 3 links vivos, 3 pedidos por hora e 10 por dia por concessão.
 - **Conta de outra pessoa logada:** a página mostra as duas e oferece "Abrir e continuar na conta" ou "Sair da conta e
@@ -232,11 +261,15 @@ concessão. Quem decide os 7 dias é a linha do acesso.
 `.guests()` marca um `Router`, como o `.verify_authorized()`. Fora dele o cookie nem é lido, e o convidado é anônimo.
 Dentro dele, quando há um convidado:
 
-- as concessões do cookie são lidas uma vez, antes do handler, e a revogação vale na requisição seguinte;
-- uma resposta sem checagem do `Authz` vira 500, em produção também;
+- as concessões do cookie são lidas uma vez, antes do handler, e a revogação vale na requisição seguinte; `fresh()` as
+  relê na conexão dada;
+- uma resposta sem checagem de um recurso vira 500, em produção também. Contam `find`, `require`, `can`, `filter`,
+  `can_many` e `can_on`. Não contam `anyone`, `can("x")` e `skip`;
 - a resposta sai com `private, no-store`;
-- quem chega sem acesso vai a `/auth/guest`, e não ao login. A página oferece um link novo, se o cookie ainda diz de
-  quem era, ou diz "abra o link do seu e-mail", e tem o caminho do login para quem tem conta.
+- quem chega sem conta e sem cookie vai a `/auth/guest`, e não ao login. A página diz "abra o link do seu e-mail" e
+  tem o caminho do login para quem tem conta;
+- quem chega com um acesso vencido vai à mesma página, no lugar do 401, do 403, do 404 e do login. Ela sabe de quem era
+  o acesso e oferece um link novo.
 
 ### Quem responde: a conta ou o convidado
 
@@ -253,9 +286,10 @@ Dentro dele, quando há um convidado:
 
 - A concessão é dada num tipo **sem `PARENT`**, como os vínculos do R33, e vale nele e nos filhos. O motor usa a subida
   à raiz e o cache que já existem.
-- Não sobe: um tipo que precisa de convidado próprio é raiz, e recebe os papéis de cima pelo `.inherit`. No TripHosts,
-  a participação é raiz e herda os papéis da viagem; os documentos são filhos dela. O convidado de uma participação
-  não vê a viagem nem as outras.
+- Não sobe, e **não passa pelo `.inherit`**: um convidado da viagem não ganha as participações.
+- Um tipo que precisa de convidado próprio é raiz, e recebe os papéis de cima pelo `.inherit`, que pede uma tabela do
+  app (`Memberships::table`), mesmo sem linhas, e leva só os papéis diretos do tipo de cima. No TripHosts, a
+  participação é raiz e herda os papéis da viagem, e os documentos são filhos dela.
 - O papel é um papel da `Policy` do tipo. O `refine` e o `refine_sql` valem para o convidado como para qualquer um.
 
 ### O que o convidado usa na primeira versão
@@ -272,7 +306,8 @@ Dentro dele, quando há um convidado:
 
 ### Tenant e RLS
 
-- A concessão guarda o tenant do recurso, e a checagem compara os dois.
+- A concessão guarda o tenant do recurso, e a checagem compara os dois. Num app com tenant, o tipo que recebe concessão
+  declara `tenant()`; sem ele, o `invite` recusa.
 - `member::<R>()` nega o convidado com 404, salvo numa rota marcada: ali ele passa com uma concessão viva naquele
   tenant. O escopo fica com o tenant e sem usuário, e a exigência de checagem cobre o que a RLS não corta.
 - Um resolver próprio do app lê as concessões por `auth.grants()`, para achar o tenant antes de ler uma linha.
@@ -281,14 +316,14 @@ Dentro dele, quando há um convidado:
 ### A conta por trás da concessão
 
 - Com `for_account`, o e-mail sai da conta no convite e em cada envio. Abrir e mandar de novo conferem que a conta
-  existe e tem o mesmo e-mail. Apagar a conta encerra a concessão.
+  existe e tem o mesmo e-mail, e a leitura das concessões confere o mesmo a cada requisição.
 - Reset de senha, troca de e-mail e desfazer a troca fecham os links e os acessos de convidado daquela conta.
 - A concessão **não** acompanha os papéis da conta. Quem tira a pessoa do projeto revoga na mesma transação, ou o
   handler relê o papel com o `user` do `Actor`. O guia diz isso.
 
 ### Revogar, apagar e o que o link prova
 
-- Revogar apaga os links e os acessos. A linha da concessão fica, com o id, para o registro do app.
+- Revogar fecha os links e os acessos. A linha da concessão fica, com o id, para o registro do app.
 - Quem apaga o recurso chama `guests::forget` na mesma transação: ela apaga as concessões, com nome e e-mail. O guia
   recomenda `Uuid` para recurso com convidado, e servir arquivo pelo `respond`, não por URL assinada.
 - O link prova que alguém com acesso àquela mensagem apertou o botão. Não prova quem é a pessoa. O registro do aceite
@@ -319,13 +354,14 @@ Dentro dele, quando há um convidado:
 - **Parte 1.** `login_link` nasce desligado.
   - `Purpose`, `LinkKind` e `jobs::Request` ganham casos e viram `#[non_exhaustive]`: um `match` do app ganha o `_`.
   - Suba o worker antes do web: um worker velho não lê o pedido novo.
+  - O quarto convite em 24 horas passa a dar erro: quem tem um botão de reenviar trata `LinkError::TooMany`.
   - Quem chama `create_session` troca por `enter`. Quem copiou o mod-auth copia também a migration da sessão.
   - **clia studio:** troca só o `login_links`. Os links vivos morrem em 15 minutos: basta pedir outro. O convite dele
     fica no app, porque a conta nasce no aceite, e passa a abrir a sessão pelo `enter`. Criar `/home`, que leva ao
     `/inicio`.
 - **Parte 2.** Nenhuma rota abre sozinha: só existe convidado onde o app marca a rota e cria uma concessão.
-  - Antes, o app sobe à alpha.33 e declara só o tipo do convite, com `Policy`, `Load` e `Memberships::framework()`. O
-    resto do R33 pode esperar.
+  - Antes, o app sobe à alpha.33 e declara só o tipo do convite, com `Policy`, `Load` e `Memberships::framework()`, ou
+    `Memberships::table` se ele herda. O resto do R33 pode esperar.
   - **clia studio:** pedido novo usa `for_account`; pedido aberto termina no link antigo, e a tabela sai quando o
     último fechar. A versão se lê a partir do pedido. Muda para o cliente: outro aparelho pede outro e-mail. O segundo
     e-mail da decisão continua no app.
@@ -341,13 +377,16 @@ Dentro dele, quando há um convidado:
 - **Limites:** mil pedidos de reset não calam o login; dez pedidos de um estranho, e a dona pede 20 minutos depois e
   recebe.
 - **Convite sem senha:** aceita e entra; o segundo convite vivo não entra; o convite de quem já entrou por link também
-  não.
+  não; o quarto em 24 horas é recusado.
+- **Convites e e-mails do app:** os dois limites, com convites juntos e com revogar no meio; três tentativas do mesmo
+  e-mail dão um link só; convidar de novo uma concessão vencida.
 - **Convidado:** o segundo POST do mesmo link não entra; o link de um mês atrás oferece outro; o acesso vencido leva a
   `/auth/guest`; o valor velho do cookie não abre nada; o link de outro e-mail troca o convidado.
 - **Isolamento:** dois convidados na mesma viagem não se veem; a concessão no filho de uma herança não abre o pai; o
-  filtro concorda com a checagem; numa rota sem marca o convidado é anônimo; numa rota marcada sem checagem, 500.
+  filtro concorda com a checagem; numa rota sem marca o convidado é anônimo; numa rota marcada, com `member` e só
+  `anyone`, 500.
 - **Conta e convidado juntos:** a conta que só lê e a concessão que preenche; o `refine` da conta que nega; o `Actor`
-  de cada um.
+  de cada um; o link reaberto com outra conta logada mostra as duas; sair da conta fecha o convidado.
 - **Conta por trás:** e-mail trocado, conta apagada e reset cortam o link; "quem criou não aprova" vale pelo link.
 - **Fim:** revogar e vencer negam na requisição seguinte; `forget` e um id reciclado; outro tenant nega.
 - **Upload:** o bilhete de um convidado não serve a outro, e o teto vale.
@@ -366,9 +405,10 @@ Parte 1:
 Parte 2:
 
 0. **Esqueleto (eu).** As tabelas, `Principal::Guest`, `Actor`, `GuestInvite`, `.guests()` e as assinaturas.
-1. **D (eu).** O cookie, o acesso, o link, a conta por trás, revogar e os limites.
+1. **D (eu).** O cookie, o acesso, o link (também o `guests::link`), a conta por trás, revogar, a faxina e os limites.
 2. **E.** O motor: a concessão na checagem, no filtro, no `can_many` e no cache; o `#[input]`, o tenant e o upload.
-3. **F.** O harness, o demo com um convidado, o e-mail, as páginas, o guia, a skill e os textos.
+3. **F.** O harness, o demo com um convidado, o e-mail, as páginas, os textos, o guia, a skill, o CHANGELOG e o
+   UPGRADING.
 
 Eu reviso o diff de cada etapa. O gate é o de sempre, uma vez por versão.
 
