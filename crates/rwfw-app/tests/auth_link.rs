@@ -704,6 +704,26 @@ async fn a_sign_in_under_way_does_not_outlive_the_change_of_the_password(app: Te
     app.assert_database_count("auth_sessions", 0).await;
 }
 
+/// A change of email under way when the job of the request runs: no link of the account goes to the
+/// address it leaves.
+#[rwfw_macros::test(app = links)]
+async fn a_change_of_email_under_way_sends_no_link_to_the_old_address(app: TestApp) {
+    let user = ana(&app).await;
+    ask(&app, EMAIL, IP).await;
+    let txn = app.state().db.begin().await.unwrap();
+    accounts::lock(&txn, user.id).await.unwrap();
+    accounts::set_email(&txn, user.id, "new@example.com")
+        .await
+        .unwrap();
+    let change = async {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        txn.commit().await.unwrap();
+    };
+    let (jobs, ()) = tokio::join!(app.jobs().drain(), change);
+    jobs.assert_all_completed();
+    app.mail().assert_nothing_sent();
+}
+
 // --- sessions -------------------------------------------------------------------------------
 
 #[rwfw_macros::test(app = links)]

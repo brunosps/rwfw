@@ -73,6 +73,12 @@ Sign in by a link in an email, part 1 of R34 ([docs/AUTH.md](docs/AUTH.md)), and
   `require_verified_email: false` could have one. (R34)
 - A sign-in by password or by SSO under way while a link changes the password or takes the identity out makes
   no session: it is checked again with the account locked. (R34)
+- An SSO callback counts the session of its browser as it is when the provider answers: one that a link or a reset
+  ended meanwhile no longer links an unconfirmed identity to the account.
+- When a provider confirms the email of an account, an unconfirmed identity that someone planted at that same
+  provider goes too. Only an app with `require_verified_email: false` could have one.
+- A link of the account (sign-in, reset, confirmation) asked while its email changes is not sent to the address it
+  leaves.
 - A build without the `postgres` feature no longer warns about dead code in the job queue.
 - The 403 of `require_permission` and the 415 of an `#[input]` body are an error page for a browser, and their
   JSON has `code` (`forbidden`, `unsupported_media_type`).

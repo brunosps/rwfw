@@ -203,6 +203,16 @@ async fn providers(
     Ok(config.provider_names(&names))
 }
 
+/// `before`, locked: `None` when it went away, or its email changed since it was read. A link of the
+/// account never goes to an address it has just left.
+async fn lock_same(
+    db: &impl ConnectionTrait,
+    before: &Account,
+) -> Result<Option<Account>, sea_orm::DbErr> {
+    let locked = accounts::lock(db, before.id).await?;
+    Ok(locked.filter(|account| account.email_key() == before.email_key()))
+}
+
 async fn password_reset(
     ctx: &JobContext,
     state: &AppState,
@@ -223,7 +233,7 @@ async fn password_reset(
         return Ok(());
     }
     let txn = ctx.db().begin().await?;
-    let Some(account) = accounts::lock(&txn, account.id).await? else {
+    let Some(account) = lock_same(&txn, &account).await? else {
         return Ok(());
     };
     if sso_only && !config.password_reset_for_sso {
@@ -311,7 +321,7 @@ async fn login(
         return Ok(());
     }
     let txn = ctx.db().begin().await?;
-    let Some(account) = accounts::lock(&txn, account.id).await? else {
+    let Some(account) = lock_same(&txn, &account).await? else {
         return Ok(());
     };
     let identities = accounts::identities(&txn, account.id).await?;
@@ -444,7 +454,7 @@ async fn email_confirmation(
         return Ok(());
     }
     let txn = ctx.db().begin().await?;
-    let Some(account) = accounts::lock(&txn, account.id).await? else {
+    let Some(account) = lock_same(&txn, &account).await? else {
         return Ok(());
     };
     if !account.verified {

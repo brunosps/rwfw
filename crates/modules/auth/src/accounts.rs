@@ -268,8 +268,6 @@ pub async fn forget_identities(db: &impl ConnectionTrait, user_id: Uuid) -> Resu
 pub struct Proof<'a> {
     /// The session that stays: the one of the request that proved it.
     pub keep_session: Option<&'a str>,
-    /// The provider whose sign-in proved it: its identity stays.
-    pub keep_provider: Option<&'a str>,
     /// The account signs in another way from now on (a link to its mailbox): the unconfirmed
     /// identities go even when they are all it has.
     pub other_way_in: bool,
@@ -279,9 +277,10 @@ pub struct Proof<'a> {
 /// email, a support command), in the caller's transaction, with the account locked:
 ///
 /// - the mark, when it had none;
-/// - the identities whose provider did not confirm the email ([`Identity::confirms`]) go, but the
-///   one of `proof.keep_provider`; when they are the only way in (no password, no other identity and
-///   no `proof.other_way_in`), they stay and become confirmed: the mailbox was proved another way;
+/// - the identities whose provider did not confirm the email ([`Identity::confirms`]) go, also the
+///   ones of the provider that proved it: a stranger may have planted one there. When they are the
+///   only way in (no password, no other identity and no `proof.other_way_in`), they stay and become
+///   confirmed: the mailbox was proved another way;
 /// - every other session goes and `credentials_changed_at` is written: the session of whoever
 ///   planted an identity does not outlive it.
 ///
@@ -304,9 +303,7 @@ pub async fn proved(
     let identities = identities(db, user_id).await?;
     let unconfirmed: Vec<&Identity> = identities
         .iter()
-        .filter(|identity| {
-            !identity.confirms(&account) && Some(identity.provider.as_str()) != proof.keep_provider
-        })
+        .filter(|identity| !identity.confirms(&account))
         .collect();
     // Without a password and without an identity that stays, the unconfirmed ones are the only
     // way in: they stay, confirmed.

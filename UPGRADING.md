@@ -49,7 +49,8 @@ For an app that turns `auth.guests` on:
    `password_login`: an app with a "send again" button shows a message for it.
 6. **Code that builds `mod_auth::mail::Invite`** adds `signs_in` and `from`; `mail::SsoOnly` takes `link`, and a
    `config::Links` built field by field takes `login` and `invite`. An `accounts::Proof` takes `other_way_in`
-   (`..Proof::default()` covers it), and an `accounts::Identity` takes `email`.
+   (`..Proof::default()` covers it) and has no `keep_provider`, an `accounts::Identity` takes `email`, and
+   `sso::resolve` takes the token of the browser's session in place of the user's id.
 7. **An app that copied mod-auth into its tree** copies the migration of the two columns too.
 8. **Tests of the app that create `auth_sessions` by hand** need the columns `auth_method` and
    `authenticated_at` in the table they create.

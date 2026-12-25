@@ -465,8 +465,8 @@ this email. Sign in with its password, then use Google again." (or "Sign in with
 
 When an account gets the mark, by any path:
 
-- its SSO identities whose provider did not confirm the account's address are deleted, but the identity of
-  the provider that confirmed it. An identity that is the only way in (no password, no other identity) stays,
+- its SSO identities whose provider did not confirm the account's address are deleted, another one at the
+  provider that confirmed it included. An identity that is the only way in (no password, no other identity) stays,
   marked as confirmed, unless the mark comes from a sign-in link or an invite that signs in, which are
   another way in;
 - a sign-in link or an invite that signs in also ends the invites of the account that still work;
