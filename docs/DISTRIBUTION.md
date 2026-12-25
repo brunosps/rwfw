@@ -20,7 +20,7 @@ framework crate carries the same version, and the crates pin each other exactly 
 Cargo skips pre-releases unless you name one:
 
 ```bash
-cargo install rwfw-cli --version 0.1.0-alpha.32
+cargo install rwfw-cli --version 0.1.0-alpha.33
 rwfw new app demo --example blog
 ```
 
@@ -28,23 +28,23 @@ Outside a RWFW checkout, `rwfw new app` depends on the crates.io release of the 
 exactly, because alphas break each other:
 
 ```toml
-rwfw-core = { version = "=0.1.0-alpha.32", default-features = false, features = ["postgres"] }
-rwfw-shared = "=0.1.0-alpha.32"
-rwfw-macros = "=0.1.0-alpha.32"
-mod-auth = { version = "=0.1.0-alpha.32", default-features = false, features = ["postgres", "oidc"] }
+rwfw-core = { version = "=0.1.0-alpha.33", default-features = false, features = ["postgres"] }
+rwfw-shared = "=0.1.0-alpha.33"
+rwfw-macros = "=0.1.0-alpha.33"
+mod-auth = { version = "=0.1.0-alpha.33", default-features = false, features = ["postgres", "oidc"] }
 ```
 
 ### Git tag
 
 ```bash
-cargo install --git https://github.com/brunosps/rwfw --tag v0.1.0-alpha.32 rwfw-cli
+cargo install --git https://github.com/brunosps/rwfw --tag v0.1.0-alpha.33 rwfw-cli
 rwfw new app demo --example blog \
   --rwfw-git https://github.com/brunosps/rwfw \
-  --rwfw-tag v0.1.0-alpha.32
+  --rwfw-tag v0.1.0-alpha.33
 ```
 
 Release scripts can set `RWFW_FRAMEWORK_GIT` and `RWFW_FRAMEWORK_TAG` instead of the flags. The generated
-dependencies then read `{ git = "https://github.com/brunosps/rwfw", tag = "v0.1.0-alpha.32", ... }`.
+dependencies then read `{ git = "https://github.com/brunosps/rwfw", tag = "v0.1.0-alpha.33", ... }`.
 
 ### Local checkout
 
