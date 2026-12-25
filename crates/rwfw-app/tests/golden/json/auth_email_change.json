@@ -1,0 +1,59 @@
+{
+  "get_signed_out": {
+    "body": {
+      "error": "unauthenticated"
+    },
+    "status": 401
+  },
+  "invalid_email_and_empty_password": {
+    "body": {
+      "errors": {
+        "email": [
+          "Invalid email address"
+        ],
+        "password": [
+          "Password is required"
+        ]
+      }
+    },
+    "status": 422
+  },
+  "no_fields": {
+    "body": {
+      "errors": {
+        "email": [
+          "The email field is required."
+        ]
+      }
+    },
+    "status": 422
+  },
+  "not_confirmed": {
+    "body": {
+      "error": "email_not_confirmed"
+    },
+    "status": 403
+  },
+  "same_email": {
+    "body": {
+      "errors": {
+        "email": [
+          "This is already your email"
+        ]
+      }
+    },
+    "status": 422
+  },
+  "signed_out": {
+    "body": {
+      "error": "unauthenticated"
+    },
+    "status": 401
+  },
+  "wrong_password": {
+    "body": {
+      "error": "invalid_password"
+    },
+    "status": 401
+  }
+}

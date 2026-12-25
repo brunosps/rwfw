@@ -1,0 +1,13 @@
+{
+  "link_requests": {
+    "body": {
+      "error": "Too many requests. Try again in 1200 s.",
+      "errors": {
+        "email": [
+          "Too many link requests. Try again in 20 minutes."
+        ]
+      }
+    },
+    "status": 429
+  }
+}

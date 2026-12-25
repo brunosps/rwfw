@@ -1,0 +1,22 @@
+{
+  "invalid_email": {
+    "body": {
+      "errors": {
+        "email": [
+          "Invalid email address"
+        ]
+      }
+    },
+    "status": 422
+  },
+  "no_email_signed_out": {
+    "body": {
+      "errors": {
+        "email": [
+          "Email is required"
+        ]
+      }
+    },
+    "status": 422
+  }
+}

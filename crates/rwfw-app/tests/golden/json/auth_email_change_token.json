@@ -1,0 +1,33 @@
+{
+  "email_taken": {
+    "body": {
+      "error": "email_taken"
+    },
+    "status": 409
+  },
+  "invalid_link": {
+    "body": {
+      "error": "invalid_token",
+      "hint": "sign_in_if_used"
+    },
+    "status": 404
+  },
+  "other_session": {
+    "body": {
+      "error": "other_session"
+    },
+    "status": 403
+  },
+  "sign_in_first": {
+    "body": {
+      "error": "sign_in_first"
+    },
+    "status": 401
+  },
+  "sign_in_first_on_get": {
+    "body": {
+      "error": "sign_in_first"
+    },
+    "status": 401
+  }
+}

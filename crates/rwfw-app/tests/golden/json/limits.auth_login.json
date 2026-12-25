@@ -1,0 +1,13 @@
+{
+  "sign_in": {
+    "body": {
+      "error": "Too many requests. Try again in 180 s.",
+      "errors": {
+        "email": [
+          "Too many sign-in attempts. Try again in 3 minutes."
+        ]
+      }
+    },
+    "status": 429
+  }
+}

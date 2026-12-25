@@ -1,0 +1,61 @@
+{
+  "invalid_fields": {
+    "body": {
+      "errors": {
+        "email": [
+          "Invalid email address"
+        ],
+        "name": [
+          "Name is required"
+        ],
+        "password": [
+          "Password must be at least 8 characters"
+        ],
+        "password_confirmation": [
+          "Passwords do not match"
+        ]
+      }
+    },
+    "status": 422
+  },
+  "missing_name": {
+    "body": {
+      "errors": {
+        "name": [
+          "The name field is required."
+        ]
+      }
+    },
+    "status": 422
+  },
+  "no_fields": {
+    "body": {
+      "errors": {
+        "name": [
+          "The name field is required."
+        ]
+      }
+    },
+    "status": 422
+  },
+  "passwords_differ": {
+    "body": {
+      "errors": {
+        "password_confirmation": [
+          "Passwords do not match"
+        ]
+      }
+    },
+    "status": 422
+  },
+  "short_password": {
+    "body": {
+      "errors": {
+        "password": [
+          "Password must be at least 8 characters"
+        ]
+      }
+    },
+    "status": 422
+  }
+}

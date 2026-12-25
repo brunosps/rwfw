@@ -1,0 +1,30 @@
+password_forgot.success: If an account uses this email, we sent a link to reset its password. The link works for 60 minutes.
+password_reset.had_a_password.success: Your password was changed. Sign in with the new one.
+password_reset.had_no_password.success: Your password is set. Sign in with it.
+register.confirmation_on.success: Check your email: we sent a link to new@example.com to continue.
+email_resend.signed_out.success: If this email needs confirming, we sent a new link.
+email_resend.signed_in.success: If this email needs confirming, we sent a new link.
+email_confirm.signup.success: Your account is ready.
+email_confirm.signup_account_exists.info: This email already has an account. Sign in.
+email_confirm.sign_in_first.info: Sign in, then open the link again.
+email_confirm.confirm.success: Your email is confirmed.
+email_confirm.already_confirmed.info: Your email is already confirmed.
+email_change.asked.success: We sent a link to the new address. The change happens when you open it.
+email_change_link.sign_in_first.info: Sign in, then open the link again.
+email_change_link.changed.success: Your email is now ana.new@example.org.
+email_revert.undone.info: The change is undone. Set a new password to sign in.
+sso_start.unknown_provider.error: Unknown SSO provider
+sso_callback.denied.error: SSO login was cancelled or denied
+sso_callback.no_code.error: Missing SSO authorization code
+sso_callback.no_state.error: Missing SSO state
+sso_callback.unknown_provider.error: Unknown SSO provider
+sso_callback.state_not_ours.error: Expired or invalid SSO login state
+sso_callback.state_not_saved.error: Expired or invalid SSO login state
+sso_callback.exchange_failed.error: SSO login failed
+sso_callback.signed_in.success: Signed in with SSO
+sso_callback.not_verified.error: SSO user is not allowed
+sso_callback.usual_method.error: SSO user is not allowed
+sso_callback.password_first.error: An account already uses this email. Sign in with its password, then use Rotating IdP again.
+sso_callback.ask_admin.error: An account already uses this email. Ask an administrator.
+sso_start.rate_limited.error: Too many sign-in attempts. Try again in 2 seconds.
+sso_start.idp_down.error: Failed to start SSO login

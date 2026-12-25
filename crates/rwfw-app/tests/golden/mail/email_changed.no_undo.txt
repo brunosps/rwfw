@@ -1,0 +1,10 @@
+Your email was changed
+
+The email of your account on RWFW is now n***@example.org. This address no longer signs in to it.
+
+If you did not make this change, use the undo link of the first email about it.
+
+
+-- 
+RWFW
+http://localhost

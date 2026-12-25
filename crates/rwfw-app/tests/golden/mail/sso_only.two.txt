@@ -1,0 +1,11 @@
+How you sign in
+
+Someone asked to reset the password of the account with this email. The account has no password: you sign in with Google or GitHub.
+
+Sign in at http://localhost/auth/login
+
+If you did not ask for this, ignore this email.
+
+-- 
+RWFW
+http://localhost

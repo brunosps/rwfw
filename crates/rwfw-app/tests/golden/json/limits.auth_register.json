@@ -1,0 +1,13 @@
+{
+  "sign_up": {
+    "body": {
+      "error": "Too many requests. Try again in 720 s.",
+      "errors": {
+        "email": [
+          "Too many sign-up attempts. Try again in 12 minutes."
+        ]
+      }
+    },
+    "status": 429
+  }
+}

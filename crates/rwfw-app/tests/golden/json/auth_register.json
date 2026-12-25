@@ -1,0 +1,42 @@
+{
+  "email_taken": {
+    "body": {
+      "errors": {
+        "email": [
+          "Email already taken"
+        ]
+      }
+    },
+    "status": 422
+  },
+  "email_taken_in_other_case": {
+    "body": {
+      "errors": {
+        "email": [
+          "Email already taken"
+        ]
+      }
+    },
+    "status": 422
+  },
+  "no_fields": {
+    "body": {
+      "errors": {
+        "name": [
+          "The name field is required."
+        ]
+      }
+    },
+    "status": 422
+  },
+  "short_password": {
+    "body": {
+      "errors": {
+        "password": [
+          "Password must be at least 8 characters"
+        ]
+      }
+    },
+    "status": 422
+  }
+}
