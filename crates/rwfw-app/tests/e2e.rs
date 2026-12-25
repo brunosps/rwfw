@@ -1624,11 +1624,7 @@ async fn live_validation_shows_and_clears_the_error_of_a_touched_field() {
     let mark = uuid::Uuid::new_v4().to_string();
 
     // A body too short, left with Tab: its error shows, the title's does not.
-    let body = page
-        .find_element("textarea[name=body]")
-        .await
-        .expect("body field");
-    body.click().await.expect("focus body");
+    let body = click_into(&page, "textarea[name=body]").await;
     body.type_str("short").await.expect("type body");
     body.press_key("Tab").await.expect("leave body");
     wait_until(
@@ -1726,8 +1722,7 @@ async fn the_sign_up_page_says_the_email_is_taken_on_leaving_the_field() {
     page.wait_for_navigation().await.expect("register loaded");
     wait_for_precognition(&page).await;
 
-    let email = page.find_element("#email").await.expect("email field");
-    email.click().await.expect("focus email");
+    let email = click_into(&page, "#email").await;
     email.type_str(&taken).await.expect("type email");
     email.press_key("Tab").await.expect("leave email");
     wait_until(
@@ -1749,6 +1744,27 @@ async fn the_sign_up_page_says_the_email_is_taken_on_leaving_the_field() {
 
     let _ = browser.close().await;
     handler_task.abort();
+}
+
+/// Clicks the field until it has the focus: a click computed before the layout settled lands
+/// outside it, and what is typed next goes nowhere.
+async fn click_into(page: &chromiumoxide::Page, selector: &str) -> chromiumoxide::Element {
+    let field = page
+        .find_element(selector)
+        .await
+        .unwrap_or_else(|error| panic!("{selector}: {error}"));
+    let focused = format!("document.activeElement === document.querySelector({selector:?})");
+    for _ in 0..10 {
+        field
+            .click()
+            .await
+            .unwrap_or_else(|error| panic!("click {selector}: {error}"));
+        if eval(page, &focused).await == true {
+            return field;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("a click on {selector} never gave it the focus");
 }
 
 /// Turbo and Stimulus booted, and the form's precognition controller connected.
@@ -1833,7 +1849,10 @@ async fn wait_until_within(page: &chromiumoxide::Page, condition: &str, limit: D
     }
     let at = eval(
         page,
-        "({ url: location.href, text: document.body ? document.body.innerText.slice(0, 300) : '' })",
+        "({ url: location.href,
+            focus: document.activeElement
+                && (document.activeElement.name || document.activeElement.tagName),
+            text: document.body ? document.body.innerText.slice(0, 300) : '' })",
     )
     .await;
     panic!("never true: {condition}; page: {at}");
