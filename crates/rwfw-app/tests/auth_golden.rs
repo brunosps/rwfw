@@ -34,8 +34,9 @@
 //! - the `lang` of the page (`{lang}`): the base layout had `pt-br` fixed over English texts, and
 //!   now says the locale. The texts are what must not change.
 //!
-//! The mails and the JSON need no normalization: the clock is frozen and the IDs of the mail
-//! are not in the text.
+//! The mails need no normalization: the clock is frozen and the IDs of the mail are not in the
+//! text. The JSON of an error loses its `code`, which came with the catalog and is not a text: the
+//! `error` and the `errors` beside it are what must not change.
 //!
 //! The flashes of mod-auth (29 calls of `with_error`, `with_info` and `with_success`) that no
 //! flow here reaches, with the reason:
@@ -160,6 +161,16 @@ fn canonical(value: Value) -> Value {
         Value::Array(items) => Value::Array(items.into_iter().map(canonical).collect()),
         other => other,
     }
+}
+
+/// The JSON of an error without its `code`: see the top of the file.
+fn without_code(mut value: Value) -> Value {
+    if let Value::Object(map) = &mut value
+        && (map.contains_key("error") || map.contains_key("errors"))
+    {
+        map.remove("code");
+    }
+    value
 }
 
 // --- the apps ----------------------------------------------------------------------------------
@@ -1047,7 +1058,10 @@ impl Cases {
             .unwrap_or_else(|_| Value::String(response.text()));
         self.0.insert(
             name.to_string(),
-            json!({ "status": response.status().as_u16(), "body": canonical(body) }),
+            json!({
+                "status": response.status().as_u16(),
+                "body": canonical(without_code(body)),
+            }),
         );
     }
 
@@ -2088,6 +2102,10 @@ fn describe(
     if let Some(wait) = retry_after {
         lines.push(format!("retry-after: {wait}"));
     }
+    let body = match serde_json::from_str::<Value>(body) {
+        Ok(json) => without_code(json).to_string(),
+        Err(_) => normalize(body, &[]),
+    };
     lines.push(format!("body: {body:?}"));
     lines.push(String::new());
 }
