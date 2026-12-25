@@ -9,7 +9,7 @@
 //!   job's arguments, only in the mail's data, which are sensitive too.
 //! - A mail asked for by someone not signed in counts in `auth.mail.to` by its recipient, on the
 //!   job's first attempt: past it the mail is left out with an `info`. The notices of security
-//!   and a support request do not count.
+//!   and a support request do not count; a sign-in link counts in `auth.link.to`, apart.
 
 use std::time::Duration;
 
@@ -42,6 +42,7 @@ pub struct LinkRequest {
 /// What was asked.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "purpose", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Request {
     /// "Forgot your password?", or `rwfw auth send-reset` (`support`).
     PasswordReset {
@@ -59,6 +60,12 @@ pub enum Request {
     EmailConfirmation { email: String },
     /// A change of the account's email to `new_email`.
     EmailChange { user_id: Uuid, new_email: String },
+    /// "Send me a link to sign in", and where to go then.
+    Login {
+        email: String,
+        #[serde(default)]
+        return_to: Option<String>,
+    },
 }
 
 impl Request {
@@ -69,6 +76,7 @@ impl Request {
             Request::Signup { .. } => "signup",
             Request::EmailConfirmation { .. } => "email_confirmation",
             Request::EmailChange { .. } => "email_change",
+            Request::Login { .. } => "login",
         }
     }
 
@@ -76,7 +84,8 @@ impl Request {
         match self {
             Request::PasswordReset { email, .. }
             | Request::Signup { email, .. }
-            | Request::EmailConfirmation { email } => email_key(email),
+            | Request::EmailConfirmation { email }
+            | Request::Login { email, .. } => email_key(email),
             Request::EmailChange { user_id, new_email } => {
                 format!("{user_id}|{}", email_key(new_email))
             }
@@ -136,6 +145,9 @@ impl Job for LinkRequest {
                 Request::EmailChange { user_id, new_email } => {
                     email_change(&ctx, &state, user_id, &new_email, first).await
                 }
+                Request::Login { email, return_to } => {
+                    login(&ctx, &state, &email, return_to.as_deref(), first).await
+                }
             }
         };
         locale.scope(work).await
@@ -155,18 +167,18 @@ fn address(email: &str) -> Option<Address> {
 
 /// Count a mail asked for by someone not signed in: `false` when `auth.mail.to` refuses it.
 async fn counted(state: &AppState, to: &str, first: bool) -> bool {
+    counted_in(state, crate::limits::MAIL_TO, to, first).await
+}
+
+/// [`counted`], in the limit `name`.
+async fn counted_in(state: &AppState, name: &'static str, to: &str, first: bool) -> bool {
     if !first {
         return true;
     }
-    match state
-        .limits
-        .rate(crate::limits::MAIL_TO)
-        .hit(&email_key(to))
-        .await
-    {
+    match state.limits.rate(name).hit(&email_key(to)).await {
         Ok(_) => true,
         Err(_) => {
-            tracing::info!("An auth mail was left out: auth.mail.to is full for its address");
+            tracing::info!("An auth mail was left out: {name} is full for its address");
             false
         }
     }
@@ -191,6 +203,16 @@ async fn providers(
     Ok(config.provider_names(&names))
 }
 
+/// `before`, locked: `None` when it went away, or its email changed since it was read. A link of the
+/// account never goes to an address it has just left.
+async fn lock_same(
+    db: &impl ConnectionTrait,
+    before: &Account,
+) -> Result<Option<Account>, sea_orm::DbErr> {
+    let locked = accounts::lock(db, before.id).await?;
+    Ok(locked.filter(|account| account.email_key() == before.email_key()))
+}
+
 async fn password_reset(
     ctx: &JobContext,
     state: &AppState,
@@ -211,14 +233,21 @@ async fn password_reset(
         return Ok(());
     }
     let txn = ctx.db().begin().await?;
-    let Some(account) = accounts::lock(&txn, account.id).await? else {
+    let Some(account) = lock_same(&txn, &account).await? else {
         return Ok(());
     };
     if sso_only && !config.password_reset_for_sso {
         // To whoever owns the address: the app's locale, never the one of who asked.
         state
             .default_locale()
-            .scope(state.mail.send_in(&txn, mail::SsoOnly { to, providers }))
+            .scope(state.mail.send_in(
+                &txn,
+                mail::SsoOnly {
+                    to,
+                    providers,
+                    link: false,
+                },
+            ))
             .await?;
     } else {
         send_reset(state, &txn, &account, to).await?;
@@ -258,6 +287,78 @@ where
         .mail
         .send_in(conn, Delivery::new(reset).expire_after(half(ttl)))
         .await?;
+    Ok(())
+}
+
+/// "Send me a link to sign in". With [`tokens::LIVE`] links alive nothing goes and no link goes
+/// away: whoever asks without end does not lock the owner out, who enters by any of them. The limit
+/// counts the mails that go, on the pool, before the transaction: SQLite has one connection.
+async fn login(
+    ctx: &JobContext,
+    state: &AppState,
+    email: &str,
+    return_to: Option<&str>,
+    first: bool,
+) -> Result<(), JobError> {
+    let config = AuthConfig::from_state(state);
+    if !config.login_link {
+        return Ok(());
+    }
+    let Some(account) = accounts::find(&state.db, email).await? else {
+        return Ok(());
+    };
+    let Some(to) = address(&account.email) else {
+        return Ok(());
+    };
+    let identities = accounts::identities(&state.db, account.id).await?;
+    if config.held_by_sso(&account, &identities).is_empty()
+        && tokens::live(&state.db, account.id, Purpose::Login, None).await? >= tokens::LIVE
+    {
+        tracing::info!("A sign-in link was left out: the account has enough of them alive");
+        return Ok(());
+    }
+    if !counted_in(state, crate::limits::LINK_TO, &account.email, first).await {
+        return Ok(());
+    }
+    let txn = ctx.db().begin().await?;
+    let Some(account) = lock_same(&txn, &account).await? else {
+        return Ok(());
+    };
+    let identities = accounts::identities(&txn, account.id).await?;
+    let providers = config.held_by_sso(&account, &identities);
+    if !providers.is_empty() {
+        // To whoever owns the address: the app's locale, never the one of who asked.
+        let sso_only = mail::SsoOnly {
+            to,
+            providers,
+            link: true,
+        };
+        state
+            .default_locale()
+            .scope(state.mail.send_in(&txn, sso_only))
+            .await?;
+    } else if tokens::live(&txn, account.id, Purpose::Login, None).await? < tokens::LIVE {
+        let ttl = config.ttl(Purpose::Login);
+        let issued = tokens::issue(
+            &txn,
+            Purpose::Login,
+            Some(account.id),
+            &account.email,
+            return_to.map(|to| serde_json::json!({ "return_to": to })),
+            ttl,
+        )
+        .await?;
+        let link = mail::LoginLink {
+            to,
+            token: issued.token,
+            expires_at: issued.expires_at,
+        };
+        state
+            .mail
+            .send_in(&txn, Delivery::new(link).expire_after(half(ttl)))
+            .await?;
+    }
+    txn.commit().await?;
     Ok(())
 }
 
@@ -353,7 +454,7 @@ async fn email_confirmation(
         return Ok(());
     }
     let txn = ctx.db().begin().await?;
-    let Some(account) = accounts::lock(&txn, account.id).await? else {
+    let Some(account) = lock_same(&txn, &account).await? else {
         return Ok(());
     };
     if !account.verified {

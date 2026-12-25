@@ -1,1 +1,1 @@
-{{ t("auth.mail.invite.subject") }}
+{% if signs_in %}{{ t("auth.mail.invite.enter.subject", app_title=app_title) }}{% else %}{{ t("auth.mail.invite.subject") }}{% endif %}

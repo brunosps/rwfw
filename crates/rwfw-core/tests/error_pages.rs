@@ -8,13 +8,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::Request;
+use axum::extract::{Request, State};
 use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, Response};
 use axum::routing::{get, post};
 use base64::Engine as _;
 use rwfw_core::app::{AppState, RwfwApp};
+use rwfw_core::auth::{CurrentUser, require_permission};
 use rwfw_core::config::{AppConfig, STRICT_CONTENT_SECURITY_POLICY};
 use rwfw_core::error::AppError;
 use rwfw_core::i18n::LocaleResolver;
@@ -881,4 +882,106 @@ async fn the_page_says_its_language() {
     let english = boot().await;
     let page = html(&english, "/ep/not_found").await;
     assert_eq!(page.header("content-language"), Some("en"));
+}
+
+/// `x-test-user: perm1,perm2` signs a user in for the request.
+async fn test_user(mut request: Request, next: Next) -> Response {
+    if let Some(permissions) = request
+        .headers()
+        .get("x-test-user")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.split(',').map(str::to_string).collect::<Vec<_>>())
+    {
+        request.extensions_mut().insert(
+            CurrentUser::new(uuid::Uuid::nil(), "Ana", "ana@example.test").permissions(permissions),
+        );
+    }
+    next.run(request).await
+}
+
+#[tokio::test]
+async fn require_permission_refuses_with_a_page_or_with_json_and_its_code() {
+    let app = TestApp::builder()
+        .boot(
+            async |config| {
+                let app = app_builder(config, None).build_app().await?;
+                let state = app.state().clone();
+                app.map_router(|router| {
+                    router.route(
+                        "/guarded",
+                        get(|| async { "in" })
+                            .layer(axum::middleware::from_fn_with_state(
+                                state,
+                                |state: State<AppState>, request: Request, next: Next| {
+                                    require_permission(state, request, next, "ep.see")
+                                },
+                            ))
+                            .layer(axum::middleware::from_fn(test_user)),
+                    )
+                })
+                .into_router()
+            },
+            migrate,
+        )
+        .await;
+
+    let page = app
+        .get("/guarded")
+        .header("accept", "text/html")
+        .header("x-test-user", "ep.other")
+        .send()
+        .await;
+    assert_eq!(page.status(), StatusCode::FORBIDDEN);
+    assert!(is_html(&page), "{:?}", page.header("content-type"));
+    assert!(page.text().contains("Access denied"), "{}", page.text());
+
+    let json = app
+        .get("/guarded")
+        .accept_json()
+        .header("x-test-user", "ep.other")
+        .send()
+        .await;
+    assert_eq!(json.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        json.json_value(),
+        json!({ "error": "Forbidden", "code": "forbidden" })
+    );
+
+    let allowed = app
+        .get("/guarded")
+        .header("x-test-user", "ep.see")
+        .send()
+        .await;
+    assert_eq!(allowed.status(), StatusCode::OK);
+    assert_eq!(allowed.text(), "in");
+}
+
+#[tokio::test]
+async fn a_body_the_input_cannot_read_is_a_page_or_json_with_its_code() {
+    let app = boot().await;
+    let page = app
+        .post("/ep/input")
+        .header("accept", "text/html")
+        .body("text=a", "text/plain")
+        .send()
+        .await;
+    assert_eq!(page.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert!(is_html(&page), "{:?}", page.header("content-type"));
+    assert!(
+        page.text().contains("Format not accepted"),
+        "{}",
+        page.text()
+    );
+
+    let json = app
+        .post("/ep/input")
+        .accept_json()
+        .body("text=a", "text/plain")
+        .send()
+        .await;
+    assert_eq!(json.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(
+        json.json_value(),
+        json!({ "error": "Expected a form or JSON body", "code": "unsupported_media_type" })
+    );
 }

@@ -91,6 +91,15 @@ pub struct CurrentUser {
     pub permissions: Vec<String>,
     /// `auth_users.email_verified_at` is set: someone proved the mailbox.
     pub email_verified: bool,
+    /// How the session of this request started (`auth_sessions.auth_method`): `password`,
+    /// `email_link`, `sso`.. as `mod_auth::entry::Method` writes it, or `other` from an app's own
+    /// [`create_session`]. `None` without a session, or for one of before the column.
+    #[serde(skip_serializing)]
+    pub auth_method: Option<String>,
+    /// When the session of this request started: how long ago its owner proved who they are.
+    /// `None` as in `auth_method`.
+    #[serde(skip_serializing)]
+    pub authenticated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl CurrentUser {
@@ -104,6 +113,8 @@ impl CurrentUser {
             roles: Vec::new(),
             permissions: Vec::new(),
             email_verified: true,
+            auth_method: None,
+            authenticated_at: None,
         }
     }
 
@@ -461,30 +472,40 @@ pub async fn credentials_changed_at(
 }
 
 /// The boot's check: with `auth_users`, the core reads `email_verified_at`, which mod-auth's
-/// migration 202612180001 adds. Without it every session would fail to load.
+/// migration 202612180001 adds, and the two columns of the session that 202612250001 adds.
+/// Without them every session would fail to load. An app with accounts and no `auth_sessions` has
+/// no session to load.
 pub(crate) async fn check_columns(db: &DatabaseConnection) -> anyhow::Result<()> {
     if !table_exists(db, "auth", "users").await? {
         return Ok(());
     }
-    let column = "email_verified_at";
-    let found = match db.get_database_backend() {
-        sea_orm::DatabaseBackend::Sqlite => {
-            sql!("SELECT 1 FROM pragma_table_info('auth_users') WHERE name = {column}")
+    let sessions = table_exists(db, "auth", "sessions").await?;
+    for (table, column, migration) in [
+        ("auth_users", "email_verified_at", "202612180001"),
+        ("auth_sessions", "auth_method", "202612250001"),
+        ("auth_sessions", "authenticated_at", "202612250001"),
+    ] {
+        if table == "auth_sessions" && !sessions {
+            continue;
         }
-        _ => sql!(
-            "SELECT 1 FROM information_schema.columns \
-             WHERE table_name = 'auth_users' AND column_name = {column} \
-               AND table_schema = ANY (current_schemas(false))"
-        ),
-    }
-    .optional(db)
-    .await?
-    .is_some();
-    if !found {
-        anyhow::bail!(
-            "the column auth_users.email_verified_at is missing: run migrate (mod-auth \
-             202612180001)"
-        );
+        let found = match db.get_database_backend() {
+            sea_orm::DatabaseBackend::Sqlite => {
+                sql!("SELECT 1 FROM pragma_table_info({table}) WHERE name = {column}")
+            }
+            _ => sql!(
+                "SELECT 1 FROM information_schema.columns \
+                 WHERE table_name = {table} AND column_name = {column} \
+                   AND table_schema = ANY (current_schemas(false))"
+            ),
+        }
+        .optional(db)
+        .await?
+        .is_some();
+        if !found {
+            anyhow::bail!(
+                "the column {table}.{column} is missing: run migrate (mod-auth {migration})"
+            );
+        }
     }
     Ok(())
 }
@@ -604,6 +625,8 @@ where
     }
 }
 
+/// Make a session of `user_id` and give its token, for the cookie. The session says it started
+/// by `other`: with mod-auth, sign in with `mod_auth::entry::enter`, which says how.
 pub async fn create_session(
     db: &impl ConnectionTrait,
     user_id: uuid::Uuid,
@@ -611,16 +634,32 @@ pub async fn create_session(
     oidc_provider: Option<&str>,
     id_token: Option<&str>,
 ) -> anyhow::Result<String> {
+    create_session_by(db, user_id, ttl_seconds, "other", oidc_provider, id_token).await
+}
+
+/// [`create_session`], with how the user signed in (`auth_sessions.auth_method`).
+pub async fn create_session_by(
+    db: &impl ConnectionTrait,
+    user_id: uuid::Uuid,
+    ttl_seconds: i64,
+    method: &str,
+    oidc_provider: Option<&str>,
+    id_token: Option<&str>,
+) -> anyhow::Result<String> {
     let token = generate_session_token();
     let ttl_seconds = ttl_seconds.max(60);
-    let expires_at = Sql::time(crate::clock::now() + chrono::Duration::seconds(ttl_seconds));
+    let now = crate::clock::now();
+    let expires_at = Sql::time(now + chrono::Duration::seconds(ttl_seconds));
+    let authenticated_at = Sql::time(now);
     // The row keeps only the hash of the token; the token itself goes back to the caller for
     // the cookie. The OIDC columns are NULL for password logins and carry the provider name and
     // the raw id_token for SSO logins.
     let token_hash = session_token_hash(&token);
     sql!(
-        "INSERT INTO auth_sessions (user_id, token, expires_at, oidc_provider, id_token) \
-         VALUES ({user_id}, {token_hash}, {expires_at}, {oidc_provider}, {id_token})"
+        "INSERT INTO auth_sessions \
+         (user_id, token, expires_at, auth_method, authenticated_at, oidc_provider, id_token) \
+         VALUES ({user_id}, {token_hash}, {expires_at}, {method}, {authenticated_at}, \
+         {oidc_provider}, {id_token})"
     )
     .execute(db)
     .await?;
@@ -685,7 +724,8 @@ pub async fn find_current_user_by_hash(
 ) -> anyhow::Result<Option<CurrentUser>> {
     let now = Sql::now();
     let row = sql!(
-        "SELECT u.id, u.name, u.email, u.email_verified_at IS NOT NULL AS email_verified \
+        "SELECT u.id, u.name, u.email, u.email_verified_at IS NOT NULL AS email_verified, \
+                s.auth_method, s.authenticated_at \
          FROM auth_sessions s \
          JOIN auth_users u ON u.id = s.user_id \
          WHERE s.token = {token_hash} AND s.expires_at > {now} \
@@ -693,7 +733,18 @@ pub async fn find_current_user_by_hash(
     )
     .optional(db)
     .await?;
-    current_user(db, row).await
+    let started = match &row {
+        Some(row) => (
+            row.try_get::<Option<String>>("", "auth_method")?,
+            crate::jobs::driver::get_time(row, "authenticated_at")?,
+        ),
+        None => (None, None),
+    };
+    let mut user = current_user(db, row).await?;
+    if let Some(user) = &mut user {
+        (user.auth_method, user.authenticated_at) = started;
+    }
+    Ok(user)
 }
 
 /// Carrega o `CurrentUser` a partir do id, sem passar por sessao.
@@ -826,6 +877,8 @@ async fn current_user(
         roles,
         permissions,
         email_verified: crate::services::get_bool(&row, "email_verified")?,
+        auth_method: None,
+        authenticated_at: None,
     }))
 }
 
@@ -1085,7 +1138,7 @@ pub async fn require_permission(
     next: Next,
     permission: &'static str,
 ) -> Response {
-    let user = match resolve_current_user(&state, &request).await {
+    let user = match resolve_current_user(&state, request.extensions(), request.headers()).await {
         Resolved::User(user) => user,
         Resolved::Pending => {
             return pending_refusal(request.uri().path(), request.headers(), false);
@@ -1103,11 +1156,13 @@ pub async fn require_permission(
         return next.run(request).await;
     }
 
-    (
+    let response = (
         axum::http::StatusCode::FORBIDDEN,
-        axum::Json(serde_json::json!({ "error": "Forbidden" })),
+        axum::Json(serde_json::json!({ "error": "Forbidden", "code": "forbidden" })),
     )
-        .into_response()
+        .into_response();
+    crate::error::ErrorInfo::framework(axum::http::StatusCode::FORBIDDEN, "forbidden")
+        .mark(response)
 }
 
 pub async fn require_auth(
@@ -1115,7 +1170,7 @@ pub async fn require_auth(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let user = match resolve_current_user(&state, &request).await {
+    let user = match resolve_current_user(&state, request.extensions(), request.headers()).await {
         Resolved::User(user) => user,
         Resolved::Pending => {
             return pending_refusal(request.uri().path(), request.headers(), false);
@@ -1232,15 +1287,20 @@ enum Resolved {
 }
 
 /// The request's user: from the shared props' extensions, or from the session cookie with the
-/// rule of `auth.email_confirmation`.
-async fn resolve_current_user(state: &crate::app::AppState, request: &Request) -> Resolved {
-    if let Some(user) = request.extensions().get::<CurrentUser>().cloned() {
+/// rule of `auth.email_confirmation`. It takes the parts and not the `Request`: a `&Request` held
+/// across the await is not `Send` (the body is not `Sync`), and a middleware has to be.
+async fn resolve_current_user(
+    state: &crate::app::AppState,
+    extensions: &axum::http::Extensions,
+    headers: &axum::http::HeaderMap,
+) -> Resolved {
+    if let Some(user) = extensions.get::<CurrentUser>().cloned() {
         return Resolved::User(user);
     }
-    if request.extensions().get::<PendingUser>().is_some() {
+    if extensions.get::<PendingUser>().is_some() {
         return Resolved::Pending;
     }
-    let Some(token) = extract_session_token(request.headers()) else {
+    let Some(token) = extract_session_token(headers) else {
         return Resolved::Nobody;
     };
     match find_current_user(&state.db, &token).await {
@@ -1425,7 +1485,7 @@ mod find_user_by_id_tests {
         let (db, user_id) = banco_com_usuario().await;
         db.execute_unprepared(
             "CREATE TABLE auth_sessions (token TEXT PRIMARY KEY NOT NULL, user_id TEXT NOT NULL, \
-             expires_at TEXT NOT NULL)",
+             expires_at TEXT NOT NULL, auth_method TEXT, authenticated_at TEXT)",
         )
         .await
         .expect("ddl");
@@ -1460,7 +1520,8 @@ mod find_user_by_id_tests {
         let (db, user_id) = banco_com_usuario().await;
         db.execute_unprepared(
             "CREATE TABLE auth_sessions (token TEXT PRIMARY KEY NOT NULL, user_id TEXT NOT NULL, \
-             expires_at TEXT NOT NULL, oidc_provider TEXT, id_token TEXT)",
+             expires_at TEXT NOT NULL, oidc_provider TEXT, id_token TEXT, auth_method TEXT, \
+             authenticated_at TEXT)",
         )
         .await
         .expect("ddl");
@@ -1509,6 +1570,42 @@ mod find_user_by_id_tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_session_says_how_and_when_it_started() {
+        let (db, user_id) = banco_com_usuario().await;
+        db.execute_unprepared(
+            "CREATE TABLE auth_sessions (token TEXT PRIMARY KEY NOT NULL, user_id TEXT NOT NULL, \
+             expires_at TEXT NOT NULL, oidc_provider TEXT, id_token TEXT, auth_method TEXT, \
+             authenticated_at TEXT)",
+        )
+        .await
+        .expect("ddl");
+
+        let plain = create_session(&db, user_id, 3600, None, None)
+            .await
+            .expect("session");
+        let by_link = create_session_by(&db, user_id, 3600, "email_link", None, None)
+            .await
+            .expect("session");
+        for (token, method) in [(plain, "other"), (by_link, "email_link")] {
+            let user = find_current_user(&db, &token).await.unwrap().unwrap();
+            assert_eq!(user.auth_method.as_deref(), Some(method));
+            assert!(user.authenticated_at.is_some());
+        }
+
+        let token_hash = session_token_hash("old");
+        sql!(
+            "INSERT INTO auth_sessions (token, user_id, expires_at) \
+             VALUES ({token_hash}, {user_id}, '2999-01-01T00:00:00.000Z')"
+        )
+        .execute(&db)
+        .await
+        .expect("seed");
+        let user = find_current_user(&db, "old").await.unwrap().unwrap();
+        assert_eq!(user.auth_method, None);
+        assert_eq!(user.authenticated_at, None);
+    }
+
     /// S01: o banco guarda so o hash do token. Quem copia a tabela e usa o valor
     /// guardado como cookie nao entra; o token do cookie entra; o logout apaga a
     /// linha pelo hash.
@@ -1517,7 +1614,8 @@ mod find_user_by_id_tests {
         let (db, user_id) = banco_com_usuario().await;
         db.execute_unprepared(
             "CREATE TABLE auth_sessions (token TEXT PRIMARY KEY NOT NULL, user_id TEXT NOT NULL, \
-             expires_at TEXT NOT NULL, oidc_provider TEXT, id_token TEXT)",
+             expires_at TEXT NOT NULL, oidc_provider TEXT, id_token TEXT, auth_method TEXT, \
+             authenticated_at TEXT)",
         )
         .await
         .expect("ddl");

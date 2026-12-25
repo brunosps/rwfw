@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0-alpha.33"
+version = "0.1.0-alpha.34"
 edition = "2024"
 # quick_cache 0.8 (the cache, R21) needs 1.95.
 rust-version = "1.95"
@@ -50,7 +50,9 @@ anyhow = "1"
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
-argon2 = "0.5"
+# `std` turns on the random generator of the salts and tokens (`OsRng`). Without it only another
+# dependency does, as the Postgres driver, and a build with SQLite alone fails.
+argon2 = { version = "0.5", features = ["std"] }
 base64 = "0.22"
 hmac = "0.12"
 sha2 = "0.10"

@@ -87,8 +87,8 @@ the hook even with the default `on_dead`. Its `WHEN` is `None`, always on, unles
 ### On by the config: `when`
 
 A module's job that only some apps want names a function of the config (0.1.0-alpha.24). mod-auth's
-`auth.link_request` exists only in an app that turns on the password reset, the confirmation of the email or
-its change:
+`auth.link_request` exists only in an app that turns on the password reset, the sign-in link, the confirmation
+of the email or its change:
 
 ```rust
 use rwfw_core::config::AppConfig;

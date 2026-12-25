@@ -187,12 +187,25 @@ pub async fn insert(
 pub struct Identity {
     pub id: Uuid,
     pub provider: String,
+    /// The email the provider gave at the last sign-in, and whether it confirmed it.
+    pub email: Option<String>,
     pub email_verified: bool,
+}
+
+impl Identity {
+    /// The provider confirmed this identity for `account`. While nobody proved the account's
+    /// mailbox, only the account's own address counts: a stranger who made the account by SSO may
+    /// change the email at the provider for one of theirs, which it confirms.
+    pub fn confirms(&self, account: &Account) -> bool {
+        self.email_verified
+            && (account.verified
+                || self.email.as_deref().map(email_key) == Some(account.email_key()))
+    }
 }
 
 pub async fn identities(db: &impl ConnectionTrait, user_id: Uuid) -> Result<Vec<Identity>, DbErr> {
     let rows = sql!(
-        "SELECT id, provider, email_verified FROM auth_oauth_identities \
+        "SELECT id, provider, email, email_verified FROM auth_oauth_identities \
          WHERE user_id = {user_id} ORDER BY provider"
     )
     .all(db)
@@ -202,6 +215,7 @@ pub async fn identities(db: &impl ConnectionTrait, user_id: Uuid) -> Result<Vec<
             Ok(Identity {
                 id: row.try_get("", "id")?,
                 provider: row.try_get("", "provider")?,
+                email: row.try_get("", "email")?,
                 email_verified: get_bool(row, "email_verified")?,
             })
         })
@@ -254,17 +268,19 @@ pub async fn forget_identities(db: &impl ConnectionTrait, user_id: Uuid) -> Resu
 pub struct Proof<'a> {
     /// The session that stays: the one of the request that proved it.
     pub keep_session: Option<&'a str>,
-    /// The provider whose sign-in proved it: its identity stays.
-    pub keep_provider: Option<&'a str>,
+    /// The account signs in another way from now on (a link to its mailbox): the unconfirmed
+    /// identities go even when they are all it has.
+    pub other_way_in: bool,
 }
 
 /// The account proved its mailbox (a link, an SSO provider that confirmed the email, a change of
 /// email, a support command), in the caller's transaction, with the account locked:
 ///
 /// - the mark, when it had none;
-/// - the identities whose provider did not confirm the email go, but the one of
-///   `proof.keep_provider`; when they are the only way in (no password and no other identity),
-///   they stay and become confirmed: the mailbox was proved another way;
+/// - the identities whose provider did not confirm the email ([`Identity::confirms`]) go, also the
+///   ones of the provider that proved it: a stranger may have planted one there. When they are the
+///   only way in (no password, no other identity and no `proof.other_way_in`), they stay and become
+///   confirmed: the mailbox was proved another way;
 /// - every other session goes and `credentials_changed_at` is written: the session of whoever
 ///   planted an identity does not outlive it.
 ///
@@ -274,6 +290,9 @@ pub async fn proved(
     user_id: Uuid,
     proof: Proof<'_>,
 ) -> anyhow::Result<()> {
+    let Some(account) = load(db, user_id).await? else {
+        return Ok(());
+    };
     let now = Sql::now();
     sql!(
         "UPDATE auth_users SET email_verified_at = COALESCE(email_verified_at, {now}) \
@@ -281,19 +300,15 @@ pub async fn proved(
     )
     .execute(db)
     .await?;
-    let Some(account) = load(db, user_id).await? else {
-        return Ok(());
-    };
     let identities = identities(db, user_id).await?;
     let unconfirmed: Vec<&Identity> = identities
         .iter()
-        .filter(|identity| {
-            !identity.email_verified && Some(identity.provider.as_str()) != proof.keep_provider
-        })
+        .filter(|identity| !identity.confirms(&account))
         .collect();
     // Without a password and without an identity that stays, the unconfirmed ones are the only
     // way in: they stay, confirmed.
-    let only_way_in = !account.has_password() && unconfirmed.len() == identities.len();
+    let only_way_in =
+        !proof.other_way_in && !account.has_password() && unconfirmed.len() == identities.len();
     for identity in unconfirmed {
         let id = identity.id;
         if only_way_in {

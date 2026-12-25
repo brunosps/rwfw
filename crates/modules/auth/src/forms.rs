@@ -30,6 +30,42 @@ pub struct ConfirmInput {
     pub password: Option<String>,
 }
 
+/// "Send me a link to sign in".
+#[rwfw_macros::input(authorize = anyone)]
+#[derive(Debug, serde::Deserialize, Validate)]
+pub struct LoginLinkRequestInput {
+    #[validate(email(message = "auth.errors.invalid_email"))]
+    pub email: String,
+    #[serde(default)]
+    pub return_to: Option<String>,
+}
+
+/// The page of a sign-in link: nothing, the account's password, or a new one in its place.
+#[rwfw_macros::input(authorize = anyone)]
+#[derive(Debug, Default, serde::Deserialize, Validate)]
+pub struct LoginLinkInput {
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    #[validate(length(min = 8, message = "auth.errors.password_too_short"))]
+    pub new_password: Option<String>,
+    /// Checked by [`LoginLinkInput::confirmed`]: `must_match` does not compare two `Option`s.
+    #[serde(default)]
+    pub new_password_confirmation: Option<String>,
+}
+
+impl LoginLinkInput {
+    /// The new password and its confirmation are the same text, or neither came.
+    pub fn confirmed(&self) -> bool {
+        self.new_password == self.new_password_confirmation
+    }
+}
+
+/// The page of an invite that signs in: a button.
+#[rwfw_macros::input(authorize = anyone)]
+#[derive(Debug, Default, serde::Deserialize, Validate)]
+pub struct InviteInput {}
+
 /// "Send me a link": the email only when nobody is signed in.
 #[rwfw_macros::input(authorize = anyone)]
 #[derive(Debug, Default, serde::Deserialize, Validate)]

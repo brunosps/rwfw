@@ -51,8 +51,17 @@ pub const CHANGE_USER: &str = "auth.email.change.user";
 /// Every undo of a change of email sent, by address.
 pub const REVERT_IP: &str = "auth.email.revert.ip";
 /// Every mail someone not signed in asked for, by its recipient, in the worker: the flood of one
-/// mailbox through every route together.
+/// mailbox through every route together, but the sign-in links.
 pub const MAIL_TO: &str = "auth.mail.to";
+/// Every "Send me a link to sign in", by address.
+pub const LINK_IP: &str = "auth.link.ip";
+/// Every "Send me a link to sign in", by the email typed and the address together.
+pub const LINK_EMAIL_IP: &str = "auth.link.email_ip";
+/// Every sign-in link mailed, by its recipient, in the worker. Apart from `auth.mail.to`: a
+/// stranger who asks for resets does not keep the owner from signing in.
+pub const LINK_TO: &str = "auth.link.to";
+/// Every POST of the page of a sign-in link or of an invite that signs in, by address.
+pub const LINK_OPEN: &str = "auth.link.open";
 
 /// The declaration, from `Module::limits`.
 pub fn declare(limits: &mut Limits) {
@@ -81,6 +90,10 @@ pub fn declare(limits: &mut Limits) {
         .sensitive();
     limits.rate(REVERT_IP, 10, 15.minutes()).sensitive();
     limits.rate(MAIL_TO, 5, 1.hours()).sensitive();
+    limits.rate(LINK_IP, 60, 15.minutes()).sensitive();
+    limits.rate(LINK_EMAIL_IP, 3, 15.minutes()).sensitive();
+    limits.rate(LINK_TO, 10, 1.hours()).sensitive();
+    limits.rate(LINK_OPEN, 30, 1.minutes()).sensitive();
 }
 
 /// What a refusal is about, for its message.
@@ -96,6 +109,10 @@ pub(crate) enum Attempts {
     Resend,
     Change,
     Revert,
+    /// "Send me a link to sign in".
+    Link,
+    /// The page of a sign-in link.
+    Open,
 }
 
 impl Attempts {
@@ -142,6 +159,16 @@ impl Attempts {
                 i18n::key!("auth.limits.revert.wait"),
                 i18n::key!("auth.limits.revert.no_wait"),
                 i18n::key!("auth.limits.revert.unavailable"),
+            ),
+            Attempts::Link => (
+                i18n::key!("auth.limits.link.wait"),
+                i18n::key!("auth.limits.link.no_wait"),
+                i18n::key!("auth.limits.link.unavailable"),
+            ),
+            Attempts::Open => (
+                i18n::key!("auth.limits.sign_in.wait"),
+                i18n::key!("auth.limits.sign_in.no_wait"),
+                i18n::key!("auth.limits.sign_in.unavailable"),
             ),
         }
     }
@@ -330,6 +357,24 @@ pub(crate) async fn by_email(
         .map_err(|limited| refused_on(state, limited, attempts, field))
 }
 
+/// Count `name` by an email's canonical form and the address together.
+pub(crate) async fn by_email_ip(
+    state: &AppState,
+    email: &str,
+    ip: &ClientIp,
+    name: &str,
+    attempts: Attempts,
+    field: &str,
+) -> Result<(), Response> {
+    state
+        .limits
+        .rate(name)
+        .hit_with_ip(&rwfw_core::auth::email_key(email), ip)
+        .await
+        .map(|_| ())
+        .map_err(|limited| refused_on(state, limited, attempts, field))
+}
+
 /// An extractor that counts a POST in a limit by address before its form is read: the refusal
 /// goes back to the page with the message on a field.
 macro_rules! counted_by_ip {
@@ -373,6 +418,13 @@ counted_by_ip!(
     RevertCounted,
     REVERT_IP,
     Attempts::Revert,
+    "email"
+);
+counted_by_ip!(
+    /// `POST /auth/link/{token}` and `POST /auth/invite/{token}`: `auth.link.open`.
+    LinkOpened,
+    LINK_OPEN,
+    Attempts::Open,
     "email"
 );
 

@@ -4,6 +4,64 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.34 (2026-12-25)
+
+Sign in by a link in an email, part 1 of R34 ([docs/AUTH.md](docs/AUTH.md)), and what alpha.33 left pending. See
+[UPGRADING.md](UPGRADING.md).
+
+### Added
+
+- Sign in by a link mailed to the account (`auth.login_link`, off by default; `auth.login_link_ttl`, 900
+  seconds): `/auth/link`, `/auth/link/{token}`, the mail `auth.login_link` and `auth.links.login`. The request
+  answers the same with and without an account. An account that signs in only by SSO does not enter by it, and
+  one with a password and no confirmed email types it or replaces it. (R34)
+- An invite that signs in, in an app without `auth.password_login`: `auth.invites` now works with
+  `login_link` alone, with `/auth/invite/{token}` and `auth.links.invite`. (R34)
+- `mod_auth::links::send_invite_from`, which says who invites in the mail and in the page. (R34)
+- `mod_auth::entry::enter` and `entry::Method`, the one way every sign-in of mod-auth creates its session, for
+  an app's own ways in too; `rwfw_core::auth::create_session_by`. (R34)
+- `CurrentUser::auth_method` and `CurrentUser::authenticated_at`: how and when the session started
+  (mod-auth migration `202612250001`). (R34)
+- `TestApp::sign_in_by_link(email)`: from the request to the session, through the mail. (R34)
+- The rate limits `auth.link.ip`, `auth.link.email_ip`, `auth.link.to` and `auth.link.open`. (R34)
+
+### Changed
+
+- `mod_auth::tokens::Purpose`, `mod_auth::config::LinkKind` and `mod_auth::jobs::Request` have new variants and
+  are `#[non_exhaustive]` (UPGRADING). (R34)
+- The fourth invite of an account in 24 hours is refused with the new `LinkError::TooMany`, in apps with
+  `password_login` too (UPGRADING). (R34)
+- The page of a new password asks for `auth.password_login` itself, now that `invites` can be on without it.
+  (R34)
+- The boot stops when a column of the session is missing, naming the column and the migration (UPGRADING).
+  (R34)
+- `mod_auth::mail::Invite` has the fields `signs_in` and `from`, `mail::SsoOnly` has `link`, and
+  `config::Links` has `login` and `invite`; `accounts::Proof` has `other_way_in`, `accounts::Identity` has
+  `email` and `pages::Again` has `Login` (UPGRADING). (R34)
+- `rwfw-core` no longer depends on `axum-extra` and `tower-sessions`, and `rwfw-shared` no longer depends on
+  `chrono` and `serde_json`: none of them was used there.
+
+### Fixed
+
+- An SSO identity whose provider confirmed another address no longer counts as confirmed for an account that
+  nobody confirmed: a reset, a confirmation or a sign-in link takes it out with the others. Only an app with
+  `require_verified_email: false` could have one. (R34)
+- A sign-in by password or by SSO under way while a link changes the password or takes the identity out makes
+  no session: it is checked again with the account locked. (R34)
+- An SSO callback counts the session of its browser as it is when the provider answers: one that a link or a reset
+  ended meanwhile no longer links an unconfirmed identity to the account. An account that is changing its email is not
+  linked by the address it leaves.
+- When a provider confirms the email of an account, an unconfirmed identity that someone planted at that same
+  provider goes too. Only an app with `require_verified_email: false` could have one.
+- A link of the account (sign-in, reset, confirmation) asked while its email changes is not sent to the address it
+  leaves.
+- A build without the `postgres` feature no longer warns about dead code in the job queue.
+- The 403 of `require_permission` and the 415 of an `#[input]` body are an error page for a browser, and their
+  JSON has `code` (`forbidden`, `unsupported_media_type`).
+- `require_permission` and `require_auth` of `rwfw_core::auth` can be used as axum middleware: their future was
+  not `Send`.
+- The JSON errors that mod-auth writes itself have `code`, with the same string as `error`.
+
 ## 0.1.0-alpha.33 (2026-12-25)
 
 Authorization by resource (R33, [docs/AUTH.md](docs/AUTH.md)), and messages by locale and error pages (R38,

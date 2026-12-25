@@ -152,6 +152,7 @@ pub(crate) fn status_code(status: u16) -> &'static str {
         405 => "method_not_allowed",
         409 => "conflict",
         413 => "too_large",
+        415 => "unsupported_media_type",
         422 => "validation",
         429 => "rate_limited",
         502 => "bad_gateway",

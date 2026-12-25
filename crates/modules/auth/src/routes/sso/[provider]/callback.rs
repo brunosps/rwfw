@@ -114,8 +114,7 @@ async fn callback(
         }
     };
 
-    let signed_in = session.user().map(|user| user.id);
-    let user_id = match sso::resolve(&state, &identity, provider_config.require_verified_email, signed_in).await {
+    let user_id = match sso::resolve(&state, &identity, provider_config.require_verified_email, session.token()).await {
         Ok(sso::Outcome::SignIn(user_id)) => user_id,
         Ok(sso::Outcome::Refused(refusal)) => {
             tracing::info!(provider = %provider, ?refusal, "SSO sign-in refused");
@@ -135,16 +134,12 @@ async fn callback(
     };
 
     let ttl = config.session_ttl;
-    let token = match rwfw_core::auth::create_session(
-        &state.db,
-        user_id,
-        ttl,
-        Some(&provider),
-        Some(&id_token),
-    )
-    .await
-    {
-        Ok(token) => token,
+    let token = match sso::enter(&state, &identity, &id_token, user_id).await {
+        Ok(Some(token)) => token,
+        Ok(None) => {
+            return Redirect::to(&route!("/auth/login"))
+                .with_error(locale.t(i18n::key!("auth.flash.sso_not_allowed")));
+        }
         Err(error) => {
             tracing::warn!(error = %error, provider = %provider, "Failed to create RWFW session");
             return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.session_failed")));

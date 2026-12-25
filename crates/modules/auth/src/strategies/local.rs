@@ -14,22 +14,18 @@ impl LocalAuthStrategy {
     pub fn verify_password(password: &str, hash: &str) -> anyhow::Result<bool> {
         rwfw_core::auth::verify_password(password, hash)
     }
-}
 
-#[async_trait::async_trait]
-impl AuthStrategy for LocalAuthStrategy {
-    fn name(&self) -> &str {
-        "local"
-    }
-
+    /// [`authenticate`](AuthStrategy::authenticate), with the hash the password matched: whoever
+    /// makes the session checks, with the account locked, that it is still the account's.
+    ///
     /// An email without an account and an account without a password check the password against
     /// [`FAKE_HASH`]: the three cases do the same work and answer the same, so the time of the
     /// answer does not say which emails have an account.
-    async fn authenticate(
+    pub(crate) async fn check(
         &self,
         db: &sea_orm::DatabaseConnection,
         req: &AuthRequest,
-    ) -> Result<AuthResult, AuthError> {
+    ) -> Result<(AuthResult, String), AuthError> {
         let user = crate::repositories::user_repo::UserRepository::new(db.clone())
             .find_by_email(&req.email)
             .await?;
@@ -38,14 +34,33 @@ impl AuthStrategy for LocalAuthStrategy {
             .and_then(|user| user.password_hash.as_deref())
             .unwrap_or(FAKE_HASH);
         let matches = rwfw_core::auth::verify_password_async(&req.password, hash).await?;
-        match user {
-            Some(user) if matches && user.password_hash.is_some() => Ok(AuthResult {
-                user_id: user.id,
-                email: user.email,
-                name: user.name,
-            }),
-            _ => Err(AuthError::InvalidCredentials),
-        }
+        let Some(user) = user.filter(|_| matches) else {
+            return Err(AuthError::InvalidCredentials);
+        };
+        let Some(hash) = user.password_hash else {
+            return Err(AuthError::InvalidCredentials);
+        };
+        let result = AuthResult {
+            user_id: user.id,
+            email: user.email,
+            name: user.name,
+        };
+        Ok((result, hash))
+    }
+}
+
+#[async_trait::async_trait]
+impl AuthStrategy for LocalAuthStrategy {
+    fn name(&self) -> &str {
+        "local"
+    }
+
+    async fn authenticate(
+        &self,
+        db: &sea_orm::DatabaseConnection,
+        req: &AuthRequest,
+    ) -> Result<AuthResult, AuthError> {
+        self.check(db, req).await.map(|(result, _)| result)
     }
 }
 

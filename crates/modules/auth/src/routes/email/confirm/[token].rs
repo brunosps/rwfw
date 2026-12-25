@@ -19,19 +19,16 @@ use rwfw_core::i18n::{self, Locale};
 use rwfw_core::view::{RedirectExt, View};
 use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde_json::json;
-use std::collections::HashMap;
 
 use crate::accounts::{self, Account, Proof};
-use crate::config::{AuthConfig, ConfirmationOn};
+use crate::config::ConfirmationOn;
+use crate::entry::{self, Method};
 use crate::forms::ConfirmInput;
-use crate::limits::{ConfirmCounted, SignIn};
-use crate::pages::{self, Again, Asked, Session};
+use crate::limits::ConfirmCounted;
+use crate::pages::{self, Again, Asked, HOME, Session};
 use crate::tokens::{self, Purpose, Token};
 
 const PURPOSES: &[Purpose] = &[Purpose::Signup, Purpose::EmailConfirmation];
-
-/// Where an account goes once it is made or confirmed.
-const HOME: &str = "/home";
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
     routing::get(get)
@@ -162,46 +159,6 @@ async fn get(
     ))
 }
 
-fn wrong_password(json: bool) -> AppError {
-    let errors = HashMap::from([(
-        "password".to_string(),
-        vec![i18n::key!("auth.errors.invalid_password").to_string()],
-    )]);
-    if json {
-        AppError::Unauthorized("invalid_password".into())
-    } else {
-        AppError::Validation(errors)
-    }
-}
-
-/// Check `password` against `hash`, counted in the sign-in limits of `email`: a wrong one
-/// keeps its slots and leaves the token alive.
-async fn check_password(
-    state: &AppState,
-    ip: &ClientIp,
-    email: &str,
-    password: Option<&str>,
-    hash: &str,
-    json: bool,
-) -> Result<Result<(), Response>, AppError> {
-    let attempt = match SignIn::for_account(state, ip, email).await {
-        Ok(attempt) => attempt,
-        Err(refused) => return Ok(Err(refused)),
-    };
-    let password = password.unwrap_or_default();
-    match rwfw_core::auth::verify_password_async(password, hash).await {
-        Ok(true) => {
-            attempt.succeeded().await;
-            Ok(Ok(()))
-        }
-        Ok(false) => Err(wrong_password(json)),
-        Err(error) => {
-            attempt.undo().await;
-            Err(error)
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn post(
     _on: ConfirmationOn,
@@ -267,7 +224,7 @@ async fn post(
     let account = account.expect("a confirmation token has its account here");
     if let Shown::Password = shown {
         let hash = account.password_hash.clone().unwrap_or_default();
-        if let Err(refused) = check_password(
+        if let Err(refused) = pages::check_password(
             &state,
             &ip,
             &account.email,
@@ -297,7 +254,7 @@ async fn signup(
 ) -> Result<Response, AppError> {
     let hash = token.data_str("password_hash").unwrap_or_default().to_string();
     let name = token.data_str("name").unwrap_or_default().to_string();
-    if let Err(refused) = check_password(
+    if let Err(refused) = pages::check_password(
         state,
         ip,
         &token.email,
@@ -341,8 +298,7 @@ async fn signup(
     let user_id = accounts::insert(&txn, &name, &spent.email, Some(&hash), true)
         .await
         .map_err(AppError::Internal)?;
-    let ttl = AuthConfig::from_state(state).session_ttl;
-    let session = rwfw_core::auth::create_session(&txn, user_id, ttl, None, None)
+    let session = entry::enter(state, &txn, user_id, Method::EmailConfirmation)
         .await
         .map_err(AppError::Internal)?;
     txn.commit().await.map_err(db_error)?;
@@ -395,7 +351,7 @@ async fn confirm(
         locked.id,
         Proof {
             keep_session: keep,
-            keep_provider: None,
+            ..Proof::default()
         },
     )
     .await
@@ -405,14 +361,11 @@ async fn confirm(
         .map_err(AppError::Internal)?;
     let new_session = match keep {
         Some(_) => None,
-        None => {
-            let ttl = AuthConfig::from_state(state).session_ttl;
-            Some(
-                rwfw_core::auth::create_session(&txn, locked.id, ttl, None, None)
-                    .await
-                    .map_err(AppError::Internal)?,
-            )
-        }
+        None => Some(
+            entry::enter(state, &txn, locked.id, Method::EmailConfirmation)
+                .await
+                .map_err(AppError::Internal)?,
+        ),
     };
     txn.commit().await.map_err(db_error)?;
     tracing::info!(user_id = %locked.id, "Email confirmed");

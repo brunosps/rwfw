@@ -20,10 +20,12 @@ pub const LIVE: usize = 3;
 
 /// What a token opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Purpose {
     /// "Forgot your password?", and the end of an undo.
     PasswordReset,
-    /// A link the app sends to set a password.
+    /// A link the app sends to an account it made: it sets the password, or signs in when the
+    /// app has no `password_login`.
     Invite,
     /// A sign-up in `required`: the account is made when the link is opened.
     Signup,
@@ -33,6 +35,8 @@ pub enum Purpose {
     EmailChange,
     /// The undo of a change, to the old address.
     EmailRevert,
+    /// "Send me a link to sign in".
+    Login,
 }
 
 impl Purpose {
@@ -44,6 +48,7 @@ impl Purpose {
             Purpose::EmailConfirmation => "email_confirmation",
             Purpose::EmailChange => "email_change",
             Purpose::EmailRevert => "email_revert",
+            Purpose::Login => "login",
         }
     }
 
@@ -55,6 +60,7 @@ impl Purpose {
             "email_confirmation" => Purpose::EmailConfirmation,
             "email_change" => Purpose::EmailChange,
             "email_revert" => Purpose::EmailRevert,
+            "login" => Purpose::Login,
             _ => return None,
         })
     }
@@ -72,7 +78,7 @@ pub struct Token {
     pub email: String,
     pub email_key: String,
     /// A sign-up's `{name, password_hash}`, a change's `{new_email}`, an undo's
-    /// `{old_email, new_email}`.
+    /// `{old_email, new_email}`, a sign-in's `{return_to}`, an invite's `{from}`.
     pub data: serde_json::Value,
     pub expires_at: DateTime<Utc>,
 }
@@ -284,6 +290,25 @@ pub async fn has_live(
     .is_some())
 }
 
+/// How many live tokens of `purpose` the account has, made after `since` when it is given.
+pub async fn live(
+    db: &impl ConnectionTrait,
+    user_id: Uuid,
+    purpose: Purpose,
+    since: Option<DateTime<Utc>>,
+) -> Result<usize, DbErr> {
+    let purpose_name = purpose.as_str();
+    let now = Sql::now();
+    let since = Sql::time(since.unwrap_or(DateTime::UNIX_EPOCH));
+    Ok(sql!(
+        "SELECT id FROM auth_tokens WHERE user_id = {user_id} AND purpose = {purpose_name} \
+         AND expires_at > {now} AND created_at > {since}"
+    )
+    .all(db)
+    .await?
+    .len())
+}
+
 /// Whether a live undo holds the address `key`: it counts as in use for a sign-up, an SSO
 /// account, a change and `create_without_password`, so who changed the email cannot take the
 /// old address to block the undo.
@@ -350,6 +375,7 @@ mod tests {
             Purpose::EmailConfirmation,
             Purpose::EmailChange,
             Purpose::EmailRevert,
+            Purpose::Login,
         ] {
             assert_eq!(Purpose::parse(purpose.as_str()), Some(purpose));
         }

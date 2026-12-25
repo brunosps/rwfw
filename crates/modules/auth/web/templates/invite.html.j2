@@ -1,0 +1,30 @@
+{% extends "layouts/auth.html.j2" %}
+{% block title %}{{ t("auth.invite.title") }}{% endblock %}
+{% block content %}
+{#- An invite that signs in. `shown`: "accept" (one button), or "other" (signed in as someone else, with
+    `message`). `from` is who invites, as the app said it. #}
+<div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
+{% if shown == "other" %}
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.login_link.other_session.title") }}</h2>
+    <p class="text-sm text-slate-600">{{ message }}</p>
+  </div>
+  <form method="post" action="{{ route('/auth/logout') }}" data-turbo="false">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <button type="submit" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.login_link.other_session.sign_out") }}</button>
+  </form>
+{% else %}
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.invite.title") }}</h2>
+    <p class="text-sm text-slate-600">{% if from %}{{ t("auth.invite.from", name=name, from=from) }}{% else %}{{ t("auth.invite.text", name=name) }}{% endif %}</p>
+    <p class="text-sm text-slate-600">{{ t("auth.login_link.open.as", email=email) }}</p>
+  </div>
+  {% if errors.email %}<p class="text-center text-sm text-red-600">{{ errors.email }}</p>{% endif %}
+  <form method="post" action="{{ action }}" data-turbo="false">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="_back" value="{{ action }}">
+    <button type="submit" data-turbo-submits-with="{{ t('auth.login_link.open.submitting') }}" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.invite.submit") }}</button>
+  </form>
+{% endif %}
+</div>
+{% endblock %}

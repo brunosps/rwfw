@@ -27,10 +27,14 @@ pub struct AuthConfig {
     /// `password_login`.
     #[serde(default)]
     pub password_reset: bool,
-    /// The app sends links that set a password (`links::send_invite`). Only with
-    /// `password_login`.
+    /// The app sends links that start an account it made (`links::send_invite`): with
+    /// `password_login` they set its password; without it, and with `login_link`, they sign in.
     #[serde(default)]
     pub invites: bool,
+    /// "Send me a link to sign in": `/auth/link` and its mail. It does not ask for
+    /// `password_login`; an account that signs in only by SSO does not enter by it.
+    #[serde(default)]
+    pub login_link: bool,
     /// `/auth/email/change` and the undo link to the old address. Only with `password_login`.
     #[serde(default)]
     pub email_change: bool,
@@ -40,6 +44,9 @@ pub struct AuthConfig {
     /// Seconds a reset link works: 300 to 86400.
     #[serde(default = "default_password_reset_ttl")]
     pub password_reset_ttl: u64,
+    /// Seconds a sign-in link works: 300 to 3600.
+    #[serde(default = "default_login_link_ttl")]
+    pub login_link_ttl: u64,
     /// Seconds an invite works: 3600 to 604800.
     #[serde(default = "default_invite_ttl")]
     pub invite_ttl: u64,
@@ -68,10 +75,15 @@ pub struct Links {
     pub email_confirmation: Option<String>,
     pub email_change: Option<String>,
     pub email_revert: Option<String>,
+    pub login: Option<String>,
+    /// The invite of an app without `password_login`; with it, the invite goes to
+    /// `password_reset`.
+    pub invite: Option<String>,
 }
 
 /// What a link in a mail opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LinkKind {
     /// The page of a new password: a reset, an invite, the end of an undo.
     PasswordReset,
@@ -79,6 +91,10 @@ pub enum LinkKind {
     EmailConfirmation,
     EmailChange,
     EmailRevert,
+    /// The page that signs in (R34).
+    Login,
+    /// The page that accepts an invite and signs in, without `password_login`.
+    Invite,
 }
 
 impl LinkKind {
@@ -88,6 +104,8 @@ impl LinkKind {
             LinkKind::EmailConfirmation => "email_confirmation",
             LinkKind::EmailChange => "email_change",
             LinkKind::EmailRevert => "email_revert",
+            LinkKind::Login => "login",
+            LinkKind::Invite => "invite",
         }
     }
 
@@ -97,6 +115,8 @@ impl LinkKind {
             LinkKind::EmailConfirmation => "/auth/email/confirm/{token}",
             LinkKind::EmailChange => "/auth/email/change/{token}",
             LinkKind::EmailRevert => "/auth/email/revert/{token}",
+            LinkKind::Login => "/auth/link/{token}",
+            LinkKind::Invite => "/auth/invite/{token}",
         }
     }
 }
@@ -167,8 +187,9 @@ impl AuthConfig {
     }
 
     /// The `auth:` section, or the defaults when there is none: an error when it does not read,
-    /// when a time is out of its range or a link is not valid. `password_reset`, `invites` and
-    /// `email_change` are off without `password_login`.
+    /// when a time is out of its range or a link is not valid. `password_reset` and
+    /// `email_change` are off without `password_login`, and `invites` without it and without
+    /// `login_link`.
     pub fn read(config: &AppConfig) -> anyhow::Result<Self> {
         let mut auth = match config.module_config::<AuthConfig>("auth") {
             Ok(auth) => auth,
@@ -178,6 +199,7 @@ impl AuthConfig {
         auth.email_confirmation = config.email_confirmation()?;
         for (key, value, range) in [
             ("password_reset_ttl", auth.password_reset_ttl, 300..=86_400),
+            ("login_link_ttl", auth.login_link_ttl, 300..=3_600),
             ("invite_ttl", auth.invite_ttl, 3_600..=604_800),
             (
                 "email_confirmation_ttl",
@@ -200,6 +222,8 @@ impl AuthConfig {
             LinkKind::EmailConfirmation,
             LinkKind::EmailChange,
             LinkKind::EmailRevert,
+            LinkKind::Login,
+            LinkKind::Invite,
         ] {
             if let Some(link) = auth.links.get(kind) {
                 check_link(kind, link, production)?;
@@ -207,7 +231,7 @@ impl AuthConfig {
         }
         if !auth.password_login {
             auth.password_reset = false;
-            auth.invites = false;
+            auth.invites &= auth.login_link;
             auth.email_change = false;
         }
         Ok(auth)
@@ -222,7 +246,6 @@ impl AuthConfig {
         {
             for (key, on) in [
                 ("password_reset", raw.password_reset),
-                ("invites", raw.invites),
                 ("email_change", raw.email_change),
             ] {
                 if on.unwrap_or(false) {
@@ -231,11 +254,18 @@ impl AuthConfig {
                     );
                 }
             }
+            if raw.invites.unwrap_or(false) && !auth.login_link {
+                tracing::warn!(
+                    "auth.invites is on, and auth.password_login and auth.login_link are off: \
+                     invites stays off"
+                );
+            }
         }
         if config.env() == "production" && auth.sends_mail() && config.secret_key().is_none() {
             anyhow::bail!(
-                "auth.password_reset, auth.invites, auth.email_confirmation and auth.email_change \
-                 need RWFW_SECRET_KEY in production: it keys the limits of the requests"
+                "auth.password_reset, auth.invites, auth.email_confirmation, auth.email_change \
+                 and auth.login_link need RWFW_SECRET_KEY in production: it keys the limits of \
+                 the requests"
             );
         }
         Ok(())
@@ -243,16 +273,50 @@ impl AuthConfig {
 
     /// Whether any feature that sends mail is on.
     pub fn sends_mail(&self) -> bool {
-        self.password_reset || self.invites || self.email_change || self.confirmation_on()
+        self.password_reset
+            || self.invites
+            || self.email_change
+            || self.login_link
+            || self.confirmation_on()
     }
 
     pub fn confirmation_on(&self) -> bool {
         self.email_confirmation != EmailConfirmation::Off
     }
 
-    /// The page of a new password: the reset, the invite and the end of an undo.
+    /// The page of a new password: the reset, the invite and the end of an undo. Only with
+    /// `password_login`.
     pub fn password_page_on(&self) -> bool {
-        self.password_reset || self.invites || self.email_change
+        self.password_login && (self.password_reset || self.invites || self.email_change)
+    }
+
+    /// The page of an invite that signs in: the invites of an app without `password_login`.
+    pub fn invite_page_on(&self) -> bool {
+        self.invites && !self.password_login
+    }
+
+    /// The providers an account may sign in with now, of the ones it has an identity of.
+    fn signs_in_with(&self, provider: &str) -> bool {
+        self.sso && self.oidc.providers.contains_key(provider)
+    }
+
+    /// The display names of the providers that hold `account` to SSO: it has no password that
+    /// signs in, and an identity whose provider confirmed the email and is on now. Empty when
+    /// nothing holds it. A link never goes past the provider's own block and second factor.
+    pub fn held_by_sso(
+        &self,
+        account: &crate::accounts::Account,
+        identities: &[crate::accounts::Identity],
+    ) -> Vec<String> {
+        if self.password_login && account.has_password() {
+            return Vec::new();
+        }
+        let names: Vec<String> = identities
+            .iter()
+            .filter(|identity| identity.confirms(account) && self.signs_in_with(&identity.provider))
+            .map(|identity| identity.provider.clone())
+            .collect();
+        self.provider_names(&names)
     }
 
     /// The seconds a token of `purpose` works.
@@ -264,6 +328,7 @@ impl AuthConfig {
             Purpose::Signup | Purpose::EmailConfirmation => self.email_confirmation_ttl,
             Purpose::EmailChange => self.email_change_ttl,
             Purpose::EmailRevert => EMAIL_REVERT_TTL,
+            Purpose::Login => self.login_link_ttl,
         }
     }
 
@@ -282,6 +347,8 @@ impl Links {
             LinkKind::EmailConfirmation => self.email_confirmation.as_deref(),
             LinkKind::EmailChange => self.email_change.as_deref(),
             LinkKind::EmailRevert => self.email_revert.as_deref(),
+            LinkKind::Login => self.login.as_deref(),
+            LinkKind::Invite => self.invite.as_deref(),
         }
     }
 }
@@ -311,9 +378,20 @@ struct RawSwitches {
     email_change: Option<bool>,
 }
 
-/// `when` of `auth.password_reset`, `auth.sso_only`.
+/// `when` of `auth.password_reset`.
 pub fn password_reset_on(config: &AppConfig) -> bool {
     AuthConfig::from_config(config).password_reset
+}
+
+/// `when` of `auth.login_link`.
+pub fn login_link_on(config: &AppConfig) -> bool {
+    AuthConfig::from_config(config).login_link
+}
+
+/// `when` of `auth.sso_only`: the reset or the sign-in link, asked for by an account of SSO.
+pub fn sso_only_on(config: &AppConfig) -> bool {
+    let auth = AuthConfig::from_config(config);
+    auth.password_reset || auth.login_link
 }
 
 /// `when` of `auth.invite`.
@@ -321,9 +399,10 @@ pub fn invites_on(config: &AppConfig) -> bool {
     AuthConfig::from_config(config).invites
 }
 
-/// `when` of `auth.password_changed`: the page of a new password exists.
+/// `when` of `auth.password_changed`: a page sets a new password, the one of a link included.
 pub fn password_page_on(config: &AppConfig) -> bool {
-    AuthConfig::from_config(config).password_page_on()
+    let auth = AuthConfig::from_config(config);
+    auth.password_page_on() || (auth.password_login && auth.login_link)
 }
 
 /// `when` of `auth.email_confirmation`.
@@ -345,7 +424,7 @@ pub fn account_exists_on(config: &AppConfig) -> bool {
 /// `when` of the job `auth.link_request`: a feature whose requests go by the worker.
 pub fn any_mail_on(config: &AppConfig) -> bool {
     let auth = AuthConfig::from_config(config);
-    auth.password_reset || auth.confirmation_on() || auth.email_change
+    auth.password_reset || auth.login_link || auth.confirmation_on() || auth.email_change
 }
 
 impl Default for AuthConfig {
@@ -357,9 +436,11 @@ impl Default for AuthConfig {
             sso: true,
             password_reset: false,
             invites: false,
+            login_link: false,
             email_change: false,
             password_reset_for_sso: false,
             password_reset_ttl: default_password_reset_ttl(),
+            login_link_ttl: default_login_link_ttl(),
             invite_ttl: default_invite_ttl(),
             email_confirmation_ttl: default_email_confirmation_ttl(),
             email_change_ttl: default_email_change_ttl(),
@@ -442,6 +523,10 @@ fn enabled() -> bool {
 
 fn default_password_reset_ttl() -> u64 {
     3_600
+}
+
+fn default_login_link_ttl() -> u64 {
+    900
 }
 
 fn default_invite_ttl() -> u64 {
@@ -540,6 +625,16 @@ feature_on!(
     /// `/auth/password/forgot`: `auth.password_reset`.
     PasswordResetOn,
     |config| config.password_reset
+);
+feature_on!(
+    /// `/auth/link` and `/auth/link/{token}`: `auth.login_link`.
+    LoginLinkOn,
+    |config| config.login_link
+);
+feature_on!(
+    /// `/auth/invite/{token}`: `auth.invites` without `auth.password_login`.
+    InvitePageOn,
+    |config| config.invite_page_on()
 );
 feature_on!(
     /// The page of a new password: the reset, the invite or the end of an undo.
@@ -684,5 +779,137 @@ mod tests {
         assert_eq!(auth.login_providers().len(), 1);
         auth.sso = false;
         assert!(auth.login_providers().is_empty());
+    }
+
+    #[test]
+    fn o_prazo_do_link_de_login_vai_de_300_a_3600_e_o_padrao_e_900() {
+        assert_eq!(AuthConfig::read(&config()).unwrap().login_link_ttl, 900);
+        let with = |ttl: i64| {
+            AuthConfig::read(&config().with_override("auth.login_link_ttl", ttl).unwrap())
+        };
+        for ttl in [299, 3_601] {
+            assert_eq!(
+                with(ttl).unwrap_err().to_string(),
+                format!("auth.login_link_ttl is {ttl}: it goes from 300 to 3600 seconds")
+            );
+        }
+        for ttl in [300, 3_600] {
+            assert_eq!(with(ttl).unwrap().login_link_ttl, ttl as u64);
+        }
+    }
+
+    #[test]
+    fn invites_pede_senha_ou_link_de_login_e_cada_um_tem_a_sua_pagina() {
+        let with = |password_login: bool, login_link: bool| {
+            let config = config()
+                .with_override("auth.invites", true)
+                .and_then(|c| c.with_override("auth.password_login", password_login))
+                .and_then(|c| c.with_override("auth.login_link", login_link))
+                .unwrap();
+            assert!(AuthConfig::check(&config).is_ok());
+            AuthConfig::read(&config).unwrap()
+        };
+        for login_link in [false, true] {
+            let auth = with(true, login_link);
+            assert!(auth.invites && auth.password_page_on());
+            assert!(!auth.invite_page_on());
+        }
+        let auth = with(false, true);
+        assert!(auth.invites && auth.invite_page_on());
+        assert!(!auth.password_page_on());
+        let auth = with(false, false);
+        assert!(!auth.invites && !auth.invite_page_on() && !auth.password_page_on());
+    }
+
+    #[test]
+    fn os_links_de_login_e_de_convite_seguem_a_mesma_regra() {
+        for (key, kind, default) in [
+            ("auth.links.login", LinkKind::Login, "/auth/link/abc"),
+            ("auth.links.invite", LinkKind::Invite, "/auth/invite/abc"),
+        ] {
+            let with = |link: &str| AuthConfig::read(&config().with_override(key, link).unwrap());
+            assert_eq!(
+                AuthConfig::read(&config()).unwrap().link(kind, "abc"),
+                default
+            );
+            assert_eq!(
+                with("/go?t={token}").unwrap().link(kind, "abc"),
+                "/go?t=abc"
+            );
+            assert!(with("https://app.example.com/g/{token}").is_ok());
+            assert_eq!(
+                with("/go").unwrap_err().to_string(),
+                format!("{key} is `/go`: it carries `{{token}}` exactly once")
+            );
+            assert!(with("/a/{token}/{token}").is_err());
+            assert!(with("//evil.example/{token}").is_err());
+            assert!(with("javascript:{token}").is_err());
+        }
+    }
+
+    #[test]
+    fn so_o_link_de_login_ja_manda_email() {
+        let config = config().with_override("auth.login_link", true).unwrap();
+        assert!(AuthConfig::read(&config).unwrap().sends_mail());
+    }
+
+    #[test]
+    fn a_conta_so_de_sso_e_a_que_nao_tem_senha_que_sirva() {
+        let provider = OidcProviderConfig {
+            provider: "oidc".into(),
+            display_name: Some("Acme".into()),
+            issuer_url: "https://idp.test".into(),
+            client_id_env: "ID".into(),
+            client_secret_env: "SECRET".into(),
+            scopes: default_scopes(),
+            require_verified_email: true,
+        };
+        let mut auth = AuthConfig::default();
+        auth.oidc.providers.insert("acme".into(), provider);
+        let account = |password: bool| crate::accounts::Account {
+            id: uuid::Uuid::nil(),
+            name: "Ana".into(),
+            email: "ana@example.com".into(),
+            password_hash: password.then(|| "hash".into()),
+            verified: true,
+        };
+        let identity = |provider: &str, email_verified: bool| crate::accounts::Identity {
+            id: uuid::Uuid::nil(),
+            provider: provider.into(),
+            email: Some("ana@example.com".into()),
+            email_verified,
+        };
+        let confirmed = [identity("acme", true)];
+
+        for (password_login, password, held) in [
+            (true, true, false),
+            (true, false, true),
+            (false, true, true),
+            (false, false, true),
+        ] {
+            auth.password_login = password_login;
+            assert_eq!(
+                !auth.held_by_sso(&account(password), &confirmed).is_empty(),
+                held,
+                "password_login {password_login}, password {password}"
+            );
+        }
+        assert_eq!(auth.held_by_sso(&account(false), &confirmed), ["Acme"]);
+        for other in [identity("acme", false), identity("gone", true)] {
+            assert!(auth.held_by_sso(&account(false), &[other]).is_empty());
+        }
+        assert!(auth.held_by_sso(&account(false), &[]).is_empty());
+
+        // The provider confirmed another address: it holds only an account that has the mark.
+        let mut elsewhere = identity("acme", true);
+        elsewhere.email = Some("stranger@example.com".into());
+        let mut unproved = account(false);
+        assert_eq!(auth.held_by_sso(&unproved, &[elsewhere.clone()]), ["Acme"]);
+        unproved.verified = false;
+        assert!(auth.held_by_sso(&unproved, &[elsewhere]).is_empty());
+        assert_eq!(auth.held_by_sso(&unproved, &confirmed), ["Acme"]);
+
+        auth.sso = false;
+        assert!(auth.held_by_sso(&account(false), &confirmed).is_empty());
     }
 }

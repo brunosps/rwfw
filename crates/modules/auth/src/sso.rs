@@ -8,12 +8,15 @@ use axum::http::HeaderMap;
 use rwfw_core::app::AppState;
 use rwfw_core::auth::email_key;
 use rwfw_core::i18n::{self, Locale};
+use rwfw_core::sql::{Sql, sql};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, Set,
+    TransactionTrait,
 };
 use uuid::Uuid;
 
 use crate::accounts::{self, Account, Proof};
+use crate::entry::{self, Method};
 use crate::models::oauth_identity::{
     ActiveModel as IdentityActiveModel, Column as IdentityColumn, Entity as IdentityEntity,
 };
@@ -134,13 +137,14 @@ impl Refusal {
 }
 
 /// Resolve the identity to an account, in a transaction with the email's key locked.
-/// `signed_in` is the account of the callback's session (a pending one included), never a datum
-/// kept at the start.
+/// `session` is the token of the callback's session (a pending one included), never a datum kept at
+/// the start. It is read again with the account locked: a link that proved the mailbox while the
+/// provider answered signed it out.
 pub async fn resolve(
     state: &AppState,
     identity: &ExternalIdentity,
     require_verified_email: bool,
-    signed_in: Option<Uuid>,
+    session: Option<&str>,
 ) -> anyhow::Result<Outcome> {
     let password_login = crate::config::AuthConfig::from_state(state).password_login;
     let key = email_key(&identity.email);
@@ -154,15 +158,16 @@ pub async fn resolve(
         .await?;
     if let Some(existing) = existing {
         let user_id = existing.user_id;
+        // Before the identity's row, as every flow that takes both.
+        let Some(account) = accounts::lock(&txn, user_id).await? else {
+            anyhow::bail!("the identity's account is gone");
+        };
         let mut active: IdentityActiveModel = existing.into();
         active.email = Set(Some(identity.email.clone()));
         active.email_verified = Set(identity.email_verified);
         active.claims = Set(identity.claims.clone());
         active.updated_at = Set(rwfw_core::clock::now().fixed_offset());
         active.update(&txn).await?;
-        let Some(account) = accounts::lock(&txn, user_id).await? else {
-            anyhow::bail!("the identity's account is gone");
-        };
         // The path of the SSO-only accounts made before the mark existed: the provider confirms
         // the account's own email, and no password could be someone else's.
         if identity.email_verified
@@ -188,7 +193,10 @@ pub async fn resolve(
     let account_id = match ids.as_slice() {
         [] => None,
         [one] => Some(*one),
-        many => match signed_in.filter(|id| many.contains(id)) {
+        many => match signed_in(&txn, session)
+            .await?
+            .filter(|id| many.contains(id))
+        {
             Some(id) => Some(id),
             None => return Ok(Outcome::Refused(Refusal::UsualMethod)),
         },
@@ -212,7 +220,11 @@ pub async fn resolve(
     let Some(account) = accounts::lock(&txn, account_id).await? else {
         anyhow::bail!("the account went away");
     };
-    let here = signed_in == Some(account.id);
+    if account.email_key() != key {
+        // It left this address while the lock waited.
+        return Ok(Outcome::Refused(Refusal::UsualMethod));
+    }
+    let here = signed_in(&txn, session).await? == Some(account.id);
     let marks = if !identity.email_verified {
         if !here {
             return Ok(Outcome::Refused(Refusal::UsualMethod));
@@ -235,23 +247,56 @@ pub async fn resolve(
     Ok(Outcome::SignIn(account.id))
 }
 
+/// The account of the session `token`, as the database has it now.
+async fn signed_in(db: &impl ConnectionTrait, token: Option<&str>) -> Result<Option<Uuid>, DbErr> {
+    let Some(token) = token else {
+        return Ok(None);
+    };
+    let (hash, now) = (rwfw_core::auth::session_token_hash(token), Sql::now());
+    sql!("SELECT user_id FROM auth_sessions WHERE token = {hash} AND expires_at > {now}")
+        .optional(db)
+        .await?
+        .map(|row| row.try_get("", "user_id"))
+        .transpose()
+}
+
+/// The session of a resolved identity, with the account locked: `None` when the identity went away
+/// after [`resolve`] (a link proved the mailbox and took it out), which signed every session out.
+pub(crate) async fn enter(
+    state: &AppState,
+    identity: &ExternalIdentity,
+    id_token: &str,
+    user_id: Uuid,
+) -> anyhow::Result<Option<String>> {
+    let txn = state.db.begin().await?;
+    accounts::lock(&txn, user_id).await?;
+    let linked = IdentityEntity::find()
+        .filter(IdentityColumn::Provider.eq(identity.provider.as_str()))
+        .filter(IdentityColumn::Subject.eq(identity.subject.as_str()))
+        .filter(IdentityColumn::UserId.eq(user_id))
+        .one(&txn)
+        .await?;
+    if linked.is_none() {
+        return Ok(None);
+    }
+    let method = Method::Sso {
+        provider: &identity.provider,
+        id_token,
+    };
+    let token = entry::enter(state, &txn, user_id, method).await?;
+    txn.commit().await?;
+    Ok(Some(token))
+}
+
 /// The account proved its mailbox by the provider: the mark, the identities that did not confirm
-/// the email go (but this provider's), the sessions go and the event leaves.
+/// the email go (another one of this provider too), the sessions go and the event leaves.
 async fn mark(
     state: &AppState,
     db: &impl ConnectionTrait,
     account: &Account,
     provider: &str,
 ) -> anyhow::Result<()> {
-    accounts::proved(
-        db,
-        account.id,
-        Proof {
-            keep_session: None,
-            keep_provider: Some(provider),
-        },
-    )
-    .await?;
+    accounts::proved(db, account.id, Proof::default()).await?;
     accounts::sessions_revoked(&state.bus, db, account.id).await?;
     tracing::info!(user_id = %account.id, provider, "Email confirmed by the SSO provider");
     Ok(())

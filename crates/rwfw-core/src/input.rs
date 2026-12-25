@@ -367,11 +367,21 @@ fn read<T: DeserializeOwned>(content_type: Option<&str>, bytes: &[u8]) -> Result
                 }
             })
         }
-        _ => Err((
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            axum::Json(serde_json::json!({ "error": "Expected a form or JSON body" })),
-        )
-            .into_response()),
+        _ => {
+            let response = (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                axum::Json(serde_json::json!({
+                    "error": "Expected a form or JSON body",
+                    "code": "unsupported_media_type",
+                })),
+            )
+                .into_response();
+            Err(crate::error::ErrorInfo::framework(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "unsupported_media_type",
+            )
+            .mark(response))
+        }
     }
 }
 

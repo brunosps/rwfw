@@ -16,6 +16,42 @@ auth:
     unavailable: "Sign-in is not available here."
     no_account: "Don't have an account?"
     register: "Register"
+    by_link: "Send me a link to sign in"
+
+  login_link:
+    request:
+      title: "Sign in with a link"
+      intro: "Type your account's email and we will send you a link to sign in."
+      email: "Email"
+      submitting: "Sending..."
+      submit: "Send me a link"
+      back: "Back to sign in"
+    open:
+      title: "Sign in"
+      as: "You are signing in as {email}."
+      submitting: "Signing in..."
+      submit: "Sign in"
+    password:
+      text: "This account has a password, and its email was never confirmed. Type the password to go on."
+      current: "Password"
+    new_password:
+      title: "Don't know the password?"
+      text: "Choose a new one. It takes the place of the old password, and signs out every device."
+      password: "New password"
+      confirmation: "Confirm the new password"
+      submit: "Change the password and sign in"
+    discard:
+      text: "This account has an old password, and its email was never confirmed. The password no longer signs in here: when you go on, it is removed, and every other device is signed out."
+      submit: "Sign in and remove the old password"
+    other_session:
+      title: "Another account is signed in"
+      sign_out: "Sign out"
+
+  invite:
+    title: "Accept your invite"
+    text: "Hello, {name}. An account was made for you."
+    from: "Hello, {name}. {from} invited you."
+    submit: "Accept and sign in"
 
   register:
     title: "Create Account"
@@ -164,10 +200,19 @@ auth:
         body_text: "Someone asked to reset the password of the account with this email. To choose a new password, open this link. It works for {works_for}:"
         button: "Reset your password"
       ignore: "If you did not ask for this, ignore this email: your password stays as it is."
+    login_link:
+      subject: "Your link to sign in"
+      title: "Your link to sign in"
+      body: "To sign in to {app_title}, open this link. It works once, for {works_for}."
+      body_text: "To sign in to {app_title}, open this link. It works once, for {works_for}:"
+      button: "Sign in"
+      private: "Do not forward this email: whoever opens the link signs in to your account."
+      ignore: "If you did not ask for this, ignore this email."
     sso_only:
       subject: "How you sign in"
       title: "How you sign in"
       body: "Someone asked to reset the password of the account with this email. The account has no password: you sign in with {providers}."
+      link: "Someone asked for a link to sign in to the account with this email. The account signs in with {providers}, not with a link."
       button: "Sign in"
       sign_in_at: "Sign in at {url}"
       ignore: "If you did not ask for this, ignore this email."
@@ -185,6 +230,13 @@ auth:
       body_text: "Hello, {name}. An account on {app_title} was made for you. To start, choose your password. The link works for {works_for}:"
       button: "Set your password"
       ignore: "If you were not expecting this, ignore this email."
+      enter:
+        subject: "Your invite to {app_title}"
+        title: "Your invite to {app_title}"
+        from: "{from} invited you."
+        body: "Hello, {name}. An account on {app_title} was made for you. To accept and sign in, open this link. It works once, for {works_for}."
+        body_text: "Hello, {name}. An account on {app_title} was made for you. To accept and sign in, open this link. It works once, for {works_for}:"
+        button: "Accept the invite"
     email_confirmation:
       signup:
         subject: "Finish signing up"
@@ -253,6 +305,9 @@ auth:
     reset_sent: "If an account uses this email, we sent a link to reset its password. The link works for {works_for}."
     password_changed: "Your password was changed. Sign in with the new one."
     password_set: "Your password is set. Sign in with it."
+    password_replaced: "Your new password is set, and you are signed in."
+    password_removed: "You are signed in, and the old password was removed."
+    login_link_sent: "If an account uses this email, we sent a link to sign in. If you asked a moment ago, use the last email. The link works for {works_for}."
     sign_in_then_open: "Sign in, then open the link again."
     email_is_now: "Your email is now {email}."
     change_link_sent: "We sent a link to the new address. The change happens when you open it."
@@ -301,6 +356,10 @@ auth:
       wait: "Too many link requests. Try again in {wait}."
       no_wait: "Too many link requests."
       unavailable: "Sending links is temporarily unavailable. Try again in a moment."
+    link:
+      wait: "Too many link requests. Try again in {wait}."
+      no_wait: "Too many link requests."
+      unavailable: "Sending links is temporarily unavailable. Try again in a moment."
     change:
       wait: "Too many email change requests. Try again in {wait}."
       no_wait: "Too many email change requests."
@@ -325,3 +384,4 @@ auth:
       change: "You are signed in as {email}. Sign out to change the other account's email."
       create: "You are signed in as {email}. Sign out to create another account."
       confirm: "You are signed in as {email}. Sign out to confirm the other account."
+      link: "You are signed in as {email}, and this link is for {account}. Sign out, then open the link again."

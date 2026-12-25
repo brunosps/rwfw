@@ -1,7 +1,7 @@
 {% extends "rwfw/mail/layout.txt.j2" %}
 {% block content %}{{ t("auth.mail.sso_only.title") }}
 
-{{ t("auth.mail.sso_only.body", providers=providers) }}
+{% if link %}{{ t("auth.mail.sso_only.link", providers=providers) }}{% else %}{{ t("auth.mail.sso_only.body", providers=providers) }}{% endif %}
 
 {{ t("auth.mail.sso_only.sign_in_at", url=route('/auth/login')) }}
 

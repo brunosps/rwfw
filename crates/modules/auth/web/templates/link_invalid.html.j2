@@ -1,7 +1,7 @@
 {% extends "layouts/auth.html.j2" %}
 {% block title %}{{ t("auth.link.invalid.title") }}{% endblock %}
 {% block content %}
-{#- `again`: "reset", "confirmation" or empty, the way to ask for another link. #}
+{#- `again`: "reset", "confirmation", "login" or empty, the way to ask for another link. #}
 <div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
   <div class="space-y-1 text-center">
     <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.link.invalid.title") }}</h2>
@@ -10,7 +10,7 @@
   <p class="text-center text-sm text-slate-600">
     <a href="{{ route('/auth/login') }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">{{ t("auth.link.invalid.sign_in") }}</a>
     {% if again == "reset" %} · <a href="{{ route('/auth/password/forgot') }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">{{ t("auth.link.invalid.again") }}</a>{% endif %}
-    {% if again == "confirmation" %} · <a href="{{ route('/auth/email/pending') }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">{{ t("auth.link.invalid.again") }}</a>{% endif %}
+    {% if again == "confirmation" %} · <a href="{{ route('/auth/email/pending') }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">{{ t("auth.link.invalid.again") }}</a>{% endif %}{% if again == "login" %} · <a href="{{ route('/auth/link') }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">{{ t("auth.link.invalid.again") }}</a>{% endif %}
   </p>
 </div>
 {% endblock %}

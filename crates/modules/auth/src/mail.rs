@@ -1,4 +1,4 @@
-//! The mails of mod-auth (R22a): nine Mailables, each on when its feature is on in the app's
+//! The mails of mod-auth (R22a, R34): ten Mailables, each on when its feature is on in the app's
 //! config. All are sensitive and run unscoped: the sign-in tables belong to no tenant.
 //!
 //! - A mail with a link carries the token in its data, which leave the job's row when it ends;
@@ -147,18 +147,64 @@ impl Mailable for PasswordReset {
     }
 }
 
-/// To an account that signs in only by SSO and asked to reset a password it does not have.
+/// "Sign in": the link of "Send me a link to sign in" (`auth.login_link`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoginLink {
+    pub to: Address,
+    pub token: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[mailable(
+    name = "auth.login_link",
+    unscoped = "the sign-in tables belong to no tenant",
+    when = crate::config::login_link_on
+)]
+impl Mailable for LoginLink {
+    fn envelope(&self) -> Envelope {
+        Envelope::to(self.to.clone()).subject("Your link to sign in")
+    }
+
+    async fn context(&self, ctx: &mut MailContext) -> Result<Value, MailError> {
+        let link = AuthConfig::from_state(ctx.state()).link(LinkKind::Login, &self.token);
+        let left = left(ctx, self.expires_at);
+        Ok(context! {
+            link,
+            works_for => left.text,
+            works_for_count => left.count,
+            works_for_unit => left.unit,
+        })
+    }
+
+    fn preview() -> Self {
+        LoginLink {
+            to: example(),
+            token: example_token(),
+            expires_at: example_expiry(900),
+        }
+    }
+
+    async fn failed(self, ctx: &MailContext, _failure: MailFailure) -> Result<(), MailError> {
+        forget(ctx, &self.token).await
+    }
+}
+
+/// To an account that signs in only by SSO and asked to reset a password it does not have, or for
+/// a link to sign in (`link`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SsoOnly {
     pub to: Address,
     /// The display names of its providers.
     pub providers: Vec<String>,
+    /// Asked for a link to sign in, not for a reset.
+    #[serde(default)]
+    pub link: bool,
 }
 
 #[mailable(
     name = "auth.sso_only",
     unscoped = "the sign-in tables belong to no tenant",
-    when = crate::config::password_reset_on
+    when = crate::config::sso_only_on
 )]
 impl Mailable for SsoOnly {
     fn envelope(&self) -> Envelope {
@@ -166,13 +212,14 @@ impl Mailable for SsoOnly {
     }
 
     async fn context(&self, ctx: &mut MailContext) -> Result<Value, MailError> {
-        Ok(context! { providers => either(ctx, &self.providers) })
+        Ok(context! { providers => either(ctx, &self.providers), link => self.link })
     }
 
     fn preview() -> Self {
         SsoOnly {
             to: example(),
             providers: vec!["Google".to_string()],
+            link: false,
         }
     }
 }
@@ -207,13 +254,19 @@ impl Mailable for PasswordChanged {
     }
 }
 
-/// The link the app sends to set a password (`links::send_invite`), with the name it gave.
+/// The link the app sends to an account it made (`links::send_invite`), with the name it gave: to
+/// set a password, or to sign in (`signs_in`) in an app without `password_login`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Invite {
     pub to: Address,
     pub name: String,
     pub token: String,
     pub expires_at: DateTime<Utc>,
+    #[serde(default)]
+    pub signs_in: bool,
+    /// Who invites, as the app says it (`links::send_invite_from`).
+    #[serde(default)]
+    pub from: Option<String>,
 }
 
 #[mailable(
@@ -223,14 +276,26 @@ pub struct Invite {
 )]
 impl Mailable for Invite {
     fn envelope(&self) -> Envelope {
-        Envelope::to(self.to.clone()).subject("Set your password")
+        let subject = if self.signs_in {
+            "Your invite"
+        } else {
+            "Set your password"
+        };
+        Envelope::to(self.to.clone()).subject(subject)
     }
 
     async fn context(&self, ctx: &mut MailContext) -> Result<Value, MailError> {
-        let link = AuthConfig::from_state(ctx.state()).link(LinkKind::PasswordReset, &self.token);
+        let kind = if self.signs_in {
+            LinkKind::Invite
+        } else {
+            LinkKind::PasswordReset
+        };
+        let link = AuthConfig::from_state(ctx.state()).link(kind, &self.token);
         let left = left(ctx, self.expires_at);
         Ok(context! {
             name => self.name,
+            signs_in => self.signs_in,
+            from => self.from,
             link,
             works_for => left.text,
             works_for_count => left.count,
@@ -244,6 +309,8 @@ impl Mailable for Invite {
             name: "Ana".to_string(),
             token: example_token(),
             expires_at: example_expiry(259_200),
+            signs_in: false,
+            from: None,
         }
     }
 

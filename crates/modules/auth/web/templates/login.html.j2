@@ -1,7 +1,7 @@
 {% extends "layouts/auth.html.j2" %}
 {% block title %}{{ t("auth.login.title") }}{% endblock %}
 {% block content %}
-{#- `passwordLogin`, `passwordReset`, `registration` and `ssoProviders` follow the `auth:` config. #}
+{#- `passwordLogin`, `passwordReset`, `registration`, `loginLink` and `ssoProviders` follow the `auth:` config. #}
 {% set password_login = passwordLogin | default(true) %}
 <div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
   <div class="space-y-1 text-center">
@@ -51,6 +51,20 @@
 
     <button type="submit" data-turbo-submits-with="{{ t('auth.login.submitting') }}"
             class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.login.submit") }}</button>
+  </form>{% if loginLink %}
+  <p class="text-center text-sm"><a href="{{ route('/auth/link', return_to=return_to) }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">{{ t("auth.login.by_link") }}</a></p>{% endif %}
+  {% elif loginLink %}
+  <form method="post" action="{{ route('/auth/link') }}" data-turbo="false" class="space-y-6">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
+    <div>
+      <label for="email" class="block text-sm font-medium text-slate-700">{{ t("auth.login.email") }}</label>
+      <input id="email" name="email" type="email" autocomplete="email" value="{{ old.email | default('') }}"
+             class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 shadow-sm transition placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20" required>
+      {% if errors.email %}<p class="mt-1.5 text-sm text-red-600">{{ errors.email }}</p>{% endif %}
+    </div>
+    <button type="submit" data-turbo-submits-with="{{ t('auth.login_link.request.submitting') }}"
+            class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.login_link.request.submit") }}</button>
   </form>
   {% elif ssoProviders | length == 0 %}
   <p class="text-center text-sm text-slate-600">{{ t("auth.login.unavailable") }}</p>

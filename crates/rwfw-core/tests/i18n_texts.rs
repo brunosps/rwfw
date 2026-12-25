@@ -187,7 +187,8 @@ impl Module for Accounts {
                 "202612240102",
                 "create_auth_sessions",
                 "CREATE TABLE auth_sessions (token VARCHAR(64) PRIMARY KEY, user_id UUID NOT NULL,
-                     expires_at TIMESTAMPTZ NOT NULL)",
+                     expires_at TIMESTAMPTZ NOT NULL, auth_method TEXT,
+                     authenticated_at TIMESTAMPTZ)",
             ),
             Migration::with_sqlite(
                 "202612240103",
