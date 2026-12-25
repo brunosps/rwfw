@@ -178,7 +178,7 @@ ganharia a marca e a senha do estranho continuaria valendo.
 
 ### Entrada única
 
-- `mod_auth::entry::enter(state, conn, &account, Method, &request)` cria a sessão na senha, no cadastro, no SSO, na
+- `mod_auth::entry::enter(state, conn, user_id, Method)` cria a sessão na senha, no cadastro, no SSO, na
   confirmação de e-mail, no link e no convite. `Method::Sso` leva o provedor e o `id_token`, que o logout usa.
 - `auth_sessions` ganha `auth_method` e `authenticated_at`, que aceitam nulo, e `CurrentUser` os expõe como `Option`. O
   boot confere as duas colunas. O R39 (2FA) entra por aqui.
