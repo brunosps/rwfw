@@ -126,6 +126,10 @@ async fn post(
     accounts::set_password(&txn, account.id, Some(&hash))
         .await
         .map_err(|error| AppError::Internal(error.into()))?;
+    // Before the sessions, as whoever signs out to open a guest's link does.
+    guests::close_account(&txn, account.id)
+        .await
+        .map_err(|error| AppError::Internal(error.into()))?;
     if !account.verified {
         // The link proved the mailbox.
         accounts::proved(&txn, account.id, Proof::default())
@@ -136,9 +140,6 @@ async fn post(
         .await
         .map_err(internal)?;
     tokens::forget_account(&txn, account.id)
-        .await
-        .map_err(|error| AppError::Internal(error.into()))?;
-    guests::close_account(&txn, account.id)
         .await
         .map_err(|error| AppError::Internal(error.into()))?;
     rwfw_core::auth::mark_credentials_changed(&txn, account.id)

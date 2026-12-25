@@ -1311,6 +1311,12 @@ async fn resolve_current_user(
     if extensions.get::<PendingUser>().is_some() {
         return Resolved::Pending;
     }
+    if extensions
+        .get::<crate::authz::guests::GuestOnly>()
+        .is_some()
+    {
+        return Resolved::Nobody;
+    }
     let Some(token) = extract_session_token(headers) else {
         return Resolved::Nobody;
     };

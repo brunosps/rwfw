@@ -17,7 +17,7 @@ use super::Scope;
 use super::resolver::{ErasedResolver, ScopeResolver, user_scope};
 use crate::app::AppState;
 use crate::auth::CurrentUser;
-use crate::authz::guests::GuestAccess;
+use crate::authz::guests::{GuestAccess, GuestOnly};
 use crate::error::AppError;
 use crate::input::Authorize;
 
@@ -146,8 +146,22 @@ pub(crate) async fn resolve(parts: &mut Parts, state: &AppState) -> Result<Scope
         Some(guest) => scope.of_guest(guest.ticket_owner(&state.config)),
         None => scope,
     };
+    if scope.is_guest_only() {
+        GuestOnly::leave_out(&mut parts.extensions);
+    }
     parts.extensions.insert(ResolvedScope(scope.clone()));
     Ok(scope)
+}
+
+/// Resolve the scope before the route asks, and forget it: a layer closer to the handler may still
+/// add what the resolver reads. What stays is who asks, when the scope is only a guest's.
+pub(crate) async fn resolve_ahead(parts: &mut Parts, state: &AppState) -> Result<(), AppError> {
+    let before = parts.extensions.get::<ResolvedScope>().is_some();
+    resolve(parts, state).await?;
+    if !before {
+        parts.extensions.remove::<ResolvedScope>();
+    }
+    Ok(())
 }
 
 /// The request's [`ScopedDb`]: every one of a request shares the same transaction.

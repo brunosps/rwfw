@@ -4,6 +4,8 @@
 //! The model: a trip (roles in a table), a booking (a root that inherits the trip's organizer), its
 //! documents (a child), and an organization with folders for the tenant.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use axum::extract::{Path, Request};
 use axum::middleware::Next;
 use axum::response::Response;
@@ -18,9 +20,10 @@ use rwfw_core::authz::{
 };
 use rwfw_core::config::AppConfig;
 use rwfw_core::error::AppError;
+use rwfw_core::input::Authorize;
 use rwfw_core::migration::{Migration, MigrationReport, run_pending_migrations};
 use rwfw_core::module::Module;
-use rwfw_core::scope::{self, ScopedDb};
+use rwfw_core::scope::{self, Scope, ScopeResolver, ScopedDb};
 use rwfw_core::sql::{Sql, sql};
 use rwfw_core::testing::{TestApp, TestAppBuilder, TestResponse};
 use rwfw_macros::input;
@@ -585,6 +588,43 @@ async fn build_tenant(config: AppConfig) -> anyhow::Result<Router> {
         .await
 }
 
+/// `member`, whose first answer fails while [`FAILS`] says so: a pool with no connection left.
+struct FailsOnce<R>(R);
+
+static FAILS: AtomicBool = AtomicBool::new(false);
+
+impl<R: ScopeResolver> ScopeResolver for FailsOnce<R> {
+    async fn resolve(&self, auth: &mut Authorize<'_>) -> Result<Scope, AppError> {
+        if FAILS.swap(false, Ordering::SeqCst) {
+            return Err(AppError::Internal(anyhow::anyhow!("no connection")));
+        }
+        self.0.resolve(auth).await
+    }
+}
+
+async fn build_failing(config: AppConfig) -> anyhow::Result<Router> {
+    declared(RwfwApp::new(config).module(Box::new(Gs)))
+        .scope(FailsOnce(scope::from_path::<i64>("org").member::<Org>()))
+        .build()
+        .await
+}
+
+/// A resolver of the app that says only the tenant.
+struct OnlyTenant;
+
+impl ScopeResolver for OnlyTenant {
+    async fn resolve(&self, _: &mut Authorize<'_>) -> Result<Scope, AppError> {
+        Ok(Scope::new().tenant(1))
+    }
+}
+
+async fn build_only_tenant(config: AppConfig) -> anyhow::Result<Router> {
+    declared(RwfwApp::new(config).module(Box::new(Gs)))
+        .scope(OnlyTenant)
+        .build()
+        .await
+}
+
 async fn run_migrations(config: &AppConfig) -> anyhow::Result<MigrationReport> {
     let db = rwfw_core::db::connect(config).await?;
     let modules: Vec<Box<dyn Module>> = vec![Box::new(Gs)];
@@ -610,6 +650,24 @@ async fn tenant_app() -> TestApp {
     let app = builder()
         .config("auth.guests", true)
         .boot(build_tenant, run_migrations)
+        .await;
+    seed(&app).await;
+    app
+}
+
+async fn failing_app() -> TestApp {
+    let app = builder()
+        .config("auth.guests", true)
+        .boot(build_failing, run_migrations)
+        .await;
+    seed(&app).await;
+    app
+}
+
+async fn only_tenant_app() -> TestApp {
+    let app = builder()
+        .config("auth.guests", true)
+        .boot(build_only_tenant, run_migrations)
         .await;
     seed(&app).await;
     app
@@ -1147,6 +1205,24 @@ async fn a_grant_does_not_bring_back_the_roles_of_who_is_no_member(app: TestApp)
     assert_eq!(seen, json!([1, 2]));
 }
 
+#[rwfw_macros::test(app = failing_app)]
+async fn a_resolver_that_fails_does_not_let_the_old_roles_in(app: TestApp) {
+    app.grant(CAL, &folder_of(2, "1"), FolderRole::Editor).await;
+    app.guest(&folder_of(1, "1"), FolderRole::Reader).await;
+    FAILS.store(true, Ordering::SeqCst);
+    assert_eq!(status_as(&app, "/gs/org/1/folders/2", CAL).await, 500);
+    assert_eq!(status_as(&app, "/gs/org/1/folders/2", CAL).await, 404);
+}
+
+/// The scope of an app's own resolver may have no user: its accounts are still there.
+#[rwfw_macros::test(app = only_tenant_app)]
+async fn an_account_stays_where_the_resolver_does_not_leave_it_out(app: TestApp) {
+    app.grant(ANA, &folder_of(2, "1"), FolderRole::Reader).await;
+    app.guest(&folder_of(1, "1"), FolderRole::Reader).await;
+    let seen = list(&app, "/gs/org/1/folders", Some(ANA)).await;
+    assert_eq!(seen, json!([1, 2]));
+}
+
 #[rwfw_macros::test(app = tenant_app)]
 async fn a_grant_of_another_tenant_is_refused(app: TestApp) {
     app.guest(&folder_of(1, "1"), FolderRole::Reader).await;
@@ -1208,7 +1284,7 @@ async fn an_access_closed_while_another_opens_does_not_come_along(app: TestApp) 
     let new = token_hash("another-cookie");
 
     let txn = app.db().begin().await.unwrap();
-    let locked = store::lock_to_open(&txn, second.id, Some(&old)).await;
+    let locked = store::lock_to_open(&txn, &second, Some(&old)).await;
     assert_eq!(locked.unwrap().unwrap().id, second.id);
     store::open(&txn, &second, until, &new, Some(&old))
         .await

@@ -388,7 +388,8 @@ impl FromRequestParts<AppState> for View {
             .map(str::to_string);
 
         // The session's user, pending or not, from the extensions shared props put: never the
-        // `auth.user` of the props, which a pending user also fills.
+        // `auth.user` of the props, which a pending user also fills. One left out of a guest's
+        // request is still the session's, which the live page is opened with.
         let admitted = parts
             .extensions
             .get::<crate::auth::CurrentUser>()
@@ -398,6 +399,10 @@ impl FromRequestParts<AppState> for View {
                 .extensions
                 .get::<crate::auth::PendingUser>()
                 .map(|pending| pending.0.id)
+                .or_else(|| {
+                    let left_out = parts.extensions.get::<crate::authz::guests::GuestOnly>();
+                    left_out.map(|account| account.0)
+                })
         });
         let arrived = parts
             .extensions

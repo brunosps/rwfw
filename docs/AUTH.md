@@ -1353,8 +1353,8 @@ The grant keeps the resource's tenant, and the check compares the two. A guest's
 the scope. The tenant comes from the app's resolver: `member::<R>()` lets a guest in on a marked route, by
 a live grant on something of that tenant, and answers 404 elsewhere. An account that is signed in and is no
 member of the tenant is not there for that request: `CurrentUser` is empty, and only the grant answers. A
-resolver of the app reads `auth.grants()` to find the tenant before it reads a row, gives the scope no user
-for whoever is no member, and returns `true` from `ScopeResolver::names_tenant` so that `invite` refuses a
+resolver of the app reads `auth.grants()` to find the tenant before it reads a row, lets the guest in with
+`Scope::new().tenant(id).guest_only()`, which leaves the account out in the same way, and returns `true` from `ScopeResolver::names_tenant` so that `invite` refuses a
 resource without a tenant. The three tables have no RLS, as the other `rwfw_*` tables.
 
 ### Testing

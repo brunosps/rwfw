@@ -101,8 +101,8 @@ impl<'a> Authorize<'a> {
 
     /// What the guest of the request may open, the last link opened first: empty without one, and
     /// on a route without `.guests()` ([`Guests`](crate::authz::Guests)). A scope resolver of the
-    /// app reads it to find the tenant before it reads a row. For an account that is no member it
-    /// gives the tenant and no user: only the grant answers then.
+    /// app reads it to find the tenant before it reads a row, and lets the guest in with
+    /// [`Scope::guest_only`](crate::scope::Scope::guest_only).
     pub fn grants(&self) -> &[crate::authz::Grant] {
         self.guest()
             .map(|guest| guest.grants.as_slice())

@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use axum::Router;
 use axum::extract::{MatchedPath, OriginalUri, Request, State};
 use axum::http::header::CACHE_CONTROL;
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -377,7 +378,11 @@ async fn guests_middleware(
         request.extensions_mut().insert(access.clone());
         request.extensions_mut().insert(checked.clone());
         if request.extensions().get::<CurrentUser>().is_some() {
-            request = without_a_stranger(request, &state).await;
+            let (mut parts, body) = request.into_parts();
+            if let Some(failed) = leave_strangers_out(&mut parts, &state).await {
+                return failed;
+            }
+            request = Request::from_parts(parts, body);
         }
     }
     let mode = request
@@ -421,16 +426,28 @@ async fn guests_middleware(
     response
 }
 
-/// An account that is no member of the tenant came in by the guest's grant: it is not there for this
-/// request, or a role it still has in the tenant would answer again. The scope tells, with a tenant
-/// and no user. A resolver that refuses does it again when the route asks for the scope.
-async fn without_a_stranger(request: Request, state: &AppState) -> Request {
-    let (mut parts, body) = request.into_parts();
-    let scope = crate::scope::resolve(&mut parts, state).await;
-    if scope.is_ok_and(|scope| scope.tenant_id().is_some() && scope.user_id().is_none()) {
-        parts.extensions.remove::<CurrentUser>();
+/// The request is only a guest's ([`Scope::guest_only`](crate::scope::Scope::guest_only)): the
+/// account of the session, with this id, is no member of the tenant and is not there. A request
+/// extension, so that nothing reads it from the session's cookie again.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct GuestOnly(pub Uuid);
+
+impl GuestOnly {
+    pub(crate) fn leave_out(extensions: &mut axum::http::Extensions) {
+        if let Some(user) = extensions.remove::<CurrentUser>() {
+            extensions.insert(GuestOnly(user.id));
+        }
     }
-    Request::from_parts(parts, body)
+}
+
+/// Resolve the scope before the handler reads who is signed in. A resolver that refuses does it
+/// again when the route asks for the scope; one that failed is the answer, since nobody knows
+/// whether the account is a member.
+async fn leave_strangers_out(parts: &mut Parts, state: &AppState) -> Option<Response> {
+    let error = crate::scope::resolve_ahead(parts, state).await.err()?;
+    let response = error.into_response();
+    response.status().is_server_error().then_some(response)
 }
 
 /// The 500 of a route that forgot: it names the route only in the tests.

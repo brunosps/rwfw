@@ -32,7 +32,9 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, TransactionTrait};
 use crate::sql::{Sql, sql};
 
 pub use request::{Rollback, ScopedDb};
-pub(crate) use request::{Scoping, resolve, resolved_tenant, scope_middleware, scoped_db};
+pub(crate) use request::{
+    Scoping, resolve, resolve_ahead, resolved_tenant, scope_middleware, scoped_db,
+};
 pub use resolver::{
     Checked, FromHeader, FromPath, FromUser, ScopeResolver, TenantCheck, UserLookup, from_header,
     from_path, from_user,
@@ -61,6 +63,8 @@ pub struct Scope {
     /// Who a guest's upload tickets belong to ([`ticket_owner`](Self::ticket_owner)). It goes
     /// neither to the database nor to a job.
     guest: Option<String>,
+    /// Whoever asks is only the guest ([`guest_only`](Self::guest_only)).
+    guest_only: bool,
 }
 
 impl Scope {
@@ -97,6 +101,16 @@ impl Scope {
     /// The user, as its text.
     pub fn user(mut self, id: impl Display) -> Self {
         self.user = Some(id.to_string());
+        self
+    }
+
+    /// Let whoever asks in by their guest's grant alone (R34): for a resolver of the app whose
+    /// `auth.grants()` has one in the tenant, when nobody is signed in or the account is no member.
+    /// An account that is signed in is then not there for the request, so a role it still has in
+    /// the tenant does not answer.
+    pub fn guest_only(mut self) -> Self {
+        self.guest_only = true;
+        self.user = None;
         self
     }
 
@@ -154,6 +168,10 @@ impl Scope {
     pub(crate) fn of_guest(mut self, owner: String) -> Self {
         self.guest = Some(owner);
         self
+    }
+
+    pub(crate) fn is_guest_only(&self) -> bool {
+        self.guest_only
     }
 
     /// Whose an upload ticket is: the user, else the guest.
@@ -265,6 +283,7 @@ impl fmt::Debug for Scope {
         debug
             .field("tenant", &self.tenant)
             .field("user", &self.user)
+            .field("guest_only", &self.guest_only)
             .field("keys", &self.values.keys().collect::<Vec<_>>())
             .finish()
     }

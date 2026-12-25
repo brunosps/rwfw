@@ -3,6 +3,9 @@
 //!
 //! SQLite by default; Postgres with `RWFW_TEST_DATABASE_URL`.
 
+#[path = "common/race.rs"]
+mod race;
+
 use std::future::IntoFuture;
 use std::sync::Mutex;
 
@@ -18,7 +21,7 @@ use mod_auth::mail::GuestInvite as InviteMail;
 use mod_auth::tokens::{self, Purpose};
 use rwfw_core::app::{AppState, RwfwApp};
 use rwfw_core::auth::{CurrentUser, SESSION_COOKIE};
-use rwfw_core::authz::guests::cookie_name;
+use rwfw_core::authz::guests::{cookie_name, store};
 use rwfw_core::authz::{self, Authz, Grant, Guests, Load, Memberships, Policy, Resource};
 use rwfw_core::config::AppConfig;
 use rwfw_core::error::AppError;
@@ -492,6 +495,57 @@ async fn a_used_link_mails_another_to_the_email_of_the_grant(app: TestApp) {
     open(&app, &link_in(&app, ANA))
         .await
         .assert_redirect(&page_of(&quote));
+}
+
+/// Three links alive are the most also when two requests for another come at once: the second counts
+/// after the first.
+#[rwfw_macros::test(app = guest_app)]
+async fn on_postgres_requests_for_a_link_at_once_are_counted_one_at_a_time(app: TestApp) {
+    if !race::postgres(&app) {
+        return;
+    }
+    let quote = quote(&app).await;
+    let grant = invite(&app, terms(&app, &quote, ANA)).await;
+    let path = link_in(&app, ANA);
+    resend(&app, &grant).await;
+    let txn = app.state().db.begin().await.unwrap();
+    guests::resend(app.state(), &txn, grant.id).await.unwrap();
+    let first = async {
+        race::someone_waits(&app).await;
+        txn.commit().await.unwrap();
+    };
+    let (second, ()) = tokio::join!(again(&app, &path), first);
+    second.assert_redirect(&path);
+    app.jobs().drain().await.assert_all_completed();
+    assert_eq!(mails(&app), 3);
+    assert_eq!(unused_links(&app).await, 3);
+}
+
+/// A reset that closes an access while its browser opens another link: the new cookie does not get
+/// the closed one back.
+#[rwfw_macros::test(app = guest_app)]
+async fn on_postgres_an_access_that_is_closing_does_not_come_along(app: TestApp) {
+    if !race::postgres(&app) {
+        return;
+    }
+    let (first, second) = (quote(&app).await, quote(&app).await);
+    let closing = invite(&app, terms(&app, &first, ANA)).await;
+    open(&app, &link_in(&app, ANA))
+        .await
+        .assert_redirect(&page_of(&first));
+    invite(&app, terms(&app, &second, ANA)).await;
+    let link = link_in(&app, ANA);
+    let txn = app.state().db.begin().await.unwrap();
+    store::close(&txn, &[closing.id]).await.unwrap();
+    let reset = async {
+        race::someone_waits(&app).await;
+        txn.commit().await.unwrap();
+    };
+    let (opened, ()) = tokio::join!(open(&app, &link), reset);
+    opened.assert_redirect(&page_of(&second));
+    app.get(&page_of(&second)).await.assert_ok();
+    let old = app.get(&page_of(&first)).accept_json().await;
+    assert_ne!(old.status().as_u16(), 200);
 }
 
 #[rwfw_macros::test(app = guest_app)]

@@ -574,7 +574,7 @@ pub(crate) async fn open(
     if let Some(user_id) = found.grant.user_id {
         accounts::lock(&txn, user_id).await?;
     }
-    let Some(grant) = store::lock_to_open(&txn, found.grant.id, old.as_deref())
+    let Some(grant) = store::lock_to_open(&txn, &found.grant, old.as_deref())
         .await?
         .filter(Grant::is_live)
     else {

@@ -16,7 +16,7 @@ use axum::http::request::Parts;
 use uuid::Uuid;
 
 use super::check::Cache;
-use super::guests::{Checked, GuestAccess};
+use super::guests::{Checked, GuestAccess, GuestOnly};
 use super::{Authz, Marker, Principal};
 use crate::app::AppState;
 use crate::auth::{CurrentUser, EmailConfirmation, admit_in};
@@ -27,7 +27,9 @@ impl Authz {
     /// tenant is the one of the scope when the request's scope was resolved already.
     pub(crate) fn of_parts(parts: &mut Parts, state: &AppState) -> Authz {
         let guest = parts.extensions.get::<Arc<GuestAccess>>().cloned();
-        let principal = match (parts.extensions.get::<CurrentUser>(), &guest) {
+        let left_out = parts.extensions.get::<GuestOnly>().is_some();
+        let user = parts.extensions.get::<CurrentUser>().filter(|_| !left_out);
+        let principal = match (user, &guest) {
             (Some(user), _) => Principal::user(user),
             (None, Some(guest)) => Principal::Guest(guest.guest()),
             (None, None) => Principal::Anonymous,

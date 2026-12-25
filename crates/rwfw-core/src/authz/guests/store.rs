@@ -187,18 +187,20 @@ pub async fn grant(db: &impl ConnectionTrait, id: Uuid) -> Result<Option<Grant>,
     row.as_ref().map(grant_of).transpose()
 }
 
-/// The grant `id`, locked to be opened in the browser whose cookie is `old`, with the ones that
-/// cookie opened: [`open`] copies those accesses, and one that is closing must not come back.
+/// `grant` read again and locked, to be opened in the browser whose cookie is `old`, with the ones
+/// of the same email that cookie opened: [`open`] copies those accesses, and one that is closing
+/// must not come back.
 pub async fn lock_to_open(
     db: &impl ConnectionTrait,
-    id: Uuid,
+    grant: &Grant,
     old: Option<&str>,
 ) -> Result<Option<Grant>, DbErr> {
+    let (id, key) = (grant.id, grant.email_key());
     let (old, lock) = (old.unwrap_or_default(), for_update(db));
     for row in sql!(
-        "SELECT {COLUMNS:raw} FROM rwfw_grants g WHERE g.id = {id} OR g.id IN \
-         (SELECT s.grant_id FROM rwfw_guest_sessions s WHERE s.token_hash = {old}) \
-         ORDER BY g.id{lock:raw}"
+        "SELECT {COLUMNS:raw} FROM rwfw_grants g WHERE g.id IN (SELECT {id} UNION ALL \
+         SELECT o.id FROM rwfw_guest_sessions s JOIN rwfw_grants o ON o.id = s.grant_id \
+         WHERE s.token_hash = {old} AND o.email_key = {key}) ORDER BY g.id{lock:raw}"
     )
     .all(db)
     .await?

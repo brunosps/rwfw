@@ -328,6 +328,8 @@ Dentro dele, quando há um convidado:
 - `member::<R>()` nega o convidado com 404, salvo numa rota marcada: ali ele passa com uma concessão viva naquele
   tenant. O escopo fica com o tenant e sem usuário, e a exigência de checagem cobre o que a RLS não corta.
 - Um resolver próprio do app lê as concessões por `auth.grants()`, para achar o tenant antes de ler uma linha.
+- Conta conectada que não é membro e passa só pela concessão fica fora do pedido: `member` faz isso sozinho, e o
+  resolver do app diz com `Scope::guest_only()`.
 - As três tabelas não têm RLS, como as outras `rwfw_*`, e entram nas exceções do `tenant_guard`.
 
 ### A conta por trás da concessão

@@ -5,6 +5,7 @@ use axum::{
 };
 use rwfw_core::app::AppState;
 use rwfw_core::auth::{CurrentUser, PendingUser};
+use rwfw_core::authz::guests::GuestOnly;
 use rwfw_macros::route;
 
 /// Auth guard middleware: no session goes to `/auth/login`. In `required`, a user without a
@@ -21,7 +22,10 @@ pub async fn require_auth(
     if request.extensions().get::<PendingUser>().is_some() {
         return rwfw_core::auth::pending_refusal(&path, request.headers(), false);
     }
-    let found = match rwfw_core::auth::extract_session_token(request.headers()) {
+    // In a guest's request the session's account may be no member of the tenant.
+    let left_out = request.extensions().get::<GuestOnly>().is_some();
+    let session = rwfw_core::auth::extract_session_token(request.headers());
+    let found = match session.filter(|_| !left_out) {
         Some(token) => match rwfw_core::auth::find_current_user(&state.db, &token).await {
             Ok(user) => user,
             Err(error) => {

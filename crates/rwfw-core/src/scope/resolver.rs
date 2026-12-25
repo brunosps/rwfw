@@ -22,7 +22,8 @@ use crate::input::Authorize;
 /// Gives the scope of a request: `RwfwApp::new(config).scope(resolver)`. It runs once per
 /// request, the first time something asks for the scope (a [`ScopedDb`](super::ScopedDb), the
 /// [`Scope`] extractor, `auth.db()`), with the same [`Authorize`] that `#[input(authorize)]`
-/// sees.
+/// sees. On a route with `.guests()`, a request with an account and a guest's cookie runs it once
+/// more, before the handler.
 ///
 /// ```ignore
 /// struct Broker;
@@ -234,7 +235,7 @@ where
         }
         let text = tenant.to_string();
         if auth.guest().is_some_and(|guest| guest.enters(&text)) {
-            return Ok(Scope::new().tenant(tenant));
+            return Ok(Scope::new().tenant(tenant).guest_only());
         }
         Err(AppError::NotFound("Not found".into()))
     }
