@@ -1085,7 +1085,7 @@ pub async fn require_permission(
     next: Next,
     permission: &'static str,
 ) -> Response {
-    let user = match resolve_current_user(&state, &request).await {
+    let user = match resolve_current_user(&state, request.extensions(), request.headers()).await {
         Resolved::User(user) => user,
         Resolved::Pending => {
             return pending_refusal(request.uri().path(), request.headers(), false);
@@ -1103,11 +1103,13 @@ pub async fn require_permission(
         return next.run(request).await;
     }
 
-    (
+    let response = (
         axum::http::StatusCode::FORBIDDEN,
-        axum::Json(serde_json::json!({ "error": "Forbidden" })),
+        axum::Json(serde_json::json!({ "error": "Forbidden", "code": "forbidden" })),
     )
-        .into_response()
+        .into_response();
+    crate::error::ErrorInfo::framework(axum::http::StatusCode::FORBIDDEN, "forbidden")
+        .mark(response)
 }
 
 pub async fn require_auth(
@@ -1115,7 +1117,7 @@ pub async fn require_auth(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let user = match resolve_current_user(&state, &request).await {
+    let user = match resolve_current_user(&state, request.extensions(), request.headers()).await {
         Resolved::User(user) => user,
         Resolved::Pending => {
             return pending_refusal(request.uri().path(), request.headers(), false);
@@ -1232,15 +1234,20 @@ enum Resolved {
 }
 
 /// The request's user: from the shared props' extensions, or from the session cookie with the
-/// rule of `auth.email_confirmation`.
-async fn resolve_current_user(state: &crate::app::AppState, request: &Request) -> Resolved {
-    if let Some(user) = request.extensions().get::<CurrentUser>().cloned() {
+/// rule of `auth.email_confirmation`. It takes the parts and not the `Request`: a `&Request` held
+/// across the await is not `Send` (the body is not `Sync`), and a middleware has to be.
+async fn resolve_current_user(
+    state: &crate::app::AppState,
+    extensions: &axum::http::Extensions,
+    headers: &axum::http::HeaderMap,
+) -> Resolved {
+    if let Some(user) = extensions.get::<CurrentUser>().cloned() {
         return Resolved::User(user);
     }
-    if request.extensions().get::<PendingUser>().is_some() {
+    if extensions.get::<PendingUser>().is_some() {
         return Resolved::Pending;
     }
-    let Some(token) = extract_session_token(request.headers()) else {
+    let Some(token) = extract_session_token(headers) else {
         return Resolved::Nobody;
     };
     match find_current_user(&state.db, &token).await {

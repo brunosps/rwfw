@@ -14,6 +14,10 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 ### Fixed
 
 - A build without the `postgres` feature no longer warns about dead code in the job queue.
+- The 403 of `require_permission` and the 415 of an `#[input]` body are an error page for a browser, and their
+  JSON has `code` (`forbidden`, `unsupported_media_type`).
+- `require_permission` and `require_auth` of `rwfw_core::auth` can be used as axum middleware: their future was
+  not `Send`.
 
 ## 0.1.0-alpha.33 (2026-12-25)
 

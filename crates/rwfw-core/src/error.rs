@@ -550,7 +550,7 @@ pub struct ErrorInfo {
 
 impl ErrorInfo {
     /// The mark of an error the framework answers itself (the CSRF check, the body limits,
-    /// `authz.verify: enforce`): its own code, and no sentence, since the page says the catalog's.
+    /// `authz.verify: enforce`, `require_permission`, the 415 of `#[input]`): its own code, and no sentence, since the page says the catalog's.
     pub(crate) fn framework(status: StatusCode, code: &'static str) -> Self {
         ErrorInfo {
             status,
