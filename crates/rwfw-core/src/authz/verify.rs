@@ -4,8 +4,9 @@
 //! puts a [`Marker`] in the request's extensions; every check of the request's
 //! [`Authz`](super::Authz) sets it (`find`, `require`, `require_id`, `can`, `filter`, `skip`, and
 //! the `#[input]` with `anyone`, `can("x")` or `can_on`). After the handler, an answer that
-//! checked nothing is a route that forgot: a 500 in the test harness (and in production with
-//! `authz.verify: enforce`), an `error!` of target `rwfw::authz` elsewhere.
+//! checked nothing is a route that forgot: a 500 that names it in the test harness, an `error!` of
+//! target `rwfw::authz` elsewhere, and with `authz.verify: enforce` also a 500 like any other,
+//! which does not name it.
 //!
 //! Not a forgetting: an answer of status 400 or above, or with [`Refused`] (the `AppError` 4xx,
 //! the login redirect, the pending user's refusal), a 101 or a 304, a HEAD or an OPTIONS, the
@@ -23,6 +24,7 @@ use axum::response::{IntoResponse, Response};
 
 use crate::app::AppState;
 use crate::config::AppConfig;
+use crate::error::ErrorInfo;
 
 /// The routes the log names, at most: a route past it is still checked, but not logged again.
 const MAX_ROUTES_LOGGED: usize = 1000;
@@ -66,10 +68,6 @@ impl VerifyMode {
             test: config.is_test_harness(),
             enforce: config.authz_verify_enforced(),
         }
-    }
-
-    fn is_500(self) -> bool {
-        self.test || self.enforce
     }
 }
 
@@ -145,12 +143,17 @@ async fn verify_middleware(
              or say why it needs none with `authz.skip(\"reason\")`"
         );
     }
-    if mode.is_500() {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("rwfw: {method} {route} answered without authorizing (verify_authorized)"),
-        )
-            .into_response();
+    let status = StatusCode::INTERNAL_SERVER_ERROR;
+    if mode.test {
+        let text =
+            format!("rwfw: {method} {route} answered without authorizing (verify_authorized)");
+        return (status, text).into_response();
+    }
+    if mode.enforce {
+        // Outside the tests the route is only in the log: a browser gets the error page.
+        let body = serde_json::json!({ "error": "Internal server error", "code": "internal" });
+        return ErrorInfo::framework(status, "internal")
+            .mark((status, axum::Json(body)).into_response());
     }
     response
 }
@@ -188,6 +191,7 @@ fn forgot(method: &Method, route: &str, response: &Response) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::AppError;
     use axum::body::Body;
     use axum::http::Request as HttpRequest;
     use axum::routing::{get, post};
@@ -366,8 +370,28 @@ mod tests {
             test: false,
             enforce: true,
         });
-        let (status, _) = call(&strict, Method::GET, "/forgets").await;
+        let (status, body) = call(&strict, Method::GET, "/forgets").await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        // The body of an internal error, without the route.
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+            AppError::Internal(anyhow::anyhow!("x")).parts().1
+        );
+    }
+
+    #[tokio::test]
+    async fn the_500_of_enforce_may_become_a_page_and_the_one_of_the_harness_may_not() {
+        for (test, code) in [(false, Some("internal")), (true, None)] {
+            let app = router(VerifyMode {
+                test,
+                enforce: true,
+            });
+            let request = HttpRequest::get("/forgets").body(Body::empty()).unwrap();
+            let response = app.oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let info = response.extensions().get::<ErrorInfo>();
+            assert_eq!(info.map(|info| &*info.code), code, "test: {test}");
+        }
     }
 
     #[tokio::test]

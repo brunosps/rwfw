@@ -3,7 +3,8 @@
 //! [`layer`] wraps the app's router in `App::assembled()`, inside the host split, so what
 //! `map_router` adds stays inside it and keeps receiving the JSON and the text of before. Of the
 //! answers it sees, two kinds become a page:
-//! - one with [`ErrorInfo`], which `AppError`, the CSRF check and the body limits put on it;
+//! - one with [`ErrorInfo`], which `AppError`, the CSRF check, the body limits and
+//!   `authz.verify: enforce` put on it;
 //! - a 404 or a 405 the router made itself: no body and no `Content-Type`.
 //!
 //! An answer that is already `text/html` is never changed. The page comes from the app's

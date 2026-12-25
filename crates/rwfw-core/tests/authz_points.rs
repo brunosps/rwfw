@@ -760,6 +760,24 @@ impl Job for EditsDoc {
     }
 }
 
+/// Writes what `access.why` says of editing document `doc`, in a job that chose no language.
+#[derive(Debug, Serialize, Deserialize)]
+struct SaysWhyNot {
+    doc: i32,
+}
+
+#[job(name = "az.why")]
+impl Job for SaysWhyNot {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        let authz = ctx.authz().await?;
+        let doc = Doc::load(ctx.db(), self.doc).await?.ok_or_else(not_found)?;
+        let access = authz.access(ctx.db(), &doc).await?;
+        let why = access.why["edit"].clone();
+        SEEN.lock().unwrap().push(("why".into(), why));
+        Ok(())
+    }
+}
+
 fn scoped_to(user: impl std::fmt::Display) -> Scope {
     Scope::new().user(user)
 }
@@ -775,6 +793,25 @@ async fn the_job_checks_as_the_user_of_its_scope_as_they_are_now(app: TestApp) {
         seen("ana"),
         format!("User {{ id: {}, admin: false }}", ana.id)
     );
+}
+
+async fn app_in_portuguese() -> TestApp {
+    TestApp::builder()
+        .config("app.locale", "pt-BR")
+        .boot(build, run_migrations)
+        .await
+}
+
+#[rwfw_macros::test(app = app_in_portuguese)]
+async fn outside_a_request_the_why_not_comes_in_the_locale_of_the_app(app: TestApp) {
+    add_doc(&app, 1, false).await;
+    let ana = UserFactory::new().create(&app).await;
+    add_member(&app, 1, ana.id, "reader").await;
+    app.jobs()
+        .perform(Enqueue::new(SaysWhyNot { doc: 1 }).scope(scoped_to(ana.id)))
+        .await
+        .assert_completed();
+    assert_eq!(seen("why"), "Você não tem permissão para isto.");
 }
 
 #[rwfw_macros::test(app = app)]

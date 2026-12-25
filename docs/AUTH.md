@@ -191,7 +191,7 @@ change of email, a provider that confirmed the email ([SSO.md](SSO.md)) and `rwf
 | Extractor | Takes | Without it |
 |---|---|---|
 | `CurrentUser` | a signed-in user; in `required`, a confirmed one | the login page; a pending user goes to `/auth/email/pending` |
-| `Verified` | a signed-in user with the mark, in any mode | `/auth/email/pending`, or 403 `{"error": "email_not_confirmed"}` in JSON |
+| `Verified` | a signed-in user with the mark, in any mode | `/auth/email/pending`, or 403 `email_not_confirmed` in JSON |
 | `SignedIn` | any signed-in user, pending or not | the login page |
 
 `Verified` in `off` answers 403 without a page to go to: do not use it there. `SignedIn` is for pages a
@@ -202,8 +202,8 @@ not as `CurrentUser`. Everything that reads `CurrentUser` sees nobody, without a
 the rules of `#[input]` (the app's too), `Authorize::user()`, the scope and `ScopedDb`, the limits
 `By::User`, `require_auth` and the app's own code. Only the places that answer a refusal look at the
 pending user and send it to `/auth/email/pending` instead of the login page, or answer 403
-`{"error": "email_not_confirmed"}` to JSON and to live validation. The shared props of the layout carry
-`auth.user.email_verified`.
+`{"error": "email_not_confirmed", "code": "email_not_confirmed"}` to JSON and to live validation. The
+shared props of the layout carry `auth.user.email_verified`.
 
 **A user the app builds itself** (a device token, an API key, `find_user_by_id`) goes through the same
 rule:
@@ -450,7 +450,7 @@ application/json` on a GET), without redirects:
 | `POST /auth/email/change/{token}` | 200 `{"status": "changed", "email"}` | 401, 403, 404, 409 `email_taken` |
 | `GET /auth/email/revert/{token}` | 200 `{"new_email"}`, masked | 404 |
 | `POST /auth/email/revert/{token}` | 200 `{"status": "reverted", "set_password": "<url>"}` | 404, 409 `email_taken`, 429 |
-| any protected route, in `required` | | 403 `{"error": "email_not_confirmed"}` |
+| any protected route, in `required` | | 403 `email_not_confirmed` |
 
 The JSON requests are exempt from CSRF, as the others of the app. That holds because RWFW has no CORS
 layer: a preflight from another origin always fails, so these routes serve **a SPA on the same origin or
@@ -732,8 +732,11 @@ depends on the role goes in the `allows` of a child type, not in `refine_sql`.
 The sentence of a `Denied` goes to the user as it is, on the error page, in the JSON and in `access.why`. An app
 with more than one language takes it from its catalog, in the language of the request:
 `i18n::current().map_or_else(|| "..".into(), |locale| locale.t(i18n::key!("app.project_archived")))`. The
-fallback is for a check outside a request, in a job or a command, where there may be no current locale
-([I18N.md](I18N.md)).
+fallback is for a check with no current locale: in a job, a command or a socket's call
+([I18N.md](I18N.md#outside-a-request)). A `Denied` without a sentence says in `access.why` what a missing
+role says, so give one to every `Denied` that cuts an action the page shows. On the error page, the title and
+the text above the sentence are `errors.<code>.title` and `.text` of the app's catalog, else the ones of the
+status ([I18N.md](I18N.md#error-pages)).
 
 A child has a policy of its own and reads the roles on its parent:
 
@@ -899,6 +902,9 @@ or also a 500 with:
 authz:
   verify: enforce
 ```
+
+That 500 does not name the route, which is in the log: a browser gets the error page and JSON gets the code
+`internal`.
 
 A refusal (status 400 and above, the login redirect), a 101, a 304, a `HEAD`, an `OPTIONS`, the answer of a
 live validation and the framework's own routes are not a forgetting. A public route inside the group says

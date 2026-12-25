@@ -215,16 +215,22 @@ pub(crate) fn login_redirect_to(back: &str) -> Response {
     refused(Redirect::to(&format!("/auth/login?{query}")).into_response())
 }
 
+/// The 403 of a user without a confirmed email, with the body `Authz` gives. It is not the
+/// `AppError`'s whole response: that one carries [`SignInRequired`], which would send a browser to
+/// the confirmation's page, and in `off` there is none.
+fn not_confirmed() -> Response {
+    let (status, body, _) = crate::error::AppError::Unauthenticated { pending: true }.parts();
+    (status, axum::Json(body)).into_response()
+}
+
 /// The answer to a pending user ([`PendingUser`]) where a confirmed one is needed: a 303 to the
-/// confirmation's page, or a 403 `{"error": "email_not_confirmed"}` to a request that wants JSON
-/// (or `json`: a precognitive one). For a guard of the app's own.
+/// confirmation's page, or the 403 `email_not_confirmed` of [`AppError::Unauthenticated`] to a
+/// request that wants JSON (or `json`: a precognitive one). For a guard of the app's own.
+///
+/// [`AppError::Unauthenticated`]: crate::error::AppError::Unauthenticated
 pub fn pending_refusal(path: &str, headers: &axum::http::HeaderMap, json: bool) -> Response {
     refused(if json || crate::flash::wants_json(path, headers) {
-        (
-            axum::http::StatusCode::FORBIDDEN,
-            axum::Json(serde_json::json!({ "error": "email_not_confirmed" })),
-        )
-            .into_response()
+        not_confirmed()
     } else {
         axum::http::Response::builder()
             .status(axum::http::StatusCode::SEE_OTHER)
@@ -299,11 +305,7 @@ where
             return Ok(Verified(user));
         }
         if mode == EmailConfirmation::Off {
-            return Err((
-                axum::http::StatusCode::FORBIDDEN,
-                axum::Json(serde_json::json!({ "error": "email_not_confirmed" })),
-            )
-                .into_response());
+            return Err(not_confirmed());
         }
         Err(pending_refusal(parts.uri.path(), &parts.headers, false))
     }

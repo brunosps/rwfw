@@ -265,7 +265,8 @@ async fn a_user_without_the_mark_is_sent_to_the_pending_page(app: TestApp) {
         .accept_json()
         .await
         .assert_forbidden()
-        .assert_json("/error", "email_not_confirmed");
+        .assert_json("/error", "email_not_confirmed")
+        .assert_json("/code", "email_not_confirmed");
     // The pending page sends nothing on its own, and asks.
     app.get("/auth/email/pending")
         .await

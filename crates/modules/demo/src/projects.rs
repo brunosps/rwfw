@@ -148,7 +148,7 @@ impl Load for Project {
 
 fn archived() -> Denied {
     let key = i18n::key!("demo.projects.is_archived");
-    // A `refine` runs in jobs and commands too, where nobody chose a language.
+    // A `refine` runs in jobs, commands and socket calls too, where nobody chose a language.
     let text = i18n::current().map_or_else(|| "The project is archived.".into(), |l| l.t(key));
     Denied::conflict("project_archived", text)
 }

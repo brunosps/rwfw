@@ -534,8 +534,8 @@ impl IntoResponse for AppError {
 }
 
 /// Response extension on an error answer the error pages may render (`docs/I18N.md`): the
-/// answer of an `AppError`, of the CSRF check and of the body limits. The layer of the error
-/// pages takes it out when it renders the page.
+/// answer of an `AppError`, of the CSRF check, of the body limits and of `authz.verify: enforce`.
+/// The layer of the error pages takes it out when it renders the page.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ErrorInfo {
@@ -549,8 +549,8 @@ pub struct ErrorInfo {
 }
 
 impl ErrorInfo {
-    /// The mark of an error the framework answers itself (the CSRF check, the body limits): its
-    /// own code, and no sentence, since the page says the catalog's.
+    /// The mark of an error the framework answers itself (the CSRF check, the body limits,
+    /// `authz.verify: enforce`): its own code, and no sentence, since the page says the catalog's.
     pub(crate) fn framework(status: StatusCode, code: &'static str) -> Self {
         ErrorInfo {
             status,
@@ -710,6 +710,11 @@ mod tests {
             (AppError::NotFound("x".into()), "not_found"),
             (AppError::Unauthorized("x".into()), "unauthorized"),
             (AppError::Forbidden("x".into()), "forbidden"),
+            (AppError::Unauthenticated { pending: false }, "unauthorized"),
+            (
+                AppError::Unauthenticated { pending: true },
+                "email_not_confirmed",
+            ),
             (AppError::Validation(HashMap::new()), "validation"),
             (AppError::BadRequest("x".into()), "bad_request"),
             (AppError::Conflict("x".into()), "conflict"),
@@ -733,6 +738,16 @@ mod tests {
             (AppError::NotFound("gone".into()), "gone", "not_found"),
             (AppError::Unauthorized("who".into()), "who", "unauthorized"),
             (AppError::Forbidden("no".into()), "no", "forbidden"),
+            (
+                AppError::Unauthenticated { pending: false },
+                "Unauthenticated",
+                "unauthorized",
+            ),
+            (
+                AppError::Unauthenticated { pending: true },
+                "email_not_confirmed",
+                "email_not_confirmed",
+            ),
             (AppError::BadRequest("bad".into()), "bad", "bad_request"),
             (AppError::Conflict("busy".into()), "busy", "conflict"),
             (

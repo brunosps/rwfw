@@ -273,15 +273,16 @@ impl Authz {
     /// the template decides what to show, the barrier is the handler's `find`.
     ///
     /// `why` has a sentence for each action that is not allowed: the `Denied`'s own text when the
-    /// `refine` cut it, the catalog's `rwfw.authz.no_permission`, in the request's language, when
-    /// the role does not allow it.
+    /// `refine` cut it, the catalog's `rwfw.authz.no_permission` when the role does not allow it,
+    /// in the request's language or, outside a request, in `app.locale`.
     pub async fn access<P: Policy>(
         &self,
         db: &impl ConnectionTrait,
         resource: &P,
     ) -> Result<Access, AppError> {
         let roles = self.roles(db, resource).await?;
-        Ok(access_of(&self.principal, resource, roles))
+        let no_permission = || no_permission(&self.state);
+        Ok(access_of(&self.principal, resource, roles, &no_permission))
     }
 
     /// [`access`](Self::access) of each row, in one query for every 500 roots
@@ -293,11 +294,13 @@ impl Authz {
         resources: &[P],
     ) -> Result<HashMap<P::Id, Access>, AppError> {
         let roles = self.roles_many(db, resources).await?;
+        let no_permission = || no_permission(&self.state);
         Ok(resources
             .iter()
             .map(|resource| {
                 let own = roles.get(&resource.id()).cloned().unwrap_or_default();
-                (resource.id(), access_of(&self.principal, resource, own))
+                let access = access_of(&self.principal, resource, own, &no_permission);
+                (resource.id(), access)
             })
             .collect())
     }
@@ -360,19 +363,22 @@ impl Authz {
 }
 
 /// What `access.why` says of an action the role does not allow, when no `Denied` says better:
-/// in the request's language, or this one outside a request.
-const NO_PERMISSION: &str = "You do not have permission for this.";
-
-fn no_permission() -> String {
-    crate::i18n::current().map_or_else(
-        || NO_PERMISSION.to_string(),
-        |locale| locale.t(crate::i18n::key!("rwfw.authz.no_permission")),
-    )
+/// in the request's language, or in `app.locale` outside a request (a job, a socket's call).
+fn no_permission(state: &AppState) -> String {
+    crate::i18n::current()
+        .unwrap_or_else(|| state.default_locale())
+        .t(crate::i18n::key!("rwfw.authz.no_permission"))
 }
 
 /// The `Access` of a resource for the principal with these `roles`: the role of each action (or
-/// the admin, where the type lets it pass) and then the `refine`.
-fn access_of<P: Policy>(principal: &Principal, resource: &P, roles: Vec<P::Role>) -> Access {
+/// the admin, where the type lets it pass) and then the `refine`. `no_permission` is the sentence
+/// of an action the role does not allow, asked for only when there is one.
+fn access_of<P: Policy>(
+    principal: &Principal,
+    resource: &P,
+    roles: Vec<P::Role>,
+    no_permission: &dyn Fn() -> String,
+) -> Access {
     let allowed = |action: P::Action| {
         roles.iter().any(|role| P::allows(*role, action))
             || (principal.is_admin() && P::admin_passes(action))
@@ -382,9 +388,8 @@ fn access_of<P: Policy>(principal: &Principal, resource: &P, roles: Vec<P::Role>
         .filter(|action| allowed(**action))
         .map(|action| action.name())
         .collect();
-    access_with::<P>(principal, resource, roles, |action| {
-        by_role.contains(action.name())
-    })
+    let role_allows = |action: P::Action| by_role.contains(action.name());
+    access_with::<P>(principal, resource, roles, role_allows, no_permission)
 }
 
 /// [`access_of`] with the role's answer given: `role_allows` says whether the roles allow an
@@ -394,6 +399,7 @@ fn access_with<P: Policy>(
     resource: &P,
     roles: Vec<P::Role>,
     role_allows: impl Fn(P::Action) -> bool,
+    no_permission: &dyn Fn() -> String,
 ) -> Access {
     let who = Who::new(principal.clone(), roles);
     let mut access = Access {
@@ -429,6 +435,15 @@ mod tests {
     use super::*;
 
     const ANA: Uuid = Uuid::from_u128(1);
+    const NO_PERMISSION: &str = "no permission";
+
+    fn no_permission() -> String {
+        NO_PERMISSION.to_string()
+    }
+
+    fn access_of<P: Policy>(principal: &Principal, resource: &P, roles: Vec<P::Role>) -> Access {
+        super::access_of(principal, resource, roles, &no_permission)
+    }
 
     fn user(admin: bool) -> Principal {
         Principal::User { id: ANA, admin }
@@ -446,7 +461,6 @@ mod tests {
         assert_eq!(access.can["edit"], false);
         assert!(!access.why.contains_key("view"));
         assert_eq!(access.why["edit"], NO_PERMISSION);
-        assert_eq!(NO_PERMISSION, "You do not have permission for this.");
 
         let access = access_of(
             &user(false),
@@ -537,11 +551,12 @@ mod tests {
     fn a_row_answers_by_what_the_query_gave() {
         // `access_many`: the role's answer comes from `can_many`, the refine from the row.
         let view_only = |action: DocAction| action == DocAction::View;
-        let access = access_with::<Doc>(&user(false), &doc(false), vec![], view_only);
+        let access =
+            access_with::<Doc>(&user(false), &doc(false), vec![], view_only, &no_permission);
         assert_eq!(access.can["view"], true);
         assert_eq!(access.can["edit"], false);
         assert!(access.roles.is_empty());
-        let access = access_with::<Doc>(&user(false), &doc(true), vec![], |_| true);
+        let access = access_with::<Doc>(&user(false), &doc(true), vec![], |_| true, &no_permission);
         assert_eq!(access.why["edit"], "The document is archived.");
     }
 }
