@@ -1890,7 +1890,11 @@ async fn the_flashes_of_the_flows(app: TestApp) {
     let asked = post_html(
         &app,
         "/auth/email/change",
-        &[("email", "ana.new@example.org"), ("password", PASSWORD)],
+        // The password the reset above left.
+        &[
+            ("email", "ana.new@example.org"),
+            ("password", "a-brand-new-one-42"),
+        ],
     )
     .await;
     flashes.add("email_change.asked", &asked);
