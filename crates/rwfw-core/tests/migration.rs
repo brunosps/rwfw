@@ -151,11 +151,11 @@ async fn a_migration_without_a_down_stops_the_whole_rollback(app: TestApp) {
     let db = app.db();
     three_batches(db).await;
 
-    // Fifteen steps reach the framework's flash table, which has no down, past the memberships,
-    // the columns of the shown flash, the chains and batches, the storage, the notifications, the
-    // presence, the mail ledger, the cache and limits, the schedules, the job tables and the
-    // functions of the tenant scope, which have one.
-    let error = migration::rollback(db, &all(), Rollback::Steps(15))
+    // Sixteen steps reach the framework's flash table, which has no down, past the grants, the
+    // memberships, the columns of the shown flash, the chains and batches, the storage, the
+    // notifications, the presence, the mail ledger, the cache and limits, the schedules, the job
+    // tables and the functions of the tenant scope, which have one.
+    let error = migration::rollback(db, &all(), Rollback::Steps(16))
         .await
         .unwrap_err()
         .to_string();
