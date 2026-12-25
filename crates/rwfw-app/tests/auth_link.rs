@@ -684,7 +684,8 @@ async fn without_the_password_sign_in_the_old_password_goes(app: TestApp) {
 async fn a_sign_in_under_way_does_not_outlive_the_change_of_the_password(app: TestApp) {
     let user = unconfirmed_ana(&app).await;
     let new_hash = rwfw_core::auth::hash_password(NEW_PASSWORD).unwrap();
-    let txn = app.db().begin().await.unwrap();
+    // Of the app's own pool: on SQLite its one connection is what the sign-in waits for.
+    let txn = app.state().db.begin().await.unwrap();
     accounts::lock(&txn, user.id).await.unwrap();
     let under_way = tokio::spawn(
         app.post("/auth/login")
