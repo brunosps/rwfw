@@ -85,6 +85,7 @@ pub(crate) enum Inserted {
 #[derive(Debug)]
 pub(crate) enum Conflict {
     /// The session has a tenant, and the job would run with another (or none).
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     Tenant(String),
     /// A job holds the key.
     Holder(i64),

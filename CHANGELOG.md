@@ -11,6 +11,10 @@ git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 - `rwfw-core` no longer depends on `axum-extra` and `tower-sessions`, and `rwfw-shared` no longer depends on
   `chrono` and `serde_json`: none of them was used there.
 
+### Fixed
+
+- A build without the `postgres` feature no longer warns about dead code in the job queue.
+
 ## 0.1.0-alpha.33 (2026-12-25)
 
 Authorization by resource (R33, [docs/AUTH.md](docs/AUTH.md)), and messages by locale and error pages (R38,
