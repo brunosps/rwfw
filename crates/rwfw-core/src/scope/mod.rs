@@ -31,10 +31,10 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, TransactionTrait};
 
 use crate::sql::{Sql, sql};
 
-pub use request::{Rollback, ScopedDb};
 pub(crate) use request::{
-    Scoping, resolve, resolve_ahead, resolved_tenant, scope_middleware, scoped_db,
+    RequestSlot, Scoping, resolve, resolve_ahead, resolved_tenant, scope_middleware, scoped_db,
 };
+pub use request::{Rollback, ScopedDb};
 pub use resolver::{
     Checked, FromHeader, FromPath, FromUser, ScopeResolver, TenantCheck, UserLookup, from_header,
     from_path, from_user,
@@ -170,11 +170,21 @@ impl Scope {
         self
     }
 
+    /// The request is an API token's: in the token's tenant, with nobody as the user. The app's own
+    /// keys stay as its resolver set them.
+    pub(crate) fn of_token(mut self, tenant: Option<&str>, owner: String) -> Self {
+        self.tenant = tenant.map(str::to_string);
+        self.user = None;
+        self.guest = Some(owner);
+        self.guest_only = false;
+        self
+    }
+
     pub(crate) fn is_guest_only(&self) -> bool {
         self.guest_only
     }
 
-    /// Whose an upload ticket is: the user, else the guest.
+    /// Whose an upload ticket is: the user, else the guest or the API token.
     pub(crate) fn ticket_owner(&self) -> Option<&str> {
         self.user.as_deref().or(self.guest.as_deref())
     }

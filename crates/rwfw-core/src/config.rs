@@ -980,6 +980,31 @@ impl AppConfig {
         Ok(streams)
     }
 
+    /// The `api_tokens:` section: the defaults, which are off, when it is absent or null, an error
+    /// naming the key when it does not read, and the ranges of
+    /// [`ApiTokensConfig`](crate::api_tokens::ApiTokensConfig).
+    pub fn api_tokens(&self) -> anyhow::Result<crate::api_tokens::ApiTokensConfig> {
+        use crate::api_tokens::ApiTokensConfig;
+        let value = match self.inner.get::<config::Value>("api_tokens") {
+            Ok(value) if matches!(value.kind, config::ValueKind::Nil) => {
+                return Ok(ApiTokensConfig::default());
+            }
+            Ok(value) => value,
+            Err(config::ConfigError::NotFound(_)) => return Ok(ApiTokensConfig::default()),
+            Err(error) => anyhow::bail!("config `api_tokens` is invalid: {error}"),
+        };
+        let section: ApiTokensConfig =
+            serde_path_to_error::deserialize(value).map_err(|error| {
+                let path = error.path().to_string();
+                anyhow::anyhow!(
+                    "config `api_tokens` is invalid: `{path}`: {}",
+                    error.inner()
+                )
+            })?;
+        section.check()?;
+        Ok(section)
+    }
+
     /// The `notifications:` section: the defaults when it is absent or null, an error naming
     /// the key when it does not read, and the checks of
     /// [`NotificationsConfig`](crate::notifications::NotificationsConfig).

@@ -1,0 +1,15 @@
+# O que as chaves de API dizem (docs/API_TOKENS.md): a um programa, e no formulário que cria uma.
+rwfw:
+  api_tokens:
+    unauthorized: "A chave de API não veio, não vale ou já acabou."
+    insufficient_scope: "A chave de API não pode fazer isto."
+    name_taken: "Já existe outra chave com este nome aqui."
+    name_invalid: "Dê um nome de 1 a 100 caracteres."
+    role_not_allowed: "Você não pode dar este papel a uma chave."
+    days_out_of_range: "A validade vai de 1 a {max} dias."
+    overlap_out_of_range: "O valor antigo pode valer de 1 a {max} horas a mais."
+    too_many: "Já existem {max} chaves ativas aqui. Cancele uma antes."
+    already_rotated: "Esta chave já foi trocada. Recarregue a página."
+    ended: "Esta chave já acabou. Crie outra."
+    not_yours: "Só o dono pode trocar esta chave."
+    session_required: "Entre na sua conta para cuidar das chaves."

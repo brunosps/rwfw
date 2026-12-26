@@ -352,6 +352,7 @@ async fn the_filter_agrees_with_find(app: TestApp) {
         ProjectAction::Comment,
         ProjectAction::Publish,
         ProjectAction::Manage,
+        ProjectAction::Keys,
     ] {
         assert_filter_matches::<Project>(&app, &users, action).await;
     }

@@ -31,6 +31,7 @@ use std::fmt::Debug;
 use axum::http::StatusCode;
 use uuid::Uuid;
 
+use crate::api_tokens::TokenActor;
 use crate::error::AppError;
 use crate::sql::Sql;
 
@@ -42,13 +43,13 @@ pub use check::{Access, Authz, Change};
 pub use guests::{Actor, Grant, Guest, Guests};
 pub use memberships::{Groups, Memberships, TableMemberships};
 pub use rwfw_macros::{AuthzAction as Action, AuthzRole as Role};
-pub(crate) use verify::{Marker, VerifyMode};
+pub(crate) use verify::{Logged, Marker, VerifyMode, broken, forgot, route_of};
 pub use verify::{Refused, VerifyAuthorized};
 
 pub(crate) use check::Registry;
 pub(crate) use memberships::Registration;
 
-/// Who asks: nobody signed in, a user, or a guest. R35 adds the token, with its own roles and reach.
+/// Who asks: nobody signed in, a user, a guest or an API token.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Principal {
@@ -62,6 +63,8 @@ pub enum Principal {
     /// Whoever opened a link in an email, on a route with `.guests()` (R34), and no account is
     /// signed in; in a [`Policy::refine`], also with one, when the grant is what answers.
     Guest(Guest),
+    /// A program with an API token, on a route with `.tokens()` (R35).
+    Token(TokenActor),
 }
 
 impl Principal {
@@ -73,12 +76,12 @@ impl Principal {
         }
     }
 
-    /// The signed-in account. `None` for a guest, whose grant may have an account behind it
-    /// ([`Who::user_id`]).
+    /// The signed-in account. `None` for a guest and for an API token, which may have an account
+    /// behind them ([`Who::user_id`]).
     pub fn user_id(&self) -> Option<Uuid> {
         match self {
             Principal::User { id, .. } => Some(*id),
-            Principal::Anonymous | Principal::Guest(_) => None,
+            Principal::Anonymous | Principal::Guest(_) | Principal::Token(_) => None,
         }
     }
 
@@ -86,6 +89,14 @@ impl Principal {
     pub fn guest(&self) -> Option<&Guest> {
         match self {
             Principal::Guest(guest) => Some(guest),
+            _ => None,
+        }
+    }
+
+    /// The API token, when it is one.
+    pub fn token(&self) -> Option<&TokenActor> {
+        match self {
+            Principal::Token(token) => Some(token),
             _ => None,
         }
     }
@@ -123,6 +134,8 @@ pub trait AuthzId:
     /// The id as `rwfw_memberships.resource_id` keeps it: a `Uuid` without hyphens and in lower
     /// case, an integer in decimal, a `String` as it is.
     fn canonical(&self) -> String;
+    /// The id of a [`canonical`](Self::canonical) text.
+    fn parse_canonical(text: &str) -> Option<Self>;
     /// The id read back from a row.
     fn read(row: &sea_orm::QueryResult, column: &str) -> Result<Self, sea_orm::DbErr>;
     /// The id read back from a row, `None` when the column is `NULL`.
@@ -136,6 +149,9 @@ impl AuthzId for Uuid {
     }
     fn canonical(&self) -> String {
         self.simple().to_string()
+    }
+    fn parse_canonical(text: &str) -> Option<Self> {
+        Uuid::parse_str(text).ok()
     }
     fn read(row: &sea_orm::QueryResult, column: &str) -> Result<Self, sea_orm::DbErr> {
         row.try_get("", column)
@@ -173,6 +189,9 @@ impl AuthzId for i32 {
     fn canonical(&self) -> String {
         self.to_string()
     }
+    fn parse_canonical(text: &str) -> Option<Self> {
+        text.parse().ok()
+    }
     fn read(row: &sea_orm::QueryResult, column: &str) -> Result<Self, sea_orm::DbErr> {
         Self::read_opt(row, column)?.ok_or_else(|| null_id(column))
     }
@@ -195,6 +214,9 @@ impl AuthzId for i64 {
     fn canonical(&self) -> String {
         self.to_string()
     }
+    fn parse_canonical(text: &str) -> Option<Self> {
+        text.parse().ok()
+    }
     fn read(row: &sea_orm::QueryResult, column: &str) -> Result<Self, sea_orm::DbErr> {
         Self::read_opt(row, column)?.ok_or_else(|| null_id(column))
     }
@@ -210,6 +232,9 @@ impl AuthzId for String {
     }
     fn canonical(&self) -> String {
         self.clone()
+    }
+    fn parse_canonical(text: &str) -> Option<Self> {
+        Some(text.to_string())
     }
     fn read(row: &sea_orm::QueryResult, column: &str) -> Result<Self, sea_orm::DbErr> {
         row.try_get("", column)
@@ -274,6 +299,22 @@ pub trait Policy: Resource {
     fn admin_passes(action: Self::Action) -> bool {
         let _ = action;
         false
+    }
+
+    /// Whether an API token (R35) with a role that allows `action` may do it: nothing, until the
+    /// type says so, action by action. The boot refuses an action without [`VIEW`](Policy::VIEW).
+    /// Leave out what gives access to others: inviting, roles, and the tokens themselves.
+    fn token_passes(action: Self::Action) -> bool {
+        let _ = action;
+        false
+    }
+
+    /// The roles that whoever has `creator` gives to a token of the resource besides the ones that
+    /// allow nothing `creator` does not: the exception to "no token stronger than its maker". Only
+    /// for a type without a [`PARENT`](Policy::PARENT).
+    fn token_roles(creator: Self::Role) -> &'static [Self::Role] {
+        let _ = creator;
+        &[]
     }
 
     /// A cut that is not about the role (an archived project, a draft): it runs once the role
@@ -352,13 +393,26 @@ impl<R: Named> Who<R> {
         &self.principal
     }
 
-    /// The account that asks; for a guest, the account behind the grant, when there is one: "who
-    /// wrote it does not approve it" holds through a link too.
+    /// The account that asks; for a guest, the account behind the grant, and for an API token its
+    /// owner, when there is one: "who wrote it does not approve it" holds through them too. `None`
+    /// is not a person: compare it with a column by [`is`](Self::is).
     pub fn user_id(&self) -> Option<Uuid> {
         match &self.principal {
             Principal::Guest(guest) => guest.account,
+            Principal::Token(token) => token.owner,
             principal => principal.user_id(),
         }
+    }
+
+    /// Whether the one who asks is `account`, a column that may be `NULL`. Never true of `None`:
+    /// what a token of the resource wrote has no author, and is not another token's.
+    pub fn is(&self, account: Option<Uuid>) -> bool {
+        account.is_some() && self.user_id() == account
+    }
+
+    /// The API token that asks, when it is one.
+    pub fn token(&self) -> Option<&TokenActor> {
+        self.principal.token()
     }
 
     pub fn is_admin(&self) -> bool {

@@ -49,6 +49,8 @@ use crate::error::AppError;
 pub struct Data {
     state: AppState,
     origin: Result<(), String>,
+    /// It came with an API token, which opens no stream.
+    token: bool,
     since: Option<u64>,
     bucket: Bucket,
 }
@@ -68,6 +70,7 @@ impl FromRequestParts<AppState> for Data {
         Ok(Self {
             state: state.clone(),
             origin: check_origin(state, parts),
+            token: crate::api_tokens::door::has_token(&parts.extensions),
             since,
             bucket,
         })
@@ -219,6 +222,9 @@ impl DataStream<RecheckSet> {
             presence,
             recheck,
         } = self;
+        if data.token {
+            return super::endpoint::refuse_token();
+        }
         let state = &data.state;
         let streams = &state.streams;
         let refuse = |stop, pattern: Option<&str>, detail: &str| {

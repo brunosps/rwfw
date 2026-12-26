@@ -173,8 +173,9 @@ the sensitive counters over; during a rolling deploy with two secrets, a count s
 **Long keys.** An empty key panics. A key above 200 bytes, or one that starts with `#`, is stored as `#` and
 its SHA-256.
 
-**A whole route:** `limits::layer(name, By::Ip)` or `By::User` (the `CurrentUser`'s id; an anonymous request
-counts by its address), for `route_layer`. It counts every request that reaches the route but the live
+**A whole route:** `limits::layer(name, By::Ip)` or `By::User` (the `CurrentUser`'s id, or the API
+token's when the layer comes before `.tokens()`; an anonymous request counts by its address), for
+`route_layer`. It counts every request that reaches the route but the live
 validation (Precognition) and answers the 429 before the handler. It works in a module's `route_layer`.
 
 ```rust
@@ -259,6 +260,17 @@ check `/health` after the deploy. The reasoning (enumeration, sign-up, school NA
 
 How many links an address or an inviter gets in 24 hours is not a rate limit: it is
 `auth.guest_links_per_email` (10) and `auth.guest_links_per_inviter` (200).
+
+## API tokens' limits
+
+With `api_tokens.enabled` ([API_TOKENS.md](API_TOKENS.md)) the framework declares two:
+
+| name | counts | default |
+|---|---|---|
+| `rwfw.api_tokens.calls` | the calls of one token on the routes with `.tokens()`, by its id | `api_tokens.per_token`, 120 a minute; `0` declares none |
+| `rwfw.api_tokens.issued` | what one person creates and rotates | 20 an hour; a refused one gives its slot back |
+
+Change one in `limits.rates`, by its name.
 
 ## Outbound budgets
 

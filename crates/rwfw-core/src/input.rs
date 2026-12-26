@@ -109,6 +109,16 @@ impl<'a> Authorize<'a> {
             .unwrap_or_default()
     }
 
+    /// The API token of the request, on a route with `.tokens()`
+    /// ([`Tokens`](crate::api_tokens::Tokens)).
+    pub fn token(&self) -> Option<crate::api_tokens::ApiToken> {
+        crate::api_tokens::ApiToken::of(self.parts, self.state)
+    }
+
+    pub(crate) fn token_access(&self) -> Option<&std::sync::Arc<crate::api_tokens::TokenAccess>> {
+        self.parts.extensions.get()
+    }
+
     pub(crate) fn guest(&self) -> Option<&std::sync::Arc<crate::authz::guests::GuestAccess>> {
         self.parts.extensions.get()
     }
@@ -222,6 +232,7 @@ pub mod rules {
     /// with the `refine` (`#[input(authorize = can_on(Action::X, Type, "param"))]`).
     ///
     /// - A `param` the route does not have, or that does not convert to the `Id`: 404.
+    /// - An API token's role, or its type, does not free `action`: `insufficient_scope`, a 403.
     /// - Nobody, or a pending user: `Ok(false)`, which is the login or a 401.
     /// - Whoever may not even `VIEW` it: `Err(NotFound)`, as for a row that does not exist.
     /// - Whoever sees it and may not `action`: `Ok(false)`, a 403.
@@ -236,7 +247,7 @@ pub mod rules {
         P::Id: FromStr,
     {
         auth.mark_authorized();
-        if auth.user().is_none() && auth.guest().is_none() {
+        if auth.user().is_none() && auth.guest().is_none() && auth.token_access().is_none() {
             return Ok(false);
         }
         let id = auth
@@ -311,6 +322,15 @@ pub async fn extract<T: Input>(request: Request, state: &AppState) -> Result<T, 
         }
     };
 
+    // The body may have taken as long as its sender wanted: an API token revoked meanwhile stops
+    // here. On Postgres the commit asks once more; on SQLite nothing rolls back.
+    if let Some(token) = Authorize::new(&mut parts, state).token_access().cloned()
+        && !parts.method.is_safe()
+        && let Err(error) = token.still(state, &state.db, false).await
+    {
+        return Err(answer(error.into_response()));
+    }
+
     let mut errors = match input.validate() {
         Ok(()) => HashMap::new(),
         Err(failed) => match crate::validation::into_app_error(failed) {
@@ -349,14 +369,21 @@ fn verdict(errors: HashMap<String, Vec<String>>, only: Option<&[String]>) -> Res
     }
 }
 
-/// Nobody signed in: the login page (coming back to the form's page) or 401. Signed in, or a
-/// guest: 403.
+/// Nobody signed in: the login page (coming back to the form's page) or 401. Signed in, a guest or
+/// an API token: 403.
 /// Signed in without the confirmed email `required` asks for: the confirmation's page, or a 403
 /// `email_not_confirmed`. Live validation always gets the JSON.
 fn denied(parts: &Parts, state: &AppState, precognitive: bool) -> Response {
     let guest = parts
         .extensions
         .get::<std::sync::Arc<crate::authz::guests::GuestAccess>>();
+    if parts
+        .extensions
+        .get::<std::sync::Arc<crate::api_tokens::TokenAccess>>()
+        .is_some()
+    {
+        return crate::api_tokens::answers::insufficient_scope().into_response();
+    }
     if parts.extensions.get::<CurrentUser>().is_some() || guest.is_some() {
         return AppError::Forbidden("Forbidden".into()).into_response();
     }

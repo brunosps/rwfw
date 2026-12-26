@@ -94,7 +94,8 @@ pub(crate) async fn csrf_with_config(
 
 async fn csrf_with_idle(idle: Duration, mut request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
-    if is_static(&path) {
+    // An API token came without the cookies, which the door took: nothing to forge.
+    if is_static(&path) || crate::api_tokens::door::has_token(request.extensions()) {
         return next.run(request).await;
     }
 

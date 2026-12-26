@@ -100,6 +100,26 @@ pub struct CurrentUser {
     /// `None` as in `auth_method`.
     #[serde(skip_serializing)]
     pub authenticated_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The session of the request. Only reading one fills it, so a user the code built, or read by
+    /// its id, has none and does not manage API tokens.
+    #[serde(skip_serializing)]
+    session: Option<SessionRef>,
+}
+
+/// The hash of a session's token, as `auth_sessions` keeps it.
+#[derive(Clone)]
+pub(crate) struct SessionRef(String);
+
+impl SessionRef {
+    pub(crate) fn hash(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SessionRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SessionRef(..)")
+    }
 }
 
 impl CurrentUser {
@@ -115,7 +135,12 @@ impl CurrentUser {
             email_verified: true,
             auth_method: None,
             authenticated_at: None,
+            session: None,
         }
+    }
+
+    pub(crate) fn session(&self) -> Option<&SessionRef> {
+        self.session.as_ref()
     }
 
     pub fn roles<S: Into<String>>(mut self, roles: impl IntoIterator<Item = S>) -> Self {
@@ -264,8 +289,10 @@ pub fn pending_refusal(path: &str, headers: &axum::http::HeaderMap, json: bool) 
 }
 
 /// The answer of a user who has to sign in: a 303 to `/auth/login`, marked as a refusal, so
-/// that `verify_authorized` does not take it for a route that forgot to check.
-pub(crate) fn sign_in_redirect() -> Response {
+/// that `verify_authorized` does not take it for a route that forgot to check. For a guard of the
+/// app's own too: with it, a program that sent a `Bearer` gets a 401 and not the login page, in an
+/// app with API tokens (R35).
+pub fn sign_in_redirect() -> Response {
     to_login("/auth/login")
 }
 
@@ -754,6 +781,7 @@ pub async fn find_current_user_by_hash(
     let mut user = current_user(db, row).await?;
     if let Some(user) = &mut user {
         (user.auth_method, user.authenticated_at) = started;
+        user.session = Some(SessionRef(token_hash.to_string()));
     }
     Ok(user)
 }
@@ -833,7 +861,14 @@ pub(crate) async fn user_address(
 /// Whether `auth_users` is there, read from the catalog: on Postgres a statement on a missing
 /// table would abort the caller's transaction.
 async fn users_table(db: &impl ConnectionTrait) -> Result<bool, sea_orm::DbErr> {
-    let physical = "auth_users";
+    has_table(db, "auth_users").await
+}
+
+/// Whether the table `physical` is there, read as in [`users_table`].
+pub(crate) async fn has_table(
+    db: &impl ConnectionTrait,
+    physical: &str,
+) -> Result<bool, sea_orm::DbErr> {
     let table = match db.get_database_backend() {
         sea_orm::DatabaseBackend::Sqlite => {
             sql!("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = {physical} LIMIT 1")
@@ -890,6 +925,7 @@ async fn current_user(
         email_verified: crate::services::get_bool(&row, "email_verified")?,
         auth_method: None,
         authenticated_at: None,
+        session: None,
     }))
 }
 

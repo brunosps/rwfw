@@ -92,6 +92,8 @@ For `0.1.0-alpha.3`, RWFW should be treated as a local-framework alpha:
   database, in the sender's transaction, and tells the user's open tabs on the framework's channel
   `rwfw.notifications.{user}`. The mail goes through the Mailables; the switches live in
   `rwfw_notification_prefs` ([NOTIFICATIONS.md](NOTIFICATIONS.md)).
+- An API token has one resource and one role, is stored as a SHA-256 in `rwfw_api_tokens`, and counts only on
+  the routes marked with `.tokens()` ([API_TOKENS.md](API_TOKENS.md)).
 - A file is kept by `state.storage`, on the disks of the `storage:` section (`local`, `s3`; `memory` in tests). A
   new object is written pending, in a row of `rwfw_storage_pending`, and claimed with `claim_in` in the
   transaction that saves its reference; a delete is a row written in the transaction (`delete_in`). The worker's

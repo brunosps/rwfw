@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
-use crate::app::App;
+use crate::app::{App, AppState};
 use crate::config::{AppConfig, Role};
 use crate::jobs::Worker;
 use crate::migration::MigrationReport;
@@ -109,7 +109,7 @@ impl Entry {
 /// | `web` | HTTP only; enqueues work |
 /// | `worker` | the worker only, no HTTP listener |
 /// | `all` | both |
-/// | `__rwfw <command>` | `rwfw_core::command::run`; `authz:*` builds the app first |
+/// | `__rwfw <command>` | `rwfw_core::command::run`; `authz:*` and `api-tokens:*` build the app first |
 /// | anything else | the app's [`commands`](Entry::commands) |
 pub async fn run(entry: Entry) -> anyhow::Result<()> {
     let config = AppConfig::load()?;
@@ -130,6 +130,17 @@ pub async fn run(entry: Entry) -> anyhow::Result<()> {
                 let state = app.state();
                 let result =
                     crate::authz::admin::run(name, args, state, &mut std::io::stdout()).await;
+                state.bus.close();
+                return result;
+            }
+            // The `api-tokens:*` commands read the types of the tokens, the same way.
+            if let Some((name, args)) = command.split_first()
+                && crate::api_tokens::admin::COMMANDS.contains(&name.as_str())
+            {
+                let app = (entry.build)(config).await?;
+                let state = app.state();
+                let result =
+                    crate::api_tokens::admin::run(name, args, state, &mut std::io::stdout()).await;
                 state.bus.close();
                 return result;
             }
@@ -186,6 +197,17 @@ impl<'a> Argument<'a> {
             None => Ok(Argument::Other(first)),
         }
     }
+}
+
+/// An `api-tokens:*` command of the app of `state`, with what it printed: for a test, which has
+/// no process to run it in.
+#[doc(hidden)]
+pub async fn run_api_tokens_for_test(state: &AppState, line: &[&str]) -> anyhow::Result<String> {
+    let (command, args) = line.split_first().expect("a command");
+    let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    let mut out = Vec::new();
+    crate::api_tokens::admin::run(command, &args, state, &mut out).await?;
+    Ok(String::from_utf8(out)?)
 }
 
 /// Serve a built app as `role`: HTTP with `ConnectInfo<SocketAddr>` and a graceful shutdown,

@@ -50,8 +50,9 @@ pub fn assert_tenant_tables_protected<'a>(
 /// objects and deletes, which the framework writes and its maintenance works across tenants, and the
 /// memberships of R33, which every query reads with the tenant named (the resource's, so the
 /// creator of a resource has a role before the scope has its tenant), and the grants of the
-/// guests, which are read before the scope has a tenant and compared with the resource's.
-const QUEUE_TABLES: [&str; 10] = [
+/// guests and the API tokens, which are read before the scope has a tenant and compared with the
+/// resource's.
+const QUEUE_TABLES: [&str; 11] = [
     "rwfw_jobs",
     "rwfw_job_batches",
     "rwfw_job_throttles",
@@ -62,6 +63,7 @@ const QUEUE_TABLES: [&str; 10] = [
     "rwfw_storage_pending",
     "rwfw_memberships",
     "rwfw_grants",
+    "rwfw_api_tokens",
 ];
 
 async fn findings(

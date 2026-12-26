@@ -1,6 +1,6 @@
 # CLI Contract
 
-Version target: `0.1.0-alpha.35`.
+Version target: `0.1.0-alpha.36`.
 
 ## App Lifecycle
 
@@ -36,12 +36,12 @@ dependencies use `default-features = false` with that feature, plus `oidc` for `
 Dependency source flags are mutually exclusive:
 
 - `--rwfw-path /path/to/rwfw`: local framework checkout, preferred for framework development.
-- `--rwfw-git https://github.com/brunosps/rwfw --rwfw-tag v0.1.0-alpha.35`: a Git tag.
-- `--rwfw-version =0.1.0-alpha.35`: a crates.io version requirement, written as given.
+- `--rwfw-git https://github.com/brunosps/rwfw --rwfw-tag v0.1.0-alpha.36`: a Git tag.
+- `--rwfw-version =0.1.0-alpha.36`: a crates.io version requirement, written as given.
 
 With none of them, `rwfw new app` uses `RWFW_FRAMEWORK_PATH`, then the RWFW checkout it runs inside, then
 `RWFW_FRAMEWORK_GIT` + `RWFW_FRAMEWORK_TAG`, and otherwise the crates.io release of the CLI itself, pinned
-exactly (`=0.1.0-alpha.35`).
+exactly (`=0.1.0-alpha.36`).
 
 ## Module and Scaffold
 
@@ -102,7 +102,7 @@ rwfw agents sync --dir path/to/app
 it resolved (`<rwfw-core>/docs/`), so they match the version in `Cargo.lock` whatever the source and
 whatever `rwfw-cli` binary runs. A topic is the guide's file name in lowercase with `_` turned into `-`
 (`CLI_CONTRACT.md` is `cli-contract`); an unknown topic lists the valid ones. The listing starts with the
-version and its source, for example `RWFW 0.1.0-alpha.35 (crates.io)`; a guide prints with nothing around
+version and its source, for example `RWFW 0.1.0-alpha.36 (crates.io)`; a guide prints with nothing around
 it. It fails when the project resolves more than one `rwfw-core` (listing each, with its source) and when
 it resolves none. A release from before the guides moved into the crate (alpha.8 and older) is read from the
 Git or path checkout; from crates.io, the error links the release tag on GitHub.
@@ -147,6 +147,23 @@ table. `grant` and `revoke` write only `rwfw_memberships`: they refuse a type th
 table of the app, an unknown role, and an email without a user; `grant` also refuses an id without a row. Each
 says the tenant it wrote in, since a role in another tenant counts for nothing, and exits zero when there was
 nothing to change. `rwfw docs auth` explains them.
+
+## API Tokens
+
+```bash
+rwfw api-tokens list                                    # the ones not revoked
+rwfw api-tokens list --kind project --resource 7 --all  # the revoked ones too
+rwfw api-tokens list --user ana@example.com --tenant acme
+rwfw api-tokens revoke <id> --reason "leaked in a log" --force
+```
+
+For support. They run inside the app's binary (`__rwfw api-tokens:list` and `api-tokens:revoke`), which builds
+the app, and both fail when `api_tokens.enabled` is off. `list` shows each token's state, with the reason of a
+stopped one, and never a value or its hash, only the start of the value. `--user` takes an email or an id and
+keeps that account's personal tokens. It shows up to 200 and says when there are more. `revoke` takes the
+token's id: with `env: production` it only says what it would do and fails, unless `--force`. A token already
+revoked is not an error, an unknown id is. Nobody is told of what is done from the command line.
+`rwfw docs api-tokens` explains them.
 
 ## Field Syntax
 

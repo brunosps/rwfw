@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::Router;
-use axum::extract::{MatchedPath, OriginalUri, Request, State};
+use axum::extract::{OriginalUri, Request, State};
 use axum::http::header::CACHE_CONTROL;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -28,12 +28,13 @@ use axum::response::{IntoResponse, Redirect, Response};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::verify::{Logged, VerifyMode, forgot};
+use super::verify::{Logged, VerifyMode, broken, forgot, route_of};
 use super::{Named, Policy, Principal, Who};
+use crate::api_tokens::TokenActor;
 use crate::app::AppState;
 use crate::auth::{CurrentUser, PendingUser, email_key};
 use crate::config::AppConfig;
-use crate::error::{AppError, ErrorInfo};
+use crate::error::AppError;
 use crate::view::shared::SharedProps;
 
 /// Where a guest without a live access goes: mod-auth's page.
@@ -62,21 +63,33 @@ pub enum Actor {
     User(Uuid),
     /// A guest, with the grant that allowed the action.
     Guest(Guest),
+    /// An API token (R35).
+    Token(TokenActor),
 }
 
 impl Actor {
-    /// The account: the signed-in one, or the one behind the guest's grant.
+    /// The account: the signed-in one, or the one behind the guest's grant. `None` for an API
+    /// token, whose owner did not act: keep [`token_id`](Self::token_id) in the record.
     pub fn user_id(&self) -> Option<Uuid> {
         match self {
             Actor::User(id) => Some(*id),
             Actor::Guest(guest) => guest.account,
+            Actor::Token(_) => None,
+        }
+    }
+
+    /// The API token that did it.
+    pub fn token_id(&self) -> Option<Uuid> {
+        match self {
+            Actor::Token(token) => Some(token.id),
+            Actor::User(_) | Actor::Guest(_) => None,
         }
     }
 
     /// The grant that allowed the action, for a guest.
     pub fn grant_id(&self) -> Option<Uuid> {
         match self {
-            Actor::User(_) => None,
+            Actor::User(_) | Actor::Token(_) => None,
             Actor::Guest(guest) => guest.grant,
         }
     }
@@ -391,11 +404,7 @@ async fn guests_middleware(
         .copied()
         .unwrap_or_default();
     let method = request.method().clone();
-    let route = request
-        .extensions()
-        .get::<MatchedPath>()
-        .map(|matched| matched.as_str().to_string())
-        .unwrap_or_else(|| request.uri().path().to_string());
+    let route = route_of(&request);
 
     let mut response = next.run(request).await;
 
@@ -418,7 +427,9 @@ async fn guests_middleware(
                  `#[input(authorize = can_on(..))]`, or leave the route out of the marked group"
             );
         }
-        response = unchecked(mode, &method, &route);
+        let text =
+            format!("{method} {route} answered a guest without checking a resource (.guests())");
+        response = broken(mode, &text);
     }
     response
         .headers_mut()
@@ -448,19 +459,6 @@ async fn leave_strangers_out(parts: &mut Parts, state: &AppState) -> Option<Resp
     let error = crate::scope::resolve_ahead(parts, state).await.err()?;
     let response = error.into_response();
     response.status().is_server_error().then_some(response)
-}
-
-/// The 500 of a route that forgot: it names the route only in the tests.
-fn unchecked(mode: VerifyMode, method: &axum::http::Method, route: &str) -> Response {
-    let status = StatusCode::INTERNAL_SERVER_ERROR;
-    if mode.test {
-        let text = format!(
-            "rwfw: {method} {route} answered a guest without checking a resource (.guests())"
-        );
-        return (status, text).into_response();
-    }
-    let body = serde_json::json!({ "error": "Internal server error", "code": "internal" });
-    ErrorInfo::framework(status, "internal").mark((status, axum::Json(body)).into_response())
 }
 
 /// What the layer reads of the request before the handler takes it.

@@ -16,6 +16,7 @@ use super::{
     Actor, AuthzId, Denied, Grant, IdKind, Load, Named, Policy, Principal, Registration, Resource,
     Who,
 };
+use crate::api_tokens::{TokenAccess, answers};
 use crate::error::AppError;
 use crate::sql::{Sql, sql};
 
@@ -85,12 +86,24 @@ impl<R: Named> Voice<R> {
         }
     }
 
+    /// An API token with its one role.
+    fn token(token: &TokenAccess, role: R) -> Self {
+        Voice {
+            who: Who::new(Principal::Token(token.actor()), vec![role]),
+            actor: Actor::Token(token.actor()),
+        }
+    }
+
     fn is_guest(&self) -> bool {
         matches!(self.actor, Actor::Guest(_))
     }
 
-    /// Whether a role allows `action`, or the global admin passes it.
+    /// Whether a role allows `action`, or the global admin passes it. For an API token, whether
+    /// the type frees it too.
     fn passes<P: Policy<Role = R>>(&self, action: P::Action) -> bool {
+        if matches!(self.actor, Actor::Token(_)) && !P::token_passes(action) {
+            return false;
+        }
         (self.who.is_admin() && P::admin_passes(action))
             || self.who.roles().iter().any(|role| P::allows(*role, action))
     }
@@ -178,16 +191,80 @@ fn internal(message: String) -> AppError {
     AppError::Internal(anyhow::anyhow!("authz: {message}"))
 }
 
+/// The role of `token` for a check on `P`, when its resource is of the root's type: `None` for a
+/// name the code does not know too.
+fn token_role<P: Policy>(token: &TokenAccess) -> Option<P::Role> {
+    let target = &token.key.target;
+    if target.kind != <P::Root as Resource>::KIND {
+        return None;
+    }
+    let role = P::Role::from_name(&token.key.role);
+    if role.is_none() {
+        warn_unknown_role(&target.kind, &token.key.role);
+    }
+    role
+}
+
+/// Whether `token` is on the root of `resource`, in the tenant the resource says. A child may say
+/// none ([`Resource::tenant`]): its root is the token's, which is what the list of
+/// [`condition`](Authz::condition) asks too.
+fn token_is_on<P: Policy>(token: &TokenAccess, root: &RootId, resource: &P) -> bool {
+    let target = &token.key.target;
+    target.id == root.canonical
+        && match resource.tenant() {
+            Some(tenant) => target.tenant == tenant,
+            None => target.tenant.is_empty() || P::PARENT.is_some(),
+        }
+}
+
 impl Authz {
-    /// The refusal when neither an account nor a guest asks: `Unauthenticated`, `pending` for a
-    /// user who has to confirm the email.
+    /// The refusal when neither an account nor a guest nor an API token asks: `Unauthenticated`,
+    /// `pending` for a user who has to confirm the email.
     fn someone(&self) -> Result<(), AppError> {
-        if self.principal.user_id().is_some() || self.guest.is_some() {
+        if self.is_someone() {
             return Ok(());
         }
-        Err(AppError::Unauthenticated {
+        Err(self.nobody())
+    }
+
+    fn is_someone(&self) -> bool {
+        self.principal.user_id().is_some() || self.guest.is_some() || self.token.is_some()
+    }
+
+    pub(crate) fn nobody(&self) -> AppError {
+        AppError::Unauthenticated {
             pending: self.pending,
-        })
+        }
+    }
+
+    /// An API token neither gives nor takes access.
+    fn not_a_token(&self) -> Result<(), AppError> {
+        match &self.token {
+            Some(_) => Err(answers::insufficient_scope()),
+            None => Ok(()),
+        }
+    }
+
+    /// The API token of the request, read again on `db` after [`fresh`](Authz::fresh). The role of
+    /// its owner is asked by the door, and again by the commit.
+    async fn token_now(
+        &self,
+        db: &impl ConnectionTrait,
+    ) -> Result<Option<&Arc<TokenAccess>>, AppError> {
+        if let Some(token) = self.token.as_ref().filter(|_| self.fresh) {
+            token.serves(&self.state, db).await?;
+        }
+        Ok(self.token.as_ref())
+    }
+
+    /// The roles of the signed-in account on `resource`, without a guest's.
+    pub(crate) async fn account_roles<P: Policy>(
+        &self,
+        db: &impl ConnectionTrait,
+        resource: &P,
+    ) -> Result<Vec<P::Role>, AppError> {
+        let tenant = resource.tenant().unwrap_or_default();
+        self.read_roles::<P>(db, &resource.id(), &tenant).await
     }
 
     /// What the guest's cookie opens: read once per request, and again on `db` after
@@ -344,7 +421,7 @@ impl Authz {
     /// The roles of the principal on the resource `id` of `P`, whose memberships `tenant` names
     /// when they are the framework's: the union of their own, their groups' and the inherited
     /// ones, one read per root per request.
-    async fn read_roles<P: Policy>(
+    pub(crate) async fn read_roles<P: Policy>(
         &self,
         db: &impl ConnectionTrait,
         id: &P::Id,
@@ -534,8 +611,8 @@ impl Authz {
         Ok(out)
     }
 
-    /// Who may answer on `resource`: the account with its roles, then the guest's grant on its
-    /// root, when there is one.
+    /// Who may answer on `resource`: the API token alone; else the account with its roles, then the
+    /// guest's grant on its root, when there is one.
     pub(crate) async fn voices<P: Policy>(
         &self,
         db: &impl ConnectionTrait,
@@ -543,6 +620,18 @@ impl Authz {
     ) -> Result<Vec<Voice<P::Role>>, AppError> {
         let id = resource.id();
         let tenant = resource.tenant().unwrap_or_default();
+        if let Some(token) = self.token_now(db).await? {
+            let registration = self.registration::<P>()?;
+            let Some(role) = token_role::<P>(token) else {
+                return Ok(Vec::new());
+            };
+            let root = self.root_id::<P>(db, registration, &id).await?;
+            return Ok(root
+                .filter(|root| token_is_on(token, root, resource))
+                .map(|_| Voice::token(token, role))
+                .into_iter()
+                .collect());
+        }
         let roles = self.read_roles::<P>(db, &id, &tenant).await?;
         let mut voices: Vec<_> = Voice::account(&self.principal, roles).into_iter().collect();
         if let Some(guest) = self.guest_now(db).await?
@@ -566,6 +655,20 @@ impl Authz {
         resources: &[P],
     ) -> Result<HashMap<P::Id, Vec<Voice<P::Role>>>, AppError> {
         let mut out: HashMap<P::Id, Vec<Voice<P::Role>>> = HashMap::new();
+        if let Some(token) = self.token_now(db).await? {
+            let registration = self.registration::<P>()?;
+            let role = token_role::<P>(token);
+            let climbed = self.root_ids::<P>(db, registration, resources).await?;
+            for resource in resources {
+                let id = resource.id();
+                let root = climbed.get(&id.canonical()).and_then(Option::as_ref);
+                let voice = role
+                    .filter(|_| root.is_some_and(|root| token_is_on(token, root, resource)))
+                    .map(|role| Voice::token(token, role));
+                out.insert(id, voice.into_iter().collect());
+            }
+            return Ok(out);
+        }
         for (id, roles) in self.account_roles_many::<P>(db, resources).await? {
             let account = Voice::account(&self.principal, roles).into_iter().collect();
             out.insert(id, account);
@@ -612,7 +715,10 @@ impl Authz {
         {
             checks.refused.store(true, Ordering::Relaxed);
         }
-        decided.map_err(AppError::from)
+        decided.map_err(|refusal| match refusal {
+            Refusal::NoRole if self.token.is_some() => answers::insufficient_scope(),
+            refusal => refusal.into(),
+        })
     }
 
     pub(crate) async fn find_impl<P: Load>(
@@ -685,7 +791,7 @@ impl Authz {
             Sql::is_ident(alias) && !alias.contains('.'),
             "Authz::filter({alias:?}): the alias is [A-Za-z_][A-Za-z0-9_]*"
         );
-        if self.principal.user_id().is_none() && guest.is_none() {
+        if !self.is_someone() && guest.is_none() {
             return Ok(sql!("(1=0)"));
         }
         let registration = self.registration::<P>()?;
@@ -704,6 +810,24 @@ impl Authz {
             let all = Sql::join(all, " AND ");
             sql!("({all})")
         };
+
+        if let Some(token) = &self.token {
+            let role = token_role::<P>(token).filter(|role| {
+                token.key.target.tenant == tenant
+                    && [P::VIEW, action]
+                        .iter()
+                        .all(|action| P::allows(*role, *action) && P::token_passes(*action))
+            });
+            if role.is_none() {
+                return Ok(sql!("(1=0)"));
+            }
+            let condition = self
+                .builder(backend)
+                .within(registration, alias, &token.key.target.id)
+                .map_err(internal)?;
+            let who = Who::new(Principal::Token(token.actor()), Vec::new());
+            return Ok(cut(&condition, &who));
+        }
 
         let mut parts = Vec::new();
         let mut of_account = None;
@@ -786,8 +910,9 @@ impl Authz {
         if ids.is_empty() {
             return Ok(allowed);
         }
+        self.token_now(db).await?;
         let guest = self.guest_now(db).await?;
-        if self.principal.user_id().is_none() && guest.is_none() {
+        if !self.is_someone() && guest.is_none() {
             return Ok(allowed);
         }
         let condition = self.condition::<P>("rwfw_row", action, false, guest.as_deref())?;
@@ -839,6 +964,7 @@ impl Authz {
         resource: &P,
         role: P::Role,
     ) -> Result<bool, AppError> {
+        self.not_a_token()?;
         let (tenant, canonical) = self.framework_target(resource)?;
         let changed = Builder::grant(&tenant, P::KIND, &canonical, user, role.name())
             .execute(db)
@@ -858,6 +984,7 @@ impl Authz {
         resource: &P,
         role: P::Role,
     ) -> Result<bool, AppError> {
+        self.not_a_token()?;
         let (tenant, canonical) = self.framework_target(resource)?;
         let changed = Builder::revoke(&tenant, P::KIND, &canonical, user, role.name())
             .execute(db)
@@ -875,6 +1002,7 @@ impl Authz {
         db: &impl ConnectionTrait,
         resource: &P,
     ) -> Result<u64, AppError> {
+        self.not_a_token()?;
         let (tenant, canonical) = self.framework_target(resource)?;
         let mut users = Vec::new();
         for row in Builder::members(&tenant, P::KIND, &canonical)
@@ -886,6 +1014,10 @@ impl Authz {
         let removed = Builder::forget(&tenant, P::KIND, &canonical)
             .execute(db)
             .await?;
+        // Off too: turned on again, a token left here would open whatever takes the id.
+        if self.state.api_tokens.is_on() || crate::auth::has_table(db, "rwfw_api_tokens").await? {
+            crate::api_tokens::forget(db, &crate::api_tokens::Target::of(resource)).await?;
+        }
         self.clear_cache();
         if removed > 0 {
             self.notify(db, &users).await?;
@@ -898,6 +1030,7 @@ impl Authz {
         db: &impl ConnectionTrait,
         change: Change,
     ) -> Result<(), AppError> {
+        self.not_a_token()?;
         self.clear_cache();
         match change {
             Change::User(user) => self.notify(db, &[user]).await,

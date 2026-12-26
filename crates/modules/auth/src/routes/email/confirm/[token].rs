@@ -356,7 +356,7 @@ async fn confirm(
     )
     .await
     .map_err(AppError::Internal)?;
-    accounts::sessions_revoked(&state.bus, &txn, locked.id)
+    accounts::credentials_changed(state, &txn, locked.id)
         .await
         .map_err(AppError::Internal)?;
     let new_session = match keep {

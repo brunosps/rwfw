@@ -143,6 +143,8 @@ struct Setup {
     state: AppState,
     upgrade: WebSocketUpgrade,
     origin: Result<(), String>,
+    /// It came with an API token, which opens no socket.
+    token: bool,
     since: Option<u64>,
     session: Option<String>,
     address: Option<String>,
@@ -195,6 +197,7 @@ impl FromRequestParts<AppState> for Socket {
                 state: state.clone(),
                 upgrade,
                 origin,
+                token: crate::api_tokens::door::has_token(&parts.extensions),
                 since: read_since(parts),
                 session,
                 address,
@@ -411,6 +414,9 @@ impl<I: Send + Sync + 'static, C> SocketStream<I, C, RecheckSet> {
             recheck,
             ..
         } = self;
+        if setup.token {
+            return super::endpoint::refuse_token();
+        }
         let state = setup.state.clone();
         let streams = &state.streams;
         let registry = streams.registry();

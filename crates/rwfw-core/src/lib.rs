@@ -1,6 +1,7 @@
 // `sql!` and the other `rwfw-macros` expansions name `::rwfw_core`, also inside this crate.
 extern crate self as rwfw_core;
 
+pub mod api_tokens;
 pub mod app;
 pub mod assets;
 pub mod auth;

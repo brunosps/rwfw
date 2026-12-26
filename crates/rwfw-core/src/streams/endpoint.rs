@@ -125,6 +125,12 @@ pub(crate) fn header(
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
+/// The 403 of a stream or a socket asked with an API token: nothing would close it once
+/// the token is revoked.
+pub(crate) fn refuse_token() -> Response {
+    crate::api_tokens::answers::insufficient_scope().into_response()
+}
+
 /// The origin rule. `Err` holds what was seen and what was expected, for the warning.
 pub(crate) fn check_origin(state: &AppState, parts: &Parts) -> Result<(), String> {
     let headers = &parts.headers;
@@ -180,6 +186,9 @@ pub(crate) fn check_origin(state: &AppState, parts: &Parts) -> Result<(), String
 
 /// `GET /__rwfw/stream`.
 pub(crate) async fn endpoint(State(state): State<AppState>, request: Request) -> Response {
+    if crate::api_tokens::door::has_token(request.extensions()) {
+        return refuse_token();
+    }
     if !state.streams.serves_pages() {
         return StatusCode::NOT_FOUND.into_response();
     }

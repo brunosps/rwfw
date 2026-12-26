@@ -15,6 +15,7 @@ use tokio::sync::{Mutex, MutexGuard};
 
 use super::Scope;
 use super::resolver::{ErasedResolver, ScopeResolver, user_scope};
+use crate::api_tokens::{TokenAccess, answers};
 use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::authz::guests::{GuestAccess, GuestOnly};
@@ -27,6 +28,8 @@ const ENDED: &str = "this ScopedDb ended with its request or job; for work that 
                      clone `db.scope()` and call `scope.begin(&state.db)` (docs/TENANCY.md)";
 const HELD_ENDED: &str = "the preview's transaction ended: a mail's context in a preview cannot \
                           commit or roll back";
+const TOKEN_STOPPED: &str = "the API token of this request stopped serving, so what it wrote was \
+                             rolled back";
 const IN_RESOLVER: &str = "a scope resolver cannot use the request's ScopedDb, which depends on \
                            it; open `Scope::begin` with the scope the check needs";
 
@@ -63,6 +66,10 @@ impl Scoping {
             .is_some_and(|resolver| resolver.names_tenant())
     }
 
+    pub(crate) fn has_resolver(&self) -> bool {
+        self.resolver.is_some()
+    }
+
     /// The pool of the requests' transactions: `None` on SQLite and in an app that serves no
     /// request. Only the harness reads it (`app.jobs()`).
     #[cfg(feature = "testing")]
@@ -82,7 +89,20 @@ struct Resolving;
 /// What the layer puts in each request: the shared state of the request's [`ScopedDb`], made the
 /// first time one is asked for.
 #[derive(Clone, Default)]
-struct RequestSlot(Arc<OnceLock<Arc<Shared>>>);
+pub(crate) struct RequestSlot(Arc<OnceLock<Arc<Shared>>>);
+
+impl RequestSlot {
+    /// Whether the request holds a transaction of the pool now. A statement that is running counts.
+    pub(crate) fn is_open(&self) -> bool {
+        self.0.get().is_some_and(|shared| {
+            matches!(shared.conn, Conn::Pool(_))
+                && shared
+                    .state
+                    .try_lock()
+                    .map_or(true, |state| matches!(&*state, TxState::Open(_)))
+        })
+    }
+}
 
 /// The layer around the routes: gives each request its slot, and when the handler is done
 /// commits the transaction, or rolls it back on an `AppError` ([`Rollback`]) or a 5xx. A commit
@@ -96,7 +116,13 @@ pub(crate) async fn scope_middleware(mut request: Request, next: Next) -> Respon
     };
     let rollback =
         response.extensions().get::<Rollback>().is_some() || response.status().is_server_error();
-    match shared.finish(rollback).await {
+    let ended = shared.finish(rollback).await;
+    if shared.guard.as_ref().is_some_and(Guard::has_stopped) {
+        let mut response = answers::unauthorized();
+        response.extensions_mut().insert(Rollback);
+        return response;
+    }
+    match ended {
         Ok(()) => response,
         Err(error) => commit_failed(&error),
     }
@@ -142,6 +168,10 @@ pub(crate) async fn resolve(parts: &mut Parts, state: &AppState) -> Result<Scope
         }
         None => user_scope(parts.extensions.get::<CurrentUser>()),
     };
+    let scope = match parts.extensions.get::<Arc<TokenAccess>>() {
+        Some(token) => token.impose(scope)?,
+        None => scope,
+    };
     let scope = match parts.extensions.get::<Arc<GuestAccess>>() {
         Some(guest) => scope.of_guest(guest.ticket_owner(&state.config)),
         None => scope,
@@ -177,13 +207,18 @@ pub(crate) async fn scoped_db(parts: &mut Parts, state: &AppState) -> Result<Sco
         });
     }
     let scope = resolve(parts, state).await?;
-    let conn = match &state.scoping().pool {
-        Some(pool) => Conn::Pool(pool.clone()),
-        None => Conn::Direct(state.db.clone()),
-    };
+    // A request that only reads commits nothing worth asking for again.
+    let guard = parts
+        .extensions
+        .get::<Arc<TokenAccess>>()
+        .filter(|_| !parts.method.is_safe())
+        .map(|token| Guard {
+            token: token.clone(),
+            state: state.clone(),
+        });
     let shared = slot
         .0
-        .get_or_init(|| Arc::new(Shared::new(scope, conn)))
+        .get_or_init(|| Arc::new(Shared::new(scope, Conn::of(state)).guarded(guard)))
         .clone();
     Ok(ScopedDb { shared })
 }
@@ -266,12 +301,21 @@ impl ScopedDb {
     /// A socket call's database (`call.db()`): as a request's, on the requests' pool with
     /// `scope`, which the call's supervisor ends with [`finish`](Self::finish).
     pub(crate) fn for_call(scope: Scope, state: &AppState) -> Self {
-        let conn = match &state.scoping().pool {
-            Some(pool) => Conn::Pool(pool.clone()),
-            None => Conn::Direct(state.db.clone()),
+        Self {
+            shared: Arc::new(Shared::new(scope, Conn::of(state))),
+        }
+    }
+
+    /// The database of a token's call (`ApiToken::run`): as a request's, in the token's tenant,
+    /// with the token read again before each commit.
+    pub(crate) fn for_token(token: Arc<TokenAccess>, state: &AppState) -> Self {
+        let scope = token.scope();
+        let guard = Guard {
+            token,
+            state: state.clone(),
         };
         Self {
-            shared: Arc::new(Shared::new(scope, conn)),
+            shared: Arc::new(Shared::new(scope, Conn::of(state)).guarded(Some(guard))),
         }
     }
 
@@ -292,6 +336,7 @@ impl ScopedDb {
                 conn: Conn::Held(backend),
                 state: Mutex::new(TxState::Open(tx)),
                 undo: std::sync::Mutex::default(),
+                guard: None,
             }),
         }
     }
@@ -345,10 +390,44 @@ enum Conn {
     Held(DatabaseBackend),
 }
 
+impl Conn {
+    /// The connections of the requests.
+    fn of(state: &AppState) -> Self {
+        match &state.scoping().pool {
+            Some(pool) => Conn::Pool(pool.clone()),
+            None => Conn::Direct(state.db.clone()),
+        }
+    }
+}
+
 enum TxState {
     Idle,
     Open(DatabaseTransaction),
     Ended,
+}
+
+/// What a commit asks first, in a request that came with an API token: whether it still serves,
+/// with the token and its owner's account locked until the commit ends. A revocation, or a change
+/// of password, that returned leaves nothing of that token to be written after it.
+struct Guard {
+    token: Arc<TokenAccess>,
+    state: AppState,
+}
+
+impl Guard {
+    fn has_stopped(&self) -> bool {
+        self.token.has_stopped()
+    }
+
+    async fn ask(&self, tx: &DatabaseTransaction) -> Result<(), DbErr> {
+        match self.token.still(&self.state, tx, true).await {
+            Ok(()) => Ok(()),
+            Err(_) if self.has_stopped() => Err(DbErr::Custom(TOKEN_STOPPED.into())),
+            Err(error) => Err(DbErr::Custom(format!(
+                "the API token could not be read again before the commit: {error}"
+            ))),
+        }
+    }
 }
 
 struct Shared {
@@ -357,6 +436,7 @@ struct Shared {
     state: Mutex<TxState>,
     /// What runs if the open transaction rolls back ([`ScopedDb::on_rollback`]).
     undo: std::sync::Mutex<Vec<Box<dyn FnOnce() + Send>>>,
+    guard: Option<Guard>,
 }
 
 impl Shared {
@@ -366,7 +446,24 @@ impl Shared {
             conn,
             state: Mutex::new(TxState::Idle),
             undo: std::sync::Mutex::default(),
+            guard: None,
         }
+    }
+
+    fn guarded(mut self, guard: Option<Guard>) -> Self {
+        self.guard = guard;
+        self
+    }
+
+    /// Commit, once the guard, if any, says yes; else roll back.
+    async fn commit(&self, tx: DatabaseTransaction) -> Result<(), DbErr> {
+        if let Some(guard) = &self.guard
+            && let Err(error) = guard.ask(&tx).await
+        {
+            let _ = tx.rollback().await;
+            return Err(error);
+        }
+        tx.commit().await
     }
 
     /// The open transaction ended: run the hooks if it rolled back, drop them if not.
@@ -412,7 +509,7 @@ impl Shared {
         let previous = std::mem::replace(&mut *self.state.lock().await, TxState::Ended);
         let result = match previous {
             TxState::Open(tx) if rollback => tx.rollback().await,
-            TxState::Open(tx) => tx.commit().await,
+            TxState::Open(tx) => self.commit(tx).await,
             TxState::Idle | TxState::Ended => Ok(()),
         };
         self.settle(rollback || result.is_err());
@@ -424,7 +521,7 @@ impl Shared {
         let mut state = self.state.lock().await;
         let result = match std::mem::replace(&mut *state, TxState::Idle) {
             TxState::Open(tx) if rollback => tx.rollback().await,
-            TxState::Open(tx) => tx.commit().await,
+            TxState::Open(tx) => self.commit(tx).await,
             TxState::Idle => Ok(()),
             TxState::Ended => {
                 *state = TxState::Ended;

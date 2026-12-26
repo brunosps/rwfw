@@ -4,6 +4,7 @@ pub mod devices;
 pub mod events;
 pub mod export;
 pub mod files;
+pub mod keys;
 pub mod mail;
 pub mod migrations;
 pub mod notifications;
@@ -120,6 +121,7 @@ impl Module for DemoModule {
             )
             .merge(devices::page_routes())
             .merge(projects::page_routes())
+            .merge(keys::routes())
     }
 
     /// The fake device's socket: `GET /api/demo/devices/socket`.

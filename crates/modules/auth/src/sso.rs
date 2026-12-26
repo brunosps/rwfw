@@ -8,6 +8,7 @@ use axum::http::HeaderMap;
 use rwfw_core::app::AppState;
 use rwfw_core::auth::email_key;
 use rwfw_core::i18n::{self, Locale};
+use rwfw_core::jobs::JobConnection;
 use rwfw_core::sql::{Sql, sql};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, Set,
@@ -292,12 +293,12 @@ pub(crate) async fn enter(
 /// the email go (another one of this provider too), the sessions go and the event leaves.
 async fn mark(
     state: &AppState,
-    db: &impl ConnectionTrait,
+    db: &(impl JobConnection + ConnectionTrait),
     account: &Account,
     provider: &str,
 ) -> anyhow::Result<()> {
     accounts::proved(db, account.id, Proof::default()).await?;
-    accounts::sessions_revoked(&state.bus, db, account.id).await?;
+    accounts::credentials_changed(state, db, account.id).await?;
     tracing::info!(user_id = %account.id, provider, "Email confirmed by the SSO provider");
     Ok(())
 }

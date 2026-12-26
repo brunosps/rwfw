@@ -152,7 +152,7 @@ async fn assert_in<P: Load>(
         lines.extend(
             differences
                 .iter()
-                .map(|difference| difference.line::<P>(user, action)),
+                .map(|difference| difference.line::<P>(format!("user {user}"), action)),
         );
     }
     agree(lines, caller);
@@ -167,7 +167,7 @@ impl<I: std::fmt::Debug> Disagreement<I> {
             "find lets it through and the filter leaves it out"
         };
         format!(
-            "  user {who}, action {}, {} {:?}: {says}",
+            "  {who}, action {}, {} {:?}: {says}",
             action.name(),
             P::KIND,
             self.id
@@ -223,7 +223,46 @@ pub fn assert_filter_matches_guest<'a, P: Load>(
         });
         let lines = differences
             .iter()
-            .map(|difference| difference.line::<P>(&who, action))
+            .map(|difference| difference.line::<P>(format!("guest {who}"), action))
+            .collect();
+        agree(lines, caller);
+    }
+}
+
+/// [`assert_filter_matches`] for an API token ([`TestApp::token`] and [`TestApp::my_token`] give
+/// one), as a request of a route with `.tokens()`: in the token's tenant, with nobody as the user.
+///
+/// ```ignore
+/// let token = app.token(&project, ProjectRole::Author).await;
+/// assert_filter_matches_token::<Project>(&app, &token, ProjectAction::Publish).await;
+/// ```
+#[cfg(feature = "testing")]
+#[track_caller]
+pub fn assert_filter_matches_token<'a, P: Load>(
+    app: &'a TestApp,
+    token: &'a crate::testing::TestToken,
+    action: P::Action,
+) -> impl Future<Output = ()> + 'a {
+    let caller = Location::caller();
+    async move {
+        let hash = crate::auth::token_hash(&token.value);
+        let compared = async {
+            let found = crate::api_tokens::store::find(app.db(), &hash).await?;
+            let Some(found) = found else {
+                panic!("{caller}: assert_filter_matches_token: no live token has this value");
+            };
+            let access = crate::api_tokens::TokenAccess::new(found.key, hash.clone());
+            let access = std::sync::Arc::new(access);
+            let tenant = access.tenant();
+            let authz = Authz::of_token(app.state(), access.clone(), None);
+            compare::<P>(app, &authz, tenant, None, action).await
+        };
+        let differences = app.clock().scope(compared).await.unwrap_or_else(|error| {
+            panic!("{caller}: assert_filter_matches_token, {token:?}: {error:?}")
+        });
+        let lines = differences
+            .iter()
+            .map(|difference| difference.line::<P>(format!("{token:?}"), action))
             .collect();
         agree(lines, caller);
     }

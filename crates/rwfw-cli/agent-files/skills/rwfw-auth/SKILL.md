@@ -61,9 +61,15 @@ description: "Work on sign-in, registration, sessions, users, roles and permissi
      Never write a magic link or an access token of the app's own for this. A grant does not follow the
      roles of the account: call `guests::revoke_user` (or `revoke`) in the transaction that takes the
      person out, and `guests::forget` in the one that deletes the resource;
+   - a program that calls the app with a key (an agent, MCP, an SDK) uses `rwfw_core::api_tokens`
+     (`api_tokens.enabled`, off by default; read `rwfw docs api-tokens`): free actions one by one with
+     `Policy::token_passes`, never one that gives access to others, mark the routes with `.tokens()`, check a
+     resource in every answer, and take the tenant and the resource from the token, never from an argument.
+     Show a new value only on a `sensitive` page. Never write a table of API keys or a Bearer check of the
+     app's own for this;
    - a route that needs a confirmed email takes `rwfw_core::auth::Verified` (not with
      `email_confirmation: off`); a page a user who has not confirmed yet must reach takes `SignedIn`. A
-     user the app builds itself (a device token, an API key) goes through `rwfw_core::auth::admit`, and
+     user the app builds itself (a device token) goes through `rwfw_core::auth::admit`, and
      the app refuses its own tokens issued before `credentials_changed_at`. `CurrentUser` is built with
      `CurrentUser::new`;
    - an app's own login template keeps the "Forgot your password?" link (`passwordReset`), and its copy of

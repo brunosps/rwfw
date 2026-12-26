@@ -92,11 +92,11 @@ fn verify<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Router<S> {
 
 /// The routes already named in the log, so a route that forgets on every request is one line.
 #[derive(Default)]
-pub(super) struct Logged(Mutex<HashSet<String>>);
+pub(crate) struct Logged(Mutex<HashSet<String>>);
 
 impl Logged {
     /// Whether `route` was not logged yet (and there is room for it).
-    pub(super) fn first(&self, route: &str) -> bool {
+    pub(crate) fn first(&self, route: &str) -> bool {
         let mut seen = self
             .0
             .lock()
@@ -129,11 +129,7 @@ async fn verify_middleware(
         .copied()
         .unwrap_or_default();
     let method = request.method().clone();
-    let route = request
-        .extensions()
-        .get::<MatchedPath>()
-        .map(|matched| matched.as_str().to_string())
-        .unwrap_or_else(|| request.uri().path().to_string());
+    let route = route_of(&request);
 
     let response = next.run(request).await;
     if marker.is_marked() || !forgot(&method, &route, &response) {
@@ -149,23 +145,35 @@ async fn verify_middleware(
              or say why it needs none with `authz.skip(\"reason\")`"
         );
     }
-    let status = StatusCode::INTERNAL_SERVER_ERROR;
-    if mode.test {
-        let text =
-            format!("rwfw: {method} {route} answered without authorizing (verify_authorized)");
-        return (status, text).into_response();
-    }
-    if mode.enforce {
-        // Outside the tests the route is only in the log: a browser gets the error page.
-        let body = serde_json::json!({ "error": "Internal server error", "code": "internal" });
-        return ErrorInfo::framework(status, "internal")
-            .mark((status, axum::Json(body)).into_response());
+    if mode.test || mode.enforce {
+        let text = format!("{method} {route} answered without authorizing (verify_authorized)");
+        return broken(mode, &text);
     }
     response
 }
 
+/// The route of `request` as declared, or its path where none matched.
+pub(crate) fn route_of(request: &Request) -> String {
+    request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|matched| matched.as_str().to_string())
+        .unwrap_or_else(|| request.uri().path().to_string())
+}
+
+/// The 500 of a mistake in the app's code. Only the tests read `text` in it: elsewhere it is in the
+/// log, and a browser gets the error page.
+pub(crate) fn broken(mode: VerifyMode, text: &str) -> Response {
+    let status = StatusCode::INTERNAL_SERVER_ERROR;
+    if mode.test {
+        return (status, format!("rwfw: {text}")).into_response();
+    }
+    let body = serde_json::json!({ "error": "Internal server error", "code": "internal" });
+    ErrorInfo::framework(status, "internal").mark((status, axum::Json(body)).into_response())
+}
+
 /// Whether `response` to `method` `route` is an answer that should have checked something.
-pub(super) fn forgot(method: &Method, route: &str, response: &Response) -> bool {
+pub(crate) fn forgot(method: &Method, route: &str, response: &Response) -> bool {
     if method == Method::HEAD || method == Method::OPTIONS {
         return false;
     }

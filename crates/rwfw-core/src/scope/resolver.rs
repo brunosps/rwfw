@@ -23,7 +23,8 @@ use crate::input::Authorize;
 /// request, the first time something asks for the scope (a [`ScopedDb`](super::ScopedDb), the
 /// [`Scope`] extractor, `auth.db()`), with the same [`Authorize`] that `#[input(authorize)]`
 /// sees. On a route with `.guests()`, a request with an account and a guest's cookie runs it once
-/// more, before the handler.
+/// more, before the handler. With an API token (R35) the scope has the token's tenant and no user,
+/// whatever it gives; `auth.token()` is for the keys of the app's own it sets.
 ///
 /// ```ignore
 /// struct Broker;
@@ -225,6 +226,9 @@ where
         let Some(tenant) = self.source.claim(auth).await? else {
             return Ok(scope);
         };
+        if let Some(token) = auth.token_access() {
+            return token.claim(&tenant.to_string());
+        }
         let check = TenantCheck {
             tenant: tenant.clone(),
             user,
@@ -342,6 +346,10 @@ where
         let Some(tenant) = self.source.claim(auth).await? else {
             return Ok(scope);
         };
+        // The app's test is about a person: a token has one tenant, and it is this one or not.
+        if let Some(token) = auth.token_access() {
+            return token.claim(&tenant.to_string());
+        }
         let check = TenantCheck {
             tenant: tenant.clone(),
             user,

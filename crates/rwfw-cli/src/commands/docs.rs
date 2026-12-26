@@ -459,6 +459,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "api-tokens",
                 "architecture",
                 "auth",
                 "bus",

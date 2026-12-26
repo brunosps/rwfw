@@ -238,6 +238,20 @@ assert_filter_matches_guest::<Quote>(&app, &[grant], None, QuoteAction::Fill).aw
 
 `rwfw docs auth` has the policies themselves.
 
+### API tokens
+
+```rust
+let token = app.token(&project, ProjectRole::Author).await;
+app.get("/api/projects/1").bearer(&token).await.assert_ok();
+```
+
+- It needs `.config("api_tokens.enabled", true)` and `.config("api_tokens.prefix", "cs")`.
+- `app.token` and `app.token_on` give a token of the resource, `app.my_token` and `app.my_token_on` a
+  personal one. `.bearer(..)` sends neither cookies nor a CSRF token.
+- `assert_filter_matches_token` (`rwfw_core::authz::testing`) compares `filter` and `find` for a token.
+
+`rwfw docs api-tokens` has the rest.
+
 ## Asserts
 
 The asserts of a `TestResponse` take it and give it back, to chain. A failure names the line of the

@@ -3,6 +3,100 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.35 → 0.1.0-alpha.36
+
+### API tokens (R35)
+
+`api_tokens.enabled` is off by default, and an app that leaves it off changes only what follows
+([docs/API_TOKENS.md](docs/API_TOKENS.md)).
+
+1. **Run `migrate`** (core `202612260001`, the table `rwfw_api_tokens`).
+2. **`rwfw_core::authz::Principal` and `Actor` have the variant `Token`.** Both are `#[non_exhaustive]`, so a
+   `match` of the app with a `_` arm still compiles. A token falls in that arm: check that the arm refuses, and
+   does not treat whoever falls in it as a user.
+3. **Look for every comparison with `who.user_id()`** in a `Policy::refine` and use `who.is(column)`. For a
+   token of the resource `user_id()` is `None`, and `who.user_id() == row.author` is true for a row without an
+   author. `actor.user_id()` is `None` for a token: keep `actor.token_id()` in the app's records.
+4. **`require_auth` of mod-auth on a route with `.guests()`** (`auth.guests` on) now sends whoever has no
+   account to `/auth/guest`, as the framework's own redirect already did, and no longer to `/auth/login`.
+5. **Copy `precognition.js`** again from the new version, to the app's assets: typing in a field now removes an
+   error that came from the server.
+6. **`rwfw agents sync`** updates the skill `rwfw-auth` and the block of the instruction files.
+
+To turn API tokens on:
+
+1. Add the section, with a `prefix` of the app's own:
+
+   ```yaml
+   api_tokens:
+     enabled: true
+     prefix: cs
+   ```
+
+2. Free the actions a token may do, one by one, with `Policy::token_passes` (and `VIEW` with them), or declare
+   each type with `RwfwApp::api_tokens`. Leave out invitations, roles, passwords, emails and the tokens
+   themselves.
+3. Mark with `.tokens()` the routes a program calls. Each answer checks a resource or says `token.skip(..)`.
+4. Add the page that creates, lists, rotates and revokes, on a route behind `rwfw_core::view::sensitive`
+   where it shows a value.
+5. Where the app takes a person out of a resource or deletes one, call `api_tokens::revoke_for` or
+   `api_tokens::forget` in that transaction. Where it ends an account by itself, call
+   `api_tokens::notify_review`.
+6. Listen to `ApiTokensNeedReview` to tell whoever manages the resource. It needs a worker.
+
+### An app with a table of keys of its own
+
+Copy the keys into `rwfw_api_tokens` with the same id and the same hash, and nobody changes the value they
+have. **The order matters:** `migrate`, then the copy, and only then `enabled` together with `.tokens()` on the
+routes. Turned on before the copy, the programs stop.
+
+The copy works when:
+
+- a value has the exact form of the app's tokens: `{prefix}_` and 52 of `[a-z0-9]`, with `prefix` of 2 to 12.
+  Another form is not read by the framework and stays with the app's own check;
+- the table keeps the SHA-256 of the whole value, in lower-case hex.
+
+With a table like `agent_tokens` (`id`, `organization_id`, `project_id`, `role`, `name`, `token_sha256`,
+`hint`, `created_by`, `personal`, `created_at`, `rotated_at`, `expires_at`, `last_used_at`, `revoked_at`,
+`revoked_by`), on Postgres:
+
+```sql
+INSERT INTO rwfw_api_tokens (
+    id, tenant_id, resource_kind, resource_id, role, name, user_id, created_by,
+    created_at, expires_at, last_used_at, revoked_at, revoked_by,
+    token_hash, hint, secret_at, secret_by, secret_mark)
+SELECT a.id,
+       a.organization_id::text,                 -- what Resource::tenant returns; '' without a tenant
+       'project',                               -- Resource::KIND, or the Kind's name
+       replace(a.project_id::text, '-', ''),    -- the canonical text of the id
+       a.role,                                  -- the role's name, as the code declares it
+       a.name,
+       CASE WHEN a.personal THEN a.created_by END,
+       a.created_by,
+       a.created_at,
+       a.expires_at,
+       a.last_used_at,
+       a.revoked_at,
+       a.revoked_by,
+       CASE WHEN a.revoked_at IS NULL THEN a.token_sha256 END,
+       a.hint,                                  -- the start of the value, such as cs_k3f7
+       COALESCE(a.rotated_at, a.created_at),    -- when the value of now was made
+       a.created_by,                            -- who saw the value
+       u.credentials_changed_at                 -- their mark
+  FROM agent_tokens a
+  LEFT JOIN auth_users u ON u.id = a.created_by;
+```
+
+- `secret_by` is who saw the value, and `secret_mark` takes their `credentials_changed_at`. Copied now, a key
+  made before a password reset serves again: where the app refused those, leave them out or set `revoked_at`.
+- A key without an end needs one: `expires_at` is required. A rotation starts again with the length from
+  `secret_at` to `expires_at`.
+- Two keys that were not revoked, of the same owner on one resource, cannot have the same name (whatever the
+  case), even if one expired: rename it, or set its `revoked_at`, first.
+- A key whose role or type the code does not declare does not serve, and the list says `undeclared`.
+- The app's table may keep what only the app knows, joined by the id. Read the end, the revocation, the
+  rotation and the last use from `rwfw_api_tokens` alone.
+
 ## 0.1.0-alpha.34 → 0.1.0-alpha.35
 
 ### Guests (R34, part 2)
