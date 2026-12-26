@@ -208,6 +208,12 @@ Avisos enviados:
 | 25/12/2026 | alpha.35 | `brunosps-neodrive` | alpha.35 no ar; os passos de cada versão desde a que o app usa |
 | 25/12/2026 | alpha.35 | `brunosps-vizzita` | alpha.35 no ar, só para informação; o NestJS fica |
 | 25/12/2026 | alpha.35 | clia-studio, TripHost e Coffrebox (sessões) | alpha.35 no ar; a correção da validação ao vivo vale para o TripHost e o studio; o convidado sem conta que o TripHost esperava |
+| 26/12/2026 | alpha.36 | `brunosps-clia-wks` | alpha.36 no ar; `migrate` (`rwfw_api_tokens`); chaves de API com escopo; `who.is(..)` no `refine`; cópia do `precognition.js` |
+| 26/12/2026 | alpha.36 | `brunosps-coffrebox` | alpha.36 no ar; os mesmos passos; a credencial assinada fica no app |
+| 26/12/2026 | alpha.36 | `brunosps-lettrebox` | alpha.36 no ar; os mesmos passos; não precisa ligar as chaves |
+| 26/12/2026 | alpha.36 | `brunosps-neodrive` | alpha.36 no ar; os passos de cada versão desde a que o app usa; o token de aparelho fica no app |
+| 26/12/2026 | alpha.36 | `brunosps-vizzita` | alpha.36 no ar, só para informação; o NestJS fica |
+| 26/12/2026 | alpha.36 | clia-studio, TripHost e Coffrebox (sessões) | alpha.36 no ar; o studio pode copiar as chaves dele com o mesmo id e o mesmo hash; o conserto da validação ao vivo vale para o TripHost |
 
 ## Ordem
 
