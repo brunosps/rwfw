@@ -31,6 +31,14 @@ pub fn get_time(
     crate::jobs::driver::get_time(row, column)
 }
 
+/// [`get_time`] of a column that is never `NULL`.
+pub(crate) fn time_of(
+    row: &sea_orm::QueryResult,
+    column: &str,
+) -> Result<chrono::DateTime<chrono::Utc>, sea_orm::DbErr> {
+    get_time(row, column)?.ok_or_else(|| sea_orm::DbErr::Custom(format!("`{column}` is NULL")))
+}
+
 /// A boolean column, or a boolean expression, as read: `bool` on Postgres, an integer on SQLite.
 pub fn get_bool(row: &sea_orm::QueryResult, column: &str) -> Result<bool, sea_orm::DbErr> {
     crate::services::get_bool(row, column)

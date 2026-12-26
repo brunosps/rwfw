@@ -249,10 +249,13 @@ pub(crate) fn content_type(headers: &HeaderMap) -> Option<String> {
     (!mime.is_empty()).then_some(mime)
 }
 
-/// A request that gets JSON back: a path under `/api/`, a JSON body, or an `Accept` that asks
-/// for JSON and not for HTML. Turbo's `Accept` names HTML, so its form posts are not.
+/// A request that gets JSON back: a path under `/api/`, a JSON body, an `Accept` that asks for
+/// JSON and not for HTML, or a `Bearer` in an app with API tokens. Turbo's `Accept` names HTML, so its form posts are not.
 pub fn wants_json(path: &str, headers: &HeaderMap) -> bool {
     if path == "/api" || path.starts_with("/api/") {
+        return true;
+    }
+    if crate::api_tokens::door::came_with_bearer(headers) {
         return true;
     }
     if content_type(headers)

@@ -10,6 +10,7 @@
 //!   that fails is an error, not the anonymous: a job tries again instead of dying refused.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use axum::extract::{FromRef, FromRequestParts};
 use axum::http::request::Parts;
@@ -18,6 +19,7 @@ use uuid::Uuid;
 use super::check::Cache;
 use super::guests::{Checked, GuestAccess, GuestOnly};
 use super::{Authz, Marker, Principal};
+use crate::api_tokens::TokenAccess;
 use crate::app::AppState;
 use crate::auth::{CurrentUser, EmailConfirmation, admit_in};
 use crate::error::AppError;
@@ -29,11 +31,14 @@ impl Authz {
         let guest = parts.extensions.get::<Arc<GuestAccess>>().cloned();
         let left_out = parts.extensions.get::<GuestOnly>().is_some();
         let user = parts.extensions.get::<CurrentUser>().filter(|_| !left_out);
-        let principal = match (user, &guest) {
-            (Some(user), _) => Principal::user(user),
-            (None, Some(guest)) => Principal::Guest(guest.guest()),
-            (None, None) => Principal::Anonymous,
+        let token = parts.extensions.get::<Arc<TokenAccess>>().cloned();
+        let principal = match (&token, user, &guest) {
+            (Some(token), ..) => Principal::Token(token.actor()),
+            (None, Some(user), _) => Principal::user(user),
+            (None, None, Some(guest)) => Principal::Guest(guest.guest()),
+            (None, None, None) => Principal::Anonymous,
         };
+        let session = user.and_then(CurrentUser::session).cloned();
         // A user who still has to confirm the email is refused with the confirmation's page.
         let principal_is_pending = principal == Principal::Anonymous
             && parts.extensions.get::<crate::auth::PendingUser>().is_some();
@@ -45,9 +50,14 @@ impl Authz {
                 cache
             }
         };
+        // An API token has one tenant, also before the request's scope is resolved.
+        let tenant = match &token {
+            Some(token) => token.tenant().map(str::to_string),
+            None => crate::scope::resolved_tenant(parts),
+        };
         Authz {
             principal,
-            tenant: crate::scope::resolved_tenant(parts),
+            tenant,
             state: state.clone(),
             cache: Some(cache),
             fresh: false,
@@ -56,6 +66,8 @@ impl Authz {
                 .get::<Marker>()
                 .map(|marker| marker.0.clone()),
             guest,
+            token,
+            session,
             guest_marker: parts
                 .extensions
                 .get::<Checked>()
@@ -63,6 +75,35 @@ impl Authz {
             pending: principal_is_pending,
             reads: Arc::default(),
         }
+    }
+
+    /// The checks of an API token, for work of its own (`ApiToken::run`). A check in them counts
+    /// for the request the token came in.
+    pub(crate) fn of_token(
+        state: &AppState,
+        token: Arc<TokenAccess>,
+        marker: Option<Arc<AtomicBool>>,
+    ) -> Authz {
+        let tenant = token.tenant().map(str::to_string);
+        Authz {
+            token: Some(token.clone()),
+            marker,
+            ..Authz::new(state, Principal::Token(token.actor()), tenant)
+        }
+    }
+
+    /// [`fresh`](Authz::fresh), with the account read again on `db` too: the global `admin` it has
+    /// now, or the anonymous when it is gone.
+    pub(crate) async fn fresh_account(
+        &self,
+        db: &impl sea_orm::ConnectionTrait,
+    ) -> Result<Authz, AppError> {
+        let mut fresh = self.fresh();
+        if let Some(id) = self.principal.user_id() {
+            let found = crate::auth::find_user_by_id(db, id).await?;
+            fresh.principal = principal_of(found, self.state.email_confirmation());
+        }
+        Ok(fresh)
     }
 
     /// The checks of the user `id` as they are now: for a socket's call.

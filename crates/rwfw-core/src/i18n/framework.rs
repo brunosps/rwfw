@@ -28,6 +28,11 @@ const FILES: &[(&str, &str, &str)] = &[
     ),
     (
         "en",
+        "en/api_tokens.yaml",
+        include_str!("../../locales/en/api_tokens.yaml"),
+    ),
+    (
+        "en",
         "en/storage.yaml",
         include_str!("../../locales/en/storage.yaml"),
     ),
@@ -65,6 +70,11 @@ const FILES: &[(&str, &str, &str)] = &[
         "pt-BR",
         "pt-BR/authz.yaml",
         include_str!("../../locales/pt-BR/authz.yaml"),
+    ),
+    (
+        "pt-BR",
+        "pt-BR/api_tokens.yaml",
+        include_str!("../../locales/pt-BR/api_tokens.yaml"),
     ),
     (
         "pt-BR",

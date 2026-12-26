@@ -29,6 +29,8 @@
 //!   bucket and its CORS on S3 (`docs/STORAGE.md`).
 //! - `authz:roles`, `authz:grant` and `authz:revoke` look at and change the roles on a resource
 //!   (`docs/AUTH.md`). They need the built app, so [`crate::process::run`] answers them.
+//! - `api-tokens:list` and `api-tokens:revoke` look at and revoke the API tokens
+//!   (`docs/API_TOKENS.md`). They need the built app too.
 //! - `<module>:<command>` runs a command a module declares in `Module::commands`, after every
 //!   module's `check` (`docs/MODULES.md`).
 //!
@@ -126,6 +128,10 @@ where
             crate::storage::admin::run(command, rest, config, out).await
         }
         // `process::run` takes them before this: they need the built app.
+        command if crate::api_tokens::admin::COMMANDS.contains(&command) => anyhow::bail!(
+            "{command} needs the app built, which declares the types of the tokens: start the \
+             app's main.rs with rwfw_core::process::run (docs/API_TOKENS.md)"
+        ),
         command if crate::authz::admin::COMMANDS.contains(&command) => anyhow::bail!(
             "`{command}` reads the resource types the app declares in build_app: start the \
              app's main.rs with rwfw_core::process::run (docs/AUTH.md)"

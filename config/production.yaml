@@ -34,6 +34,12 @@ auth:
     redirect_base_url: "http://localhost:8080"
     providers: {}
 
+# API keys (R35): a program calls the routes under `.tokens()` with `Authorization: Bearer
+# demo_..`, as `/demo/mcp` and `/demo/api` (docs/API_TOKENS.md).
+# api_tokens:
+#   enabled: true
+#   prefix: demo
+
 blog:
   posts_per_page: 20
   allow_comments: true

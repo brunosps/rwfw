@@ -85,9 +85,14 @@ help: the trait `Event` is not implemented for `NoEvent`
    |
 69 | struct NoEvent;
    | ^^^^^^^^^^^^^^
-help: the trait `Event` is implemented for `Ping`
+help: the following other types implement trait `Event`
   --> tests/ui/bad_listener.rs:6:10
    |
  6 | #[derive(Event)]
-   |          ^^^^^
+   |          ^^^^^ `Ping`
+   |
+  ::: src/api_tokens/review.rs
+   |
+   | impl Event for ApiTokensNeedReview {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `ApiTokensNeedReview`
    = note: this error originates in the derive macro `Event` (in Nightly builds, run with -Z macro-backtrace for more info)

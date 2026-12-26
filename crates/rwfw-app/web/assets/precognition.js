@@ -58,6 +58,8 @@ export default class extends Controller {
   typed(event) {
     const name = this.nameOf(event.target)
     if (!name || !this.showsError(name)) return
+    // The error may have come after connect, in a page that refreshed in place.
+    this.touched.add(name)
     clearTimeout(this.timer)
     this.timer = setTimeout(() => this.validate(), RETRY_WAIT)
   }

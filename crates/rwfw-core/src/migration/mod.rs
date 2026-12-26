@@ -327,6 +327,18 @@ pub fn core_migrations() -> Vec<Migration> {
         .down_sqlite(include_str!(
             "../migrations/202612250001_create_rwfw_grants.down.sqlite.sql"
         )),
+        Migration::with_sqlite(
+            "202612260001",
+            "create_rwfw_api_tokens",
+            include_str!("../migrations/202612260001_create_rwfw_api_tokens.sql"),
+            include_str!("../migrations/202612260001_create_rwfw_api_tokens.sqlite.sql"),
+        )
+        .down(include_str!(
+            "../migrations/202612260001_create_rwfw_api_tokens.down.sql"
+        ))
+        .down_sqlite(include_str!(
+            "../migrations/202612260001_create_rwfw_api_tokens.down.sqlite.sql"
+        )),
     ]
 }
 

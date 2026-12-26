@@ -16,7 +16,7 @@
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::task::{Context, Poll};
 
 use axum::body::Body;
@@ -33,7 +33,8 @@ use crate::error::AppError;
 pub enum By {
     /// The client's address ([`super::Rate::hit_ip`]).
     Ip,
-    /// The signed-in user's id; an anonymous request counts by its address.
+    /// The signed-in user's id, or the API token's; an anonymous request counts by its address.
+    /// The layer goes before `.tokens()` in the chain, which only then has read the token.
     User,
 }
 
@@ -101,6 +102,9 @@ where
     }
 }
 
+/// The limits already warned of, once each.
+static OUTSIDE: LazyLock<crate::authz::Logged> = LazyLock::new(Default::default);
+
 async fn count(extensions: &axum::http::Extensions, name: &str, by: By) -> Result<(), AppError> {
     let limiter = extensions.get::<Limiter>().ok_or_else(|| {
         AppError::Internal(anyhow::anyhow!(
@@ -119,6 +123,20 @@ async fn count(extensions: &axum::http::Extensions, name: &str, by: By) -> Resul
     {
         let _ = rate.hit(&user.id.to_string()).await?;
         return Ok(());
+    }
+    if by == By::User
+        && let Some(token) = extensions.get::<Arc<crate::api_tokens::TokenAccess>>()
+    {
+        let _ = rate.hit(&format!("token:{}", token.key.id)).await?;
+        return Ok(());
+    }
+    if by == By::User && crate::api_tokens::door::has_token(extensions) && OUTSIDE.first(name) {
+        tracing::warn!(
+            target: "rwfw::limits",
+            limit = name,
+            "By::User counted an API token by its address: put limits::layer before `.tokens()` in \
+             the chain, or the route has no `.tokens()`"
+        );
     }
     let ip = extensions
         .get::<ClientIp>()

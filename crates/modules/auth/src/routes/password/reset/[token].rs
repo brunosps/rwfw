@@ -145,7 +145,7 @@ async fn post(
     rwfw_core::auth::mark_credentials_changed(&txn, account.id)
         .await
         .map_err(internal)?;
-    accounts::sessions_revoked(&state.bus, &txn, account.id)
+    accounts::credentials_changed(&state, &txn, account.id)
         .await
         .map_err(internal)?;
     if account.has_password()

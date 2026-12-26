@@ -4,6 +4,45 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.36 (2026-12-25)
+
+API tokens (R35), and a fix in live validation. An app that does not turn `api_tokens` on changes little: see
+"Changed" and [UPGRADING.md](UPGRADING.md).
+
+### Added
+
+- API tokens (`api_tokens`, off by default; [docs/API_TOKENS.md](docs/API_TOKENS.md)):
+  `rwfw_core::api_tokens`, with a token of one resource and one role, personal or of the resource, that a
+  program sends as `Authorization: Bearer`. `Authz::tokens` and `Authz::my_tokens` create, list, rotate,
+  revoke and keep them; `ApiToken::run` for the tools of an MCP server. (R35)
+- `Router::tokens()` (`rwfw_core::api_tokens::Tokens`), the routes where a token counts. (R35)
+- `Policy::token_passes` and `Policy::token_roles`, `Who::is`, `Who::token`, `Principal::token` and
+  `Actor::token_id`. (R35)
+- `RwfwApp::api_tokens` with `api_tokens::Kind`, and `api_tokens::of_resource` and `of_person`, for an app
+  without `Policy`. (R35)
+- The event `ApiTokensNeedReview` and `api_tokens::notify_review`, with `mod_auth::accounts::credentials_changed`,
+  which publishes `auth.sessions_revoked` and tells of the tokens to review. (R35)
+- A core migration, `202612260001`, with the table `rwfw_api_tokens`. (R35)
+- `TestApp::token`, `my_token`, `token_on` and `my_token_on`, `TestRequest::bearer` and
+  `authz::testing::assert_filter_matches_token`. (R35)
+- `AppConfig::api_tokens` and `Authorize::token`. (R35)
+- The rate limits `rwfw.api_tokens.calls` and `rwfw.api_tokens.issued`. (R35)
+- `rwfw api-tokens list|revoke`, for support. (R35)
+- `rwfw_core::auth::sign_in_redirect` is public, for a guard of the app's own.
+
+### Changed
+
+- `rwfw_core::authz::Principal` and `Actor` have the variant `Token`. Both are `#[non_exhaustive]`. (R35)
+- `require_auth` of mod-auth answers with `rwfw_core::auth::sign_in_redirect`, so a program with a `Bearer`
+  gets a 401 and not the login page in an app with API tokens. In every app, that redirect now counts as a
+  refusal, as the framework's own: on a route with `.guests()` it goes to `/auth/guest`, and
+  `verify_authorized` does not take it for a forgotten check. (R35)
+
+### Fixed
+
+- Typing in a field now removes the error that came from the server, also one that arrived after the form
+  connected. It is in `precognition.js`, which each app copies.
+
 ## 0.1.0-alpha.35 (2026-12-25)
 
 Guests (R34, part 2), and a fix in the budgets with `concurrency`. An app that does not turn `auth.guests`

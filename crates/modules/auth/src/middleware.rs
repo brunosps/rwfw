@@ -1,12 +1,11 @@
 use axum::{
     extract::{Request, State},
     middleware::Next,
-    response::{IntoResponse, Redirect, Response},
+    response::Response,
 };
 use rwfw_core::app::AppState;
 use rwfw_core::auth::{CurrentUser, PendingUser};
 use rwfw_core::authz::guests::GuestOnly;
-use rwfw_macros::route;
 
 /// Auth guard middleware: no session goes to `/auth/login`. In `required`, a user without a
 /// confirmed email goes to `/auth/email/pending` (a 403 `email_not_confirmed` in JSON).
@@ -36,7 +35,7 @@ pub async fn require_auth(
         None => None,
     };
     let Some(user) = found else {
-        return Redirect::to(&route!("/auth/login")).into_response();
+        return rwfw_core::auth::sign_in_redirect();
     };
     match rwfw_core::auth::admit(user, &state) {
         Ok(user) => {

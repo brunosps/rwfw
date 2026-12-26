@@ -495,6 +495,9 @@ if let Some(changed) = rwfw_core::auth::credentials_changed_at(&state.db, key.us
 }
 ```
 
+The API tokens of the framework need none of this: a change of `credentials_changed_at` stops a person's
+personal tokens ([API_TOKENS.md](API_TOKENS.md)).
+
 The flows also publish `auth.sessions_revoked` on the bus (`publish_in`, the user's id as payload), so a
 process can close what it holds open, such as a socket of that user. The bus delivers at most once, and on
 SQLite only in the process: the column is the truth, the event a hint. The commands below have no bus and
@@ -1058,7 +1061,7 @@ them, and their open pages would keep the access until the next periodic check (
 With `Memberships::framework()`, `authz.grant(&db, user, &vault, VaultRole::Member)` and `authz.revoke(..)`
 write the row and tell the open pages, and say whether anything changed. The row keeps the resource's tenant
 (`Resource::tenant`), never the request's. `authz.forget(&db, &vault)` removes the rows of a deleted
-resource. On SQLite the notice is not atomic with the write.
+resource and revokes its API tokens: call it after the `DELETE`, in the same transaction. On SQLite the notice is not atomic with the write.
 
 - **Give the tenant on every type of the chain.** A check reads the memberships of the tenant the checked
   resource gives. A child whose root is in the framework's table, or a type that inherits from one that is,
@@ -1383,6 +1386,13 @@ or replace it with `auth/mail/guest_invite.html.j2`, `.txt.j2` and `.subject.txt
 `crates/app/web/templates/`. The template gets `link`, `works_for` (with `works_for_count` and
 `works_for_unit`), `resource_kind`, `title`, `name`, `role`, `context` and `ends_at` (RFC 3339). A name or
 a title with the address of a site is left out. The pages are `auth/guest` and `auth/guest_open`.
+
+## API tokens
+
+A program that calls the app with `Authorization: Bearer` is not a session nor a guest. It has a token of
+one resource with one role, does only what `Policy::token_passes` frees, and counts only on the routes
+marked with `.tokens()`: [API_TOKENS.md](API_TOKENS.md). On those routes `authz.principal()` is
+`Principal::Token` and `authz.actor(..)` gives `Actor::Token`.
 
 ## SSO buttons and the logout form
 

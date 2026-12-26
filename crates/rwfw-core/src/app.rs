@@ -70,6 +70,8 @@ pub struct AppState {
     pub(crate) events: crate::events::Recorder,
     /// The resource types of `RwfwApp::resource` (`docs/AUTH.md`).
     pub(crate) authz: Arc<crate::authz::Registry>,
+    /// The `api_tokens:` section and the types of `RwfwApp::api_tokens` (`docs/API_TOKENS.md`).
+    pub(crate) api_tokens: Arc<crate::api_tokens::ApiTokens>,
     /// The catalogs, `app.locale` and the app's resolver (`docs/I18N.md`).
     pub(crate) i18n: Arc<crate::i18n::I18n>,
 }
@@ -171,6 +173,7 @@ pub struct RwfwApp {
     hosts: Vec<(String, Router<AppState>)>,
     app_hosts: Vec<String>,
     resources: Vec<crate::authz::Registration>,
+    token_kinds: Vec<crate::api_tokens::Kind>,
     locale_resolver: crate::i18n::LocaleResolver,
     locale_embed: Option<crate::view::TemplateEmbed>,
 }
@@ -200,6 +203,7 @@ impl RwfwApp {
             hosts: Vec::new(),
             app_hosts: Vec::new(),
             resources: Vec::new(),
+            token_kinds: Vec::new(),
             locale_resolver: crate::i18n::LocaleResolver::default(),
             locale_embed: None,
         }
@@ -214,6 +218,14 @@ impl RwfwApp {
     ) -> Self {
         self.resources
             .push(crate::authz::Registration::of::<P>(memberships.into()));
+        self
+    }
+
+    /// A type that takes API tokens in an app with rules of its own (`docs/API_TOKENS.md`). A type
+    /// of [`resource`](Self::resource) needs none: its
+    /// [`Policy::token_passes`](crate::authz::Policy::token_passes) says what a token does.
+    pub fn api_tokens(mut self, kind: crate::api_tokens::Kind) -> Self {
+        self.token_kinds.push(kind);
         self
     }
 
@@ -498,6 +510,14 @@ impl RwfwApp {
         // The resource types of `resource`, checked against the database (`docs/AUTH.md`).
         let mut authz = crate::authz::Registry::new(std::mem::take(&mut self.resources));
         crate::authz::boot::check(&db, &mut authz).await?;
+        // The API tokens, and what they are of.
+        let api_tokens = crate::api_tokens::boot::check(
+            &db,
+            self.config.api_tokens()?,
+            std::mem::take(&mut self.token_kinds),
+            &authz,
+        )
+        .await?;
         // A worker answers no request, so it has no pool for the requests' transactions.
         let scope_pool = match db.get_database_backend() {
             sea_orm::DatabaseBackend::Postgres if role.serves_http() => {
@@ -566,6 +586,7 @@ impl RwfwApp {
         if let Some(mail) = &mail_config {
             crate::mail::boot::declare_budgets(&mut limits, mail);
         }
+        api_tokens.declare_limits(&mut limits);
         // `security.rate_limit` left in 0.1.0-alpha.23: on, it would stop protecting
         // `/auth/*` without a word, so the boot stops; off, a warning.
         match self.config.removed_rate_limit() {
@@ -963,6 +984,7 @@ impl RwfwApp {
             storage,
             events: crate::events::Recorder::new(under_test()),
             authz: Arc::new(authz),
+            api_tokens: Arc::new(api_tokens),
             i18n,
         };
 
@@ -1052,6 +1074,14 @@ impl RwfwApp {
         if guests {
             router = router.layer(axum::Extension(crate::authz::guests::Door(state.clone())));
         }
+        // The app, for the layer of the tokens' routes, and what a program gets of the login page.
+        // The door itself goes around everything when the router leaves the `App`.
+        if state.api_tokens.is_on() {
+            router = router.layer(middleware::from_fn_with_state(
+                (state.clone(), Arc::default()),
+                crate::api_tokens::door::inside,
+            ));
+        }
         // The client's address and the limits, for the extractors and `limits::layer`, in a
         // module's `route_layer` too, whose router has no state.
         router = router.layer(axum::Extension(state.limits.clone())).layer(
@@ -1088,6 +1118,11 @@ impl RwfwApp {
                     if guests {
                         router = router
                             .layer(axum::Extension(crate::authz::guests::Door(state.clone())));
+                    }
+                    if state.api_tokens.is_on() {
+                        router = router.layer(axum::Extension(
+                            crate::api_tokens::door::TokenDoor::OtherHost,
+                        ));
                     }
                     let router = router
                         .layer(axum::Extension(crate::authz::VerifyMode::of(&state.config)))
@@ -1295,6 +1330,16 @@ impl App {
                 crate::view::error_pages::layer,
             )),
             None => self.router.clone(),
+        };
+        // The door of the API tokens is outside even what `map_router` added, which so never sees
+        // a token's value, nor a cookie next to it.
+        let router = if self.state.api_tokens.is_on() {
+            router.layer(middleware::from_fn_with_state(
+                self.state.clone(),
+                crate::api_tokens::door::door,
+            ))
+        } else {
+            router
         };
         match &self.hosts {
             Some(split) => by_host(router, split),

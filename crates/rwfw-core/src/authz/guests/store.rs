@@ -13,7 +13,7 @@ use super::Grant;
 use crate::app::AppState;
 use crate::auth::email_key;
 use crate::authz::{AuthzId, Named, Policy};
-use crate::sql::{Sql, get_time, sql};
+use crate::sql::{Sql, get_time, sql, time_of};
 
 /// How many grants one cookie opens.
 pub const GRANTS_PER_COOKIE: usize = 20;
@@ -124,10 +124,6 @@ const COLUMNS: &str = "g.id, g.tenant_id, g.resource_kind, g.resource_id, g.role
                        g.locale, g.user_id, g.invited_by, g.title, g.opens, g.context, \
                        g.expires_at, g.revoked_at, g.created_at";
 
-fn time(row: &QueryResult, column: &str) -> Result<DateTime<Utc>, DbErr> {
-    get_time(row, column)?.ok_or_else(|| DbErr::Custom(format!("`{column}` is NULL")))
-}
-
 fn grant_of(row: &QueryResult) -> Result<Grant, DbErr> {
     let tenant: String = row.try_get("", "tenant_id")?;
     let context: Option<String> = row.try_get("", "context")?;
@@ -147,9 +143,9 @@ fn grant_of(row: &QueryResult) -> Result<Grant, DbErr> {
         context: context
             .and_then(|context| serde_json::from_str(&context).ok())
             .unwrap_or(serde_json::Value::Null),
-        expires_at: time(row, "expires_at")?,
+        expires_at: time_of(row, "expires_at")?,
         revoked_at: get_time(row, "revoked_at")?,
-        created_at: time(row, "created_at")?,
+        created_at: time_of(row, "created_at")?,
     })
 }
 
@@ -452,7 +448,7 @@ pub async fn link(db: &impl ConnectionTrait, hash: &str) -> Result<Option<Link>,
     let Some(row) = row else {
         return Ok(None);
     };
-    let expires_at = time(&row, "link_expires_at")?;
+    let expires_at = time_of(&row, "link_expires_at")?;
     let used = get_time(&row, "link_used_at")?.is_some();
     Ok(Some(Link {
         grant: grant_of(&row)?,
@@ -567,7 +563,7 @@ pub async fn opened(db: &impl ConnectionTrait, hash: &str) -> Result<Opened, DbE
     .await?;
     let mut grants = Vec::new();
     for row in &rows {
-        grants.push((grant_of(row)?, time(row, "access_expires_at")? > now));
+        grants.push((grant_of(row)?, time_of(row, "access_expires_at")? > now));
     }
     let users: Vec<Uuid> = grants
         .iter()

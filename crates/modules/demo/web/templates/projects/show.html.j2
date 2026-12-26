@@ -36,6 +36,10 @@
     {% if guests_on and access.can.manage %}
     <a id="guests" href="{{ route('/demo/projects/{id}/guests', id=project.id) }}" class="text-sm text-indigo-700">{{ t("demo.projects.guests") }}</a>
     {% endif %}
+    {#- Whoever has a role has a page of keys: their own, or all of them for a manager. #}
+    {% if keys_on and access.roles %}
+    <a id="keys" href="{{ route('/demo/projects/{id}/keys', id=project.id) }}" class="text-sm text-indigo-700">{{ t("demo.keys.title") }}</a>
+    {% endif %}
   </div>
   {% endif %}
 

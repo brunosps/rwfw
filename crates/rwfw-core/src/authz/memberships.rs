@@ -5,7 +5,15 @@
 
 use std::any::TypeId;
 
-use super::{AuthzId, IdKind, Named, Policy};
+use std::future::Future;
+use std::pin::Pin;
+
+use uuid::Uuid;
+
+use super::{Authz, AuthzId, IdKind, Named, Policy, Principal};
+use crate::app::AppState;
+use crate::error::AppError;
+use crate::scope::ScopedTransaction;
 
 /// The memberships of a resource type, declared at the boot with `RwfwApp::resource`.
 ///
@@ -229,6 +237,44 @@ pub(crate) struct Registration {
     pub(crate) view_gaps: Vec<(&'static str, &'static str)>,
     /// The actions the global admin passes, when it does not pass `VIEW`: the boot refuses.
     pub(crate) admin_gaps: Vec<&'static str>,
+    /// What each role allows: `(role, actions)`.
+    pub(crate) allowed: Vec<(&'static str, Vec<&'static str>)>,
+    /// The actions the type frees to an API token.
+    pub(crate) token_actions: Vec<&'static str>,
+    /// Whether it frees one but not `VIEW`: the boot refuses.
+    pub(crate) token_gap: bool,
+    /// Whether it declares `token_roles`, which only a root may.
+    pub(crate) token_roles: bool,
+    pub(crate) account_roles: AccountRoles,
+}
+
+/// The names of the roles of an account on a resource, by the canonical text of its id: for a
+/// caller that does not have the type, the door of the API tokens.
+pub(crate) type AccountRoles =
+    for<'a> fn(&'a AppState, &'a ScopedTransaction, &'a str, &'a str, Uuid) -> RolesRead<'a>;
+type RolesRead<'a> = Pin<Box<dyn Future<Output = Result<Vec<&'static str>, AppError>> + Send + 'a>>;
+
+fn account_roles<'a, P: Policy>(
+    state: &'a AppState,
+    db: &'a ScopedTransaction,
+    id: &'a str,
+    tenant: &'a str,
+    user: Uuid,
+) -> RolesRead<'a> {
+    Box::pin(async move {
+        let Some(id) = P::Id::parse_canonical(id) else {
+            return Ok(Vec::new());
+        };
+        let principal = Principal::User {
+            id: user,
+            admin: false,
+        };
+        let tenant_id = (!tenant.is_empty()).then(|| tenant.to_string());
+        let roles = Authz::new(state, principal, tenant_id)
+            .read_roles::<P>(db, &id, tenant)
+            .await?;
+        Ok(roles.into_iter().map(Named::name).collect())
+    })
 }
 
 impl Registration {
@@ -259,6 +305,40 @@ impl Registration {
                 .filter(|action| P::admin_passes(**action) && !P::admin_passes(P::VIEW))
                 .map(|action| action.name())
                 .collect(),
+            allowed: P::Role::ALL
+                .iter()
+                .map(|role| {
+                    let actions = P::Action::ALL.iter();
+                    let allowed = actions.filter(|action| P::allows(*role, **action));
+                    (role.name(), allowed.map(|action| action.name()).collect())
+                })
+                .collect(),
+            token_actions: P::Action::ALL
+                .iter()
+                .filter(|action| P::token_passes(**action))
+                .map(|action| action.name())
+                .collect(),
+            token_gap: !P::token_passes(P::VIEW)
+                && P::Action::ALL.iter().any(|action| P::token_passes(*action)),
+            token_roles: P::Role::ALL
+                .iter()
+                .any(|role| !P::token_roles(*role).is_empty()),
+            account_roles: account_roles::<P>,
         }
+    }
+
+    fn allows(&self, role: &str) -> &[&'static str] {
+        self.allowed
+            .iter()
+            .find(|(name, _)| *name == role)
+            .map(|(_, actions)| actions.as_slice())
+            .unwrap_or_default()
+    }
+
+    /// Whether `held`, together, allow all that `role` does.
+    pub(crate) fn covers(&self, held: &[&str], role: &str) -> bool {
+        self.allows(role)
+            .iter()
+            .all(|action| held.iter().any(|held| self.allows(held).contains(action)))
     }
 }

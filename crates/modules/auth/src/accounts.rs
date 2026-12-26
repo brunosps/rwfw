@@ -5,7 +5,9 @@
 //! then it reads the email, the password and the mark again. Making an account and changing an
 //! email take the lock of the email's key too ([`crate::tokens::lock_key`]).
 
+use rwfw_core::app::AppState;
 use rwfw_core::auth::{email_key, email_to_store};
+use rwfw_core::jobs::JobConnection;
 use rwfw_core::sql::{Sql, get_bool, sql};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, QueryResult};
 use uuid::Uuid;
@@ -284,7 +286,7 @@ pub struct Proof<'a> {
 /// - every other session goes and `credentials_changed_at` is written: the session of whoever
 ///   planted an identity does not outlive it.
 ///
-/// The caller publishes `auth.sessions_revoked` ([`sessions_revoked`]).
+/// The caller calls [`credentials_changed`] after it.
 pub async fn proved(
     db: &impl ConnectionTrait,
     user_id: Uuid,
@@ -324,6 +326,17 @@ pub async fn proved(
     }
     rwfw_core::auth::revoke_sessions(db, user_id, proof.keep_session).await?;
     rwfw_core::auth::mark_credentials_changed(db, user_id).await?;
+    Ok(())
+}
+
+/// What follows a change of credentials (`credentials_changed_at`), in its transaction:
+/// [`sessions_revoked`], and the notice of the API tokens the account saw (R35).
+pub async fn credentials_changed<C>(state: &AppState, db: &C, user_id: Uuid) -> anyhow::Result<()>
+where
+    C: JobConnection + ConnectionTrait,
+{
+    sessions_revoked(&state.bus, db, user_id).await?;
+    rwfw_core::api_tokens::notify_review(state, db, user_id).await;
     Ok(())
 }
 

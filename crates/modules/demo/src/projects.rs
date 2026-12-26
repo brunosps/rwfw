@@ -85,6 +85,9 @@ pub enum ProjectAction {
     Comment,
     Publish,
     Manage,
+    /// The API keys. Apart from `Manage`, which an archived project refuses: a key of one still
+    /// has to be revoked.
+    Keys,
 }
 
 #[derive(Debug, Serialize)]
@@ -127,19 +130,27 @@ impl Policy for Project {
             View => true,
             Comment => role != Viewer,
             Publish => matches!(role, Manager | Author),
-            Manage => role == Manager,
+            Manage | Keys => role == Manager,
         }
     }
 
+    /// An API token never manages: who gets in (guests, the tokens themselves) and the archive
+    /// stay with a person signed in.
+    fn token_passes(action: ProjectAction) -> bool {
+        use ProjectAction::*;
+        matches!(action, View | Comment | Publish)
+    }
+
     fn refine(&self, _: &Who<ProjectRole>, action: ProjectAction) -> Result<(), Denied> {
-        if self.archived && action != ProjectAction::View {
+        if self.archived && !matches!(action, ProjectAction::View | ProjectAction::Keys) {
             return Err(archived());
         }
         Ok(())
     }
 
     fn refine_sql(_: &Who<ProjectRole>, action: ProjectAction, alias: &'static str) -> Option<Sql> {
-        (action != ProjectAction::View).then(|| sql!("NOT {alias:raw}.archived"))
+        (!matches!(action, ProjectAction::View | ProjectAction::Keys))
+            .then(|| sql!("NOT {alias:raw}.archived"))
     }
 }
 
@@ -209,6 +220,10 @@ impl Policy for Prototype {
             PrototypeAction::View => role != ProjectRole::Developer,
             PrototypeAction::Edit => matches!(role, ProjectRole::Manager | ProjectRole::Author),
         }
+    }
+
+    fn token_passes(action: PrototypeAction) -> bool {
+        action == PrototypeAction::View
     }
 
     fn refine(&self, _: &Who<ProjectRole>, action: PrototypeAction) -> Result<(), Denied> {
@@ -361,6 +376,7 @@ async fn show(
             "access": access,
             "prototypes": prototypes,
             "guests_on": AuthConfig::from_state(&state).guests,
+            "keys_on": crate::keys::enabled(&state),
         }),
     ))
 }
@@ -455,10 +471,17 @@ async fn publish(authz: Authz, db: ScopedDb, Path(id): Path<i64>) -> Result<Redi
     authz
         .find::<Project>(&db, id, ProjectAction::Publish)
         .await?;
-    sql!("UPDATE demo_projects SET releases = releases + 1 WHERE id = {id}")
-        .execute(&db)
-        .await?;
+    publish_release(&db, id).await?;
     Ok(Redirect::to(&route!("/demo/projects/{id}", id = id)))
+}
+
+/// One release more, for whoever was already checked: the count after it.
+pub(crate) async fn publish_release(db: &impl ConnectionTrait, id: i64) -> Result<i64, AppError> {
+    let row =
+        sql!("UPDATE demo_projects SET releases = releases + 1 WHERE id = {id} RETURNING releases")
+            .one(db)
+            .await?;
+    Ok(row.try_get("", "releases")?)
 }
 
 async fn archive(authz: Authz, db: ScopedDb, Path(id): Path<i64>) -> Result<Redirect, AppError> {

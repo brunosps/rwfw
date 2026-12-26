@@ -27,6 +27,8 @@ Rules:
 - Never edit a migration that already ran: its checksum is checked and a changed one is refused. Add a
   new migration.
 - Sign-in, sessions and users go through `rwfw_core::auth`; never write `auth_sessions` yourself.
+- A program that calls the app with a key uses the framework's API tokens (`rwfw docs api-tokens`), never a
+  key table or a `Bearer` check of the app's own.
 - SQL that SeaORM does not say well goes through `sql!` (`rwfw docs sql`), which sends each value as a
   bind parameter. Never put a value in SQL text with `format!`: `crates/app/tests/sql_guard.rs` fails
   where code does.

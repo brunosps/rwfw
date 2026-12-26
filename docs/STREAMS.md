@@ -103,6 +103,9 @@ module `shop`: channel pattern "shop.orders-{id}": a parameter is a whole segmen
 template shop/orders/show.html.j2:12: channel('shop.order.{id}'): no such channel; did you mean "shop.orders.{id}"?
 ```
 
+An API token opens no stream and no socket (403), which nothing would close once it is revoked
+([API_TOKENS.md](API_TOKENS.md)).
+
 ## A live page: `<x-stream>`
 
 ```jinja

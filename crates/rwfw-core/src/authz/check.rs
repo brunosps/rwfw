@@ -15,7 +15,9 @@ use super::engine::{Refusal, Voice, decide};
 use super::guests::{Checks, GuestAccess};
 use super::query::RootId;
 use super::{Actor, AuthzId, IdKind, Load, Named, Policy, Principal, Registration};
+use crate::api_tokens::TokenAccess;
 use crate::app::AppState;
+use crate::auth::SessionRef;
 use crate::error::AppError;
 use crate::sql::Sql;
 
@@ -54,6 +56,20 @@ impl Registry {
             all,
             group_tables: Vec::new(),
         }
+    }
+
+    /// Whether the roles `held` on a resource of `root` allow, together, all that `role` does on
+    /// it and on every type under it. Never for a role this code does not know, such as one of a
+    /// newer version of the app: what it allows is not known either.
+    pub(crate) fn covers(&self, root: &str, held: &[&str], role: &str) -> bool {
+        self.types
+            .get(root)
+            .is_some_and(|registration| registration.roles.contains(&role))
+            && self
+                .all
+                .iter()
+                .filter(|registration| registration.root_kind == root)
+                .all(|registration| registration.covers(held, role))
     }
 }
 
@@ -107,6 +123,11 @@ pub struct Authz {
     /// What the guest's cookie opened, on a route with `.guests()`: with an account signed in
     /// too, it answers where no role of the account does.
     pub(crate) guest: Option<Arc<GuestAccess>>,
+    /// The API token of the request, on a route with `.tokens()`: it answers alone, with neither
+    /// an account nor a guest.
+    pub(crate) token: Option<Arc<TokenAccess>>,
+    /// The session of the account, for the API tokens it manages.
+    pub(crate) session: Option<SessionRef>,
     /// Set by a check of a resource, for the guests' layer.
     pub(crate) guest_marker: Option<Arc<Checks>>,
     /// A user who still has to confirm the email: refused as `pending_refusal` does.
@@ -172,6 +193,8 @@ impl Authz {
             fresh: false,
             marker: None,
             guest: None,
+            token: None,
+            session: None,
             guest_marker: None,
             pending: false,
             reads: Arc::default(),
@@ -191,7 +214,7 @@ impl Authz {
         self.reads.roots.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Who asks: the signed-in account, else the guest, else the anonymous. With both an account
+    /// Who asks: the API token, else the signed-in account, else the guest, else the anonymous. With both an account
     /// and a guest, the account; [`actor`](Self::actor) says which of them answers for an action.
     pub fn principal(&self) -> &Principal {
         &self.principal
@@ -217,10 +240,14 @@ impl Authz {
         if let Some(checks) = &self.guest_marker {
             checks.ran.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        if let Some(token) = &self.token {
+            token.mark();
+        }
     }
 
     /// Say why the route needs no check, for `verify_authorized`: a public page. It does not open
-    /// the route to a guest ([`Guests`](super::Guests)), whose every answer needs a check.
+    /// the route to a guest ([`Guests`](super::Guests)), whose every answer needs a check, nor to
+    /// an API token, whose own [`skip`](crate::api_tokens::ApiToken::skip) does.
     pub fn skip(&self, reason: &'static str) {
         let _ = reason;
         if let Some(marker) = &self.marker {
@@ -364,7 +391,8 @@ impl Authz {
     }
 
     /// Give `user` the role `role` on `resource`, in the framework's table, with the resource's
-    /// tenant. Whether it changed.
+    /// tenant. Whether it changed. An API token gives no access: a 403, as in `revoke`, `changed`
+    /// and `forget`.
     pub async fn grant<P: Policy>(
         &self,
         db: &impl ConnectionTrait,
@@ -392,7 +420,10 @@ impl Authz {
         self.changed_impl(db, change).await
     }
 
-    /// The memberships of a resource that was deleted, in the framework's table. How many.
+    /// The memberships of a resource that was deleted, in the framework's table, and its API
+    /// tokens, revoked. How many memberships. A type with a table of its own calls
+    /// [`api_tokens::forget`](crate::api_tokens::forget) for the tokens. Delete the resource's row
+    /// before it, in the same transaction, so a token that is writing there ends first.
     pub async fn forget<P: Policy>(
         &self,
         db: &impl ConnectionTrait,

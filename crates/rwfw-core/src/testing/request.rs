@@ -26,6 +26,7 @@ pub struct TestRequest {
     csrf: bool,
     csrf_in_body: bool,
     no_host: bool,
+    cookies: bool,
     multipart: Option<Multipart>,
     peer: std::net::SocketAddr,
 }
@@ -44,6 +45,7 @@ impl TestRequest {
             csrf: true,
             csrf_in_body: false,
             no_host: false,
+            cookies: true,
             multipart: None,
             peer: std::net::SocketAddr::from((DEFAULT_PEER, 40000)),
         }
@@ -160,6 +162,17 @@ impl TestRequest {
         self.header(ACCEPT.as_str(), "application/json")
     }
 
+    /// Come as a program with an API token, a [`TestToken`](super::TestToken) or its value:
+    /// `Authorization: Bearer`, and neither the jar's cookies nor a CSRF token, which a program
+    /// does not have. A cookie the test wants next to it goes with
+    /// [`header`](Self::header)`("cookie", ..)`.
+    #[track_caller]
+    pub fn bearer(mut self, token: impl AsRef<str>) -> Self {
+        self.csrf = false;
+        self.cookies = false;
+        self.header("authorization", &format!("Bearer {}", token.as_ref()))
+    }
+
     /// Send no CSRF token. A form post then gets 403.
     pub fn without_csrf(mut self) -> Self {
         self.csrf = false;
@@ -177,6 +190,7 @@ impl TestRequest {
             csrf,
             csrf_in_body,
             no_host,
+            cookies,
             multipart,
             peer,
         } = self;
@@ -237,7 +251,7 @@ impl TestRequest {
                 HeaderValue::from_str(&token).expect("a hex token is a header value"),
             );
         }
-        if let Some(cookies) = app.jar().header(now) {
+        if cookies && let Some(cookies) = app.jar().header(now) {
             match HeaderValue::from_str(&cookies) {
                 Ok(value) => {
                     headers.insert(COOKIE, value);

@@ -40,9 +40,9 @@ pub use queued::{ListenerJob, QueuedListener};
 #[cfg(feature = "testing")]
 pub(crate) use recorder::Record;
 pub(crate) use recorder::Recorder;
-pub(crate) use registry::check;
 #[doc(hidden)]
 pub use registry::{ListenerFn, ListenerRegistration};
+pub(crate) use registry::{check, listeners_of};
 /// `#[derive(Event)]`: the derive and the trait share a name, as in serde.
 pub use rwfw_macros::Event;
 

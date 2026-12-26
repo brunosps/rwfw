@@ -89,6 +89,19 @@ pub(crate) fn check_declarations(registry: &Registry) -> Result<(), String> {
                  action does"
             ));
         }
+        if registration.token_gap {
+            return Err(format!(
+                "{this}: an API token passes `{}` but not VIEW; whoever may do something sees the \
+                 resource, so `token_passes(VIEW)` must hold wherever another action does",
+                registration.token_actions.join("`, `")
+            ));
+        }
+        if registration.token_roles && registration.parent.is_some() {
+            return Err(format!(
+                "{this}: has a PARENT, and a token is of a root: declare `token_roles` on the type \
+                 at the top of its chain"
+            ));
+        }
         // The chain of parents ends at the root.
         let mut seen = vec![registration.kind];
         let mut parent = registration.parent;

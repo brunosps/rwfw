@@ -19,6 +19,7 @@ use serde::Deserialize;
 fn label(locale: &Locale, notification: &str) -> String {
     match notification {
         "demo.export_ready" => locale.t(i18n::key!("demo.notifications.export_ready")),
+        "demo.review_keys" => locale.t(i18n::key!("demo.notifications.review_keys")),
         other => other.to_string(),
     }
 }

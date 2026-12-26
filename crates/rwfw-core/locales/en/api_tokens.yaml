@@ -1,0 +1,15 @@
+# What the API tokens say (docs/API_TOKENS.md): to a program, and in the form that creates one.
+rwfw:
+  api_tokens:
+    unauthorized: "The API token is missing, is not valid or has ended."
+    insufficient_scope: "The API token may not do this."
+    name_taken: "Another token here already has this name."
+    name_invalid: "Give it a name of 1 to 100 characters."
+    role_not_allowed: "You may not give this role to a token."
+    days_out_of_range: "The validity must be 1 to {max} days."
+    overlap_out_of_range: "The old value may last 1 to {max} more hours."
+    too_many: "There are already {max} active tokens here. Revoke one first."
+    already_rotated: "This token was already changed. Reload the page."
+    ended: "This token has ended. Create another."
+    not_yours: "Only its owner may rotate this token."
+    session_required: "Sign in to manage tokens."

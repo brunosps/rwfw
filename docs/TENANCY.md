@@ -257,6 +257,13 @@ add is missing, give an empty scope or a 4xx. An error of the server becomes the
   `Scope::unscoped("admin: ...")`. RWFW's `admin` role alone does not cross tenants in the
   database.
 
+### API tokens
+
+A request with an API token runs with the tenant of the token's resource and no user. With `from_path` or
+`from_header`, another tenant is a 404 and the app's check does not run. A resolver of the app's own runs, and
+the framework then puts the token's tenant; an `unscoped` scope is a 500. The table `rwfw_api_tokens` has no
+row-level security, because a token is read before there is a tenant ([API_TOKENS.md](API_TOKENS.md#the-tenant)).
+
 ## In a handler: `ScopedDb`
 
 `ScopedDb` is an extractor, and a connection: it implements sea-orm's `ConnectionTrait` and

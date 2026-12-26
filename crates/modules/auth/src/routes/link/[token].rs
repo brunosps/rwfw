@@ -284,7 +284,7 @@ async fn post(
         )
         .await
         .map_err(internal)?;
-        accounts::sessions_revoked(&state.bus, &txn, locked.id)
+        accounts::credentials_changed(&state, &txn, locked.id)
             .await
             .map_err(internal)?;
         // An invite lives for days and its mail may be forwarded: the first way in ends it.

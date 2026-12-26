@@ -2838,8 +2838,9 @@ async fn a_refresh_keeps_the_servers_error_until_the_field_is_fixed() {
     body.type_str(" but now long enough")
         .await
         .expect("fix body");
-    body.press_key("Tab").await.expect("leave body");
+    // Typing is enough, also for an error that came after the form connected.
     wait_until(&page, "document.querySelector('#body-error').hidden").await;
+    body.press_key("Tab").await.expect("leave body");
     let fixed = field_error(&page, "body").await;
     assert!(shows_no_error(&fixed), "{fixed}");
     refresh_whole(&page, &bus).await;

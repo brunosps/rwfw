@@ -95,6 +95,16 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// The API tokens, for support: list [--kind K] [--resource ID] [--tenant T] [--user E]
+    /// [--all], revoke <id> [--reason TEXT] [--force] (`rwfw docs api-tokens`). Nobody is told.
+    /// They run inside the app's binary, as `__rwfw api-tokens:<what>`
+    ApiTokens {
+        /// list or revoke
+        what: String,
+        /// The command's own arguments, such as `--kind project` or a token's id
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Run database seeds
     Seed {
         #[command(subcommand)]
@@ -427,6 +437,9 @@ async fn main() -> anyhow::Result<()> {
         Commands::Storage { what, args } => forward("storage", &["check"], what, args).await?,
         Commands::Authz { what, args } => {
             forward("authz", &["roles", "grant", "revoke"], what, args).await?
+        }
+        Commands::ApiTokens { what, args } => {
+            forward("api-tokens", &["list", "revoke"], what, args).await?
         }
         Commands::Seed { what } => match what {
             Some(SeedCommands::Admin {

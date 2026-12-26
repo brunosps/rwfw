@@ -177,7 +177,7 @@ async fn post(
     )
     .await
     .map_err(internal)?;
-    accounts::sessions_revoked(&state.bus, &txn, account.id)
+    accounts::credentials_changed(&state, &txn, account.id)
         .await
         .map_err(internal)?;
     tokens::forget_purpose(&txn, account.id, Purpose::Invite)

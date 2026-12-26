@@ -31,6 +31,7 @@ mod sql_guard;
 mod storage;
 mod stream;
 mod tenant_guard;
+mod token;
 mod user;
 
 use std::future::Future;
@@ -69,6 +70,7 @@ pub use sql_guard::assert_sql_is_bound;
 pub use storage::{PendingFile, StorageOp, Swept, TestFile, TestStorage};
 pub use stream::{StreamEvent, StreamRequest, TestStream};
 pub use tenant_guard::assert_tenant_tables_protected;
+pub use token::TestToken;
 pub use user::{TestUser, UserFactory, UserFactoryBuilder};
 
 /// The `fake` crate, for the sample data of factories: `fake::faker::name::en::Name()`,

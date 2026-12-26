@@ -151,11 +151,11 @@ async fn a_migration_without_a_down_stops_the_whole_rollback(app: TestApp) {
     let db = app.db();
     three_batches(db).await;
 
-    // Sixteen steps reach the framework's flash table, which has no down, past the grants, the
-    // memberships, the columns of the shown flash, the chains and batches, the storage, the
+    // Seventeen steps reach the framework's flash table, which has no down, past the API tokens, the
+    // grants, the memberships, the columns of the shown flash, the chains and batches, the storage, the
     // notifications, the presence, the mail ledger, the cache and limits, the schedules, the job
     // tables and the functions of the tenant scope, which have one.
-    let error = migration::rollback(db, &all(), Rollback::Steps(16))
+    let error = migration::rollback(db, &all(), Rollback::Steps(17))
         .await
         .unwrap_err()
         .to_string();
@@ -304,6 +304,7 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
         "CREATE TABLE rwfw_flash (id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL, \
          expires_at TEXT NOT NULL)"
             .to_string(),
+        "DROP TABLE rwfw_api_tokens".to_string(),
         "DROP TABLE rwfw_guest_sessions".to_string(),
         "DROP TABLE rwfw_grant_links".to_string(),
         "DROP TABLE rwfw_grants".to_string(),
@@ -360,6 +361,7 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
             "rwfw:202612230002 add_shown_to_rwfw_flash",
             "rwfw:202612240001 create_rwfw_memberships",
             "rwfw:202612250001 create_rwfw_grants",
+            "rwfw:202612260001 create_rwfw_api_tokens",
             "a:1 create_mg_a1"
         ]
     );
@@ -397,6 +399,7 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
             ("rwfw", Some(2)),
             ("rwfw", Some(2)),
             ("rwfw", Some(2)),
+            ("rwfw", Some(2)),
             ("a", Some(2))
         ],
         "{backend:?}"
@@ -410,6 +413,7 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
         names(plan.migrations()),
         [
             "a:1 create_mg_a1",
+            "rwfw:202612260001 create_rwfw_api_tokens",
             "rwfw:202612250001 create_rwfw_grants",
             "rwfw:202612240001 create_rwfw_memberships",
             "rwfw:202612230002 add_shown_to_rwfw_flash",
@@ -439,7 +443,7 @@ async fn status_only_reads(app: TestApp) {
             .iter()
             .all(|status| status.state == MigrationState::Pending)
     );
-    assert_eq!(statuses.len(), 16);
+    assert_eq!(statuses.len(), 17);
     assert!(
         statuses
             .iter()

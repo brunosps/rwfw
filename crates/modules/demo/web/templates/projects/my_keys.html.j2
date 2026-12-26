@@ -1,0 +1,47 @@
+{% extends "layouts/app.html.j2" %}
+
+{% block title %}{{ t("demo.keys.mine_title") }}{% endblock %}
+
+{% block content %}
+<section class="mx-auto flex max-w-2xl flex-col gap-6 px-4 py-12">
+  <div>
+    <a href="{{ route('/demo/projects') }}" class="text-sm text-indigo-700">{{ t("demo.projects.all") }}</a>
+    <h1 class="mt-2 text-2xl font-semibold text-slate-900">{{ t("demo.keys.mine_title") }}</h1>
+    <p class="mt-2 text-sm text-slate-600">{{ t("demo.keys.mine_intro") }}</p>
+  </div>
+
+  <ul class="space-y-3">
+    {% for key in keys %}
+    <li id="key-{{ key.id }}" class="rounded-lg border border-slate-200 bg-white p-4 text-sm">
+      <p class="text-slate-900">
+        <span class="font-semibold">{{ key.name }}</span> · <span class="key-state">{{ key.state }}</span>
+        {% if key.why %}<span class="text-rose-700">({{ key.why }})</span>{% endif %}
+        · {{ key.role }}
+      </p>
+      <p class="mt-1 text-xs text-slate-500">
+        {% if key.project %}
+        <a href="{{ route('/demo/projects/{id}/keys', id=key.project) }}" class="text-indigo-700">{{ t("demo.keys.resource", kind=key.kind, id=key.resource_id) }}</a>
+        {% else %}
+        {{ t("demo.keys.resource", kind=key.kind, id=key.resource_id) }}
+        {% endif %}
+        · {{ t("demo.keys.owner", who=key.owner) }}
+      </p>
+      <p class="mt-1 text-xs text-slate-500">
+        {{ t("demo.keys.hint", hint=key.hint) }}
+        · {{ t("demo.keys.expires", when=key.expires) }}
+        · {{ t("demo.keys.last_used", when=key.last_used or t("demo.keys.never")) }}
+      </p>
+
+      {% if key.personal and key.can_revoke %}
+      <form method="post" action="{{ route('/demo/keys/{key}/revoke', key=key.id) }}" class="mt-3">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        <button type="submit" class="revoke-key rounded-lg border border-rose-300 px-3 py-1 text-sm text-rose-700">{{ t("demo.keys.revoke") }}</button>
+      </form>
+      {% endif %}
+    </li>
+    {% else %}
+    <li class="text-sm text-slate-500">{{ t("demo.keys.empty") }}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}
