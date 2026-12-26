@@ -89,6 +89,9 @@ SELECT a.id,
 
 - `secret_by` is who saw the value, and `secret_mark` takes their `credentials_changed_at`. Copied now, a key
   made before a password reset serves again: where the app refused those, leave them out or set `revoked_at`.
+- The statement takes `created_by` as who saw the value. Where someone else may rotate a key, use whoever
+  rotated it last, both in `secret_by` and in the `JOIN` with `auth_users`. With the creator there, a reset of
+  that person's password does not put the key in review.
 - A key without an end needs one: `expires_at` is required. A rotation starts again with the length from
   `secret_at` to `expires_at`.
 - Two keys that were not revoked, of the same owner on one resource, cannot have the same name (whatever the
