@@ -519,6 +519,12 @@ Na mesma alpha também saíram:
 - o R38 corre em paralelo ao R33;
 - o R39 vem depois do R35.
 
+**Correção pequena para a próxima versão:** no Postgres, uma rodada do agendador que falha às vezes não grava `failed_at`
+nem `last_error`. O `?` em `Scheduler::round` descarta a transação, o rollback termina depois, e o `fail`, que usa
+`SKIP LOCKED`, encontra a linha ainda presa e a pula, sem avisar. A rodada é tentada de novo como sempre, e o aviso sai no
+log. O conserto é esperar o rollback antes de gravar a falha, e avisar quando a gravação não acha a linha. O teste
+`the_brake_lets_overlap_skip_through_and_rolls_back_allow` cai por isso de vez em quando na CI.
+
 ### Onda 6 — identidade e acesso
 
 | ID | Item | Depende de | Status | Spec |
