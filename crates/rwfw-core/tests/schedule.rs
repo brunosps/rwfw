@@ -933,6 +933,33 @@ async fn the_brake_lets_overlap_skip_through_and_rolls_back_allow() {
     assert_eq!(fired.times("test.allow"), [utc("2026-12-14T11:00:00Z")]);
 }
 
+/// The failure is written on the row the round has just let go of. On Postgres a rollback that
+/// nobody waits for still holds it, and the failure was lost now and then.
+#[rwfw_macros::test]
+async fn every_failed_round_is_on_its_row() {
+    let app = boot_with(TestApp::builder().config("jobs.max_backlog", 2), Kit::Base).await;
+    let schedule = app.schedule();
+    let jobs = app.jobs();
+    schedule.run_due().await;
+    for n in 0..3 {
+        jobs.handle()
+            .enqueue(Tick::new(&format!("by hand {n}")))
+            .await
+            .unwrap();
+    }
+    jobs.watch_once().await;
+    for round in 0..40 {
+        sql!("UPDATE rwfw_schedules SET failed_at = NULL, last_error = NULL")
+            .execute(app.db())
+            .await
+            .unwrap();
+        schedule.travel_to_next("test.allow").await;
+        schedule.run_due().await.assert_failed("test.allow");
+        let allow = row(&app, "test.allow").await.unwrap();
+        assert!(allow.time("failed_at").is_some(), "round {round}");
+    }
+}
+
 // --- definitions that change ------------------------------------------------------------------
 
 #[rwfw_macros::test]
