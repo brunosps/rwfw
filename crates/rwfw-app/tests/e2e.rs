@@ -1468,14 +1468,18 @@ async fn a_form_with_errors_comes_back_to_its_page_with_what_was_typed() {
         "!!window.Turbo && !!document.querySelector('textarea[name=body]')",
     )
     .await;
-    // `noValidate`: the browser would stop an empty required field before the server sees it.
+    // `noValidate`: the browser would stop an empty required field before the server sees it. The
+    // form is filled on the click itself: a refresh of the page's stream before the click morphs
+    // it back to the server's HTML, empty and without `novalidate`.
     page.evaluate(
         "window.__rwfw_marker = 'kept';
          window.__morphs = 0;
          document.addEventListener('turbo:morph', () => { window.__morphs += 1; });
-         document.querySelector(\"form[action='/blog/posts']\").noValidate = true;
-         document.querySelector('input[name=title]').value = '';
-         document.querySelector('textarea[name=body]').value = 'A body long enough to pass';",
+         document.addEventListener('click', () => {
+             document.querySelector(\"form[action='/blog/posts']\").noValidate = true;
+             document.querySelector('input[name=title]').value = '';
+             document.querySelector('textarea[name=body]').value = 'A body long enough to pass';
+         }, { capture: true, once: true });",
     )
     .await
     .expect("fill the form");
