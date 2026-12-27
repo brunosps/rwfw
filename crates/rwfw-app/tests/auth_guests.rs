@@ -858,6 +858,131 @@ async fn assert_account_changed(app: &TestApp, quote: &Quote, grant: &Grant, lin
     assert!(matches!(error, GuestError::AccountChanged), "{error:?}");
 }
 
+/// R40: the access does not come back with the person.
+#[rwfw_macros::test(app = guest_app)]
+async fn a_block_cuts_the_link_and_the_access_of_the_account(app: TestApp) {
+    let (quote, ana, _grant, link) = account_guest(&app).await;
+    let txn = app.db().begin().await.unwrap();
+    let block = accounts::Block::by("bruno", "a disputed charge");
+    accounts::block(app.state(), &txn, ana.id, block)
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+    let again = GuestInvite::for_account(&quote, QuoteRole::Filler, ana.id)
+        .opens(page_of(&quote))
+        .expires_at(app.now() + Duration::days(30));
+    let error = refused(&app, again).await;
+    assert!(matches!(error, GuestError::Blocked), "{error:?}");
+    for blocked in [true, false] {
+        if !blocked {
+            accounts::unblock(app.db(), ana.id, "bruno").await.unwrap();
+        }
+        assert_door(app.get(&page_of(&quote)).await);
+        app.get(&link).await.assert_not_found();
+        open(&app, &link).await.assert_not_found();
+    }
+}
+
+/// R40: a grant given to the email of the person, with no account behind it, ends too. Only with the
+/// email confirmed: else a sign-up with someone's address would reach their accesses.
+#[rwfw_macros::test(app = guest_app)]
+async fn a_block_cuts_the_access_given_to_the_email(app: TestApp) {
+    let block = || accounts::Block::by("bruno", "a disputed charge");
+    let quote = quote(&app).await;
+    let grant = invite(&app, terms(&app, &quote, ANA)).await;
+    assert_eq!(grant.user_id, None);
+    let link = link_in(&app, ANA);
+    open(&app, &link).await.assert_redirect(&page_of(&quote));
+    app.get(&page_of(&quote)).await.assert_ok();
+
+    let ana = UserFactory::new()
+        .email(ANA)
+        .unverified()
+        .create(&app)
+        .await;
+    accounts::block(app.state(), app.db(), ana.id, block())
+        .await
+        .unwrap();
+    app.get(&page_of(&quote)).await.assert_ok();
+    accounts::unblock(app.db(), ana.id, "bruno").await.unwrap();
+
+    let id = ana.id;
+    let now = Sql::now();
+    sql!("UPDATE auth_users SET email_verified_at = {now} WHERE id = {id}")
+        .execute(app.db())
+        .await
+        .unwrap();
+    accounts::block(app.state(), app.db(), ana.id, block())
+        .await
+        .unwrap();
+    assert_door(app.get(&page_of(&quote)).await);
+    app.get(&link).await.assert_not_found();
+    // Nobody invites the address again meanwhile, and the answer does not say why.
+    let error = refused(&app, terms(&app, &quote, "ANA@example.com")).await;
+    assert!(matches!(error, GuestError::Blocked), "{error:?}");
+    assert_eq!(AppError::from(error).code(), "validation");
+
+    accounts::unblock(app.db(), ana.id, "bruno").await.unwrap();
+    assert_door(app.get(&page_of(&quote)).await);
+    invite(&app, terms(&app, &quote, ANA)).await;
+}
+
+/// The block ends the accesses of the email it finds confirmed; the ones of an email the account
+/// proves later end with the proof.
+#[rwfw_macros::test(app = guest_app)]
+async fn an_email_proved_during_the_block_loses_its_access(app: TestApp) {
+    let block = || accounts::Block::by("bruno", "a disputed charge");
+    let quote = quote(&app).await;
+    for (email, unconfirmed) in [(ANA, true), (BIA, false)] {
+        invite(&app, terms(&app, &quote, email)).await;
+        let link = link_in(&app, email);
+        open(&app, &link).await.assert_redirect(&page_of(&quote));
+        // Unconfirmed, or with another email when the block comes: the undo gives the first one back.
+        let user = match unconfirmed {
+            true => UserFactory::new().email(email).unverified(),
+            false => UserFactory::new().email("new@example.com"),
+        }
+        .create(&app)
+        .await;
+        accounts::block(app.state(), app.db(), user.id, block())
+            .await
+            .unwrap();
+        app.get(&page_of(&quote)).await.assert_ok();
+        match unconfirmed {
+            true => accounts::proved(app.db(), user.id, accounts::Proof::default())
+                .await
+                .unwrap(),
+            false => accounts::set_email(app.db(), user.id, email).await.unwrap(),
+        }
+        assert_door(app.get(&page_of(&quote)).await);
+        app.get(&link).await.assert_not_found();
+    }
+}
+
+/// Two accounts of one mailbox, from before the emails were compared without capitals.
+#[rwfw_macros::test(app = guest_app)]
+async fn a_blocked_account_among_two_of_the_mailbox_refuses_the_invite(app: TestApp) {
+    let quote = quote(&app).await;
+    let blocked = UserFactory::new()
+        .email("Ana@example.com")
+        .create(&app)
+        .await;
+    UserFactory::new().email(BIA).create(&app).await;
+    let (ana, bia) = (ANA, BIA);
+    sql!("UPDATE auth_users SET email = {ana} WHERE email = {bia}")
+        .execute(app.db())
+        .await
+        .unwrap();
+    let block = accounts::Block::by("bruno", "a disputed charge");
+    accounts::block(app.state(), app.db(), blocked.id, block)
+        .await
+        .unwrap();
+    for typed in [ANA, "ANA@example.com", "Ana@example.com"] {
+        let error = refused(&app, terms(&app, &quote, typed)).await;
+        assert!(matches!(error, GuestError::Blocked), "{typed}: {error:?}");
+    }
+}
+
 #[rwfw_macros::test(app = guest_app)]
 async fn a_changed_email_cuts_the_link_and_the_access(app: TestApp) {
     let (quote, ana, grant, link) = account_guest(&app).await;

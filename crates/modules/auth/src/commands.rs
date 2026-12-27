@@ -11,7 +11,7 @@ use rwfw_core::module::{CommandContext, ModuleCommand};
 use rwfw_core::sql::{Sql, sql};
 use sea_orm::{ConnectionTrait, TransactionTrait};
 
-use crate::accounts::{self, Proof};
+use crate::accounts::{self, Block, Proof};
 use crate::config::AuthConfig;
 use crate::jobs::{LinkRequest, Request};
 use crate::second_factor::{self, Reset, ResetError};
@@ -36,6 +36,18 @@ pub fn commands() -> Vec<ModuleCommand> {
             usage: "<email> --by <who> --reason <why> [--keep-password]",
             about: "Take the second factor out, for whom lost the phone and the recovery codes",
             run: |ctx| Box::pin(reset_second_factor(ctx)),
+        },
+        ModuleCommand {
+            name: "block",
+            usage: "<email> --by <who> --reason <why>",
+            about: "Block an account: it signs out, and comes in by no door",
+            run: |ctx| Box::pin(block(ctx)),
+        },
+        ModuleCommand {
+            name: "unblock",
+            usage: "<email> --by <who>",
+            about: "Let a blocked account back",
+            run: |ctx| Box::pin(unblock(ctx)),
         },
     ]
 }
@@ -66,6 +78,9 @@ async fn send_reset(ctx: &mut CommandContext) -> anyhow::Result<()> {
         anyhow::bail!("no account uses {email}");
     };
     let masked = accounts::masked(&account.email);
+    if account.blocked {
+        anyhow::bail!("the account of {masked} is blocked: rwfw auth unblock lets it back");
+    }
     if !account.has_password() && !config.password_reset_for_sso {
         let identities = accounts::identities(ctx.db(), account.id).await?;
         if !identities.is_empty() {
@@ -167,14 +182,83 @@ async fn reset_second_factor(ctx: &mut CommandContext) -> anyhow::Result<()> {
         Err(error) => anyhow::bail!("{masked}: {error}"),
     }
     txn.commit().await?;
-    let password = match account.has_password() && !keep {
-        true => " Its password stopped working, and the mail has the link to a new one.",
-        false => "",
+    let password = match (account.has_password() && !keep, account.blocked) {
+        (true, false) => " Its password stopped working, and the mail has the link to a new one.",
+        (true, true) => {
+            " Its password stopped working. The account is blocked, so no mail goes: after \
+             auth unblock, send the link with auth send-reset."
+        }
+        (false, _) => "",
     };
     writeln!(
         ctx.out(),
         "Took the second factor of {masked} out; its sessions and API tokens stopped.{password}"
     )?;
+    Ok(())
+}
+
+/// `<email>` and the flags `names`, each with its value and all of them asked for.
+fn email_and<const N: usize>(
+    ctx: &CommandContext,
+    names: [&str; N],
+    usage: &str,
+) -> anyhow::Result<(String, [String; N])> {
+    let mut email = None;
+    let mut values: [Option<String>; N] = std::array::from_fn(|_| None);
+    let mut args = ctx.args().iter().cloned();
+    while let Some(arg) = args.next() {
+        match names.iter().position(|name| *name == arg) {
+            Some(at) => values[at] = args.next(),
+            None if email.is_none() && !arg.starts_with('-') => email = Some(arg),
+            None => anyhow::bail!("unknown argument {arg}"),
+        }
+    }
+    match (email, values.iter().all(Option::is_some)) {
+        (Some(email), true) => Ok((email, values.map(Option::unwrap_or_default))),
+        _ => anyhow::bail!("usage: rwfw auth {usage}"),
+    }
+}
+
+/// `rwfw auth block <email> --by <who> --reason <why>`: [`accounts::block`]. A command has no bus: a
+/// page that is open stops at its next check (`streams.recheck_secs`), and no click passes.
+async fn block(ctx: &mut CommandContext) -> anyhow::Result<()> {
+    let usage = "block <email> --by <who> --reason <why>";
+    let (email, [by, why]) = email_and(ctx, ["--by", "--reason"], usage)?;
+    let Some(account) = accounts::find(ctx.db(), &email).await? else {
+        anyhow::bail!("no account uses {email}");
+    };
+    let masked = accounts::masked(&account.email);
+    let txn = ctx.db().begin().await?;
+    let blocked = crate::blocking::shut(&txn, account.id, &Block::by(by, why))
+        .await
+        .map_err(|error| anyhow::anyhow!("{masked}: {error}"))?;
+    txn.commit().await?;
+    match blocked {
+        true => writeln!(
+            ctx.out(),
+            "Blocked {masked}; its sessions, links and personal API tokens stopped."
+        )?,
+        false => writeln!(ctx.out(), "{masked} is blocked already; nothing changed.")?,
+    }
+    Ok(())
+}
+
+/// `rwfw auth unblock <email> --by <who>`: [`accounts::unblock`].
+async fn unblock(ctx: &mut CommandContext) -> anyhow::Result<()> {
+    let (email, [by]) = email_and(ctx, ["--by"], "unblock <email> --by <who>")?;
+    let Some(account) = accounts::find(ctx.db(), &email).await? else {
+        anyhow::bail!("no account uses {email}");
+    };
+    let masked = accounts::masked(&account.email);
+    let txn = ctx.db().begin().await?;
+    let back = accounts::unblock(&txn, account.id, &by)
+        .await
+        .map_err(|error| anyhow::anyhow!("{masked}: {error}"))?;
+    txn.commit().await?;
+    match back {
+        true => writeln!(ctx.out(), "Let {masked} back; it signs in as before.")?,
+        false => writeln!(ctx.out(), "{masked} is not blocked; nothing changed.")?,
+    }
     Ok(())
 }
 

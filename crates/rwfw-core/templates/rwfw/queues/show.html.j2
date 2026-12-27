@@ -1,0 +1,38 @@
+{% extends "rwfw/queues/layout.html.j2" %}
+{% block title %}{{ job.name }} #{{ job.id }}{% endblock %}
+{% block content %}
+{#- One job, of any state. `error`: the whole one. `args`: its data, absent for a sensitive job.
+    `retry_url`: only for a job that ended without completing, and for who may retry. -#}
+{% include "rwfw/queues/_style.html.j2" %}
+<div class="rwfw-queues">
+  <p class="rq-muted"><a href="{{ home_url }}">{{ t("rwfw.queues.back") }}</a></p>
+  <h1>{{ job.name }} #{{ job.id }}</h1>
+  {% if flash and flash.success %}<p class="rq-note" role="status">{{ flash.success }}</p>{% endif %}
+  {% if flash and flash.error %}<p class="rq-note rq-refused" role="alert">{{ flash.error }}</p>{% endif %}
+  <dl>
+    <dt>{{ t("rwfw.queues.state_label") }}</dt><dd>{{ job.state }}</dd>
+    {% if job.reason %}<dt>{{ t("rwfw.queues.reason_label") }}</dt><dd>{{ job.reason }}</dd>{% endif %}
+    <dt>{{ t("rwfw.queues.queue") }}</dt><dd>{{ job.queue }}</dd>
+    <dt>{{ t("rwfw.queues.attempt") }}</dt><dd>{{ job.attempt }}</dd>
+    {% if job.tenant %}<dt>{{ t("rwfw.queues.tenant") }}</dt><dd>{{ job.tenant }}</dd>{% endif %}
+    {% if job.user %}<dt>{{ t("rwfw.queues.user") }}</dt><dd>{{ job.user }}</dd>{% endif %}
+    {% if job.schedule %}<dt>{{ t("rwfw.queues.schedule") }}</dt><dd>{{ job.schedule }}</dd>{% endif %}
+    <dt>{{ t("rwfw.queues.created") }}</dt><dd><time datetime="{{ job.created.iso }}">{{ job.created.text }}</time></dd>
+    {% if attempted %}<dt>{{ t("rwfw.queues.attempted") }}</dt><dd><time datetime="{{ attempted.iso }}">{{ attempted.text }}</time></dd>{% endif %}
+    {% if job.finished %}<dt>{{ t("rwfw.queues.finished") }}</dt><dd><time datetime="{{ job.finished.iso }}">{{ job.finished.text }}</time></dd>{% endif %}
+    {% if job.next %}<dt>{{ t("rwfw.queues.next") }}</dt><dd><time datetime="{{ job.next.iso }}">{{ job.next.text }}</time></dd>{% endif %}
+  </dl>
+  {% if retry_url %}
+  <form method="post" action="{{ retry_url }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <button type="submit">{{ t("rwfw.queues.retry.button") }}</button>
+  </form>
+  {% endif %}
+  <h2>{{ t("rwfw.queues.error") }}</h2>
+  {% if error %}<pre>{{ error }}</pre>{% else %}<p class="rq-muted">{{ t("rwfw.queues.no_error") }}</p>{% endif %}
+  <h2>{{ t("rwfw.queues.args") }}</h2>
+  {% if args_hidden %}<p class="rq-muted">{{ t("rwfw.queues.args_sensitive") }}</p>
+  {% elif args %}<pre>{{ args }}</pre>
+  {% else %}<p class="rq-muted">{{ t("rwfw.queues.args_gone") }}</p>{% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,101 @@
+{% extends "rwfw/queues/layout.html.j2" %}
+{% block title %}{{ t("rwfw.queues.title") }}{% endblock %}
+{% block content %}
+{#- `queues`: the numbers of each queue. `jobs`: a page of the dead ones, or of the ones that failed
+    and run again when `retrying`. `queue` and `name`: the filter. An error is text of anyone's
+    making: it stays escaped. -#}
+{% include "rwfw/queues/_style.html.j2" %}
+<div class="rwfw-queues">
+  <div class="rq-row">
+    <h1>{{ t("rwfw.queues.title") }}</h1>
+    <span class="rq-muted">{{ t("rwfw.queues.as_of", at=now.text) }}</span>
+    <a href="{{ refresh_url }}">{{ t("rwfw.queues.refresh") }}</a>
+  </div>
+  {% if queues %}
+  <div class="rq-scroll" role="region" aria-label="{{ t('rwfw.queues.title') }}" tabindex="0">
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">{{ t("rwfw.queues.queue") }}</th>
+          <th scope="col">{{ t("rwfw.queues.waiting") }}</th>
+          <th scope="col">{{ t("rwfw.queues.running") }}</th>
+          <th scope="col">{{ t("rwfw.queues.dead") }}</th>
+          <th scope="col">{{ t("rwfw.queues.head_wait") }}</th>
+          <th scope="col">{{ t("rwfw.queues.last_worker") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for each in queues %}
+        <tr>
+          <th scope="row"><a href="{{ each.url }}">{{ each.name }}</a>{% if each.paused %} <span class="rq-bad">{{ t("rwfw.queues.paused") }}</span>{% endif %}</th>
+          <td>{{ each.waiting }}</td>
+          <td>{{ each.running }}</td>
+          <td{% if each.dead %} class="rq-bad"{% endif %}>{{ each.dead }}</td>
+          <td>{{ each.head_wait or "-" }}</td>
+          <td>{% if each.worked %}<time datetime="{{ each.worked.iso }}">{{ each.worked.text }}</time>{% else %}{{ t("rwfw.queues.never") }}{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="rq-muted">{{ t("rwfw.queues.no_queues") }}</p>
+  {% endif %}
+
+  <h2 id="rq-failures">{{ t("rwfw.queues.failures") }}</h2>
+  <nav class="rq-row" aria-labelledby="rq-failures">
+    <a href="{{ dead_url }}"{% if not retrying %} aria-current="page"{% endif %}>{{ t("rwfw.queues.list.dead") }}</a>
+    <a href="{{ retrying_url }}"{% if retrying %} aria-current="page"{% endif %}>{{ t("rwfw.queues.list.retrying") }}</a>
+  </nav>
+  <p class="rq-muted">{% if retrying %}{{ t("rwfw.queues.list.retrying_hint") }}{% else %}{{ t("rwfw.queues.list.dead_hint") }}{% endif %}</p>
+  <form class="rq-row" method="get" action="{{ home_url }}">
+    {% if retrying %}<input type="hidden" name="list" value="retrying">{% endif %}
+    <span class="rq-field"><label for="rq-queue">{{ t("rwfw.queues.queue") }}</label>
+    <select id="rq-queue" name="queue">
+      <option value="">{{ t("rwfw.queues.filter.any_queue") }}</option>
+      {% for each in queues %}<option value="{{ each.name }}"{% if each.name == queue %} selected{% endif %}>{{ each.name }}</option>{% endfor %}
+    </select></span>
+    <span class="rq-field"><label for="rq-name">{{ t("rwfw.queues.filter.name") }}</label>
+    <input id="rq-name" name="name" type="text" value="{{ name }}" autocomplete="off" spellcheck="false"></span>
+    <button type="submit">{{ t("rwfw.queues.filter.apply") }}</button>
+    {% if queue or name %}<a href="{{ home_url }}{% if retrying %}?list=retrying{% endif %}">{{ t("rwfw.queues.filter.clear") }}</a>{% endif %}
+  </form>
+  {% if jobs %}
+  <div class="rq-scroll" role="region" aria-labelledby="rq-failures" tabindex="0">
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">{{ t("rwfw.queues.job") }}</th>
+          <th scope="col">{{ t("rwfw.queues.queue") }}</th>
+          <th scope="col">{{ t("rwfw.queues.tenant") }}</th>
+          <th scope="col">{{ t("rwfw.queues.attempt") }}</th>
+          <th scope="col">{% if retrying %}{{ t("rwfw.queues.next") }}{% else %}{{ t("rwfw.queues.died") }}{% endif %}</th>
+          <th scope="col">{{ t("rwfw.queues.error") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for job in jobs %}
+        {% set when = job.next if retrying else job.finished %}
+        <tr>
+          <th scope="row"><a href="{{ job.url }}">{{ job.name }} #{{ job.id }}</a></th>
+          <td>{{ job.queue }}</td>
+          <td>{{ job.tenant or "-" }}</td>
+          <td>{{ job.attempt }}</td>
+          <td>{% if when %}<time datetime="{{ when.iso }}">{{ when.text }}</time>{% else %}-{% endif %}</td>
+          <td class="rq-error">{{ job.error or job.reason or "-" }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p>{{ t("rwfw.queues.none") }}</p>
+  {% endif %}
+  {% if previous_url or next_url %}
+  <div class="rq-row">
+    {% if previous_url %}<a rel="prev" href="{{ previous_url }}">{{ t("rwfw.queues.previous_page") }}</a>{% endif %}
+    {% if next_url %}<a rel="next" href="{{ next_url }}">{{ t("rwfw.queues.next_page") }}</a>{% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

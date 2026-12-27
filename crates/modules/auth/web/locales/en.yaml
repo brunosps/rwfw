@@ -271,6 +271,11 @@ auth:
     submit: "Continue"
     sign_in_button: "Sign in again"
 
+  blocked:
+    title: "Your account is blocked"
+    text: "You can't use it for now. If you think this is a mistake, contact the support of this site."
+    sign_out: "Sign out"
+
   mail:
     link_works_for: "The link works for {works_for}"
     providers_or: " or "
@@ -511,6 +516,7 @@ auth:
     used_code: "This code was already used. Wait for the next one and try again"
     code_unavailable: "Your authenticator can't be checked right now. Use a recovery code, or contact the app's administrator"
     invalid_email: "Invalid email address"
+    cannot_invite: "This person cannot be invited."
     password_required: "Password is required"
     name_required: "Name is required"
     password_too_short: "Password must be at least 8 characters"

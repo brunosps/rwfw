@@ -1,0 +1,16 @@
+{% extends "layouts/auth.html.j2" %}
+{% block title %}{{ t("auth.blocked.title") }}{% endblock %}
+{% block content %}
+{#- The account is blocked, and the person proved it is theirs. The page gets nothing: neither who
+    blocked it nor why. An app says here how to reach its support. #}
+<div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.blocked.title") }}</h2>
+    <p class="text-sm text-slate-600">{{ t("auth.blocked.text") }}</p>
+  </div>
+  <form method="post" action="{{ route('/auth/logout') }}" data-turbo="false">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <button type="submit" class="w-full rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50">{{ t("auth.blocked.sign_out") }}</button>
+  </form>
+</div>
+{% endblock %}

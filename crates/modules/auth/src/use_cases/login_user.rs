@@ -1,4 +1,4 @@
-use crate::strategies::local::LocalAuthStrategy;
+use crate::strategies::local::{LocalAuthStrategy, not_blocked};
 use crate::strategies::{AuthError, AuthRequest, AuthResult, AuthStrategy};
 use rwfw_core::error::AppError;
 use rwfw_core::i18n;
@@ -26,6 +26,8 @@ pub struct LoginUserOutput {
 pub struct LoginUserUseCase;
 
 impl LoginUserUseCase {
+    /// The person of an email and a password, for a door of the app's own. A blocked account gets
+    /// the 403 `account_blocked`, with any strategy.
     pub async fn execute(
         &self,
         strategy: &dyn AuthStrategy,
@@ -34,6 +36,7 @@ impl LoginUserUseCase {
     ) -> Result<LoginUserOutput, AppError> {
         let req = request(input)?;
         let result = strategy.authenticate(db, &req).await.map_err(refusal)?;
+        not_blocked(db, result.user_id).await.map_err(refusal)?;
         Ok(logged_in(result))
     }
 

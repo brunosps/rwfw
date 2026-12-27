@@ -118,13 +118,14 @@ pub async fn shared_props_middleware(
     request
         .extensions_mut()
         .insert(state.second_factor().clone());
-    // A session that owes the code, or the setup of a second factor, is nobody's: the person goes
-    // to the page it owes, before any route, and only the pages of the second step know whose it
-    // is.
+    // A session that owes the code, or the setup of a second factor, and the one of a blocked
+    // account, are nobody's: the person goes to the page it owes, before any route, and only the
+    // pages of the second step and of the block know whose it is.
     let half = |user, owes| (None, Some(HalfSession { user, owes }));
     let (current_user, half) = match loaded {
         Loaded::Nobody => (None, None),
         Loaded::OwesCode(user) => half(user, Owes::Code),
+        Loaded::Blocked(user) => half(user, Owes::Blocked),
         Loaded::User(user) => match crate::auth::admit(user, &state) {
             Ok(user) => {
                 request.extensions_mut().insert(user.clone());

@@ -378,6 +378,19 @@ pub async fn of_user(db: &impl ConnectionTrait, user: Uuid) -> Result<Vec<Uuid>,
         .collect()
 }
 
+/// The grants given to the email `key` with no account behind that are not revoked.
+pub async fn of_email(db: &impl ConnectionTrait, key: &str) -> Result<Vec<Uuid>, DbErr> {
+    sql!(
+        "SELECT id FROM rwfw_grants WHERE email_key = {key} AND user_id IS NULL \
+         AND revoked_at IS NULL"
+    )
+    .all(db)
+    .await?
+    .iter()
+    .map(|row| row.try_get("", "id"))
+    .collect()
+}
+
 /// Delete every grant on `target`, revoked too, with the name and the email. The links stay a day
 /// without them, for the limits. The grants are locked before their links, as every flow does.
 pub async fn forget(db: &impl ConnectionTrait, target: &Target) -> Result<u64, DbErr> {
@@ -586,7 +599,7 @@ pub async fn opened(db: &impl ConnectionTrait, hash: &str) -> Result<Opened, DbE
     Ok(opened)
 }
 
-/// The canonical emails of the accounts `users` that are there.
+/// The canonical emails of the accounts `users` that are there and are not blocked.
 async fn emails_of(
     db: &impl ConnectionTrait,
     users: Vec<Uuid>,
@@ -595,9 +608,12 @@ async fn emails_of(
     if users.is_empty() {
         return Ok(emails);
     }
-    for row in sql!("SELECT u.id, u.email FROM auth_users u WHERE u.id IN ({users:list})")
-        .all(db)
-        .await?
+    for row in sql!(
+        "SELECT u.id, u.email FROM auth_users u \
+          WHERE u.id IN ({users:list}) AND u.blocked_at IS NULL"
+    )
+    .all(db)
+    .await?
     {
         let email: String = row.try_get("", "email")?;
         emails.insert(row.try_get("", "id")?, email_key(&email));
@@ -605,7 +621,8 @@ async fn emails_of(
     Ok(emails)
 }
 
-/// Whether the account behind `grant`, when there is one, is there with the same email.
+/// Whether the account behind `grant`, when there is one, is there with the same email, and is not
+/// blocked.
 pub async fn account_matches(db: &impl ConnectionTrait, grant: &Grant) -> Result<bool, DbErr> {
     let Some(user) = grant.user_id else {
         return Ok(true);

@@ -1,4 +1,5 @@
 pub mod accounts;
+pub mod blocking;
 pub mod commands;
 pub mod config;
 pub mod entry;
@@ -84,7 +85,7 @@ impl Module for AuthModule {
         Ok(())
     }
 
-    /// `rwfw auth send-reset`, `rwfw auth confirm-email` and `rwfw auth reset-second-factor`.
+    /// `rwfw auth send-reset`, `confirm-email`, `reset-second-factor`, `block` and `unblock`.
     fn commands(&self) -> Vec<rwfw_core::module::ModuleCommand> {
         commands::commands()
     }

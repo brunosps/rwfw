@@ -324,7 +324,7 @@ impl Load for Folder {
 // `auth_users` is mod-auth's: here only what the core reads of the account behind a grant.
 const POSTGRES: &str = "
 CREATE TABLE auth_users (id UUID PRIMARY KEY, email TEXT NOT NULL,
-    email_verified_at TIMESTAMPTZ, second_factor_at TIMESTAMPTZ);
+    email_verified_at TIMESTAMPTZ, second_factor_at TIMESTAMPTZ, blocked_at TIMESTAMPTZ, blocked_by TEXT, blocked_reason TEXT);
 CREATE TABLE gs_trips (id BIGINT PRIMARY KEY);
 CREATE TABLE gs_trip_roles (trip_id BIGINT NOT NULL, user_id UUID NOT NULL, role TEXT NOT NULL);
 CREATE INDEX gs_trip_roles_user ON gs_trip_roles (user_id);
@@ -343,7 +343,7 @@ SELECT rwfw_protect('gs_folders', 'tenant_id');
 
 const SQLITE: &str = "
 CREATE TABLE auth_users (id BLOB PRIMARY KEY, email TEXT NOT NULL, email_verified_at TEXT,
-    second_factor_at TEXT);
+    second_factor_at TEXT, blocked_at TEXT, blocked_by TEXT, blocked_reason TEXT);
 CREATE TABLE gs_trips (id INTEGER PRIMARY KEY);
 CREATE TABLE gs_trip_roles (trip_id INTEGER NOT NULL, user_id BLOB NOT NULL, role TEXT NOT NULL);
 CREATE TABLE gs_bookings (id INTEGER PRIMARY KEY, trip_id INTEGER NOT NULL,

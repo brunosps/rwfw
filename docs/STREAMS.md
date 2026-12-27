@@ -428,7 +428,7 @@ again:
 |---|---|---|
 | `invalid` | a token out of shape, an unknown pattern, a refused origin | stays closed until the tokens change; `console.error` |
 | `invalid` with `"key":true` | a token signed with another key (the secret changed, a restart without one) | refreshes the page, once a tab in 10 minutes, and opens with the new tokens |
-| `signed_out` | the `u` is not the session's (logout, expiry, another account) | opens again when the page comes back with new tokens: signed in as another person, or as the same one by a session that has a new value |
+| `signed_out` | the `u` is not the session's (logout, expiry, another account, a blocked one) | opens again when the page comes back with new tokens: signed in as another person, or as the same one by a session that has a new value |
 | `denied` | the rule says no | opens again when the person navigates to other tokens, not on the stream's own refresh |
 | `full` | a slot or the rate (`retry`: 60 to 300 s) | tries again after `retry`, or when the tab comes back |
 | `renew` | the lifetime, the shutdown, a rule that could not decide at the opening (`retry`) | opens again with `r=retry` after `retry` |
@@ -518,7 +518,8 @@ async fn events(data: streams::Data, device: DeviceAuth) -> Result<Response, App
   from the client would let it listen to anything; a name no pattern matches is refused.
 - **The check is not optional.** `.response()` exists only after `.recheck(f)` or `.no_recheck()`.
   `f` answers as a rule does: `Ok(false)` or a 4xx stops the stream with `denied`, another error
-  keeps it and asks again in 30 s.
+  keeps it and asks again in 30 s. The block of the account given with `.user(..)` is checked by the
+  framework, with `.no_recheck()` too ([AUTH.md](AUTH.md#blocking-an-account)).
 - **The events**: `rwfw-open` (`{"v":1}`), `rwfw-tick` and `rwfw-stop` as above; each message, at
   once and without joining, as an unnamed event, `{"channel":"sync.users.42","id":"9001"}`, with the
   instant it arrived as its `id`; and `rwfw-resync` instead of the refresh: "fetch again by your

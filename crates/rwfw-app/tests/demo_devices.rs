@@ -311,6 +311,36 @@ async fn session_socket(user: CurrentUser, socket: Socket) -> Result<Response, A
         .response())
 }
 
+/// A device with a credential of the app's own, which knows its person and nothing of a block: no
+/// cookie, and no check.
+async fn device_socket(
+    axum::extract::Path(user): axum::extract::Path<uuid::Uuid>,
+    socket: Socket,
+) -> Response {
+    socket
+        .key("device:1")
+        .user(user)
+        .on("sesstest.me", |call: Call<()>, _: ()| async move {
+            Ok::<_, AppError>(call.user())
+        })
+        .no_recheck()
+        .response()
+}
+
+/// The same, on a data stream.
+async fn device_events(
+    axum::extract::Path(user): axum::extract::Path<uuid::Uuid>,
+    data: rwfw_core::streams::Data,
+) -> Result<Response, AppError> {
+    let name = rwfw_core::channel!("demo.devices")?;
+    Ok(data
+        .channels([name])
+        .key("device:1")
+        .user(user)
+        .no_recheck()
+        .response())
+}
+
 struct SessTest;
 
 #[async_trait::async_trait]
@@ -320,7 +350,11 @@ impl Module for SessTest {
     }
 
     fn routes(&self) -> axum::Router<rwfw_core::app::AppState> {
-        axum::Router::new().route(declare("/socket"), axum::routing::get(session_socket))
+        use axum::routing::get;
+        axum::Router::new()
+            .route(declare("/socket"), get(session_socket))
+            .route(declare("/device/{user}/socket"), get(device_socket))
+            .route(declare("/device/{user}/events"), get(device_events))
     }
 }
 
@@ -341,6 +375,44 @@ async fn a_socket_with_the_session_cookie_stops_at_the_sign_out(app: TestApp) {
     app.sign_out().await;
     socket.assert_stop("signed_out").await;
     socket.assert_closed(4001).await;
+}
+
+/// R40: a device's own credential says nothing of the block of its person, so the framework looks.
+#[rwfw_macros::test]
+async fn a_block_stops_the_devices_of_the_person(app: TestApp) {
+    use mod_auth::accounts;
+    let ana = UserFactory::new().create(&app).await;
+    let bia = UserFactory::new().create(&app).await;
+    let socket_of = |user: uuid::Uuid| format!("/sesstest/device/{user}/socket");
+    let events_of = |user: uuid::Uuid| format!("/sesstest/device/{user}/events");
+    let mut socket = app.socket(&socket_of(ana.id)).open().await;
+    socket.assert_open().await;
+    let mut events = app.data_stream(&events_of(ana.id)).open().await;
+    events.wait_for("rwfw-open").await;
+    let mut other = app.socket(&socket_of(bia.id)).open().await;
+    other.assert_open().await;
+    // The task that hears the notices, as above.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let block = accounts::Block::by("bruno", "a disputed charge");
+    accounts::block(app.state(), app.db(), ana.id, block)
+        .await
+        .unwrap();
+    socket.assert_stop("denied").await;
+    socket.assert_closed(4003).await;
+    events.assert_stopped("denied").await;
+    // They come back with the same credential.
+    let mut socket = app.socket(&socket_of(ana.id)).open().await;
+    socket.assert_stop("denied").await;
+    let mut events = app.data_stream(&events_of(ana.id)).open().await;
+    events.assert_stopped("denied").await;
+    // Nobody else's stops.
+    let me: Option<uuid::Uuid> = other.call("sesstest.me", json!(null)).await.unwrap();
+    assert_eq!(me, Some(bia.id));
+
+    accounts::unblock(app.db(), ana.id, "bruno").await.unwrap();
+    let mut socket = app.socket(&socket_of(ana.id)).open().await;
+    socket.assert_open().await;
 }
 
 /// A role that asks for a second factor stops the sockets opened before it (`docs/SECOND_FACTOR.md`),

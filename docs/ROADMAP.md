@@ -471,7 +471,7 @@ ganhou um device de mentira. O guia é `rwfw docs sockets`.
 | R27 | Storage local/S3 com URLs assinadas e upload multipart | — | ✅ | [r27-storage](specs/r27-storage.md) |
 | R28 | Chains e batches de jobs | R19 | ✅ | [r28-chains-batches](specs/r28-chains-batches.md) |
 | R29 | Workflows duráveis (`#[workflow]`, `run.step`, `run.sleep`) | R19, R20 | ⬜ | — |
-| R30 | Painel de filas em `/admin/queues` | R19, R28 | ⬜ | — |
+| R30 | Painel de filas em `/admin/queues`: o que falhou ou morreu, com o erro e o botão de repetir. Saiu na alpha.38 | R19, R28 | ✅ | [spec](specs/r30-painel-das-filas.md) |
 | R31 | Feature flags no Postgres | R21 | ⬜ | — |
 | R32 | OpenTelemetry (requests, queries, jobs), com a contagem de queries por requisição nos testes e em dev | R19 | ⬜ | — |
 | R37 | O flash e os erros do formulário sobrevivem ao refresh de um stream: hoje somem quando o stream recarrega a página logo depois de um redirect (no boot, numa reconexão do bus, num gap) | R23 | ✅ | [r28-chains-batches](specs/r28-chains-batches.md) |
@@ -556,7 +556,7 @@ log. O conserto foi esperar o rollback antes de gravar a falha, e avisar quando 
 | R36 | SSO por tenant no banco: OIDC por organização (issuer, client id, secret cifrado), domínio de e-mail verificado que leva ao IdP certo, SSO obrigatório opcional | R17 | ⬜ | — |
 | R38 | Catálogo de mensagens por locale: os textos do framework e dos módulos em inglês por padrão, com override do app por locale; o idioma escolhido por requisição, usuário, e-mail e notificação; as páginas de erro em HTML com código estável | — | ✅ | [spec](specs/r38-catalogo-de-mensagens.md) |
 | R39 | Login em duas etapas no mod-auth: código do autenticador, códigos de recuperação, obrigatório por papel, confirmação antes de ação sensível e liberação pelo suporte. Saiu na alpha.37 | R17, R21, R34 | ✅ | [spec](specs/r39-login-em-duas-etapas.md) |
-| R40 | Bloquear uma conta em toda porta (login, sessão aberta, chave de API). Saiu do R39 | R39 | ⬜ | — |
+| R40 | Bloquear uma conta em toda porta (login, sessão aberta, chave de API), por função e por comando. Saiu do R39, na alpha.38 | R39 | ✅ | [spec](specs/r40-bloquear-conta.md) |
 
 ## Decisões por tema
 

@@ -22,7 +22,7 @@ use rwfw_core::notifications::{
     notification,
 };
 use rwfw_core::scope::Scope;
-use rwfw_core::sql::sql;
+use rwfw_core::sql::{Sql, sql};
 use rwfw_core::testing::{TestApp, TestAppBuilder, UserFactory};
 use sea_orm::{ConnectionTrait, DatabaseBackend, TransactionTrait};
 use serde::{Deserialize, Serialize};
@@ -490,11 +490,11 @@ impl Module for Accounts {
                 "CREATE TABLE auth_users (id UUID PRIMARY KEY, name VARCHAR(255) NOT NULL,
                      email VARCHAR(255) NOT NULL UNIQUE, password_hash VARCHAR(255),
                      created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL,
-                     email_verified_at TIMESTAMPTZ, second_factor_at TIMESTAMPTZ)",
+                     email_verified_at TIMESTAMPTZ, second_factor_at TIMESTAMPTZ, blocked_at TIMESTAMPTZ, blocked_by TEXT, blocked_reason TEXT)",
                 "CREATE TABLE auth_users (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
                      email TEXT NOT NULL UNIQUE, password_hash TEXT, created_at TEXT NOT NULL,
                      updated_at TEXT NOT NULL, email_verified_at TEXT,
-                     second_factor_at TEXT)",
+                     second_factor_at TEXT, blocked_at TEXT, blocked_by TEXT, blocked_reason TEXT)",
             ),
             Migration::new(
                 "202612220102",
@@ -1312,6 +1312,30 @@ async fn an_unconfirmed_address_is_skipped_when_confirmation_is_required() {
     );
     app.mail().last_to(&confirmed.email);
     assert_eq!(app.mail().sent().len(), 1);
+}
+
+/// R40: the bell keeps it, and no mail goes to the account, but for an address fixed at the send.
+#[rwfw_macros::test(app = boot)]
+async fn a_blocked_account_gets_no_mail(app: TestApp) {
+    let user = UserFactory::new().create(&app).await;
+    let (id, now) = (user.id, Sql::now());
+    sql!("UPDATE auth_users SET blocked_at = {now} WHERE id = {id}")
+        .execute(app.db())
+        .await
+        .unwrap();
+    let notify = app.notifications().handle().clone();
+    let to = Recipient::user(user.id);
+    notify.send(to.clone(), shipped("5")).await.unwrap();
+    app.jobs().drain().await.assert_all_completed();
+    app.notifications()
+        .assert_skipped::<OrderShipped>(to.clone(), "mail", Skip::Blocked);
+    app.mail().assert_nothing_sent();
+    app.assert_database_count("rwfw_notifications", 1).await;
+
+    let fixed = to.mail_to(address("old@example.com"));
+    notify.send(fixed, shipped("6")).await.unwrap();
+    app.jobs().drain().await.assert_all_completed();
+    app.mail().last_to("old@example.com");
 }
 
 #[rwfw_macros::test(app = boot)]

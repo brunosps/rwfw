@@ -309,6 +309,10 @@ impl Jobs {
         &self.inner.clock
     }
 
+    pub(crate) fn db(&self) -> &DatabaseConnection {
+        &self.inner.db
+    }
+
     pub(crate) fn health(&self) -> &WorkerHealth {
         &self.inner.health
     }

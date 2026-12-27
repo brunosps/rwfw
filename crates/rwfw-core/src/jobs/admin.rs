@@ -8,11 +8,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use sea_orm::{DatabaseConnection, TransactionTrait};
+use sea_orm::DatabaseConnection;
 
 use super::driver::{self, Filter, dispatch};
 use super::registry::Registry;
-use super::{Jobs, human, thousands};
+use super::{JobId, Jobs, RetryError, human, thousands};
 use crate::clock::Clock;
 use crate::config::AppConfig;
 
@@ -359,7 +359,7 @@ impl Admin {
         let mut queues = BTreeSet::new();
         let mut refused = 0;
         for id in &ids {
-            match self.retry_one(*id, no_expire).await? {
+            match self.jobs.retry_quietly(JobId(*id), no_expire).await {
                 Ok(queue) => {
                     writeln!(out, "Retried job #{id}")?;
                     // Read after the retry, which counts a member that ended without a count: it
@@ -374,8 +374,9 @@ impl Admin {
                     }
                     queues.insert(queue);
                 }
+                Err(RetryError::Queue(error)) => return Err(error.into()),
                 Err(why) => {
-                    writeln!(out, "{why}")?;
+                    writeln!(out, "job #{id} {why}")?;
                     refused += 1;
                 }
             }
@@ -387,70 +388,6 @@ impl Admin {
             anyhow::bail!("{refused} of {} jobs were not retried", ids.len());
         }
         Ok(())
-    }
-
-    /// The queue of the job retried, or why it was not.
-    async fn retry_one(&self, id: i64, no_expire: bool) -> anyhow::Result<Result<String, String>> {
-        let db = &self.db;
-        let Some(target) = dispatch!(db, retry_target(db, id))? else {
-            return Ok(Err(format!("job #{id} does not exist")));
-        };
-        if !matches!(target.state.as_str(), "dead" | "cancelled") {
-            return Ok(Err(format!(
-                "job #{id} is {}; only dead and cancelled jobs are retried",
-                target.state
-            )));
-        }
-        if target.hook_pending {
-            return Ok(Err(format!(
-                "job #{id} has its on_dead pending; retry it after the hook runs"
-            )));
-        }
-        if !target.has_args {
-            return Ok(Err(if target.sensitive {
-                format!("job #{id} is sensitive and its args are gone")
-            } else {
-                format!("job #{id} has no args to run with")
-            }));
-        }
-        let now = self.jobs.now();
-        // A mail's row goes back to `queued` with its job, in one transaction: a worker that
-        // ran the job before would find the row final and send nothing.
-        let mail = target.name.starts_with(crate::jobs::registry::MAIL_PREFIX);
-        let tx = db.begin().await?;
-        crate::jobs::group::count_before_retry(&self.jobs, &tx, id).await?;
-        let retried = dispatch!(&tx, retry(&tx, id, no_expire, now));
-        if mail && matches!(retried, Ok(true)) {
-            let at = self.jobs.clock().now();
-            if let Some(row) = crate::mail::ledger::by_job(&tx, id).await? {
-                crate::mail::ledger::requeue(&tx, row.id, at).await?;
-            }
-        }
-        if matches!(retried, Ok(true)) {
-            tx.commit().await?;
-        } else {
-            tx.rollback().await?;
-        }
-        match retried {
-            Ok(true) => Ok(Ok(target.queue)),
-            Ok(false) => Ok(Err(format!(
-                "job #{id} changed meanwhile; look at it again"
-            ))),
-            Err(error) if driver::is_unique_violation(&error) => {
-                let holder = dispatch!(db, key_holder(db, id))?;
-                Ok(Err(match holder {
-                    Some(holder) => format!(
-                        "job #{id} cannot be retried: job #{holder} with the same key is \
-                         waiting or running"
-                    ),
-                    None => format!(
-                        "job #{id} cannot be retried: another job with the same key is waiting \
-                         or running"
-                    ),
-                }))
-            }
-            Err(error) => Err(error.into()),
-        }
     }
 
     async fn cancel(&self, flags: &Flags, out: &mut impl Write) -> anyhow::Result<()> {

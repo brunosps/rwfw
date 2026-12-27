@@ -20,7 +20,9 @@ mod second_factor;
 
 pub(crate) use confirmed::AskConfirmation;
 pub use confirmed::{CONFIRM_PATH, Confirmed, confirm_session};
-pub use second_factor::{CODE_PATH, HALF_TTL, HalfSession, Owes, SETUP_PATH, SecondFactorRules};
+pub use second_factor::{
+    BLOCKED_PATH, CODE_PATH, HALF_TTL, HalfSession, Owes, SETUP_PATH, SecondFactorRules,
+};
 pub(crate) use second_factor::{go, leaves_alone};
 
 pub const SESSION_COOKIE: &str = "rwfw_session";
@@ -583,10 +585,11 @@ pub async fn credentials_changed_at(
 }
 
 /// The boot's check: with `auth_users`, the core reads `email_verified_at`, which mod-auth's
-/// migration 202612180001 adds, the two columns of the session that 202612250001 adds, and those of
-/// the second factor and the confirmation (202612260001 and 202612260002). Without them every session
-/// would fail to load. An app that makes these tables itself finds the SQL in UPGRADING. An app with
-/// accounts and no `auth_sessions` has no session to load.
+/// migration 202612180001 adds, the two columns of the session that 202612250001 adds, those of the
+/// second factor and the confirmation (202612260001 and 202612260002), and the block of an account
+/// (202612270001). Without them every session would fail to load, or a block would fail when it is
+/// needed. An app that makes these tables itself finds the SQL in UPGRADING. An app with accounts
+/// and no `auth_sessions` has no session to load.
 pub(crate) async fn check_columns(db: &DatabaseConnection) -> anyhow::Result<()> {
     if !table_exists(db, "auth", "users").await? {
         return Ok(());
@@ -600,6 +603,9 @@ pub(crate) async fn check_columns(db: &DatabaseConnection) -> anyhow::Result<()>
         ("auth_users", "second_factor_at", "202612260002"),
         ("auth_sessions", "second_factor_at", "202612260001"),
         ("auth_sessions", "confirmed_at", "202612260001"),
+        ("auth_users", "blocked_at", "202612270001"),
+        ("auth_users", "blocked_by", "202612270001"),
+        ("auth_users", "blocked_reason", "202612270001"),
     ] {
         if table == "auth_sessions" && !sessions {
             continue;
@@ -882,14 +888,15 @@ pub async fn find_current_user(
 
 /// [`find_current_user`] by the hash of the token ([`session_token_hash`]): the live pages keep
 /// the hash of the session, never the cookie, and load the user again with it. `None` too for a
-/// session that owes the code of a second factor: it is nobody until it gives it.
+/// session that owes the code of a second factor: it is nobody until it gives it. And for one of a
+/// blocked account.
 pub async fn find_current_user_by_hash(
     db: &impl ConnectionTrait,
     token_hash: &str,
 ) -> anyhow::Result<Option<CurrentUser>> {
     Ok(match load_session(db, token_hash).await? {
         Loaded::User(user) => Some(user),
-        Loaded::Nobody | Loaded::OwesCode(_) => None,
+        Loaded::Nobody | Loaded::OwesCode(_) | Loaded::Blocked(_) => None,
     })
 }
 
@@ -898,6 +905,8 @@ pub(crate) enum Loaded {
     Nobody,
     /// The first step only, a moment ago: nobody, but for the page of the code.
     OwesCode(CurrentUser),
+    /// The account is blocked (R40): nobody, but for the page that says so.
+    Blocked(CurrentUser),
     User(CurrentUser),
 }
 
@@ -910,6 +919,7 @@ pub(crate) async fn load_session(
     let row = sql!(
         "SELECT u.id, u.name, u.email, u.email_verified_at IS NOT NULL AS email_verified, \
                 u.second_factor_at IS NOT NULL AS account_has, \
+                u.blocked_at IS NOT NULL AS blocked, \
                 s.auth_method, s.authenticated_at, s.created_at, \
                 s.second_factor_at IS NOT NULL AS passed, s.confirmed_at \
          FROM auth_sessions s \
@@ -934,6 +944,7 @@ pub(crate) async fn load_session(
         },
         confirmed_at: time("confirmed_at")?,
     };
+    let blocked = crate::services::get_bool(&row, "blocked")?;
     let owes_code = steps.owes_code();
     if owes_code && !steps.in_time(crate::clock::now()) {
         return Ok(Loaded::Nobody);
@@ -947,18 +958,21 @@ pub(crate) async fn load_session(
         hash: token_hash.to_string(),
         steps: Some(std::sync::Arc::new(steps)),
     });
-    Ok(if owes_code {
+    Ok(if blocked {
+        Loaded::Blocked(user)
+    } else if owes_code {
         Loaded::OwesCode(user)
     } else {
         Loaded::User(user)
     })
 }
 
-/// The SQL that keeps out a session that owes the code, for a query of `auth_sessions` of its
-/// own: the rule of [`load_session`], in one place.
-pub const PASSED_SECOND_FACTOR: &str = "(auth_sessions.second_factor_at IS NOT NULL OR NOT EXISTS \
-     (SELECT 1 FROM auth_users owner WHERE owner.id = auth_sessions.user_id \
-      AND owner.second_factor_at IS NOT NULL))";
+/// The SQL that keeps out a session that is nobody's, for a query of `auth_sessions` of its own:
+/// the rule of [`load_session`], in one place. It is the session that owes the code, and the one of
+/// a blocked account.
+pub const PASSED_SECOND_FACTOR: &str = "NOT EXISTS (SELECT 1 FROM auth_users owner \
+     WHERE owner.id = auth_sessions.user_id AND (owner.blocked_at IS NOT NULL \
+     OR (owner.second_factor_at IS NOT NULL AND auth_sessions.second_factor_at IS NULL)))";
 
 /// Pass the second step in the session of `token`: it counts as confirmed, and gets a new token,
 /// which this gives for the cookie. Whoever knew the old one has nothing. All the rest of the row
@@ -1023,7 +1037,9 @@ pub async fn renew_session(
 /// que copiou continua respondendo com o modelo velho e ninguem percebe, porque
 /// ele responde — apenas errado.
 ///
-/// Devolve `None` se o usuario nao existe. Autenticar e trabalho de quem chama:
+/// Devolve `None` se o usuario nao existe ou se a conta esta bloqueada (R40): quem
+/// esta bloqueado nao e ninguem, por credencial nenhuma. Para so mostrar um nome,
+/// leia a tabela. Autenticar e trabalho de quem chama:
 /// esta funcao nao valida credencial nenhuma, so materializa o usuario.
 pub async fn find_user_by_id(
     db: &impl ConnectionTrait,
@@ -1031,7 +1047,7 @@ pub async fn find_user_by_id(
 ) -> anyhow::Result<Option<CurrentUser>> {
     let row = sql!(
         "SELECT u.id, u.name, u.email, u.email_verified_at IS NOT NULL AS email_verified \
-         FROM auth_users u WHERE u.id = {user_id} LIMIT 1"
+         FROM auth_users u WHERE u.id = {user_id} AND u.blocked_at IS NULL LIMIT 1"
     )
     .optional(db)
     .await?;
@@ -1044,6 +1060,7 @@ pub(crate) struct UserAddress {
     pub(crate) name: Option<String>,
     pub(crate) email: String,
     pub(crate) verified: bool,
+    pub(crate) blocked: bool,
 }
 
 impl UserAddress {
@@ -1066,7 +1083,8 @@ pub(crate) async fn user_address(
         return Ok(None);
     }
     let row = sql!(
-        "SELECT u.name, u.email, u.email_verified_at IS NOT NULL AS email_verified \
+        "SELECT u.name, u.email, u.email_verified_at IS NOT NULL AS email_verified, \
+                u.blocked_at IS NOT NULL AS blocked \
            FROM auth_users u WHERE u.id = {user_id} LIMIT 1"
     )
     .optional(db)
@@ -1079,7 +1097,20 @@ pub(crate) async fn user_address(
         name: name.filter(|name| !name.trim().is_empty()),
         email: row.try_get("", "email")?,
         verified: crate::sql::get_bool(&row, "email_verified")?,
+        blocked: crate::sql::get_bool(&row, "blocked")?,
     }))
+}
+
+/// Whether `user_id` is a blocked account; an id of no account is not. Only with `auth_users`.
+pub(crate) async fn is_blocked(
+    db: &impl ConnectionTrait,
+    user_id: uuid::Uuid,
+) -> Result<bool, sea_orm::DbErr> {
+    let row =
+        sql!("SELECT 1 AS one FROM auth_users WHERE id = {user_id} AND blocked_at IS NOT NULL")
+            .optional(db)
+            .await?;
+    Ok(row.is_some())
 }
 
 /// Whether `auth_users` is there, read from the catalog: on Postgres a statement on a missing
@@ -1154,6 +1185,7 @@ async fn current_user(
     }))
 }
 
+/// Whether a role of the user gives `permission`. Never for a blocked account.
 pub async fn user_has_permission(
     db: &DatabaseConnection,
     user_id: uuid::Uuid,
@@ -1164,7 +1196,8 @@ pub async fn user_has_permission(
          FROM auth_user_roles ur \
          JOIN auth_role_permissions rp ON rp.role_id = ur.role_id \
          JOIN auth_permissions p ON p.id = rp.permission_id \
-         WHERE ur.user_id = {user_id} AND p.name = {permission} \
+         JOIN auth_users u ON u.id = ur.user_id \
+         WHERE ur.user_id = {user_id} AND p.name = {permission} AND u.blocked_at IS NULL \
          LIMIT 1"
     )
     .optional(db)
@@ -1640,7 +1673,7 @@ mod find_user_by_id_tests {
     const SCHEMA: &[&str] = &[
         "CREATE TABLE auth_users (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, \
          email TEXT NOT NULL UNIQUE, password_hash TEXT, email_verified_at TEXT, \
-         credentials_changed_at TEXT, second_factor_at TEXT)",
+         credentials_changed_at TEXT, second_factor_at TEXT, blocked_at TEXT, blocked_by TEXT, blocked_reason TEXT)",
         "CREATE TABLE auth_roles (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL UNIQUE)",
         "CREATE TABLE auth_permissions (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL UNIQUE)",
         "CREATE TABLE auth_user_roles (user_id TEXT NOT NULL, role_id TEXT NOT NULL, \
@@ -1727,6 +1760,24 @@ mod find_user_by_id_tests {
             .expect("id desconhecido e resposta valida, nao falha");
 
         assert!(achado.is_none());
+    }
+
+    /// R40: nem por id nem por permissao, com o papel ainda la. A sessao esta em `auth_blocked.rs`.
+    #[tokio::test]
+    async fn conta_bloqueada_nao_e_ninguem() {
+        let (db, user_id) = banco_com_usuario().await;
+        let acha = async || {
+            let por_id = find_user_by_id(&db, user_id).await.expect("consulta");
+            let pode = user_has_permission(&db, user_id, "sync:read").await;
+            (por_id.is_some(), pode.expect("consulta"))
+        };
+        assert_eq!(acha().await, (true, true));
+        let agora = Sql::now();
+        sql!("UPDATE auth_users SET blocked_at = {agora} WHERE id = {user_id}")
+            .execute(&db)
+            .await
+            .expect("bloqueio");
+        assert_eq!(acha().await, (false, false));
     }
 
     #[tokio::test]

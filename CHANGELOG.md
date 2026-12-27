@@ -4,7 +4,30 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
-## Unreleased
+## 0.1.0-alpha.38 (2026-12-27)
+
+### Added
+
+- Blocking an account ([docs/AUTH.md](docs/AUTH.md#blocking-an-account)): `mod_auth::accounts::block` and
+  `unblock`, `rwfw auth block` and `rwfw auth unblock`. Whoever is blocked comes in by no door, an app's own
+  included; the sessions, the links, the personal API tokens and the guest accesses of the account end, and its
+  open pages stop. The page `/auth/blocked` says so to who proved the account. (R40)
+- A migration of mod-auth, `202612270001`: `blocked_at`, `blocked_by` and `blocked_reason` in `auth_users`. (R40)
+- `rwfw_core::auth::Owes::Blocked` and `BLOCKED_PATH`, `notifications::Skip::Blocked`, `LinkError::Blocked` and
+  `GuestError::Blocked`. (R40)
+- `/admin/queues`, the panel of the queues (`jobs.panel`, off by default; [docs/JOBS.md](docs/JOBS.md#the-panel)):
+  what died and what fails, with the error and the button that retries a dead job, for who has the permissions
+  `jobs.view` and `jobs.retry`. (R30)
+- `Jobs::failures`, `Jobs::details` and `Jobs::retry`, for an app's own page. (R30)
+
+### Changed
+
+- `rwfw_core::auth::find_user_by_id` gives `None` for a blocked account, and `user_has_permission` gives
+  `false`. (R40)
+- The boot stops when `auth_users` does not have the columns of the block. (R40)
+- `LoginUserUseCase::execute` and `LocalAuthStrategy` refuse a blocked account with a 403 `account_blocked`, and
+  `streams::Socket` and `streams::Data` check the block of the account given with `.user(..)`. (R40)
+- The error of a `sensitive` job whose args do not decode no longer quotes them. (R30)
 
 ### Fixed
 

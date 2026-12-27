@@ -34,6 +34,8 @@ pub enum LinkError {
     SsoAccount,
     /// The account's email is confirmed already.
     AlreadyConfirmed,
+    /// The account is blocked ([`accounts::block`]).
+    Blocked,
     /// The stored email is not an address.
     InvalidEmail,
     /// The account got as many invites as a day takes (three): the ones it has still work.
@@ -52,6 +54,7 @@ impl std::fmt::Display for LinkError {
             }
             LinkError::SsoAccount => f.write_str("the account signs in by SSO"),
             LinkError::AlreadyConfirmed => f.write_str("the account's email is confirmed already"),
+            LinkError::Blocked => f.write_str("the account is blocked"),
             LinkError::InvalidEmail => f.write_str("the account's email is not an address"),
             LinkError::TooMany => {
                 f.write_str("the account got three invites in a day, and they still work")
@@ -103,6 +106,9 @@ async fn locked<C: ConnectionTrait>(
     let account = accounts::lock(conn, user_id)
         .await?
         .ok_or(LinkError::NoAccount)?;
+    if account.blocked {
+        return Err(LinkError::Blocked);
+    }
     let to = Address::parse(&account.email).map_err(|_| LinkError::InvalidEmail)?;
     Ok((account, to))
 }

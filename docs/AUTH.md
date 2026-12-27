@@ -103,6 +103,62 @@ With `auth.second_factor.enabled`, a person may turn on the code of an authentic
 have to. No way in changes, an app's own included: the session of that account opens nothing before the code.
 The guide is [SECOND_FACTOR.md](SECOND_FACTOR.md).
 
+### Blocking an account
+
+`accounts::block` closes an account: a disputed charge, a person who left the company, a stolen account. It works
+in every door, the app's own included, and there is nothing to turn on.
+
+```rust
+use mod_auth::accounts::{self, Block};
+
+let tx = state.db.begin().await?;
+accounts::block(&state, &tx, person, Block::by(&operator.email, "a disputed charge")).await?;
+tx.commit().await?;
+
+accounts::unblock(&tx, person, &operator.email).await?;     // later, in another transaction
+```
+
+**Whoever is blocked is nobody**, whatever they show:
+
+| What | What happens |
+|---|---|
+| a session: a page, a live page, a socket | every page goes to `/auth/blocked`, but the sign-out; 403 `account_blocked` in JSON |
+| the id of the person: a device token, a job, `Authz` | `find_user_by_id` gives `None`, and `user_has_permission` gives `false` |
+| a socket or a data stream the app gave a `.user(..)` | it does not open, and an open one stops with `denied`, whatever its `.recheck` says |
+| `LoginUserUseCase::execute` and `LocalAuthStrategy`, in a door of the app's own | 403 `account_blocked`, after the right password |
+| a personal API token | 401, as a revoked one |
+
+A sign-in still makes a session, and that session opens the page of the block alone. So only who gave the right
+password, or came by the provider, learns of it: a wrong password and a request for a link answer as always. The
+page (`auth/blocked`) shows neither who blocked nor why. An app copies it to say how to reach its support.
+
+**In the transaction of the block:**
+
+- `blocked_at`, `blocked_by` and `blocked_reason` (up to 500 characters) of `auth_users` are written;
+- the sessions end and `credentials_changed_at` is written, which stops the personal API tokens and what the app
+  issues and compares with it;
+- the links already mailed stop, but the undo of a change of email, which protects the owner;
+- the guest accesses with this account behind end, and the ones given to its email, when the email is confirmed;
+- the open pages stop within 2 s of the commit.
+
+It gives `false` for an account that is blocked already, and who and why stay as they were. It refuses the last
+account with the role `admin` that is not blocked (`BlockError::LastAdmin`).
+
+**While it lasts**, no link and no notification goes by mail (`skipped: blocked`), but one with the address fixed
+by `mail_to`. The bell keeps them. The email stays taken, and an invite to it as a guest is refused
+(`GuestError::Blocked`, a 422 on `email` that does not say why; no other refusal has its text, so whoever may
+invite can guess it). An email the account proves meanwhile (the undo of a change, `auth confirm-email`) loses its
+guest accesses too. A job in the queue runs, and its checks for the person see nobody. The API tokens of a resource
+go on, in review.
+
+**`unblock`** lets the person sign in as before, with the same password, provider, second factor and roles. The
+sessions, the links, the API tokens and the guest accesses do not come back.
+
+- Look for the person in `auth_users` by the id and check that the operator may block them: `block` checks only the
+  last admin.
+- The app that mails the person about it sends its own mail, to `mail_to(address)`.
+- SQL of the app that reads `auth_sessions` checks `blocked_at`, or gives way to `find_current_user`.
+
 ## Turning sign-in routes off
 
 An app that signs people in some other way (its own login, an invite-only registration) turns off the routes it does not use. All three are on by default:
@@ -478,10 +534,14 @@ When an account gets the mark, by any path:
 
 Every flow that signs an account out for safety writes `credentials_changed_at` in its transaction: a
 reset, a confirmation by link, a change of email and its undo, a mark from SSO, from a sign-in link or from
-an invite that signs in, the support commands. An
+an invite that signs in, a block and its end, the support commands. An
 app that issues its own credentials (a device token, an API key) refuses those issued before it:
 
 ```rust
+// Nobody: the account is gone, or blocked.
+if rwfw_core::auth::find_user_by_id(&state.db, key.user_id).await?.is_none() {
+    return Err(AppError::Unauthorized("revoked".into()));
+}
 if let Some(changed) = rwfw_core::auth::credentials_changed_at(&state.db, key.user_id).await? {
     if key.issued_at < changed {
         return Err(AppError::Unauthorized("revoked".into()));
@@ -527,6 +587,8 @@ notices, every `streams.recheck_secs` (300) and at the end of its lifetime ([STR
 | `rwfw auth send-reset <email>` | enqueues a reset link for the account: "Queued a reset link for a***@example.com (job ..); the worker sends it." It refuses an email without an account, an SSO-only account (unless `password_reset_for_sso`) and an app with `password_reset` off. The admin never picks or sees the password, and the user's own requests do not hold it back. |
 | `rwfw auth confirm-email <email>` | writes the mark, signs the account out and applies the rule of the identities: the way out for someone stuck on the pending page without the mail |
 | `rwfw auth reset-second-factor <email> --by <who> --reason <why>` | takes the second factor of the account out, for whom lost the phone and the recovery codes ([SECOND_FACTOR.md](SECOND_FACTOR.md#who-lost-the-phone-and-the-codes)) |
+| `rwfw auth block <email> --by <who> --reason <why>` | blocks the account ("Blocking an account" above). A page that is open may still get updates until its next check (`streams.recheck_secs`, about 5 minutes), and no click passes |
+| `rwfw auth unblock <email> --by <who>` | lets it back |
 | `rwfw auth create-admin --update-password` | also signs the admin's sessions out and writes `credentials_changed_at`; the account it creates, or promotes with a new password, gets the mark |
 
 They run in the app's binary (`__rwfw auth:send-reset ..`), so use the CLI of the app's version.
@@ -625,6 +687,7 @@ application/json` on a GET), without redirects:
 | `GET /auth/email/revert/{token}` | 200 `{"new_email"}`, masked | 404 |
 | `POST /auth/email/revert/{token}` | 200 `{"status": "reverted", "set_password": "<url>"}` | 404, 409 `email_taken`, 429 |
 | any protected route, in `required` | | 403 `email_not_confirmed` |
+| any page but the sign-out, with the session of a blocked account | | 403 `account_blocked`; 401 where the table says 401 |
 | the pages of the second factor and of the confirmation | [SECOND_FACTOR.md](SECOND_FACTOR.md#json) | |
 
 The JSON requests are exempt from CSRF, as the others of the app. That holds because RWFW has no CORS
@@ -1268,7 +1331,8 @@ reset of the password, a change of email and its undo close its links and access
 another email, cuts the grant.
 
 **The grant does not follow the roles of the account.** Taking a person out of a project leaves their
-grant working. Revoke in the same transaction. `guests::revoke_user(&tx, user_id)` ends every grant with
+grant working. Revoke in the same transaction, after any `guests::invite` of the same person: the invite
+locks the account first, as the block does. `guests::revoke_user(&tx, user_id)` ends every grant with
 that account behind, on every resource. For one resource only, revoke the ones of `guests::list` with that
 `user_id`. A grant given to an email with `GuestInvite::new` has no `user_id`, also when the address has an
 account. The other way is to read the account's role again in the handler, with `actor.user_id()`.

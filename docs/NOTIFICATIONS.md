@@ -175,7 +175,8 @@ The job `notification:<name>`:
 1. checks the opt-out again (whoever turned the mail off after the send gets nothing: `skipped: opted_out`);
 2. runs `should_send`;
 3. finds the address: the one fixed by `mail_to`, or the user's in `auth_users`. Without the user: `skipped:
-   no_user`. With `auth.email_confirmation: required` and an unconfirmed address: `skipped: unconfirmed`;
+   no_user`. With the account blocked: `skipped: blocked`. With `auth.email_confirmation: required` and an
+   unconfirmed address: `skipped: unconfirmed`;
 4. calls `to_mail(&MailTo)` and hands the mail to `state.mail.send_in`, in the job's transaction and tenant.
 
 `MailTo` gives `address()`, `name()`, `user_id()` and `locale()`. `to_mail` returns one of two:

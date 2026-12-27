@@ -44,6 +44,7 @@ Use `mod_auth::entry::enter`, or `rwfw_core::auth::create_session_with` with `co
 |---|---|---|
 | owes the code | the page of the code and the sign-out | 403 `second_factor_required` |
 | owes the setup (`required_roles`) | the setup, the confirmation and the sign-out | 403 `second_factor_setup_required` |
+| of a blocked account, whatever else it owes ([AUTH.md](AUTH.md#blocking-an-account)) | the page of the block and the sign-out | 403 `account_blocked` |
 | complete | everything | |
 
 - **Who owes the code is nobody.** `find_current_user`, `CurrentUser`, `Authz`, `#[input]`, streams and

@@ -13,7 +13,7 @@ use axum::routing::get;
 use chrono::{DateTime, Utc};
 use rwfw_core::app::{AppState, RwfwApp};
 use rwfw_core::config::AppConfig;
-use rwfw_core::jobs::JobId;
+use rwfw_core::jobs::{Failures, JobId};
 use rwfw_core::mail::{
     Address, Delivery, Envelope, FailReason, MailContext, MailError, MailFailure, MailFault,
     MailId, MailSendError, MailState, Mailable, Value, context, mailable,
@@ -1319,6 +1319,33 @@ async fn a_refused_message_goes_to_the_next_and_dies_when_both_refuse(app: TestA
         failures_of("content2@example.com"),
         vec![(FailReason::Rejected, false)]
     );
+}
+
+/// The panel's retry of a dead mail: the ledger opens again with the job, and the mail goes out.
+#[rwfw_macros::test(app = boot_two)]
+async fn a_dead_mail_retried_from_the_code_goes_out(app: TestApp) {
+    let mail = app.mail();
+    for transport in ["primary", "backup"] {
+        mail.transport(transport)
+            .fail_next(MailFault::RefusedMessage);
+    }
+    let id = mail
+        .handle()
+        .send(notice("again@example.com"))
+        .await
+        .unwrap();
+    app.jobs().drain().await;
+    assert_eq!(mail.ledger(id).await.state, MailState::Failed);
+    let jobs = app.jobs().handle().clone();
+    let dead = jobs.failures(Failures::dead()).await.unwrap();
+    assert_eq!(dead.len(), 1);
+    assert_eq!(dead[0].name(), "mail:shop.notice");
+
+    jobs.retry(dead[0].id()).await.unwrap();
+    assert_eq!(mail.ledger(id).await.state, MailState::Queued);
+    app.jobs().run_due().await.assert_all_completed();
+    assert_eq!(mail.ledger(id).await.state, MailState::Sent);
+    assert_eq!(mail.sent().len(), 1);
 }
 
 #[rwfw_macros::test(app = boot_two)]

@@ -355,6 +355,21 @@ enum AuthCommands {
         #[arg(long)]
         keep_password: bool,
     },
+    /// Block an account: it signs out, and comes in by no door
+    Block {
+        email: String,
+        /// Who does it, kept with the reason in auth_users
+        #[arg(long)]
+        by: String,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Let a blocked account back
+    Unblock {
+        email: String,
+        #[arg(long)]
+        by: String,
+    },
     /// Manage SSO/OIDC providers
     Sso {
         #[command(subcommand)]
@@ -574,6 +589,15 @@ async fn main() -> anyhow::Result<()> {
                 if keep_password {
                     args.push("--keep-password".to_string());
                 }
+                commands::migrate::run(&args).await?
+            }
+            AuthCommands::Block { email, by, reason } => {
+                let mut args = vec!["auth:block".to_string(), email];
+                args.extend(["--by".to_string(), by, "--reason".to_string(), reason]);
+                commands::migrate::run(&args).await?
+            }
+            AuthCommands::Unblock { email, by } => {
+                let args = ["auth:unblock".to_string(), email, "--by".to_string(), by];
                 commands::migrate::run(&args).await?
             }
             AuthCommands::Sso { what } => match what {

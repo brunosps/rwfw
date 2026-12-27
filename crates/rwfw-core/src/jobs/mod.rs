@@ -28,8 +28,10 @@ pub(crate) mod admin_groups;
 mod context;
 pub(crate) mod driver;
 mod enqueue;
+mod failures;
 pub(crate) mod group;
 pub(crate) mod maintenance;
+pub(crate) mod panel;
 pub(crate) mod registry;
 pub(crate) mod run;
 pub(crate) mod watch;
@@ -48,6 +50,7 @@ pub use context::{CancelFlag, CancelReason, JobContext};
 pub(crate) use enqueue::Prepared;
 pub(crate) use enqueue::SchedulerHealth;
 pub use enqueue::{JobConnection, Jobs};
+pub use failures::{Failures, JobDetails, RetryError};
 pub use group::{Batch, BatchEnqueued, Chain, ChainInfo};
 #[doc(hidden)]
 pub use registry::JobRegistration;

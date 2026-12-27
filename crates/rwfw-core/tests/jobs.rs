@@ -1521,6 +1521,37 @@ async fn args_that_do_not_decode_wait_then_die(app: TestApp) {
     jobs.run_due().await.assert_ran(0);
 }
 
+/// serde quotes the value it cannot read, and that value is the secret.
+#[rwfw_macros::test(app = app)]
+async fn a_sensitive_job_that_does_not_decode_keeps_its_data_out_of_the_error(app: TestApp) {
+    let jobs = app.jobs();
+    let shown = async |name: &str| {
+        // A string where every job here wants an object.
+        let args = r#""hunter2""#;
+        let update = if app.db().get_database_backend() == sea_orm::DatabaseBackend::Postgres {
+            sql!("UPDATE rwfw_jobs SET args = CAST({args} AS jsonb) WHERE name = {name}")
+        } else {
+            sql!("UPDATE rwfw_jobs SET args = {args} WHERE name = {name}")
+        };
+        update.execute(app.db()).await.unwrap();
+        jobs.run_due().await.assert_ran(1);
+        let row = sql!("SELECT last_error FROM rwfw_jobs WHERE name = {name}")
+            .one(app.db())
+            .await
+            .unwrap();
+        row.try_get::<String>("", "last_error").unwrap()
+    };
+    let label = "x".to_string();
+    jobs.handle().enqueue(Record { label }).await.unwrap();
+    let error = shown("test.record").await;
+    assert!(error.contains("hunter2"), "{error}");
+    let token = "x".to_string();
+    jobs.handle().enqueue(Secret { token }).await.unwrap();
+    let error = shown("test.secret").await;
+    assert!(error.contains("do not decode"), "{error}");
+    assert!(!error.contains("hunter2"), "{error}");
+}
+
 // --- a type written by hand -------------------------------------------------------------------
 
 #[derive(Debug, Serialize, Deserialize)]

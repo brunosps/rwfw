@@ -27,7 +27,7 @@ pub(crate) struct Found {
     pub(crate) key: Key,
     /// The value is the current one, or the one before it within its hours.
     pub(crate) value_lives: bool,
-    /// The account of the owner is there.
+    /// The account of the owner is there, and is not blocked.
     pub(crate) owner_found: bool,
     pub(crate) owner_verified: bool,
     /// The owner's `credentials_changed_at` is the one of when the value was shown.
@@ -59,7 +59,7 @@ pub(crate) async fn find(db: &impl ConnectionTrait, hash: &str) -> Result<Option
         "SELECT t.id, t.name, t.tenant_id, t.resource_kind, t.resource_id, t.role, t.user_id, \
                 t.created_by, t.expires_at, t.last_used_at, \
                 (t.token_hash = {hash} OR t.previous_expires_at > {now}) IS TRUE AS value_lives, \
-                u.id IS NOT NULL AS owner_found, \
+                (u.id IS NOT NULL AND u.blocked_at IS NULL) AS owner_found, \
                 u.email_verified_at IS NOT NULL AS owner_verified, \
                 (CASE WHEN t.token_hash = {hash} THEN t.secret_mark ELSE t.previous_mark END) \
                     IS NOT DISTINCT FROM u.credentials_changed_at AS mark_kept \

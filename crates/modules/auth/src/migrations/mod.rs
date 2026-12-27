@@ -113,5 +113,12 @@ pub fn migrations() -> Vec<Migration> {
             include_str!("202612260002_second_factor.sql"),
             include_str!("202612260002_second_factor.sqlite.sql"),
         ),
+        // R40: a blocked account.
+        Migration::with_sqlite(
+            "202612270001",
+            "auth_users_blocked",
+            include_str!("202612270001_auth_users_blocked.sql"),
+            include_str!("202612270001_auth_users_blocked.sqlite.sql"),
+        ),
     ]
 }

@@ -8,6 +8,7 @@
 use axum::Router;
 use axum::extract::Path;
 use axum::routing::get;
+use mod_auth::accounts;
 use mod_demo::projects::{Project, ProjectAction, ProjectRole};
 use rwfw_core::api_tokens::{Tokens, notify_review};
 use rwfw_core::app::AppState;
@@ -18,6 +19,7 @@ use rwfw_core::module::{Module, ModuleRegistration};
 use rwfw_core::scope::ScopedDb;
 use rwfw_core::sql::sql;
 use rwfw_core::testing::{TestApp, TestResponse, UserFactory};
+use sea_orm::TransactionTrait;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -605,4 +607,31 @@ async fn with_the_keys_off_there_is_no_page(app: TestApp) {
         .await
         .assert_ok()
         .assert_dont_select("#keys");
+}
+
+/// R40: the personal keys of a blocked person stop, and do not come back with the person. A key of
+/// the project is the project's.
+#[rwfw_macros::test(app = with_keys)]
+async fn a_block_stops_the_personal_keys(app: TestApp) {
+    let manager = seed(&app).await;
+    app.sign_in(manager).await;
+    let personal = create(&app, "laptop", "manager", true).await;
+    let of_the_project = create(&app, "site-agent", "author", false).await;
+    let answers = async || {
+        let personal = app.get(API).bearer(&personal).await.status();
+        let of_the_project = app.get(API).bearer(&of_the_project).await.status();
+        (personal.as_u16(), of_the_project.as_u16())
+    };
+    assert_eq!(answers().await, (200, 200));
+
+    let txn = app.db().begin().await.unwrap();
+    let block = accounts::Block::by("bruno", "a disputed charge");
+    accounts::block(app.state(), &txn, manager, block)
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+    assert_eq!(answers().await, (401, 200));
+
+    accounts::unblock(app.db(), manager, "bruno").await.unwrap();
+    assert_eq!(answers().await, (401, 200));
 }
