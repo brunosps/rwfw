@@ -643,6 +643,8 @@ The error's place is always there, hidden when empty, so [live validation](#live
   <button {{ __attrs | attrs(class="btn btn-" ~ kind) }}>{{ content }}</button>
   ```
   `<x-button kind="danger" id="go">Delete</x-button>` → `<button class="btn btn-danger" id="go">Delete</button>`.
+  With `:attr="expr"`, a number is written, `true` is the bare name (`disabled`), and `false` and `none` leave
+  the attribute out. `aria-*` and `data-*` get `"false"`, and `aria-*` gets `"true"`.
 
 **In a module.** A module's `web/templates/components/<name>/index.html.j2` (on disk, or compiled in with
 `templates()`) is a component of the whole app: `<x-name>` finds it on any page. The tag has no namespace, so

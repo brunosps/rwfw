@@ -586,10 +586,16 @@ fn split_top_level(s: &str, sep: char) -> Vec<String> {
 
 /// MiniJinja `attrs` filter: render a pass-through attribute map as HTML
 /// attributes, merging `class` with an optional base passed as a keyword.
+///
+/// A value that is not a string follows HTML: a number is written, `true` is the bare name, and
+/// `false` and `none` leave the attribute out, because `disabled="false"` still disables. `aria-*`
+/// and `data-*` have no bare form that means the same, so there `false` is written, and `true` is
+/// written on `aria-*`.
 pub fn attrs_filter(
     value: minijinja::Value,
     kwargs: minijinja::value::Kwargs,
 ) -> Result<minijinja::Value, minijinja::Error> {
+    use minijinja::value::ValueKind;
     use std::fmt::Write as _;
 
     let base_class: Option<String> = kwargs.get("class").ok();
@@ -605,12 +611,20 @@ pub fn attrs_filter(
         for key in iter {
             let key_str = key.to_string();
             let val = value.get_item(&key).unwrap_or(minijinja::Value::UNDEFINED);
+            let is_bool = val.kind() == ValueKind::Bool;
+            let absent = val.is_none() || (is_bool && !val.is_true());
             if key_str == "class" {
-                classes.extend(val.to_string().split_whitespace().map(String::from));
+                if !absent {
+                    classes.extend(val.to_string().split_whitespace().map(String::from));
+                }
                 continue;
             }
-            if val.is_true() && val.as_str().is_none() {
-                // boolean attribute
+            let aria = key_str.starts_with("aria-");
+            if is_bool && (aria || (absent && key_str.starts_with("data-"))) {
+                let _ = write!(rendered, " {key_str}=\"{}\"", val.is_true());
+            } else if absent {
+                // left out
+            } else if is_bool {
                 let _ = write!(rendered, " {key_str}");
             } else {
                 let _ = write!(rendered, " {key_str}=\"{}\"", html_escape(&val.to_string()));
@@ -667,6 +681,65 @@ mod tests {
         assert!(out.contains("\"id\": \"a\""));
         assert!(out.contains("Boom"));
         assert!(out.contains("{% with "));
+    }
+
+    /// What the tag writes, through the compiled component, for one undeclared attribute.
+    fn passed(attr: &str) -> String {
+        let compiled = compile(&format!("<x-c {attr}/>"), &reg("c", "{#def #}"));
+        let mut env = minijinja::Environment::new();
+        env.set_undefined_behavior(minijinja::UndefinedBehavior::Chainable);
+        env.add_filter("attrs", attrs_filter);
+        env.add_template("components/c/index.html.j2", "<i{{ __attrs | attrs }}>")
+            .unwrap();
+        env.render_str(
+            &compiled,
+            minijinja::context! { n => 10, zero => 0, no => false, yes => true },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_attribute_keeps_its_number() {
+        assert_eq!(passed(":maxlength=\"n\""), "<i maxlength=\"10\">");
+        assert_eq!(passed(":tabindex=\"zero\""), "<i tabindex=\"0\">");
+        assert_eq!(passed(":data-id=\"7\""), "<i data-id=\"7\">");
+        assert_eq!(passed(":step=\"0.5\""), "<i step=\"0.5\">");
+    }
+
+    #[test]
+    fn a_false_or_none_attribute_is_left_out() {
+        assert_eq!(passed(":disabled=\"no\""), "<i>");
+        assert_eq!(passed(":title=\"none\""), "<i>");
+        assert_eq!(passed(":class=\"no\""), "<i>");
+        assert_eq!(passed(":class=\"none\""), "<i>");
+        assert_eq!(passed(":aria-label=\"none\""), "<i>");
+    }
+
+    #[test]
+    fn a_true_attribute_is_the_bare_name() {
+        assert_eq!(passed(":disabled=\"yes\""), "<i disabled>");
+        assert_eq!(passed("disabled"), "<i disabled>");
+        assert_eq!(passed("data-open"), "<i data-open>");
+    }
+
+    #[test]
+    fn aria_and_data_say_false_and_aria_says_true() {
+        assert_eq!(
+            passed(":aria-expanded=\"no\""),
+            "<i aria-expanded=\"false\">"
+        );
+        assert_eq!(
+            passed(":aria-expanded=\"yes\""),
+            "<i aria-expanded=\"true\">"
+        );
+        assert_eq!(passed(":data-turbo=\"no\""), "<i data-turbo=\"false\">");
+    }
+
+    #[test]
+    fn a_string_attribute_is_written_as_it_is() {
+        assert_eq!(passed("maxlength=\"10\""), "<i maxlength=\"10\">");
+        assert_eq!(passed("disabled=\"false\""), "<i disabled=\"false\">");
+        assert_eq!(passed(":value=\"missing\""), "<i value=\"\">");
     }
 
     #[test]

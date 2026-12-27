@@ -4,6 +4,15 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## Unreleased
+
+### Fixed
+
+- An attribute passed to a component by expression keeps its value. `:maxlength="10"` came out as `maxlength`,
+  with no number, and `:disabled="false"` as `disabled="False"`, which disables. Now a number is written, and
+  `false` and `none` leave the attribute out; `aria-*` and `data-*` get `"false"`, and `aria-*` gets `"true"`.
+  Attributes written as text do not change.
+
 ## 0.1.0-alpha.37 (2026-12-27)
 
 Two-step sign-in and the confirmation before a sensitive action (R39), and a fix in the scheduler. An app that
