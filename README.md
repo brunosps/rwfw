@@ -42,18 +42,18 @@ Generate a test application from this checkout:
 ```bash
 mkdir -p /tmp/rwfw-test
 cd /tmp/rwfw-test
-cargo run --manifest-path /home/bruno/code/rwfw/Cargo.toml -p rwfw-cli -- \
-  new app demo-app --example blog --rwfw-path /home/bruno/code/rwfw
+cargo run --manifest-path /path/to/rwfw/Cargo.toml -p rwfw-cli -- \
+  new app demo-app --example blog --rwfw-path /path/to/rwfw
 ```
 
 Inside the generated app:
 
 ```bash
 docker compose -f compose.dev.yaml up -d
-cargo run --manifest-path /home/bruno/code/rwfw/Cargo.toml -p rwfw-cli -- migrate
-cargo run --manifest-path /home/bruno/code/rwfw/Cargo.toml -p rwfw-cli -- \
+cargo run --manifest-path /path/to/rwfw/Cargo.toml -p rwfw-cli -- migrate
+cargo run --manifest-path /path/to/rwfw/Cargo.toml -p rwfw-cli -- \
   seed admin --email admin@example.com --password rwfw-admin-123
-cargo run --manifest-path /home/bruno/code/rwfw/Cargo.toml -p rwfw-cli -- dev
+cargo run --manifest-path /path/to/rwfw/Cargo.toml -p rwfw-cli -- dev
 ```
 
 `rwfw dev` runs the app locally in Cargo's `dev` profile. Templates and CSS
