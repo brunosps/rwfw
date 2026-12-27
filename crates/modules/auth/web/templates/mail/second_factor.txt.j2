@@ -1,0 +1,10 @@
+{% extends "rwfw/mail/layout.txt.j2" %}
+{% block content %}{{ title }}
+
+{{ body }} {{ t("auth.mail.second_factor.at", at=at) }}
+{% if link %}
+{{ t("auth.mail.second_factor.released.new_password", works_for=works_for) }}
+
+{{ absolute_url(link) }}
+{% endif %}
+{% if reset %}{{ t("auth.mail.second_factor.not_you_text", url=route('/auth/password/forgot')) }}{% else %}{{ t("auth.mail.second_factor.contact") }}{% endif %}{% endblock %}

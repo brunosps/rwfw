@@ -1,0 +1,17 @@
+{% extends "layouts/auth.html.j2" %}
+{% block title %}{{ t("auth.second_factor.codes.title") }}{% endblock %}
+{% block content %}
+{#- The answer to the form that made the `codes`: they are shown here and never again.
+    `return_to`: where the button goes. #}
+<div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.second_factor.codes.title") }}</h2>
+    <p class="text-sm text-slate-600">{{ t("auth.second_factor.codes.text") }}</p>
+  </div>
+  <ul class="grid gap-2 rounded-lg border border-slate-200 bg-slate-50 p-4 text-center font-mono text-sm text-slate-900">
+    {% for code in codes %}<li>{{ code }}</li>
+    {% endfor %}
+  </ul>
+  <a href="{{ return_to }}" data-turbo="false" class="block text-center w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.second_factor.codes.done") }}</a>
+</div>
+{% endblock %}

@@ -19,7 +19,7 @@ use axum::routing::{get, post};
 use mod_auth::config::AuthConfig;
 use mod_auth::guests::{self, GuestInvite};
 use rwfw_core::app::{AppState, RwfwApp};
-use rwfw_core::auth::CurrentUser;
+use rwfw_core::auth::{Confirmed, CurrentUser};
 use rwfw_core::authz::{
     self, Access, Authz, Change, Denied, Guests, Load, Memberships, Named, Parent, Policy,
     Resource, VerifyAuthorized, Who,
@@ -484,7 +484,12 @@ pub(crate) async fn publish_release(db: &impl ConnectionTrait, id: i64) -> Resul
     Ok(row.try_get("", "releases")?)
 }
 
-async fn archive(authz: Authz, db: ScopedDb, Path(id): Path<i64>) -> Result<Redirect, AppError> {
+async fn archive(
+    _: Confirmed,
+    authz: Authz,
+    db: ScopedDb,
+    Path(id): Path<i64>,
+) -> Result<Redirect, AppError> {
     authz
         .find::<Project>(&db, id, ProjectAction::Manage)
         .await?;

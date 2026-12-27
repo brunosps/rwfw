@@ -214,12 +214,11 @@ pub(crate) async fn fail(
     name: &str,
     error: &str,
     at: DateTime<Utc>,
-) -> Result<(), DbErr> {
+) -> Result<u64, DbErr> {
     let at = Sql::time(at);
     sql!("UPDATE rwfw_schedules SET failed_at = {at}, last_error = {error} WHERE name = {name}")
         .execute(db)
-        .await?;
-    Ok(())
+        .await
 }
 
 pub(crate) async fn prune(

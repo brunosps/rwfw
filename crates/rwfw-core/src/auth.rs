@@ -15,6 +15,14 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 
+mod confirmed;
+mod second_factor;
+
+pub(crate) use confirmed::AskConfirmation;
+pub use confirmed::{CONFIRM_PATH, Confirmed, confirm_session};
+pub use second_factor::{CODE_PATH, HALF_TTL, HalfSession, Owes, SETUP_PATH, SecondFactorRules};
+pub(crate) use second_factor::{go, leaves_alone};
+
 pub const SESSION_COOKIE: &str = "rwfw_session";
 
 /// What `auth_sessions.token` stores for a session cookie: the SHA-256 of the
@@ -104,15 +112,26 @@ pub struct CurrentUser {
     /// its id, has none and does not manage API tokens.
     #[serde(skip_serializing)]
     session: Option<SessionRef>,
+    /// Why [`admit`] refused this user, when it was for the second factor.
+    #[serde(skip_serializing)]
+    owes: Option<Owes>,
 }
 
-/// The hash of a session's token, as `auth_sessions` keeps it.
+/// The hash of a session's token, as `auth_sessions` keeps it, and what its row says of the second
+/// step and of the confirmation.
 #[derive(Clone)]
-pub(crate) struct SessionRef(String);
+pub(crate) struct SessionRef {
+    hash: String,
+    steps: Option<std::sync::Arc<second_factor::Steps>>,
+}
 
 impl SessionRef {
     pub(crate) fn hash(&self) -> &str {
-        &self.0
+        &self.hash
+    }
+
+    pub(crate) fn steps(&self) -> Option<&second_factor::Steps> {
+        self.steps.as_deref()
     }
 }
 
@@ -136,11 +155,37 @@ impl CurrentUser {
             auth_method: None,
             authenticated_at: None,
             session: None,
+            owes: None,
         }
     }
 
     pub(crate) fn session(&self) -> Option<&SessionRef> {
         self.session.as_ref()
+    }
+
+    /// The account has a second factor, and this session passed it: a session that did not has no
+    /// `CurrentUser`. `false` for a user without a session.
+    pub fn has_second_factor(&self) -> bool {
+        self.steps().is_some_and(|steps| steps.account_has)
+    }
+
+    /// Whether the person of this session confirmed that it is them in the last `ttl`, as
+    /// [`Confirmed`] asks: for a page that shows what the action needs.
+    pub fn confirmed_within(&self, ttl: std::time::Duration) -> bool {
+        self.steps()
+            .and_then(|steps| steps.confirmed_at)
+            .is_some_and(|at| second_factor::within(at, crate::clock::now(), ttl))
+    }
+
+    fn steps(&self) -> Option<&second_factor::Steps> {
+        self.session.as_ref().and_then(SessionRef::steps)
+    }
+
+    /// Whether the rules ask a second factor of who has this session, and it passed none. Only of
+    /// a session: a job, an API token and a device's credential read the person by the id.
+    fn owes_setup(&self, rules: &SecondFactorRules) -> bool {
+        self.steps()
+            .is_some_and(|steps| !steps.passed && rules.obliges(&self.roles))
     }
 
     pub fn roles<S: Into<String>>(mut self, roles: impl IntoIterator<Item = S>) -> Self {
@@ -180,6 +225,27 @@ impl CurrentUser {
 #[derive(Debug, Clone)]
 pub struct PendingUser(pub CurrentUser);
 
+impl PendingUser {
+    /// What is missing: a second factor the rules ask for, or the confirmation of the email.
+    pub(crate) fn owes_second_factor(&self) -> bool {
+        self.0.owes == Some(Owes::Setup)
+    }
+
+    /// The answer to this user, for a guard of the app's own: a 303 to the page that solves it, or
+    /// a 403 with its code (`email_not_confirmed`, `second_factor_setup_required`) to a request
+    /// that wants JSON (or `json`).
+    pub fn refusal(&self, path: &str, headers: &axum::http::HeaderMap, json: bool) -> Response {
+        if !self.owes_second_factor() {
+            return pending_refusal(path, headers, json);
+        }
+        if json || crate::flash::wants_json(path, headers) {
+            Owes::Setup.error().into_response()
+        } else {
+            second_factor::go(Owes::Setup.path(), None)
+        }
+    }
+}
+
 /// `auth.email_confirmation`: what a user without a confirmed email may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -213,9 +279,16 @@ impl EmailConfirmation {
 }
 
 /// The rule of `auth.email_confirmation` for a user that code built itself (a device token, an
-/// API key, [`find_user_by_id`]): in `required`, a user without a confirmed email is pending.
+/// API key, [`find_user_by_id`]): in `required`, a user without a confirmed email is pending. And
+/// the rule of `auth.second_factor` for the user of a session: who has to have a second factor and
+/// passed none is pending too. Answer with [`PendingUser::refusal`].
 pub fn admit(user: CurrentUser, state: &crate::app::AppState) -> Result<CurrentUser, PendingUser> {
-    admit_in(user, state.email_confirmation())
+    let mut user = admit_in(user, state.email_confirmation())?;
+    if user.owes_setup(state.second_factor()) {
+        user.owes = Some(Owes::Setup);
+        return Err(PendingUser(user));
+    }
+    Ok(user)
 }
 
 pub(crate) fn admit_in(
@@ -510,9 +583,10 @@ pub async fn credentials_changed_at(
 }
 
 /// The boot's check: with `auth_users`, the core reads `email_verified_at`, which mod-auth's
-/// migration 202612180001 adds, and the two columns of the session that 202612250001 adds.
-/// Without them every session would fail to load. An app with accounts and no `auth_sessions` has
-/// no session to load.
+/// migration 202612180001 adds, the two columns of the session that 202612250001 adds, and those of
+/// the second factor and the confirmation (202612260001 and 202612260002). Without them every session
+/// would fail to load. An app that makes these tables itself finds the SQL in UPGRADING. An app with
+/// accounts and no `auth_sessions` has no session to load.
 pub(crate) async fn check_columns(db: &DatabaseConnection) -> anyhow::Result<()> {
     if !table_exists(db, "auth", "users").await? {
         return Ok(());
@@ -522,6 +596,10 @@ pub(crate) async fn check_columns(db: &DatabaseConnection) -> anyhow::Result<()>
         ("auth_users", "email_verified_at", "202612180001"),
         ("auth_sessions", "auth_method", "202612250001"),
         ("auth_sessions", "authenticated_at", "202612250001"),
+        ("auth_sessions", "created_at", "202605060003"),
+        ("auth_users", "second_factor_at", "202612260002"),
+        ("auth_sessions", "second_factor_at", "202612260001"),
+        ("auth_sessions", "confirmed_at", "202612260001"),
     ] {
         if table == "auth_sessions" && !sessions {
             continue;
@@ -541,7 +619,8 @@ pub(crate) async fn check_columns(db: &DatabaseConnection) -> anyhow::Result<()>
         .is_some();
         if !found {
             anyhow::bail!(
-                "the column {table}.{column} is missing: run migrate (mod-auth {migration})"
+                "the column {table}.{column} is missing: run migrate (mod-auth {migration}); an \
+                 app that makes this table itself finds the SQL in docs/UPGRADING.md"
             );
         }
     }
@@ -675,6 +754,27 @@ pub async fn create_session(
     create_session_by(db, user_id, ttl_seconds, "other", oidc_provider, id_token).await
 }
 
+/// What a session is made with, for [`create_session_with`].
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct NewSession<'a> {
+    /// `auth_sessions.auth_method`.
+    pub method: &'a str,
+    pub oidc_provider: Option<&'a str>,
+    pub id_token: Option<&'a str>,
+    /// The sign-in proved who the person is, and counts as a confirmation ([`Confirmed`]).
+    pub confirmed: bool,
+}
+
+impl<'a> NewSession<'a> {
+    pub fn by(method: &'a str) -> Self {
+        Self {
+            method,
+            ..Self::default()
+        }
+    }
+}
+
 /// [`create_session`], with how the user signed in (`auth_sessions.auth_method`).
 pub async fn create_session_by(
     db: &impl ConnectionTrait,
@@ -684,6 +784,27 @@ pub async fn create_session_by(
     oidc_provider: Option<&str>,
     id_token: Option<&str>,
 ) -> anyhow::Result<String> {
+    let new = NewSession {
+        oidc_provider,
+        id_token,
+        ..NewSession::by(method)
+    };
+    create_session_with(db, user_id, ttl_seconds, new).await
+}
+
+/// [`create_session`], with all that a way in may say of the session.
+pub async fn create_session_with(
+    db: &impl ConnectionTrait,
+    user_id: uuid::Uuid,
+    ttl_seconds: i64,
+    new: NewSession<'_>,
+) -> anyhow::Result<String> {
+    let NewSession {
+        method,
+        oidc_provider,
+        id_token,
+        confirmed,
+    } = new;
     let token = generate_session_token();
     let ttl_seconds = ttl_seconds.max(60);
     let now = crate::clock::now();
@@ -693,11 +814,16 @@ pub async fn create_session_by(
     // the cookie. The OIDC columns are NULL for password logins and carry the provider name and
     // the raw id_token for SSO logins.
     let token_hash = session_token_hash(&token);
+    let confirmed_at = match confirmed {
+        true => Sql::time(now),
+        false => sql!("NULL"),
+    };
     sql!(
         "INSERT INTO auth_sessions \
-         (user_id, token, expires_at, auth_method, authenticated_at, oidc_provider, id_token) \
+         (user_id, token, expires_at, auth_method, authenticated_at, oidc_provider, id_token, \
+         confirmed_at) \
          VALUES ({user_id}, {token_hash}, {expires_at}, {method}, {authenticated_at}, \
-         {oidc_provider}, {id_token})"
+         {oidc_provider}, {id_token}, {confirmed_at})"
     )
     .execute(db)
     .await?;
@@ -755,15 +881,37 @@ pub async fn find_current_user(
 }
 
 /// [`find_current_user`] by the hash of the token ([`session_token_hash`]): the live pages keep
-/// the hash of the session, never the cookie, and load the user again with it.
+/// the hash of the session, never the cookie, and load the user again with it. `None` too for a
+/// session that owes the code of a second factor: it is nobody until it gives it.
 pub async fn find_current_user_by_hash(
     db: &impl ConnectionTrait,
     token_hash: &str,
 ) -> anyhow::Result<Option<CurrentUser>> {
+    Ok(match load_session(db, token_hash).await? {
+        Loaded::User(user) => Some(user),
+        Loaded::Nobody | Loaded::OwesCode(_) => None,
+    })
+}
+
+/// What a session's row gives.
+pub(crate) enum Loaded {
+    Nobody,
+    /// The first step only, a moment ago: nobody, but for the page of the code.
+    OwesCode(CurrentUser),
+    User(CurrentUser),
+}
+
+/// The session whose token has this hash.
+pub(crate) async fn load_session(
+    db: &impl ConnectionTrait,
+    token_hash: &str,
+) -> anyhow::Result<Loaded> {
     let now = Sql::now();
     let row = sql!(
         "SELECT u.id, u.name, u.email, u.email_verified_at IS NOT NULL AS email_verified, \
-                s.auth_method, s.authenticated_at \
+                u.second_factor_at IS NOT NULL AS account_has, \
+                s.auth_method, s.authenticated_at, s.created_at, \
+                s.second_factor_at IS NOT NULL AS passed, s.confirmed_at \
          FROM auth_sessions s \
          JOIN auth_users u ON u.id = s.user_id \
          WHERE s.token = {token_hash} AND s.expires_at > {now} \
@@ -771,19 +919,95 @@ pub async fn find_current_user_by_hash(
     )
     .optional(db)
     .await?;
-    let started = match &row {
-        Some(row) => (
-            row.try_get::<Option<String>>("", "auth_method")?,
-            crate::jobs::driver::get_time(row, "authenticated_at")?,
-        ),
-        None => (None, None),
+    let Some(row) = row else {
+        return Ok(Loaded::Nobody);
     };
-    let mut user = current_user(db, row).await?;
-    if let Some(user) = &mut user {
-        (user.auth_method, user.authenticated_at) = started;
-        user.session = Some(SessionRef(token_hash.to_string()));
+    let time = |column: &str| crate::jobs::driver::get_time(&row, column);
+    let authenticated_at = time("authenticated_at")?;
+    let auth_method = row.try_get::<Option<String>>("", "auth_method")?;
+    let steps = second_factor::Steps {
+        account_has: crate::services::get_bool(&row, "account_has")?,
+        passed: crate::services::get_bool(&row, "passed")?,
+        started: match authenticated_at {
+            Some(at) => Some(at),
+            None => time("created_at")?,
+        },
+        confirmed_at: time("confirmed_at")?,
+    };
+    let owes_code = steps.owes_code();
+    if owes_code && !steps.in_time(crate::clock::now()) {
+        return Ok(Loaded::Nobody);
     }
-    Ok(user)
+    let Some(mut user) = current_user(db, Some(row)).await? else {
+        return Ok(Loaded::Nobody);
+    };
+    user.auth_method = auth_method;
+    user.authenticated_at = authenticated_at;
+    user.session = Some(SessionRef {
+        hash: token_hash.to_string(),
+        steps: Some(std::sync::Arc::new(steps)),
+    });
+    Ok(if owes_code {
+        Loaded::OwesCode(user)
+    } else {
+        Loaded::User(user)
+    })
+}
+
+/// The SQL that keeps out a session that owes the code, for a query of `auth_sessions` of its
+/// own: the rule of [`load_session`], in one place.
+pub const PASSED_SECOND_FACTOR: &str = "(auth_sessions.second_factor_at IS NOT NULL OR NOT EXISTS \
+     (SELECT 1 FROM auth_users owner WHERE owner.id = auth_sessions.user_id \
+      AND owner.second_factor_at IS NOT NULL))";
+
+/// Pass the second step in the session of `token`: it counts as confirmed, and gets a new token,
+/// which this gives for the cookie. Whoever knew the old one has nothing. All the rest of the row
+/// stays: its end, how it started, and what the sign-out sends to the provider. `None` when the
+/// session went away, or no longer owes the code.
+///
+/// The caller checked the code, and holds the account's lock.
+pub async fn complete_session(
+    db: &impl ConnectionTrait,
+    user_id: uuid::Uuid,
+    token: &str,
+) -> Result<Option<String>, sea_orm::DbErr> {
+    let old = session_token_hash(token);
+    let new = generate_session_token();
+    let new_hash = session_token_hash(&new);
+    let now = crate::clock::now();
+    let half = chrono::Duration::from_std(HALF_TTL).unwrap_or(chrono::Duration::zero());
+    let (oldest, now) = (Sql::time(now - half), Sql::time(now));
+    let written = sql!(
+        "UPDATE auth_sessions SET token = {new_hash}, second_factor_at = {now}, \
+         confirmed_at = {now} \
+         WHERE token = {old} AND user_id = {user_id} AND expires_at > {now} \
+         AND second_factor_at IS NULL AND COALESCE(authenticated_at, created_at) > {oldest}"
+    )
+    .execute(db)
+    .await?;
+    Ok((written == 1).then_some(new))
+}
+
+/// Give the session of `token` a new value, the one returned, and say that it passed the second step,
+/// or not: whoever turns a second factor on, or off, goes on signed in here, and a copy of the old
+/// cookie opens nothing. The caller takes the other sessions out and puts the new cookie on the
+/// answer. `None` when the session is gone.
+pub async fn renew_session(
+    db: &impl ConnectionTrait,
+    token: &str,
+    passed: bool,
+) -> Result<Option<String>, sea_orm::DbErr> {
+    let (old, now) = (session_token_hash(token), Sql::now());
+    let new = generate_session_token();
+    let new_hash = session_token_hash(&new);
+    let at = if passed { Sql::now() } else { sql!("NULL") };
+    let written = sql!(
+        "UPDATE auth_sessions SET token = {new_hash}, second_factor_at = {at} \
+         WHERE token = {old} AND expires_at > {now}"
+    )
+    .execute(db)
+    .await?;
+    Ok((written == 1).then_some(new))
 }
 
 /// Carrega o `CurrentUser` a partir do id, sem passar por sessao.
@@ -926,6 +1150,7 @@ async fn current_user(
         auth_method: None,
         authenticated_at: None,
         session: None,
+        owes: None,
     }))
 }
 
@@ -1187,8 +1412,8 @@ pub async fn require_permission(
 ) -> Response {
     let user = match resolve_current_user(&state, request.extensions(), request.headers()).await {
         Resolved::User(user) => user,
-        Resolved::Pending => {
-            return pending_refusal(request.uri().path(), request.headers(), false);
+        Resolved::Pending(pending) => {
+            return pending.refusal(request.uri().path(), request.headers(), false);
         }
         Resolved::Nobody => return sign_in_redirect(),
     };
@@ -1219,8 +1444,8 @@ pub async fn require_auth(
 ) -> Response {
     let user = match resolve_current_user(&state, request.extensions(), request.headers()).await {
         Resolved::User(user) => user,
-        Resolved::Pending => {
-            return pending_refusal(request.uri().path(), request.headers(), false);
+        Resolved::Pending(pending) => {
+            return pending.refusal(request.uri().path(), request.headers(), false);
         }
         Resolved::Nobody => return sign_in_redirect(),
     };
@@ -1329,7 +1554,7 @@ async fn user_email_exists(db: &DatabaseConnection, email: &str) -> anyhow::Resu
 
 enum Resolved {
     User(CurrentUser),
-    Pending,
+    Pending(PendingUser),
     Nobody,
 }
 
@@ -1344,8 +1569,8 @@ async fn resolve_current_user(
     if let Some(user) = extensions.get::<CurrentUser>().cloned() {
         return Resolved::User(user);
     }
-    if extensions.get::<PendingUser>().is_some() {
-        return Resolved::Pending;
+    if let Some(pending) = extensions.get::<PendingUser>() {
+        return Resolved::Pending(pending.clone());
     }
     if extensions
         .get::<crate::authz::guests::GuestOnly>()
@@ -1359,7 +1584,7 @@ async fn resolve_current_user(
     match find_current_user(&state.db, &token).await {
         Ok(Some(user)) => match admit(user, state) {
             Ok(user) => Resolved::User(user),
-            Err(_) => Resolved::Pending,
+            Err(pending) => Resolved::Pending(pending),
         },
         Ok(None) => Resolved::Nobody,
         Err(error) => {
@@ -1415,7 +1640,7 @@ mod find_user_by_id_tests {
     const SCHEMA: &[&str] = &[
         "CREATE TABLE auth_users (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, \
          email TEXT NOT NULL UNIQUE, password_hash TEXT, email_verified_at TEXT, \
-         credentials_changed_at TEXT)",
+         credentials_changed_at TEXT, second_factor_at TEXT)",
         "CREATE TABLE auth_roles (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL UNIQUE)",
         "CREATE TABLE auth_permissions (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL UNIQUE)",
         "CREATE TABLE auth_user_roles (user_id TEXT NOT NULL, role_id TEXT NOT NULL, \
@@ -1538,7 +1763,8 @@ mod find_user_by_id_tests {
         let (db, user_id) = banco_com_usuario().await;
         db.execute_unprepared(
             "CREATE TABLE auth_sessions (token TEXT PRIMARY KEY NOT NULL, user_id TEXT NOT NULL, \
-             expires_at TEXT NOT NULL, auth_method TEXT, authenticated_at TEXT)",
+             expires_at TEXT NOT NULL, created_at TEXT, auth_method TEXT, \
+             authenticated_at TEXT, second_factor_at TEXT, confirmed_at TEXT)",
         )
         .await
         .expect("ddl");
@@ -1573,8 +1799,8 @@ mod find_user_by_id_tests {
         let (db, user_id) = banco_com_usuario().await;
         db.execute_unprepared(
             "CREATE TABLE auth_sessions (token TEXT PRIMARY KEY NOT NULL, user_id TEXT NOT NULL, \
-             expires_at TEXT NOT NULL, oidc_provider TEXT, id_token TEXT, auth_method TEXT, \
-             authenticated_at TEXT)",
+             expires_at TEXT NOT NULL, created_at TEXT, oidc_provider TEXT, id_token TEXT, \
+             auth_method TEXT, authenticated_at TEXT, second_factor_at TEXT, confirmed_at TEXT)",
         )
         .await
         .expect("ddl");
@@ -1628,8 +1854,8 @@ mod find_user_by_id_tests {
         let (db, user_id) = banco_com_usuario().await;
         db.execute_unprepared(
             "CREATE TABLE auth_sessions (token TEXT PRIMARY KEY NOT NULL, user_id TEXT NOT NULL, \
-             expires_at TEXT NOT NULL, oidc_provider TEXT, id_token TEXT, auth_method TEXT, \
-             authenticated_at TEXT)",
+             expires_at TEXT NOT NULL, created_at TEXT, oidc_provider TEXT, id_token TEXT, \
+             auth_method TEXT, authenticated_at TEXT, second_factor_at TEXT, confirmed_at TEXT)",
         )
         .await
         .expect("ddl");
@@ -1667,8 +1893,8 @@ mod find_user_by_id_tests {
         let (db, user_id) = banco_com_usuario().await;
         db.execute_unprepared(
             "CREATE TABLE auth_sessions (token TEXT PRIMARY KEY NOT NULL, user_id TEXT NOT NULL, \
-             expires_at TEXT NOT NULL, oidc_provider TEXT, id_token TEXT, auth_method TEXT, \
-             authenticated_at TEXT)",
+             expires_at TEXT NOT NULL, created_at TEXT, oidc_provider TEXT, id_token TEXT, \
+             auth_method TEXT, authenticated_at TEXT, second_factor_at TEXT, confirmed_at TEXT)",
         )
         .await
         .expect("ddl");

@@ -313,7 +313,7 @@ api_tokens::of_person(&state, &db, &user, &alvo)?.create(..).await?;  // o rwfw 
   passam pela porta sem mudança. A tabela já serve para quando isso entrar.
 - Chave sem prazo, limite diferente por chave ou somado por pessoa, e o id da chave na RLS.
 - Registro de cada chamada, e-mail de "vence em breve" e restrição por IP. O app tem o id, o último uso e o prazo.
-- O bloqueio de uma conta (R39). O lugar fica marcado na porta da chave, ao lado do `enter`.
+- O bloqueio de uma conta (linha própria no ROADMAP, em espera). O lugar fica marcado na porta da chave, ao lado do `enter`.
 
 ## Release (UPGRADING)
 

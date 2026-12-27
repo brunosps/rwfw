@@ -5,6 +5,7 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, QueryResult};
 use uuid::Uuid;
 
 use super::kind::Target;
+use crate::auth::PASSED_SECOND_FACTOR;
 use crate::sql::{Sql, get_bool, get_time, sql, time_of};
 
 /// A token as a request uses it.
@@ -142,7 +143,8 @@ pub(super) async fn session_lives(
     let now = Sql::now();
     Ok(sql!(
         "SELECT 1 AS lives FROM auth_sessions \
-          WHERE token = {session} AND user_id = {user} AND expires_at > {now}"
+          WHERE token = {session} AND user_id = {user} AND expires_at > {now} \
+            AND {PASSED_SECOND_FACTOR:raw}"
     )
     .optional(tx)
     .await?

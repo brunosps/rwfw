@@ -15,7 +15,7 @@ use sea_orm::TransactionTrait;
 use serde_json::json;
 
 use crate::accounts;
-use crate::config::{AuthConfig, EmailChangeOn, LinkKind};
+use crate::config::{EMAIL_REVERT_TTL, AuthConfig, EmailChangeOn, LinkKind};
 use crate::guests;
 use crate::limits::RevertCounted;
 use crate::pages::{self, Again, Asked};
@@ -117,6 +117,11 @@ async fn post(
         .await
         .map_err(db_error)?;
     tokens::forget_all(&txn, account.id)
+        .await
+        .map_err(db_error)?;
+    let changed_at = spent.expires_at
+        - chrono::Duration::seconds(i64::try_from(EMAIL_REVERT_TTL).unwrap_or(i64::MAX / 1_000));
+    crate::second_factor::undo_since(&txn, account.id, changed_at)
         .await
         .map_err(db_error)?;
     guests::close_account(&txn, account.id)

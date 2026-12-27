@@ -1,0 +1,40 @@
+{% extends "layouts/auth.html.j2" %}
+{% block title %}{{ t("auth.second_factor.setup.title") }}{% endblock %}
+{% block content %}
+{#- `uri`: the `otpauth://` link; `qr`: its squares (`side`, and the `path` of the dark ones), drawn
+    here so the secret goes to no service; `secret`: the same, to type; `required`: a role of the
+    person asks for it, and nothing else opens before. #}
+<div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.second_factor.setup.title") }}</h2>
+    <p class="text-sm text-slate-600">{{ t("auth.second_factor.setup.text") }}</p>
+    {% if required %}<p class="text-sm font-medium text-slate-900">{{ t("auth.second_factor.setup.required") }}</p>{% endif %}
+  </div>
+  <div class="space-y-4 text-center">
+    <p class="text-sm text-slate-600">{{ t("auth.second_factor.setup.scan") }}</p>
+    <svg viewBox="-4 -4 {{ qr.side + 8 }} {{ qr.side + 8 }}" role="img" aria-label="{{ t('auth.second_factor.setup.qr') }}" shape-rendering="crispEdges" class="mx-auto h-52 w-52" width="208" height="208">
+      <rect x="-4" y="-4" width="100%" height="100%" fill="#fff"/>
+      <path d="{{ qr.path }}" fill="#000"/>
+    </svg>
+    <p class="text-sm"><a href="{{ uri }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">{{ t("auth.second_factor.setup.open") }}</a></p>
+    <p class="text-sm text-slate-600">{{ t("auth.second_factor.setup.by_hand") }}:<br><code class="mt-1 block break-words font-mono text-sm text-slate-900">{{ secret }}</code></p>
+    <p class="text-sm text-slate-600">{{ t("auth.second_factor.setup.then") }}</p>
+  </div>
+  <form method="post" action="{{ route('/auth/second-factor/setup') }}" data-turbo="false" data-once class="space-y-6">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
+    {% include "auth/second_factor/_field.html.j2" %}
+    <p class="text-sm text-slate-500">{{ t("auth.second_factor.setup.others") }}</p>
+    <button type="submit" data-turbo-submits-with="{{ t('auth.second_factor.setup.submitting') }}" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.second_factor.setup.submit") }}</button>
+  </form>
+{% if required %}
+  <form method="post" action="{{ route('/auth/logout') }}" data-turbo="false">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <button type="submit" class="w-full rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50">{{ t("auth.second_factor.code.sign_out") }}</button>
+  </form>
+{% else %}
+  <p class="text-center text-sm"><a href="{{ return_to | default(route('/auth/second-factor'), true) }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">{{ t("auth.second_factor.setup.cancel") }}</a></p>
+{% endif %}
+</div>
+<script type="module" src="{{ rwfw_asset('once.js') }}"></script>
+{% endblock %}

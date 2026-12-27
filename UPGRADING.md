@@ -3,6 +3,56 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.36 → 0.1.0-alpha.37
+
+### Two-step sign-in (R39)
+
+`auth.second_factor.enabled` is off by default ([docs/SECOND_FACTOR.md](docs/SECOND_FACTOR.md)). An app that
+leaves it off changes only what follows.
+
+1. **Run `migrate` before serving** (mod-auth `202612260001` and `202612260002`). The boot stops without the new
+   columns.
+2. **An app, or a test, that makes `auth_users` or `auth_sessions` itself** adds the columns. On Postgres:
+
+   ```sql
+   ALTER TABLE auth_users ADD COLUMN second_factor_at TIMESTAMPTZ;
+   ALTER TABLE auth_sessions ADD COLUMN second_factor_at TIMESTAMPTZ;
+   ALTER TABLE auth_sessions ADD COLUMN confirmed_at TIMESTAMPTZ;
+   ```
+
+   On SQLite, the same with `TEXT`. `auth_sessions` also has to have `created_at`, as mod-auth's always had.
+3. **SQL of the app that reads `auth_sessions`** goes: `rwfw_core::auth::find_current_user` and then `admit`.
+   The rule of the second step does not reach that SQL. It matters once someone turns it on.
+4. **A page of the app that confirms the password by calling `enter` again** can give way to
+   `rwfw_core::auth::Confirmed`, which works with two-step sign-in off too.
+5. **`rwfw agents sync`** updates the skill `rwfw-auth`.
+
+To turn it on:
+
+1. Put alpha.37 in every instance first, with it off. An instance of alpha.36 on the same database lets people
+   in with the first step alone.
+2. Set `auth.second_factor.enabled: true`, and `required_roles` for who has to have it. Outside development
+   and test, `RWFW_SECRET_KEY` needs 32 characters or more. In development, use `rwfw dev` or
+   `RWFW_ENV=development`.
+3. A way in of the app that uses `create_session` goes to `mod_auth::entry::enter`, or to
+   `rwfw_core::auth::create_session_with` with `confirmed: true`: `required_roles` and `Confirmed` want a
+   confirmed session.
+4. Link `/auth/second-factor` from the account page.
+5. Say who in the support may run `rwfw auth reset-second-factor`, and how they check who is asking.
+6. An app with login pages of its own looks at the new ones: they use the same layout, and each may be changed
+   by the file name.
+7. A desktop app (`rwfw new app --tauri`) of the same project leaves it off, in the config of its shell:
+   `.with_override("auth.second_factor.enabled", false)?`.
+
+**Going back to alpha.36** after someone turned it on leaves those accounts with the first step alone. Take the
+sessions that owe the code out first, or they become complete:
+
+```sql
+DELETE FROM auth_sessions
+ WHERE second_factor_at IS NULL
+   AND user_id IN (SELECT id FROM auth_users WHERE second_factor_at IS NOT NULL);
+```
+
 ## 0.1.0-alpha.35 → 0.1.0-alpha.36
 
 ### API tokens (R35)

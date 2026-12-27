@@ -343,6 +343,18 @@ enum AuthCommands {
     SendReset { email: String },
     /// Confirm an account's email, for whom the link does not reach; signs it out
     ConfirmEmail { email: String },
+    /// Take the second factor of an account out, for whom lost the phone and the recovery codes
+    ResetSecondFactor {
+        email: String,
+        /// Who does it, kept with the reason in auth_second_factor_events
+        #[arg(long)]
+        by: String,
+        #[arg(long)]
+        reason: String,
+        /// Leave the password working, in an app that sends no link to a new one
+        #[arg(long)]
+        keep_password: bool,
+    },
     /// Manage SSO/OIDC providers
     Sso {
         #[command(subcommand)]
@@ -550,6 +562,19 @@ async fn main() -> anyhow::Result<()> {
             }
             AuthCommands::ConfirmEmail { email } => {
                 commands::migrate::run(&["auth:confirm-email".to_string(), email]).await?
+            }
+            AuthCommands::ResetSecondFactor {
+                email,
+                by,
+                reason,
+                keep_password,
+            } => {
+                let mut args = vec!["auth:reset-second-factor".to_string(), email];
+                args.extend(["--by".to_string(), by, "--reason".to_string(), reason]);
+                if keep_password {
+                    args.push("--keep-password".to_string());
+                }
+                commands::migrate::run(&args).await?
             }
             AuthCommands::Sso { what } => match what {
                 SsoCommands::Add {

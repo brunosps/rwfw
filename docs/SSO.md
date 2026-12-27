@@ -52,6 +52,14 @@ Client secrets are not stored in YAML. The runtime reads the env vars named by `
 `auth.sso: false` turns the SSO routes off (404) even with providers listed. The other sign-in routes
 have the same kind of switch; see [AUTH.md](AUTH.md#turning-sign-in-routes-off).
 
+With two-step sign-in ([SECOND_FACTOR.md](SECOND_FACTOR.md)), whoever comes back from the provider types the
+code of the app too, even when the provider asked for one of its own. A provider the account does not have yet
+is linked only from a session that gave the code: before that, the person is sent to sign in the way they do.
+
+**Changing the provider of an app** (another key, or a realm where everyone has a new subject): people link the new
+one while the old one still works. Whoever has a second factor, no password and only the old provider has no way
+in afterwards but the support (`rwfw auth reset-second-factor`).
+
 ## Routes
 
 - `GET /auth/sso/:provider/start`: creates an OIDC state record, sets the `rwfw_sso_state` cookie and
@@ -86,6 +94,7 @@ fails once.
   | has a password and no mark, this browser signed in to it | yes | linked, and the account gets the mark: whoever is there has the password and the provider |
   | has a password and no mark, no such session | yes | refused: "An account already uses this email. Sign in with its password, then use Keycloak again.", with the login's link back to the start; a reset also solves it, because it gives the mark. With `password_login: false`: "Ask an administrator." |
   | any, this browser signed in to it | no | linked, without the mark |
+  | has a second factor, and this browser did not give the code | any | refused: "Sign in with its password, then use Keycloak again.", with the link back; "Sign in with your usual method." for an account without a password |
 
   "This browser signed in to it" is the session of the callback's request, a pending one included, never
   something kept at the start. No password is ever deleted to link an identity.

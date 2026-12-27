@@ -13,6 +13,7 @@ pub mod migrations;
 pub mod models;
 pub mod pages;
 pub mod repositories;
+pub mod second_factor;
 pub mod sso;
 pub mod strategies;
 pub mod tokens;
@@ -83,15 +84,17 @@ impl Module for AuthModule {
         Ok(())
     }
 
-    /// `rwfw auth send-reset <email>` and `rwfw auth confirm-email <email>`.
+    /// `rwfw auth send-reset`, `rwfw auth confirm-email` and `rwfw auth reset-second-factor`.
     fn commands(&self) -> Vec<rwfw_core::module::ModuleCommand> {
         commands::commands()
     }
 
-    /// In the process that runs the worker, with the confirmation on: how many accounts it leaves
-    /// out.
+    /// The key of the authenticators; and, in the process that runs the worker, with the confirmation
+    /// on: how many accounts it leaves out.
     async fn boot(&self, state: &AppState) -> anyhow::Result<()> {
+        second_factor::check_key(state)?;
         commands::warn_unconfirmed(state).await;
+        commands::warn_unknown_roles(state).await;
         Ok(())
     }
 

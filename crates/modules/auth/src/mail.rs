@@ -1,4 +1,4 @@
-//! The mails of mod-auth (R22a, R34): eleven Mailables, each on when its feature is on in the app's
+//! The mails of mod-auth (R22a, R34): twelve Mailables, each on when its feature is on in the app's
 //! config. All are sensitive and run unscoped: the sign-in tables belong to no tenant.
 //!
 //! - A mail with a link carries the token in its data, which leave the job's row when it ends;
@@ -318,6 +318,129 @@ impl Mailable for Invite {
 
     async fn failed(self, ctx: &MailContext, _failure: MailFailure) -> Result<(), MailError> {
         forget(ctx, &self.token).await
+    }
+}
+
+/// What happened to the second factor of an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Notice {
+    On,
+    Off,
+    /// The person made new recovery codes.
+    Codes,
+    /// A recovery code let the person in, or confirmed; so many are left.
+    RecoveryUsed {
+        left: i64,
+    },
+    /// Five wrong codes in a row: whoever typed them passed the first step.
+    Failures,
+    /// The support took it out.
+    Released,
+}
+
+impl Notice {
+    fn name(self) -> &'static str {
+        match self {
+            Notice::On => "on",
+            Notice::Off => "off",
+            Notice::Codes => "codes",
+            Notice::RecoveryUsed { .. } => "recovery_used",
+            Notice::Failures => "failures",
+            Notice::Released => "released",
+        }
+    }
+
+    /// The title, which is the subject too, and what happened.
+    fn text(self, locale: &Locale) -> (String, String) {
+        let (title, body) = match self {
+            Notice::On => (
+                i18n::key!("auth.mail.second_factor.on.title"),
+                i18n::key!("auth.mail.second_factor.on.body"),
+            ),
+            Notice::Off => (
+                i18n::key!("auth.mail.second_factor.off.title"),
+                i18n::key!("auth.mail.second_factor.off.body"),
+            ),
+            Notice::Codes => (
+                i18n::key!("auth.mail.second_factor.codes.title"),
+                i18n::key!("auth.mail.second_factor.codes.body"),
+            ),
+            Notice::Failures => (
+                i18n::key!("auth.mail.second_factor.failures.title"),
+                i18n::key!("auth.mail.second_factor.failures.body"),
+            ),
+            Notice::Released => (
+                i18n::key!("auth.mail.second_factor.released.title"),
+                i18n::key!("auth.mail.second_factor.released.body"),
+            ),
+            Notice::RecoveryUsed { left } => {
+                let title = i18n::key!("auth.mail.second_factor.recovery_used.title");
+                let body = i18n::key!("auth.mail.second_factor.recovery_used.body");
+                return (locale.t(title), locale.t_n(body, left, &[]));
+            }
+        };
+        (locale.t(title), locale.t(body))
+    }
+}
+
+/// What happened to the second factor of an account, to its owner: one mail, with a text for each
+/// [`Notice`]. The one of the support has the link to a new password when the old one went.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecondFactorNotice {
+    pub to: Address,
+    pub notice: Notice,
+    pub at: DateTime<Utc>,
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+#[mailable(
+    name = "auth.second_factor",
+    unscoped = "the sign-in tables belong to no tenant",
+    when = crate::config::second_factor_mail_on
+)]
+impl Mailable for SecondFactorNotice {
+    fn envelope(&self) -> Envelope {
+        Envelope::to(self.to.clone()).subject("Your two-step sign-in")
+    }
+
+    async fn context(&self, ctx: &mut MailContext) -> Result<Value, MailError> {
+        let config = AuthConfig::from_state(ctx.state());
+        let link = self
+            .token
+            .as_deref()
+            .map(|token| config.link(LinkKind::PasswordReset, token));
+        let (title, body) = self.notice.text(&crate::locale_of(ctx.state()));
+        Ok(context! {
+            notice => self.notice.name(),
+            title,
+            body,
+            at => self.at.format("%Y-%m-%d %H:%M UTC").to_string(),
+            link,
+            works_for => self.expires_at.map(|expires_at| left(ctx, expires_at).text),
+            reset => config.password_reset,
+        })
+    }
+
+    fn preview() -> Self {
+        SecondFactorNotice {
+            to: example(),
+            notice: Notice::Released,
+            at: rwfw_core::clock::now(),
+            token: Some(example_token()),
+            expires_at: Some(example_expiry(3_600)),
+        }
+    }
+
+    async fn failed(self, ctx: &MailContext, _failure: MailFailure) -> Result<(), MailError> {
+        match &self.token {
+            Some(token) => forget(ctx, token).await,
+            None => Ok(()),
+        }
     }
 }
 

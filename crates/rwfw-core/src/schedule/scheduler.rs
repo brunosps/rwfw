@@ -40,6 +40,12 @@ pub(crate) enum Round {
     Early,
 }
 
+/// What the log of a round takes from its transaction.
+struct Fired {
+    locked: Locked,
+    latest: DateTime<Utc>,
+}
+
 /// What a round did, for the logs and the tests.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(not(feature = "testing"), allow(dead_code))]
@@ -202,10 +208,42 @@ impl Scheduler {
         due: DateTime<Utc>,
     ) -> Result<Round, QueueError> {
         let tx = self.db.begin().await?;
-        let locked = dispatch!(&tx, lock(&tx, &declared.name, due, self.jobs.now()))?;
+        match self.round_in(&tx, declared, due).await {
+            Ok((round @ Round::Done(_), fired)) => {
+                tx.commit().await?;
+                if let (Round::Done(report), Some(fired)) = (&round, fired) {
+                    log_round(declared, &fired.locked, report, due, fired.latest);
+                }
+                Ok(round)
+            }
+            Ok((round, _)) => {
+                tx.rollback().await?;
+                Ok(round)
+            }
+            Err(error) => {
+                // Waited for, not left to the drop: `failed` writes the row this one still locks.
+                if let Err(rollback) = tx.rollback().await {
+                    tracing::debug!(
+                        target: TARGET,
+                        "schedule `{}`: the rollback of a failed round failed: {rollback}",
+                        declared.name
+                    );
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// [`round`](Self::round) in its transaction: `Done` is to commit, the others to roll back.
+    async fn round_in(
+        &self,
+        tx: &sea_orm::DatabaseTransaction,
+        declared: &Declared,
+        due: DateTime<Utc>,
+    ) -> Result<(Round, Option<Fired>), QueueError> {
+        let locked = dispatch!(tx, lock(tx, &declared.name, due, self.jobs.now()))?;
         let Some(locked) = locked else {
-            tx.rollback().await?;
-            return Ok(Round::Taken);
+            return Ok((Round::Taken, None));
         };
         let now = locked.now;
         let mut report = Report {
@@ -240,9 +278,9 @@ impl Scheduler {
                 skipped: 0,
                 streak: locked.streak,
             };
-            self.finish(tx, &finish).await?;
+            write_round(tx, &finish).await?;
             report.clock_back = true;
-            return Ok(Round::Done(report));
+            return Ok((Round::Done(report), None));
         }
 
         let start = start_of(
@@ -259,8 +297,7 @@ impl Scheduler {
         let occurrences = declared.when.between(start, now, MAX_COUNT, keep);
         let Some(latest) = occurrences.latest() else {
             // The estimate of the database's clock ran ahead of it.
-            tx.rollback().await?;
-            return Ok(Round::Early);
+            return Ok((Round::Early, None));
         };
         let grace = chrono::Duration::from_std(GRACE).expect("60s");
         let to_fire: Vec<DateTime<Utc>> = match declared.missed {
@@ -280,15 +317,14 @@ impl Scheduler {
         if fire
             && declared.overlap == Overlap::Skip
             && let Some(previous) = locked.last_job_id
-            && let Some((state, retry_wait)) =
-                dispatch!(&tx, job_state(&tx, previous, declared.job))?
+            && let Some((state, retry_wait)) = dispatch!(tx, job_state(tx, previous, declared.job))?
         {
             match state.as_str() {
                 // It failed and waits for its next attempt: the schedule's time runs it now. A
                 // snooze or a job whose code may still run is waited for, as one that runs.
                 "scheduled" if retry_wait => {
-                    if let Some(queue) = dispatch!(&tx, advance(&tx, previous, latest, now))? {
-                        self.jobs.wake(&tx, [queue.as_str()]).await?;
+                    if let Some(queue) = dispatch!(tx, advance(tx, previous, latest, now))? {
+                        self.jobs.wake(tx, [queue.as_str()]).await?;
                         outcome = "advanced";
                         last_at = Some(latest);
                         report.advanced = Some(JobId(previous));
@@ -314,7 +350,7 @@ impl Scheduler {
                 let prepared =
                     self.jobs
                         .prepare_named(None, declared.job, declared.args.clone(), &enqueue)?;
-                let enqueued = self.jobs.enqueue_prepared(&tx, &prepared).await?;
+                let enqueued = self.jobs.enqueue_prepared(tx, &prepared).await?;
                 last_at = Some(*at);
                 match enqueued {
                     Enqueued::New(id) => {
@@ -325,7 +361,7 @@ impl Scheduler {
                     Enqueued::Duplicate(id) => {
                         outcome = "duplicate";
                         // A job a handler enqueued does not hold the schedule.
-                        let schedule = dispatch!(&tx, job_schedule(&tx, id.0))?.flatten();
+                        let schedule = dispatch!(tx, job_schedule(tx, id.0))?.flatten();
                         if schedule.as_deref() == Some(declared.name.as_str()) {
                             last_job_id = Some(id.0);
                         }
@@ -359,28 +395,9 @@ impl Scheduler {
             skipped,
             streak,
         };
-        self.finish(tx, &finish).await?;
+        write_round(tx, &finish).await?;
         report.outcome = Some(outcome);
-        log_round(declared, &locked, &report, due, latest, now);
-        Ok(Round::Done(report))
-    }
-
-    /// Write the round and commit, fenced by the mark it read.
-    async fn finish(
-        &self,
-        tx: sea_orm::DatabaseTransaction,
-        finish: &Finish,
-    ) -> Result<(), QueueError> {
-        let changed = dispatch!(&tx, finish(&tx, finish))?;
-        if changed == 0 {
-            tx.rollback().await?;
-            return Err(QueueError::Database(DbErr::Custom(format!(
-                "the mark of schedule `{}` moved during its round",
-                finish.name
-            ))));
-        }
-        tx.commit().await?;
-        Ok(())
+        Ok((Round::Done(report), Some(Fired { locked, latest })))
     }
 
     /// Register the schedules, then a round of each one that is due, once: the harness's
@@ -702,7 +719,20 @@ impl Scheduler {
         let db = &self.db;
         let at = self.jobs.clock().now();
         let text = error.to_string();
-        let _ = dispatch!(db, fail(db, &declared.name, &text, at));
+        let why = match dispatch!(db, fail(db, &declared.name, &text, at)) {
+            Ok(0) => "another transaction holds its row, or it is gone".to_string(),
+            Ok(_) => return wait,
+            Err(error) => error.to_string(),
+        };
+        if warn {
+            tracing::event!(
+                target: TARGET,
+                tracing::Level::WARN,
+                schedule.name = %declared.name,
+                "schedule `{}`: the failed round is not on its row (`failed_at`, `last_error`): {why}",
+                declared.name
+            );
+        }
         wait
     }
 
@@ -715,6 +745,17 @@ impl Scheduler {
             .unwrap_or_else(|p| p.into_inner())
             .is_empty()
     }
+}
+
+/// Write the round, fenced by the mark it read.
+async fn write_round(tx: &sea_orm::DatabaseTransaction, finish: &Finish) -> Result<(), QueueError> {
+    if dispatch!(tx, finish(tx, finish))? == 0 {
+        return Err(QueueError::Database(DbErr::Custom(format!(
+            "the mark of schedule `{}` moved during its round",
+            finish.name
+        ))));
+    }
+    Ok(())
 }
 
 /// Enqueue a schedule's job now, by the row's job and args: `schedule:run` and the harness's
@@ -768,9 +809,9 @@ fn log_round(
     report: &Report,
     due: DateTime<Utc>,
     latest: DateTime<Utc>,
-    now: DateTime<Utc>,
 ) {
     let name = &declared.name;
+    let now = locked.now;
     let outcome = report.outcome.unwrap_or("missed");
     let late_ms = (now - latest).num_milliseconds();
     let previous = locked.last_outcome.as_deref();

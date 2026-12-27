@@ -30,6 +30,39 @@ pub struct ConfirmInput {
     pub password: Option<String>,
 }
 
+/// The code of the second step, on the page that asks for it and on the one that sets it up.
+#[rwfw_macros::input(authorize = anyone)]
+#[derive(serde::Deserialize, Validate)]
+pub struct CodeInput {
+    #[serde(default)]
+    #[validate(length(min = 1, message = "auth.errors.code_required"))]
+    pub one_time_code: String,
+    #[serde(default)]
+    pub return_to: Option<String>,
+}
+
+/// The page of the second factor: what to do (`off` or `codes`), with a code.
+#[rwfw_macros::input(authorize = anyone)]
+#[derive(serde::Deserialize, Validate)]
+pub struct SecondFactorInput {
+    pub action: String,
+    #[serde(default)]
+    #[validate(length(min = 1, message = "auth.errors.code_required"))]
+    pub one_time_code: String,
+}
+
+/// `/auth/confirm`: a code, the password, or nothing (sign in again), as the page asks.
+#[rwfw_macros::input(authorize = anyone)]
+#[derive(Default, serde::Deserialize, Validate)]
+pub struct ConfirmAgainInput {
+    #[serde(default)]
+    pub one_time_code: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub return_to: Option<String>,
+}
+
 /// "Send me a link to sign in".
 #[rwfw_macros::input(authorize = anyone)]
 #[derive(Debug, serde::Deserialize, Validate)]

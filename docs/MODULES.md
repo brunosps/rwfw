@@ -544,7 +544,8 @@ async fn close_month(ctx: &mut CommandContext) -> anyhow::Result<()> {
 
 - **It runs as `__rwfw <module>:<command>`** with the binary: `cargo run -p <app package> -- __rwfw
   billing:close-month 2026-11` from the checkout, `rwfw-app __rwfw billing:close-month 2026-11` in the image.
-  The `rwfw` CLI names only mod-auth's: `rwfw auth send-reset <email>` and `rwfw auth confirm-email <email>`.
+  The `rwfw` CLI names only mod-auth's: `rwfw auth send-reset <email>`, `rwfw auth confirm-email <email>` and
+  `rwfw auth reset-second-factor <email> --by <who> --reason <why>`.
 - **The name** is `[a-z0-9-]`, 1 to 64 bytes, once per module: another name stops the boot. An unknown
   command lists the module's.
 - **Before it runs**, every module's `check` and `provide` run: a command sees the config the boot would

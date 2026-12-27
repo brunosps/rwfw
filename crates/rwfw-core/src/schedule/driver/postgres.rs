@@ -228,13 +228,14 @@ pub(crate) async fn finish(tx: &impl ConnectionTrait, finish: &Finish) -> Result
     .await
 }
 
-/// A round that failed, written on its own.
+/// A round that failed, written on its own: how many rows took it, none when another transaction
+/// holds the row.
 pub(crate) async fn fail(
     db: &impl ConnectionTrait,
     name: &str,
     error: &str,
     at: DateTime<Utc>,
-) -> Result<(), DbErr> {
+) -> Result<u64, DbErr> {
     let at = Sql::time(at);
     sql!(
         "UPDATE public.rwfw_schedules SET failed_at = {at}, last_error = {error}
@@ -242,8 +243,7 @@ pub(crate) async fn fail(
                            FOR UPDATE SKIP LOCKED)"
     )
     .execute(db)
-    .await?;
-    Ok(())
+    .await
 }
 
 /// Delete the rows nobody declares here that no worker saw since `cutoff`.

@@ -12,7 +12,7 @@ use serde_json::json;
 
 use crate::accounts;
 use crate::config::ConfirmationOn;
-use crate::pages::{self, Asked, Session};
+use crate::pages::{self, Asked, Confirming};
 use crate::tokens::{self, Purpose};
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
@@ -22,7 +22,7 @@ pub fn route() -> axum::routing::MethodRouter<AppState> {
 async fn get(
     _on: ConfirmationOn,
     State(state): State<AppState>,
-    session: Session,
+    Confirming(session): Confirming,
     asked: Asked,
     v: View,
 ) -> Result<Response, AppError> {

@@ -88,6 +88,11 @@ static FILES: LazyLock<Vec<(&'static str, StaticFile)>> = LazyLock::new(|| {
             "text/javascript; charset=utf-8",
         ),
         (
+            "once.js",
+            include_str!("../../static/once.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        (
             "bell.css",
             include_str!("../../static/bell.css"),
             "text/css; charset=utf-8",

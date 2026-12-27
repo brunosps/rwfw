@@ -1,0 +1,27 @@
+{% extends "layouts/auth.html.j2" %}
+{% block title %}{{ t("auth.second_factor.index.title") }}{% endblock %}
+{% block content %}
+{#- `on`: the account has a second factor; `codes_left`: its recovery codes not used yet;
+    `required`: a role of the person asks for one. #}
+<div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.second_factor.index.title") }}</h2>
+    <p class="text-sm text-slate-600">{% if on %}{{ t("auth.second_factor.index.on") }}{% else %}{{ t("auth.second_factor.index.off") }}{% endif %}</p>
+    {% if on %}<p class="text-sm text-slate-600">{{ t("auth.second_factor.index.left", count=codes_left) }}</p>{% endif %}
+  </div>
+{% if on %}
+  <form method="post" action="{{ route('/auth/second-factor') }}" data-turbo="false" data-once class="space-y-4">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    {% include "auth/second_factor/_field.html.j2" %}
+    <button type="submit" name="action" value="codes" data-turbo-submits-with="{{ t('auth.second_factor.index.submitting') }}" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.second_factor.index.new_codes") }}</button>
+    <button type="submit" name="action" value="off" data-turbo-submits-with="{{ t('auth.second_factor.index.submitting') }}" class="w-full rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50">{{ t("auth.second_factor.index.turn_off") }}</button>
+  </form>
+  <p class="text-center text-sm text-slate-600">{% if recovery %}<a href="{{ route('/auth/second-factor') }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">{{ t("auth.second_factor.field.use_code") }}</a>{% else %}<a href="{{ route('/auth/second-factor', recovery=1) }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">{{ t("auth.second_factor.field.use_recovery") }}</a>{% endif %}</p>
+  <p class="text-center text-sm text-slate-500">{{ t("auth.second_factor.index.change") }}{% if required %} {{ t("auth.second_factor.index.required") }}{% endif %}</p>
+{% else %}
+  <a href="{{ route('/auth/second-factor/setup') }}" class="block text-center w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.second_factor.index.turn_on") }}</a>
+{% endif %}
+  <p class="text-center text-sm"><a href="/home" class="font-medium text-slate-900 underline-offset-4 hover:underline">{{ t("auth.second_factor.index.back") }}</a></p>
+</div>
+<script type="module" src="{{ rwfw_asset('once.js') }}"></script>
+{% endblock %}

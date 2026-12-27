@@ -366,6 +366,38 @@ async fn changed(app: &TestApp, user: &TestUser) -> String {
     link_in(app, OLD, "/auth/email/revert/")
 }
 
+async fn changes_and_codes() -> TestApp {
+    boot_with(
+        TestApp::builder()
+            .config("auth.email_change", true)
+            .config("auth.second_factor.enabled", true),
+    )
+    .await
+}
+
+/// R39: an authenticator turned on after the change may be of whoever changed the email.
+#[rwfw_macros::test(app = changes_and_codes)]
+async fn the_undo_takes_out_a_second_factor_turned_on_after_the_change(app: TestApp) {
+    let user = ana(&app).await;
+    let undo = changed(&app, &user).await;
+    app.travel(chrono::Duration::minutes(1));
+    app.second_factor(user.id).await;
+    app.post(&undo).await;
+    let on = mod_auth::second_factor::is_on(app.db(), user.id).await;
+    assert!(!on.unwrap());
+}
+
+#[rwfw_macros::test(app = changes_and_codes)]
+async fn the_undo_leaves_a_second_factor_of_before_the_change(app: TestApp) {
+    let user = ana(&app).await;
+    app.second_factor(user.id).await;
+    app.travel(chrono::Duration::minutes(1));
+    let undo = changed(&app, &user).await;
+    app.post(&undo).await;
+    let on = mod_auth::second_factor::is_on(app.db(), user.id).await;
+    assert!(on.unwrap());
+}
+
 #[rwfw_macros::test(app = changes)]
 async fn the_undo_gives_the_account_back_and_asks_for_a_password(app: TestApp) {
     let user = ana(&app).await;

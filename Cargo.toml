@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0-alpha.36"
+version = "0.1.0-alpha.37"
 edition = "2024"
 # quick_cache 0.8 (the cache, R21) needs 1.95.
 rust-version = "1.95"
@@ -56,6 +56,9 @@ argon2 = { version = "0.5", features = ["std"] }
 base64 = "0.22"
 hmac = "0.12"
 sha2 = "0.10"
+# The cipher of what the app keeps encrypted and the HMAC-SHA1 of the authenticator's codes (R39).
+# Already in the tree: the TLS of the mail, of the database and of the HTTP client.
+ring = "0.17"
 # vendor.lock: read by rwfw-core (the import map), written by rwfw-cli, in document order.
 toml = { version = "0.8", features = ["preserve_order"] }
 

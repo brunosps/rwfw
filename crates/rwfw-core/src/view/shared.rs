@@ -8,7 +8,7 @@
 //! keys by editing the extension (the Coffrebox i18n module injects the locale this way).
 
 use crate::app::AppState;
-use crate::auth::CurrentUser;
+use crate::auth::{CurrentUser, HalfSession, Loaded, Owes};
 use crate::error::ValidationFailed;
 use crate::flash::{self, Carried, FLASH_COOKIE, PendingFlash};
 use axum::body::{Body, Bytes, HttpBody as _};
@@ -96,31 +96,53 @@ pub async fn shared_props_middleware(
         return next.run(request).await;
     }
 
-    let current_user = if let Some(token) = crate::auth::extract_session_token(request.headers()) {
-        match crate::auth::find_current_user(&state.db, &token).await {
-            Ok(user) => user,
-            Err(error) => {
-                tracing::warn!(error = %error, "Failed to load current user for shared props");
-                None
+    let loaded = match crate::auth::extract_session_token(request.headers()) {
+        Some(token) => {
+            let hash = crate::auth::session_token_hash(&token);
+            match crate::auth::load_session(&state.db, &hash).await {
+                Ok(loaded) => loaded,
+                Err(error) => {
+                    tracing::warn!(error = %error, "Failed to load current user for shared props");
+                    Loaded::Nobody
+                }
             }
         }
-    } else {
-        None
+        None => Loaded::Nobody,
     };
 
     // The mode, for `Verified`, which does not see the state. In `required`, a user without a
     // confirmed email is a `PendingUser`: everything that reads `CurrentUser` sees nobody.
     let mode = state.email_confirmation();
     request.extensions_mut().insert(mode);
-    if let Some(user) = &current_user {
-        match crate::auth::admit_in(user.clone(), mode) {
+    // The time of a confirmation, for `Confirmed`.
+    request
+        .extensions_mut()
+        .insert(state.second_factor().clone());
+    // A session that owes the code, or the setup of a second factor, is nobody's: the person goes
+    // to the page it owes, before any route, and only the pages of the second step know whose it
+    // is.
+    let half = |user, owes| (None, Some(HalfSession { user, owes }));
+    let (current_user, half) = match loaded {
+        Loaded::Nobody => (None, None),
+        Loaded::OwesCode(user) => half(user, Owes::Code),
+        Loaded::User(user) => match crate::auth::admit(user, &state) {
             Ok(user) => {
-                request.extensions_mut().insert(user);
+                request.extensions_mut().insert(user.clone());
+                (Some(user), None)
             }
+            Err(pending) if pending.owes_second_factor() => half(pending.0, Owes::Setup),
             Err(pending) => {
-                request.extensions_mut().insert(pending);
+                request.extensions_mut().insert(pending.clone());
+                (Some(pending.0), None)
             }
+        },
+    };
+    if let Some(half) = half {
+        let guest = crate::authz::guests::cookie_of(request.headers(), &state.config).is_some();
+        if !crate::auth::leaves_alone(request.method(), request.uri(), request.headers(), guest) {
+            return stopped(&state, &request, &half);
         }
+        request.extensions_mut().insert(half);
     }
 
     // A prefetch, or live validation, reads nothing, and live validation also leaves nothing for
@@ -230,6 +252,14 @@ pub async fn shared_props_middleware(
         };
     }
 
+    let asks = response.extensions().get::<crate::auth::AskConfirmation>();
+    if asks.is_some() && !wants_json {
+        let back = asked_page.unwrap_or_else(|| {
+            flash::back_url(&request_headers, &[], state.config.app_url().as_deref())
+        });
+        return crate::auth::go(crate::auth::CONFIRM_PATH, Some(&back));
+    }
+
     let leave = match (&form, response.extensions().get::<ValidationFailed>()) {
         (Some(form), Some(failed)) => {
             Some(form.back(&state, failed, body.as_ref(), multipart.as_ref()))
@@ -322,6 +352,32 @@ enum Reading {
 /// A form posted from a page, seen before the handler runs.
 struct Submission {
     headers: HeaderMap,
+}
+
+/// The answer to a session that owes the second step, in place of the route: the page it owes,
+/// and back.
+fn stopped(state: &AppState, request: &Request, half: &HalfSession) -> Response {
+    let headers = request.headers();
+    let path = request.uri().path();
+    if crate::precognition::is_precognitive(headers) || flash::wants_json(path, headers) {
+        return half.owes.error().into_response();
+    }
+    let back =
+        if matches!(path, "/auth/login" | "/auth/register") {
+            // An app's guard came here with the page the person asked for.
+            request.uri().query().and_then(|query| {
+                serde_urlencoded::from_str::<Vec<(String, String)>>(query)
+                    .ok()?
+                    .into_iter()
+                    .find(|(name, _)| name == "return_to")
+                    .and_then(|(_, page)| flash::local_path(&page))
+            })
+        } else {
+            Some(asked_page(request).unwrap_or_else(|| {
+                flash::back_url(headers, &[], state.config.app_url().as_deref())
+            }))
+        };
+    crate::auth::go(half.owes.path(), back.as_deref())
 }
 
 /// The body of a form-encoded submission, kept for `old` and `_back`.

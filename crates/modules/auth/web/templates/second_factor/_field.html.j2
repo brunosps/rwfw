@@ -1,0 +1,9 @@
+{#- The field of a code. `recovery`: a recovery code, typed as text; the server takes either one in
+    both. #}
+<div>
+  <label for="one_time_code" class="block text-sm font-medium text-slate-700">{% if recovery %}{{ t("auth.second_factor.field.recovery") }}{% else %}{{ t("auth.second_factor.field.code") }}{% endif %}</label>
+  <p id="one_time_code_hint" class="mt-1 text-sm text-slate-500">{% if recovery %}{{ t("auth.second_factor.field.recovery_hint") }}{% else %}{{ t("auth.second_factor.field.code_hint") }}{% endif %}</p>
+  <input id="one_time_code" name="one_time_code" type="text"{% if recovery %} autocomplete="off" autocapitalize="characters" spellcheck="false"{% else %} autocomplete="one-time-code" inputmode="numeric"{% endif %} aria-describedby="one_time_code_hint{% if errors.one_time_code %} one_time_code_error{% endif %}"{% if errors.one_time_code %} aria-invalid="true"{% endif %}
+         class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 shadow-sm transition placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20" required autofocus>
+  {% if errors.one_time_code %}<p id="one_time_code_error" class="mt-1.5 text-sm text-red-600">{{ errors.one_time_code }}</p>{% endif %}
+</div>

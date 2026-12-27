@@ -39,6 +39,7 @@ pub mod repository;
 pub mod routes;
 pub mod schedule;
 pub mod scope;
+pub mod seal;
 pub mod security;
 pub(crate) mod services;
 pub mod sql;

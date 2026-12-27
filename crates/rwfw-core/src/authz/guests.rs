@@ -260,6 +260,11 @@ pub fn cookie_name(config: &AppConfig) -> &'static str {
     }
 }
 
+/// Whether the request is a guest's: with access by a grant, or a session that is only that.
+pub(crate) fn is_guest(extensions: &axum::http::Extensions) -> bool {
+    extensions.get::<Arc<GuestAccess>>().is_some() || extensions.get::<GuestOnly>().is_some()
+}
+
 /// The value of the guest's cookie in a request, on any route: mod-auth's pages read it too.
 #[doc(hidden)]
 pub fn cookie_of(headers: &HeaderMap, config: &AppConfig) -> Option<String> {

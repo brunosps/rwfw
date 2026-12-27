@@ -72,6 +72,12 @@ pub const GUEST_IP: &str = "auth.guest.again.ip";
 pub const GUEST_HOUR: &str = "auth.guest.again.hour";
 pub const GUEST_DAY: &str = "auth.guest.again.day";
 
+/// Each code of the second step typed, by the account and the address together.
+pub const SECOND_FACTOR_IP: &str = "auth.second_factor.ip";
+/// Each code of an authenticator typed, by the account, in a day: the ceiling on guesses from every
+/// address. Only who passed the first step types one, and a recovery code does not count here.
+pub const SECOND_FACTOR_DAY: &str = "auth.second_factor.day";
+
 /// The declaration, from `Module::limits`.
 pub fn declare(limits: &mut Limits) {
     limits.rate(LOGIN_IP, 20, 1.minutes()).sensitive();
@@ -107,6 +113,14 @@ pub fn declare(limits: &mut Limits) {
     limits.rate(GUEST_IP, 20, 15.minutes()).sensitive();
     limits.rate(GUEST_HOUR, 3, 1.hours()).sensitive();
     limits.rate(GUEST_DAY, 10, 24.hours()).sensitive();
+    limits
+        .rate(SECOND_FACTOR_IP, 5, 15.minutes())
+        .on_error(Fail::Closed)
+        .sensitive();
+    limits
+        .rate(SECOND_FACTOR_DAY, 30, 24.hours())
+        .on_error(Fail::Closed)
+        .sensitive();
 }
 
 /// What a refusal is about, for its message.
@@ -128,6 +142,8 @@ pub(crate) enum Attempts {
     Open,
     /// The page of a guest's link.
     Guest,
+    /// The code of the second step.
+    SecondFactor,
 }
 
 impl Attempts {
@@ -184,6 +200,11 @@ impl Attempts {
                 i18n::key!("auth.limits.guest.wait"),
                 i18n::key!("auth.limits.guest.no_wait"),
                 i18n::key!("auth.limits.guest.unavailable"),
+            ),
+            Attempts::SecondFactor => (
+                i18n::key!("auth.limits.second_factor.wait"),
+                i18n::key!("auth.limits.second_factor.no_wait"),
+                i18n::key!("auth.limits.second_factor.unavailable"),
             ),
             Attempts::Open => (
                 i18n::key!("auth.limits.sign_in.wait"),

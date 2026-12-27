@@ -66,6 +66,9 @@ pub enum Request {
         #[serde(default)]
         return_to: Option<String>,
     },
+    /// The support took the second factor of an account out (`second_factor::reset`), and its
+    /// password with it (`new_password`).
+    SecondFactorReleased { user_id: Uuid, new_password: bool },
 }
 
 impl Request {
@@ -77,6 +80,7 @@ impl Request {
             Request::EmailConfirmation { .. } => "email_confirmation",
             Request::EmailChange { .. } => "email_change",
             Request::Login { .. } => "login",
+            Request::SecondFactorReleased { .. } => "second_factor",
         }
     }
 
@@ -89,6 +93,7 @@ impl Request {
             Request::EmailChange { user_id, new_email } => {
                 format!("{user_id}|{}", email_key(new_email))
             }
+            Request::SecondFactorReleased { user_id, .. } => user_id.to_string(),
         }
     }
 }
@@ -148,6 +153,10 @@ impl Job for LinkRequest {
                 Request::Login { email, return_to } => {
                     login(&ctx, &state, &email, return_to.as_deref(), first).await
                 }
+                Request::SecondFactorReleased {
+                    user_id,
+                    new_password,
+                } => second_factor_released(&ctx, &state, user_id, new_password).await,
             }
         };
         locale.scope(work).await
@@ -252,6 +261,59 @@ async fn password_reset(
     } else {
         send_reset(state, &txn, &account, to).await?;
     }
+    txn.commit().await?;
+    Ok(())
+}
+
+/// The notice that the support took the second factor out, with the link to a new password when the
+/// old one went. To whoever owns the address: the app's locale, never the one of the support.
+async fn second_factor_released(
+    ctx: &JobContext,
+    state: &AppState,
+    user_id: Uuid,
+    new_password: bool,
+) -> Result<(), JobError> {
+    let txn = ctx.db().begin().await?;
+    let Some(account) = accounts::lock(&txn, user_id).await? else {
+        return Ok(());
+    };
+    let Some(to) = address(&account.email) else {
+        return Ok(());
+    };
+    let ttl = AuthConfig::from_state(state).ttl(Purpose::PasswordReset);
+    let issued = match new_password && !account.has_password() {
+        true => Some(
+            tokens::issue(
+                &txn,
+                Purpose::PasswordReset,
+                Some(account.id),
+                &account.email,
+                None,
+                ttl,
+            )
+            .await?,
+        ),
+        false => None,
+    };
+    let (token, expires_at) = match issued {
+        Some(issued) => (Some(issued.token), Some(issued.expires_at)),
+        None => (None, None),
+    };
+    let notice = mail::SecondFactorNotice {
+        to,
+        notice: mail::Notice::Released,
+        at: rwfw_core::clock::now(),
+        token,
+        expires_at,
+    };
+    state
+        .default_locale()
+        .scope(
+            state
+                .mail
+                .send_in(&txn, Delivery::new(notice).expire_after(half(ttl))),
+        )
+        .await?;
     txn.commit().await?;
     Ok(())
 }

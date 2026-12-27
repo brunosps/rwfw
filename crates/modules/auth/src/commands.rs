@@ -14,6 +14,7 @@ use sea_orm::{ConnectionTrait, TransactionTrait};
 use crate::accounts::{self, Proof};
 use crate::config::AuthConfig;
 use crate::jobs::{LinkRequest, Request};
+use crate::second_factor::{self, Reset, ResetError};
 use crate::tokens::{self, Purpose};
 
 pub fn commands() -> Vec<ModuleCommand> {
@@ -29,6 +30,12 @@ pub fn commands() -> Vec<ModuleCommand> {
             usage: "<email>",
             about: "Confirm an account's email, for whom the link does not reach; signs it out",
             run: |ctx| Box::pin(confirm_email(ctx)),
+        },
+        ModuleCommand {
+            name: "reset-second-factor",
+            usage: "<email> --by <who> --reason <why> [--keep-password]",
+            about: "Take the second factor out, for whom lost the phone and the recovery codes",
+            run: |ctx| Box::pin(reset_second_factor(ctx)),
         },
     ]
 }
@@ -118,6 +125,79 @@ async fn confirm_email(ctx: &mut CommandContext) -> anyhow::Result<()> {
         "Confirmed the email of {masked}; its sessions were signed out."
     )?;
     Ok(())
+}
+
+/// `rwfw auth reset-second-factor <email> --by <who> --reason <why>`: [`second_factor::reset`]. A
+/// command has no bus: it writes `credentials_changed_at` only.
+async fn reset_second_factor(ctx: &mut CommandContext) -> anyhow::Result<()> {
+    let (mut email, mut by, mut why, mut keep) = (None, None, None, false);
+    let mut args = ctx.args().iter().cloned();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--by" => by = args.next(),
+            "--reason" => why = args.next(),
+            "--keep-password" => keep = true,
+            _ if email.is_none() && !arg.starts_with('-') => email = Some(arg),
+            _ => anyhow::bail!("unknown argument {arg}"),
+        }
+    }
+    let (Some(email), Some(by), Some(why)) = (email, by, why) else {
+        anyhow::bail!(
+            "usage: rwfw auth reset-second-factor <email> --by <who> --reason <why> \
+             [--keep-password]"
+        );
+    };
+    let config = auth_config(ctx)?;
+    let Some(account) = accounts::find(ctx.db(), &email).await? else {
+        anyhow::bail!("no account uses {email}");
+    };
+    let masked = accounts::masked(&account.email);
+    let mut reset = Reset::by(by, why);
+    if keep {
+        reset = reset.keep_password();
+    }
+    let txn = ctx.db().begin().await?;
+    match second_factor::release(ctx.config(), &config, ctx.jobs(), &txn, account.id, &reset).await
+    {
+        Ok(()) => {}
+        Err(ResetError::NoLink) => anyhow::bail!(
+            "{masked} has a password, and the app sends no link to a new one \
+             (auth.password_reset or auth.invites): add --keep-password to leave it as it is"
+        ),
+        Err(error) => anyhow::bail!("{masked}: {error}"),
+    }
+    txn.commit().await?;
+    let password = match account.has_password() && !keep {
+        true => " Its password stopped working, and the mail has the link to a new one.",
+        false => "",
+    };
+    writeln!(
+        ctx.out(),
+        "Took the second factor of {masked} out; its sessions and API tokens stopped.{password}"
+    )?;
+    Ok(())
+}
+
+/// The roles of `auth.second_factor.required_roles` the app does not have: a name with a typo asks
+/// nothing of anybody.
+pub(crate) async fn warn_unknown_roles(state: &AppState) {
+    let rules = state.second_factor();
+    if !rules.enabled() {
+        return;
+    }
+    for role in rules.required_roles().iter().filter(|role| *role != "*") {
+        let found = sql!("SELECT 1 AS found FROM auth_roles WHERE name = {role}")
+            .optional(&state.db)
+            .await;
+        match found {
+            Ok(Some(_)) => {}
+            Ok(None) => tracing::warn!(
+                "auth.second_factor.required_roles has {role:?}, and the app has no such role: \
+                 nobody is asked for a second factor by it"
+            ),
+            Err(error) => tracing::warn!(error = %error, "Failed to read the roles"),
+        }
+    }
 }
 
 /// Past this many, the count says "more than".

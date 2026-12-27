@@ -39,8 +39,9 @@ pub const SHOWN_TTL_SECONDS: i64 = 120;
 /// Most bytes of `old` input kept for one form; the longest values go first.
 pub const OLD_INPUT_LIMIT: usize = 64 * 1024;
 
-/// Form fields never kept in `old`, besides any name with `password` in it.
-const NEVER_KEPT: [&str; 3] = ["_csrf", "_method", BACK_FIELD];
+/// Form fields never kept in `old`, besides any name with `password` in it. The last one is the
+/// code of the second step (mod-auth).
+const NEVER_KEPT: [&str; 4] = ["_csrf", "_method", BACK_FIELD, "one_time_code"];
 
 /// The data one request leaves for the next page.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

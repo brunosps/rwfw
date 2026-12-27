@@ -16,7 +16,7 @@ use rwfw_core::module::{Module, ModuleRegistration};
 use rwfw_core::routes::declare;
 use rwfw_core::sql::sql;
 use rwfw_core::streams::{Call, Socket};
-use rwfw_core::testing::{TestApp, TestSocket};
+use rwfw_core::testing::{TestApp, TestSocket, UserFactory};
 use serde_json::{Value, json};
 
 const SOCKET: &str = "/api/demo/devices/socket";
@@ -341,4 +341,39 @@ async fn a_socket_with_the_session_cookie_stops_at_the_sign_out(app: TestApp) {
     app.sign_out().await;
     socket.assert_stop("signed_out").await;
     socket.assert_closed(4001).await;
+}
+
+/// A role that asks for a second factor stops the sockets opened before it (`docs/SECOND_FACTOR.md`),
+/// and no new one opens.
+#[rwfw_macros::test]
+async fn a_socket_stops_when_a_role_asks_for_a_second_factor() {
+    let app = TestApp::builder()
+        .config("auth.second_factor.enabled", true)
+        .config("auth.second_factor.required_roles", vec!["admin"])
+        .boot(rwfw_app::build_router, rwfw_app::run_migrations)
+        .await;
+    let ana = UserFactory::new()
+        .email("ana@example.com")
+        .create(&app)
+        .await;
+    app.post("/auth/login")
+        .form(&[("email", "ana@example.com"), ("password", "password")])
+        .await
+        .assert_redirect("/home");
+    let mut socket = app.socket("/sesstest/socket").session().open().await;
+    socket.assert_open().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    rwfw_core::auth::ensure_role(app.db(), "admin", "")
+        .await
+        .unwrap();
+    rwfw_core::auth::assign_role(app.db(), ana.id, "admin")
+        .await
+        .unwrap();
+    rwfw_core::streams::recheck_user(&app.state().bus, app.db(), ana.id)
+        .await
+        .unwrap();
+    socket.assert_stop("denied").await;
+    socket.assert_closed(4003).await;
+    let refused = app.socket("/sesstest/socket").session().refused().await;
+    assert_eq!(refused.status, 303, "sent to the setup, as a page is");
 }

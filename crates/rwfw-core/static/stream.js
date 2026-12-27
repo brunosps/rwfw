@@ -291,7 +291,9 @@ class Manager {
       const changed =
         stop.names !== names ||
         (stop.reason === "invalid" && stop.texts !== texts) ||
-        (stop.reason === "signed_out" && stop.tags !== tags) ||
+        // New tokens of the same person: the page came back signed in, by a session that has another
+        // value (a confirmation, a second factor turned on).
+        (stop.reason === "signed_out" && (stop.tags !== tags || stop.texts !== texts)) ||
         (stop.reason === "denied" && navigated && stop.texts !== texts);
       if (!changed) return;
       this.stopped = null;

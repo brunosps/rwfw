@@ -23,6 +23,12 @@ pub enum AppError {
     #[error("Unauthenticated")]
     Unauthenticated { pending: bool },
 
+    /// A 403 `confirmation_required`: the action asks the person to say again that it is them
+    /// ([`Confirmed`](crate::auth::Confirmed)). The shared-props layer sends a browser to
+    /// `/auth/confirm`, and back.
+    #[error("Confirmation required")]
+    ConfirmationRequired,
+
     #[error("Validation error")]
     Validation(HashMap<String, Vec<String>>),
 
@@ -140,7 +146,10 @@ impl AppError {
     /// sentences in the map instead. [`Unauthenticated`](Self::Unauthenticated) stays as it is:
     /// its answer in a browser is the login page.
     pub fn message(self, text: impl Into<String>) -> Self {
-        if matches!(self, AppError::Unauthenticated { .. }) {
+        if matches!(
+            self,
+            AppError::Unauthenticated { .. } | AppError::ConfirmationRequired
+        ) {
             return self;
         }
         let mut public = self.into_public();
@@ -150,7 +159,10 @@ impl AppError {
 
     /// More for the page and the JSON (`details`), as [`message`](Self::message) does.
     pub fn details(self, details: serde_json::Value) -> Self {
-        if matches!(self, AppError::Unauthenticated { .. }) {
+        if matches!(
+            self,
+            AppError::Unauthenticated { .. } | AppError::ConfirmationRequired
+        ) {
             return self;
         }
         let mut public = self.into_public();
@@ -187,6 +199,7 @@ impl AppError {
             AppError::Forbidden(_) => "forbidden",
             AppError::Unauthenticated { pending: false } => "unauthorized",
             AppError::Unauthenticated { pending: true } => "email_not_confirmed",
+            AppError::ConfirmationRequired => "confirmation_required",
             AppError::Validation(_) => "validation",
             AppError::BadRequest(_) => "bad_request",
             AppError::Conflict(_) => "conflict",
@@ -389,6 +402,11 @@ impl AppError {
                 serde_json::json!({ "error": "email_not_confirmed" }),
                 None,
             ),
+            AppError::ConfirmationRequired => (
+                StatusCode::FORBIDDEN,
+                serde_json::json!({ "error": "confirmation_required" }),
+                None,
+            ),
             AppError::Validation(errors) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 serde_json::json!({ "errors": errors }),
@@ -516,6 +534,11 @@ impl IntoResponse for AppError {
             retry_after,
         });
         match self {
+            AppError::ConfirmationRequired => {
+                response
+                    .extensions_mut()
+                    .insert(crate::auth::AskConfirmation);
+            }
             AppError::Unauthenticated { pending } => {
                 response
                     .extensions_mut()

@@ -194,7 +194,11 @@ server would, and gives a `TestResponse`.
 ### Signing in
 
 - `app.sign_in(user_id).await` creates a session for the user and puts its cookie in the jar. It
-  lasts `auth.session_ttl` seconds (a day when absent).
+  lasts `auth.session_ttl` seconds (a day when absent). It passed the second step, if the account has or
+  needs one, and was confirmed now (`rwfw_core::auth::Confirmed`): `app.travel` of 16 minutes ends that.
+- `app.second_factor(user_id).await` turns two-step sign-in on for the user and gives the authenticator, with
+  `.code()` and `.recovery()` ([SECOND_FACTOR.md](SECOND_FACTOR.md#tests)). Call it before `sign_in`: the other
+  sessions of the user go.
 - `app.sign_in_admin().await` creates the admin (`rwfw_core::testing::ADMIN_EMAIL`, with the `admin`
   role and a confirmed email) the first time and signs in; it returns the id.
 - `app.sign_out().await` deletes the session and its cookie.

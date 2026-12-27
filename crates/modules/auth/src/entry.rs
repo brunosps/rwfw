@@ -11,6 +11,7 @@
 //! ```
 
 use rwfw_core::app::AppState;
+use rwfw_core::auth::NewSession;
 use sea_orm::ConnectionTrait;
 use uuid::Uuid;
 
@@ -56,6 +57,10 @@ impl<'a> Method<'a> {
 
 /// Sign `user_id` in, on `conn` (a transaction that proves who they are, when there is one), and
 /// give the session's token: [`signed_in`] puts its cookie on the answer, after the commit.
+///
+/// The sign-in counts as a confirmation (`rwfw_core::auth::Confirmed`). The session of an account
+/// with a second factor owes the code: it opens nothing, and any page sends the person to
+/// `/auth/second-factor/code`.
 pub async fn enter(
     state: &AppState,
     conn: &impl ConnectionTrait,
@@ -67,8 +72,26 @@ pub async fn enter(
         Method::Sso { provider, id_token } => (Some(provider), Some(id_token)),
         _ => (None, None),
     };
-    rwfw_core::auth::create_session_by(conn, user_id, ttl, method.as_str(), provider, id_token)
-        .await
+    let mut new = NewSession::by(method.as_str());
+    new.oidc_provider = provider;
+    new.id_token = id_token;
+    new.confirmed = true;
+    rwfw_core::auth::create_session_with(conn, user_id, ttl, new).await
+}
+
+/// Take the session of `token` out. Its live pages stop; the other sessions of the person stay
+/// (docs/STREAMS.md).
+pub(crate) async fn end_session(state: &AppState, token: &str) {
+    match rwfw_core::auth::delete_session(&state.db, token).await {
+        Ok(Some(user_id)) => {
+            let message = rwfw_core::bus::Message::new(rwfw_core::streams::SIGNED_OUT, user_id);
+            if let Err(error) = state.bus.publish(message).await {
+                tracing::warn!(error = %error, "Failed to publish auth.signed_out");
+            }
+        }
+        Ok(None) => {}
+        Err(error) => tracing::warn!(error = %error, "Failed to delete auth session"),
+    }
 }
 
 #[cfg(test)]

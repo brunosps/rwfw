@@ -99,5 +99,19 @@ pub fn migrations() -> Vec<Migration> {
             include_str!("202612250001_auth_sessions_method.sql"),
             include_str!("202612250001_auth_sessions_method.sqlite.sql"),
         ),
+        // R39: what a session passed; then the second factor, its recovery codes and its log. Two, so
+        // no transaction holds both tables: a request that loads its session would deadlock with it.
+        Migration::with_sqlite(
+            "202612260001",
+            "auth_sessions_second_factor",
+            include_str!("202612260001_auth_sessions_second_factor.sql"),
+            include_str!("202612260001_auth_sessions_second_factor.sqlite.sql"),
+        ),
+        Migration::with_sqlite(
+            "202612260002",
+            "second_factor",
+            include_str!("202612260002_second_factor.sql"),
+            include_str!("202612260002_second_factor.sqlite.sql"),
+        ),
     ]
 }

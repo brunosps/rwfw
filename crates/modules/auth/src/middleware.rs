@@ -8,7 +8,8 @@ use rwfw_core::auth::{CurrentUser, PendingUser};
 use rwfw_core::authz::guests::GuestOnly;
 
 /// Auth guard middleware: no session goes to `/auth/login`. In `required`, a user without a
-/// confirmed email goes to `/auth/email/pending` (a 403 `email_not_confirmed` in JSON).
+/// confirmed email goes to `/auth/email/pending` (a 403 `email_not_confirmed` in JSON), and who has
+/// to have a second factor, to `/auth/second-factor/setup`.
 pub async fn require_auth(
     State(state): State<AppState>,
     mut request: Request,
@@ -18,8 +19,8 @@ pub async fn require_auth(
         return next.run(request).await;
     }
     let path = request.uri().path().to_string();
-    if request.extensions().get::<PendingUser>().is_some() {
-        return rwfw_core::auth::pending_refusal(&path, request.headers(), false);
+    if let Some(pending) = request.extensions().get::<PendingUser>() {
+        return pending.refusal(&path, request.headers(), false);
     }
     // In a guest's request the session's account may be no member of the tenant.
     let left_out = request.extensions().get::<GuestOnly>().is_some();
@@ -42,6 +43,6 @@ pub async fn require_auth(
             request.extensions_mut().insert(user);
             next.run(request).await
         }
-        Err(_) => rwfw_core::auth::pending_refusal(&path, request.headers(), false),
+        Err(pending) => pending.refusal(&path, request.headers(), false),
     }
 }

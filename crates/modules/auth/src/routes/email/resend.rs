@@ -19,7 +19,7 @@ use crate::config::ConfirmationOn;
 use crate::forms::ResendInput;
 use crate::jobs::{LinkRequest, Request};
 use crate::limits::{self, Attempts};
-use crate::pages::{self, Asked, Session};
+use crate::pages::{self, Asked, Confirming};
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
     routing::post(post)
@@ -29,7 +29,7 @@ async fn post(
     _on: ConfirmationOn,
     State(state): State<AppState>,
     ip: ClientIp,
-    session: Session,
+    Confirming(session): Confirming,
     asked: Asked,
     locale: Locale,
     input: ResendInput,

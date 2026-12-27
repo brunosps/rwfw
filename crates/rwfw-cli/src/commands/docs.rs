@@ -477,6 +477,7 @@ mod tests {
                 "notifications",
                 "reactive",
                 "schedule",
+                "second-factor",
                 "sockets",
                 "sql",
                 "sso",

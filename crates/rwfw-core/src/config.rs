@@ -1153,6 +1153,38 @@ impl AppConfig {
         }
     }
 
+    /// `auth.second_factor` and `auth.confirm_ttl` (R39). The core reads them because they change the
+    /// `CurrentUser`.
+    pub fn second_factor(&self) -> anyhow::Result<crate::auth::SecondFactorRules> {
+        let mut rules = crate::auth::SecondFactorRules::default();
+        if let Some(enabled) = self.auth_key("second_factor.enabled")? {
+            rules.enabled = enabled;
+        }
+        if let Some(roles) = self.auth_key::<Vec<String>>("second_factor.required_roles")? {
+            anyhow::ensure!(
+                roles.iter().all(|role| !role.trim().is_empty()),
+                "auth.second_factor.required_roles has an empty name"
+            );
+            rules.required_roles = roles;
+        }
+        if let Some(secs) = self.auth_key::<u64>("confirm_ttl")? {
+            anyhow::ensure!(
+                (60..=86_400).contains(&secs),
+                "auth.confirm_ttl is {secs}; it is in seconds, from 60 to 86400"
+            );
+            rules.confirm_ttl = std::time::Duration::from_secs(secs);
+        }
+        Ok(rules)
+    }
+
+    fn auth_key<T: DeserializeOwned>(&self, key: &str) -> anyhow::Result<Option<T>> {
+        match self.inner.get::<Option<T>>(&format!("auth.{key}")) {
+            Ok(value) => Ok(value),
+            Err(config::ConfigError::NotFound(_)) => Ok(None),
+            Err(error) => anyhow::bail!("auth.{key} is invalid: {error}"),
+        }
+    }
+
     /// `auth.guests`: whether the app has guests (R34), off by default. The core reads it because the
     /// routes marked with `.guests()` are its own: off, the mark does nothing.
     pub fn guests(&self) -> anyhow::Result<bool> {

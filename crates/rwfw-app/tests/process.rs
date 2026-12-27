@@ -464,3 +464,27 @@ async fn the_shutdown_leaves_the_presence_in_its_grace() {
         "expires_at is {left} away"
     );
 }
+
+/// Nobody said this machine is `development`, and there is no key: the app does not serve a setup
+/// page that cannot encrypt. The commands (the `migrate` of the place) still run.
+#[test]
+fn two_step_sign_in_without_a_key_stops_the_boot() {
+    let place = Place::new("second-factor-key");
+    let on = ("RWFW__AUTH__SECOND_FACTOR__ENABLED", "true");
+    let serve = |envs: &[(&str, &str)]| {
+        let mut child = place.spawn(&["web"], "key.log", envs);
+        (
+            exit_within(&mut child, Duration::from_secs(20)),
+            place.log("key.log"),
+        )
+    };
+    let (code, log) = serve(&[on]);
+    assert!(code.is_some_and(|code| code != 0), "{code:?}: {log}");
+    assert!(log.contains("auth.second_factor"), "{log}");
+    assert!(log.contains("RWFW_ENV=development"), "{log}");
+    let migrate = place
+        .command(&["__rwfw", "migrate"])
+        .env(on.0, on.1)
+        .output();
+    assert!(migrate.unwrap().status.success());
+}

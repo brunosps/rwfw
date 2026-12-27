@@ -91,27 +91,21 @@ Ok(entry::signed_in(&state, Redirect::to("/home").into_response(), &token))
 
 `CurrentUser::auth_method` (`Option<String>`) and `CurrentUser::authenticated_at`
 (`Option<chrono::DateTime<chrono::Utc>>`) come from the session of the request. Both are `None` without a
-session and in a session made before the migration. They are not serialized with the user. An app can ask
-for the password again when the session is old:
+session and in a session made before the migration. They are not serialized with the user.
 
-```rust
-let recent = user
-    .authenticated_at
-    .is_some_and(|at| rwfw_core::clock::now() - at < chrono::Duration::minutes(10));
-if !recent {
-    // A page of the app: it checks the password and calls `entry::enter(.., Method::Password)`,
-    // which starts a new session.
-    return Ok(Redirect::to("/confirm-password").into_response());
-}
-```
+To ask again before a sensitive action, put `rwfw_core::auth::Confirmed` in the handler. It asks each account
+for what it has: a code, the password, or a new sign-in
+([SECOND_FACTOR.md](SECOND_FACTOR.md#the-confirmation-before-a-sensitive-action)).
 
-An account may have no password (an SSO account, one that signs in by link): that page needs another way
-for it.
+### Two-step sign-in
+
+With `auth.second_factor.enabled`, a person may turn on the code of an authenticator app, and some roles may
+have to. No way in changes, an app's own included: the session of that account opens nothing before the code.
+The guide is [SECOND_FACTOR.md](SECOND_FACTOR.md).
 
 ## Turning sign-in routes off
 
-An app that signs people in some other way (its own login with a second factor, an invite-only
-registration) turns off the routes it does not use. All three are on by default:
+An app that signs people in some other way (its own login, an invite-only registration) turns off the routes it does not use. All three are on by default:
 
 ```yaml
 auth:
@@ -532,6 +526,7 @@ notices, every `streams.recheck_secs` (300) and at the end of its lifetime ([STR
 |---|---|
 | `rwfw auth send-reset <email>` | enqueues a reset link for the account: "Queued a reset link for a***@example.com (job ..); the worker sends it." It refuses an email without an account, an SSO-only account (unless `password_reset_for_sso`) and an app with `password_reset` off. The admin never picks or sees the password, and the user's own requests do not hold it back. |
 | `rwfw auth confirm-email <email>` | writes the mark, signs the account out and applies the rule of the identities: the way out for someone stuck on the pending page without the mail |
+| `rwfw auth reset-second-factor <email> --by <who> --reason <why>` | takes the second factor of the account out, for whom lost the phone and the recovery codes ([SECOND_FACTOR.md](SECOND_FACTOR.md#who-lost-the-phone-and-the-codes)) |
 | `rwfw auth create-admin --update-password` | also signs the admin's sessions out and writes `credentials_changed_at`; the account it creates, or promotes with a new password, gets the mark |
 
 They run in the app's binary (`__rwfw auth:send-reset ..`), so use the CLI of the app's version.
@@ -630,6 +625,7 @@ application/json` on a GET), without redirects:
 | `GET /auth/email/revert/{token}` | 200 `{"new_email"}`, masked | 404 |
 | `POST /auth/email/revert/{token}` | 200 `{"status": "reverted", "set_password": "<url>"}` | 404, 409 `email_taken`, 429 |
 | any protected route, in `required` | | 403 `email_not_confirmed` |
+| the pages of the second factor and of the confirmation | [SECOND_FACTOR.md](SECOND_FACTOR.md#json) | |
 
 The JSON requests are exempt from CSRF, as the others of the app. That holds because RWFW has no CORS
 layer: a preflight from another origin always fails, so these routes serve **a SPA on the same origin or
