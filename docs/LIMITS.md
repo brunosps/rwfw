@@ -258,6 +258,14 @@ check `/health` after the deploy. The reasoning (enumeration, sign-up, school NA
 | `auth.guest.again.hour` | every request of a new link, by grant | 3 an hour |
 | `auth.guest.again.day` | every request of a new link, by grant | 10 per 24 hours |
 
+**Two-step sign-in** ([SECOND_FACTOR.md](SECOND_FACTOR.md#the-code)) adds two, both closed when the database
+fails, and the right code gives its slot back:
+
+| name | counts | default |
+|---|---|---|
+| `auth.second_factor.ip` | each code typed, by account and address together | 5 per 15 min |
+| `auth.second_factor.day` | each code of an authenticator typed, by account | 30 per 24 hours |
+
 How many links an address or an inviter gets in 24 hours is not a rate limit: it is
 `auth.guest_links_per_email` (10) and `auth.guest_links_per_inviter` (200).
 

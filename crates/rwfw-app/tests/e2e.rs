@@ -2046,6 +2046,145 @@ async fn a_password_reset_in_the_browser() {
     handler_task.abort();
 }
 
+/// R39: two-step sign-in, from the setup to a sensitive action that asks again.
+#[rwfw_macros::test]
+async fn two_step_sign_in_in_the_browser() {
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let (app, base) =
+        served(rwfw_core::testing::TestApp::builder().config("auth.second_factor.enabled", true))
+            .await;
+    let ana = rwfw_core::testing::UserFactory::new()
+        .email("ana@example.com")
+        .password("supersecret123")
+        .create(&app)
+        .await;
+    app.sign_in(ana.id).await;
+    app.post("/demo/projects/sample").await;
+    // The one of the organization she owns.
+    let project: i64 = rwfw_core::sql::sql!("SELECT MIN(id) AS id FROM demo_projects")
+        .one(app.db())
+        .await
+        .unwrap()
+        .try_get("", "id")
+        .unwrap();
+    let project = format!("/demo/projects/{project}");
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_csp_violations(&page).await;
+
+    let sign_in = async || {
+        page.goto(format!("{base}/auth/login"))
+            .await
+            .expect("goto login");
+        wait_until(&page, "!!document.querySelector('#password')").await;
+        page.evaluate(
+            "document.querySelector('#email').value = 'ana@example.com';
+             document.querySelector('#password').value = 'supersecret123';",
+        )
+        .await
+        .expect("fill the login");
+        click(&page, "form[action='/auth/login'] button[type=submit]").await;
+    };
+    let type_code = async |form: &str, code: String| {
+        wait_until(&page, "document.activeElement?.id === 'one_time_code'").await;
+        page.evaluate(format!(
+            "document.querySelector('#one_time_code').value = '{code}'"
+        ))
+        .await
+        .expect("type the code");
+        // Twice, as with a double click: the second one does not go.
+        wait_until(
+            &page,
+            "!!window.Turbo && document.readyState === 'complete'",
+        )
+        .await;
+        let stopped = eval(
+            &page,
+            &format!(
+                "(() => {{
+                    const form = document.querySelector(\"form[action='{form}']\");
+                    const button = form.querySelector('button[type=submit]');
+                    const stopped = [];
+                    window.addEventListener('submit', (e) => stopped.push(e.defaultPrevented));
+                    form.requestSubmit(button);
+                    form.requestSubmit(button);
+                    return stopped;
+                }})()"
+            ),
+        )
+        .await;
+        assert_eq!(stopped, serde_json::json!([false, true]));
+    };
+
+    // Set it up: the QR is drawn, and the codes to keep come once.
+    sign_in().await;
+    wait_until(&page, "location.pathname === '/home'").await;
+    page.goto(format!("{base}/auth/second-factor"))
+        .await
+        .expect("goto the second factor");
+    click(&page, "a[href='/auth/second-factor/setup']").await;
+    wait_until(
+        &page,
+        "document.querySelector('svg[role=img] path')?.getBoundingClientRect().width > 100",
+    )
+    .await;
+    let phone = app.authenticator(&text_of(&page, "code").await);
+    type_code("/auth/second-factor/setup", phone.code()).await;
+    wait_until(&page, "document.querySelectorAll('ul li').length === 10").await;
+    let recovery = text_of(&page, "ul li").await;
+
+    // Out, and in again with the code, to the page asked for.
+    let sign_out = async || {
+        page.goto(format!("{base}/home")).await.expect("goto home");
+        click(&page, "form[action='/auth/logout'] button").await;
+        wait_until(&page, "location.pathname === '/auth/login'").await;
+    };
+    sign_out().await;
+    sign_in().await;
+    wait_until(&page, "location.pathname === '/auth/second-factor/code'").await;
+    type_code("/auth/second-factor/code", phone.code()).await;
+    wait_until(&page, "location.pathname === '/home'").await;
+
+    // And with a recovery code.
+    sign_out().await;
+    sign_in().await;
+    wait_until(&page, "location.pathname === '/auth/second-factor/code'").await;
+    click(&page, "a[href*='recovery=1']").await;
+    wait_until(&page, "location.search.includes('recovery=1')").await;
+    type_code("/auth/second-factor/code", recovery).await;
+    wait_until(&page, "location.pathname === '/home'").await;
+
+    // Sixteen minutes later a sensitive action asks again, and comes back to the page.
+    app.travel(chrono::Duration::minutes(16));
+    page.goto(format!("{base}{project}"))
+        .await
+        .expect("goto the project");
+    wait_until(
+        &page,
+        "!!window.Turbo && !!document.querySelector('#archive')",
+    )
+    .await;
+    click(&page, "#archive").await;
+    wait_until(&page, "location.pathname === '/auth/confirm'").await;
+    type_code("/auth/confirm", phone.code()).await;
+    wait_until(&page, &format!("location.pathname === '{project}'")).await;
+    wait_until(
+        &page,
+        "!!window.Turbo && !!document.querySelector('#archive')",
+    )
+    .await;
+    click(&page, "#archive").await;
+    wait_until(&page, "!document.querySelector('#archive')").await;
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
 #[rwfw_macros::test]
 async fn a_sign_up_confirmed_by_its_link_in_the_browser() {
     if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
@@ -3129,6 +3268,57 @@ async fn a_logout_in_another_tab_takes_this_one_to_the_login() {
         .expect("sign out");
 
     wait_until(&page, "location.pathname === '/auth/login'").await;
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+/// A confirmation in another tab gives the session a new value: this page checks again, sees the same
+/// person and goes on live.
+#[rwfw_macros::test]
+async fn a_session_with_a_new_value_keeps_this_page_live() {
+    e2e_only!();
+    let (app, base, _bus) = live_app(rwfw_core::testing::TestApp::builder()).await;
+    let user = rwfw_core::testing::UserFactory::new().create(&app).await;
+    app.sign_in(user.id).await;
+    let old = app
+        .cookie(rwfw_core::auth::SESSION_COOKIE)
+        .expect("a session");
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_streams(&page).await;
+    let give = async |session: &str| {
+        let mut cookie = chromiumoxide::cdp::browser_protocol::network::CookieParam::new(
+            rwfw_core::auth::SESSION_COOKIE,
+            session,
+        );
+        cookie.url = Some(format!("{base}/"));
+        page.set_cookie(cookie).await.expect("the session's cookie");
+    };
+    give(&old).await;
+    open_live(&page, &base, "/live/private/renewed").await;
+
+    let new = app
+        .clock()
+        .scope(rwfw_core::auth::confirm_session(app.db(), &old))
+        .await
+        .unwrap()
+        .expect("the session is there");
+    give(&new).await;
+    rwfw_core::streams::recheck_user(&app.state().bus, app.db(), user.id)
+        .await
+        .unwrap();
+    wait_until(
+        &page,
+        "window.__opened.length === 2 && !!document.querySelector('rwfw-stream[connected]')",
+    )
+    .await;
+    assert_eq!(
+        eval(&page, "location.pathname").await,
+        "/live/private/renewed"
+    );
+    assert_eq!(open_streams(&base).await, 1);
 
     let _ = browser.close().await;
     handler_task.abort();

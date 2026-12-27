@@ -490,10 +490,11 @@ impl Module for Accounts {
                 "CREATE TABLE auth_users (id UUID PRIMARY KEY, name VARCHAR(255) NOT NULL,
                      email VARCHAR(255) NOT NULL UNIQUE, password_hash VARCHAR(255),
                      created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL,
-                     email_verified_at TIMESTAMPTZ)",
+                     email_verified_at TIMESTAMPTZ, second_factor_at TIMESTAMPTZ)",
                 "CREATE TABLE auth_users (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
                      email TEXT NOT NULL UNIQUE, password_hash TEXT, created_at TEXT NOT NULL,
-                     updated_at TEXT NOT NULL, email_verified_at TEXT)",
+                     updated_at TEXT NOT NULL, email_verified_at TEXT,
+                     second_factor_at TEXT)",
             ),
             Migration::new(
                 "202612220102",

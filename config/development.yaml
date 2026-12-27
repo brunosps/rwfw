@@ -24,6 +24,10 @@ auth:
   invites: true
   email_confirmation: required
   email_change: true
+  # The code of an authenticator app after the first step (`rwfw docs second-factor`). With
+  # `required_roles: [admin]` an admin sets it up before anything else opens.
+  second_factor:
+    enabled: true
   # "Send me a link to sign in". Without password_login, invites sign in by their link.
   # login_link: true
   # login_link_ttl: 900

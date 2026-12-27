@@ -915,6 +915,14 @@ impl SocketCheck {
                     tracing::debug!(target: "rwfw::streams", reason = "signed_out", "socket stopped");
                     return Checked::Stop(Stop::SignedOut);
                 }
+                // A rule began to ask a second factor of the person, who has none.
+                Ok(Some(found))
+                    if crate::auth::admit(found.clone(), state)
+                        .is_err_and(|pending| pending.owes_second_factor()) =>
+                {
+                    tracing::debug!(target: "rwfw::streams", reason = "denied", "socket stopped");
+                    return Checked::Stop(Stop::Denied);
+                }
                 Ok(_) => {}
             }
         }

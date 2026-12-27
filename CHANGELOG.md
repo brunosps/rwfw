@@ -4,6 +4,40 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.37 (2026-12-27)
+
+Two-step sign-in and the confirmation before a sensitive action (R39), and a fix in the scheduler. An app that
+does not turn `auth.second_factor` on only runs `migrate`: see [UPGRADING.md](UPGRADING.md).
+
+### Added
+
+- Two-step sign-in (`auth.second_factor`, off by default; [docs/SECOND_FACTOR.md](docs/SECOND_FACTOR.md)): the
+  code of an authenticator app after any way in, ten recovery codes, and `required_roles` for who has to have
+  it. The pages `/auth/second-factor`, `/auth/second-factor/code` and `/auth/second-factor/setup`, and the mail
+  `auth.second_factor`. (R39)
+- `rwfw_core::auth::Confirmed`, for a handler that wants the person to have confirmed a moment ago that it is
+  them, with `within` and `spend`; the page `/auth/confirm`, `auth.confirm_ttl`, `AppError::ConfirmationRequired`
+  and `rwfw_core::auth::confirm_session`. It does not need two-step sign-in. (R39)
+- `mod_auth::second_factor::reset` and `rwfw auth reset-second-factor`, for the support to let in a person who
+  lost the phone and the codes. (R39)
+- Two migrations of mod-auth, `202612260001` and `202612260002`: columns in `auth_sessions` and `auth_users`,
+  and the tables `auth_second_factors`, `auth_recovery_codes` and `auth_second_factor_events`. (R39)
+- `rwfw_core::auth::create_session_with` and `NewSession`, `CurrentUser::has_second_factor` and
+  `CurrentUser::confirmed_within`, and `AppState::second_factor`. (R39)
+- `rwfw_core::seal`, which encrypts a value of the database with a key made from `RWFW_SECRET_KEY`. (R39)
+- `TestApp::second_factor`. `TestApp::sign_in` gives a session that passed the second step and was confirmed
+  now. (R39)
+- The rate limits `auth.second_factor.ip` and `auth.second_factor.day`. (R39)
+
+### Changed
+
+- A live page whose session has a new value, with the same person signed in, opens its stream again. (R39)
+- The boot stops when `auth_sessions` or `auth_users` does not have the columns of the migration. (R39)
+
+### Fixed
+
+- On Postgres, a round of the scheduler that failed sometimes did not write `failed_at` and `last_error`.
+
 ## 0.1.0-alpha.36 (2026-12-26)
 
 API tokens (R35), and a fix in live validation. An app that does not turn `api_tokens` on changes little: see

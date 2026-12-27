@@ -151,3 +151,69 @@ async fn a_pending_user_listens_where_the_rule_lets_it() {
         .assert_stopped("denied")
         .await;
 }
+
+/// The two halves of a sign-in with a second factor (`docs/SECOND_FACTOR.md`): nobody, for the
+/// rules, even for one that lets a pending user in.
+#[rwfw_macros::test]
+async fn who_owes_the_second_step_listens_as_nobody() {
+    let app = TestApp::builder()
+        .config("auth.second_factor.enabled", true)
+        .config("auth.second_factor.required_roles", vec!["admin"])
+        .boot(build, rwfw_app::run_migrations)
+        .await;
+    // Owes the code: the session has no user, and the page is signed as one without a sign-in.
+    let ana = UserFactory::new()
+        .email("ana@example.com")
+        .create(&app)
+        .await;
+    app.second_factor(ana.id).await;
+    login(&app, "ana@example.com").await;
+    let as_ana = app.channel_token("members.board", &[], Some(ana.id));
+    stopped(&app, &as_ana, "signed_out").await;
+    for (channel, opens) in [
+        ("open.board", true),
+        ("signed.board", false),
+        ("members.board", false),
+    ] {
+        let token = app.channel_token(channel, &[], None);
+        match opens {
+            true => drop(opened(&app, &token).await),
+            false => stopped(&app, &token, "denied").await,
+        }
+    }
+    // Owes the setup: the session has its user.
+    let bia = UserFactory::new()
+        .email("bia@example.com")
+        .create(&app)
+        .await;
+    login(&app, "bia@example.com").await;
+    let token = app.channel_token("members.board", &[], Some(bia.id));
+    let mut open_before = opened(&app, &token).await;
+    rwfw_core::auth::ensure_role(app.db(), "admin", "")
+        .await
+        .unwrap();
+    rwfw_core::auth::assign_role(app.db(), bia.id, "admin")
+        .await
+        .unwrap();
+    rwfw_core::streams::recheck_user(&app.state().bus, app.db(), bia.id)
+        .await
+        .unwrap();
+    open_before.assert_refresh().await;
+    open_before.assert_stopped("denied").await;
+    for channel in ["signed.board", "members.board"] {
+        let token = app.channel_token(channel, &[], Some(bia.id));
+        stopped(&app, &token, "denied").await;
+    }
+}
+
+async fn login(app: &TestApp, email: &str) {
+    app.remove_cookie(SESSION_COOKIE);
+    app.post("/auth/login")
+        .form(&[("email", email), ("password", "password")])
+        .await
+        .assert_redirect("/home");
+}
+
+async fn stopped(app: &TestApp, token: &str, why: &str) {
+    app.stream(&[token]).open().await.assert_stopped(why).await;
+}

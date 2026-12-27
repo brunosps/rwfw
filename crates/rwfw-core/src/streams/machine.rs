@@ -231,6 +231,8 @@ pub(crate) fn admitted(
         None => (None, None),
         Some(user) => match crate::auth::admit(user.clone(), state) {
             Ok(admitted) => (Some(user), Some(admitted)),
+            // Nobody at all, where the email's confirmation leaves a person signed in.
+            Err(pending) if pending.owes_second_factor() => (None, None),
             Err(_) => (Some(user), None),
         },
     }

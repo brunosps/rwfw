@@ -26,6 +26,7 @@ mod presence;
 mod request;
 mod response;
 mod schedule;
+mod second_factor;
 mod socket;
 mod sql_guard;
 mod storage;
@@ -65,6 +66,7 @@ pub use response::{Node, TestResponse};
 /// `#[derive(Factory)]`: see [`Factory`].
 pub use rwfw_macros::Factory;
 pub use schedule::{Fired, TestSchedule};
+pub use second_factor::TestAuthenticator;
 pub use socket::{CallError, Closed, Refused, SocketRequest, TestSocket};
 pub use sql_guard::assert_sql_is_bound;
 pub use storage::{PendingFile, StorageOp, Swept, TestFile, TestStorage};
@@ -545,7 +547,9 @@ impl TestApp {
     }
 
     /// Sign `user_id` in: a session in `auth_sessions` and its cookie in the jar. The session
-    /// lasts `auth.session_ttl` seconds, a day when absent.
+    /// lasts `auth.session_ttl` seconds, a day when absent. It passed the second factor, when the
+    /// person has or needs one, and was confirmed now (`rwfw_core::auth::Confirmed`):
+    /// `app.travel(16.minutes())` ends the confirmation.
     #[track_caller]
     pub fn sign_in(&self, user_id: uuid::Uuid) -> impl Future<Output = ()> + '_ {
         let caller = Location::caller();
@@ -558,13 +562,14 @@ impl TestApp {
                 .inner
                 .clock
                 .clone()
-                .scope(crate::auth::create_session(
-                    self.db(),
-                    user_id,
-                    ttl,
-                    None,
-                    None,
-                ))
+                .scope(async {
+                    let mut new = crate::auth::NewSession::by("other");
+                    new.confirmed = true;
+                    let token =
+                        crate::auth::create_session_with(self.db(), user_id, ttl, new).await?;
+                    let passed = crate::auth::renew_session(self.db(), &token, true).await?;
+                    passed.ok_or_else(|| anyhow::anyhow!("the session went away"))
+                })
                 .await
                 .unwrap_or_else(|error| panic!("{caller}: sign_in({user_id}): {error:#}"));
             self.set_cookie(crate::auth::SESSION_COOKIE, &token);

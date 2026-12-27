@@ -25,7 +25,7 @@ use crate::config::ConfirmationOn;
 use crate::entry::{self, Method};
 use crate::forms::ConfirmInput;
 use crate::limits::ConfirmCounted;
-use crate::pages::{self, Again, Asked, HOME, Session};
+use crate::pages::{self, Again, Asked, Confirming, HOME, Session};
 use crate::tokens::{self, Purpose, Token};
 
 const PURPOSES: &[Purpose] = &[Purpose::Signup, Purpose::EmailConfirmation];
@@ -104,7 +104,7 @@ async fn get(
     _on: ConfirmationOn,
     State(state): State<AppState>,
     Path(token): Path<String>,
-    session: Session,
+    Confirming(session): Confirming,
     asked: Asked,
     v: View,
     locale: Locale,
@@ -166,7 +166,7 @@ async fn post(
     State(state): State<AppState>,
     Path(raw): Path<String>,
     ip: ClientIp,
-    session: Session,
+    Confirming(session): Confirming,
     asked: Asked,
     v: View,
     locale: Locale,

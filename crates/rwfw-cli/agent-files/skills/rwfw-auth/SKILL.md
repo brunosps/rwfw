@@ -54,7 +54,16 @@ description: "Work on sign-in, registration, sessions, users, roles and permissi
    - a way in of the app's own creates the session with `mod_auth::entry::enter(&state, &txn, user_id,
      Method::Other("name"))` and `entry::signed_in`, not with `rwfw_core::auth::create_session`.
      `CurrentUser::auth_method` and `authenticated_at` (both `Option`) say how and when the session
-     started, to ask for the password again before a strong action;
+     started;
+   - a sensitive action (money, access, deleting) takes `rwfw_core::auth::Confirmed` in its handler: the
+     person says again that it is them, on `/auth/confirm`, and comes back. In a page with a form of many
+     fields, take it in the GET too, since a refused form comes back empty. Never write a "confirm your
+     password" page of the app's own;
+   - the code of an authenticator app after the sign-in is `auth.second_factor` (off by default; read
+     `rwfw docs second-factor`), with `required_roles`. It covers every way in, the app's own included: never
+     write a TOTP check of the app's own. Someone who lost the phone and the recovery codes is let in with
+     `rwfw auth reset-second-factor`, or `mod_auth::second_factor::reset` on an admin page that takes
+     `Confirmed`;
    - someone without an account who opens one resource is a guest (`auth.guests`, off by default; section
      "Guests" of the auth guide): `mod_auth::guests::invite` gives the grant and mails the link, and only
      the routes marked with `.guests()` see it. Each of those checks a resource, or the answer is a 500.

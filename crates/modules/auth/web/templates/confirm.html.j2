@@ -1,0 +1,38 @@
+{% extends "layouts/auth.html.j2" %}
+{% block title %}{{ t("auth.confirm.title") }}{% endblock %}
+{% block content %}
+{#- A person already signed in says it is them. `asks`: "code" (the account has a second factor),
+    "password", or "sign_in" (it has neither: the button signs out and goes to the login).
+    `email`: the account's; `recovery`: ask for a recovery code; `return_to`: the page that asked. #}
+<div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.confirm.title") }}</h2>
+    <p class="text-sm text-slate-600">{% if asks == "sign_in" %}{{ t("auth.confirm.sign_in") }}{% else %}{{ t("auth.confirm.text") }}{% endif %}</p>
+  </div>
+  <form method="post" action="{{ route('/auth/confirm') }}" data-turbo="false" data-once class="space-y-6">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
+{% if asks == "code" %}
+    {% include "auth/second_factor/_field.html.j2" %}
+{% elif asks == "password" %}
+    <input type="email" autocomplete="username" value="{{ email }}" readonly hidden>
+    <div>
+      <label for="password" class="block text-sm font-medium text-slate-700">{{ t("auth.confirm.password") }}</label>
+      <input id="password" name="password" type="password" autocomplete="current-password"{% if errors.password %} aria-invalid="true" aria-describedby="password_error"{% endif %} class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 shadow-sm transition placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20" required autofocus>
+      {% if errors.password %}<p id="password_error" class="mt-1.5 text-sm text-red-600">{{ errors.password }}</p>{% endif %}
+    </div>
+{% endif %}
+    <button type="submit" data-turbo-submits-with="{{ t('auth.confirm.submitting') }}" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{% if asks == "sign_in" %}{{ t("auth.confirm.sign_in_button") }}{% else %}{{ t("auth.confirm.submit") }}{% endif %}</button>
+  </form>
+{% if asks == "code" %}
+  <p class="text-center text-sm text-slate-600">{% if recovery %}<a href="{{ route('/auth/confirm', return_to=return_to) }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">{{ t("auth.second_factor.field.use_code") }}</a>{% else %}<a href="{{ route('/auth/confirm', recovery=1, return_to=return_to) }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">{{ t("auth.second_factor.field.use_recovery") }}</a>{% endif %}</p>
+{% endif %}
+{% if asks != "sign_in" %}
+  <form method="post" action="{{ route('/auth/logout') }}" data-turbo="false">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <button type="submit" class="w-full rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50">{{ t("auth.second_factor.code.sign_out") }}</button>
+  </form>
+{% endif %}
+</div>
+<script type="module" src="{{ rwfw_asset('once.js') }}"></script>
+{% endblock %}

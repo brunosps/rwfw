@@ -216,6 +216,61 @@ auth:
       submit: "Send me a link"
       back: "Back to sign in"
 
+  second_factor:
+    code:
+      title: "Enter your code"
+      text: "Open your authenticator app and type the 6-digit code for {email}."
+      submitting: "Checking..."
+      submit: "Continue"
+      sign_out: "Sign out"
+    field:
+      code: "6-digit code"
+      code_hint: "From your authenticator app."
+      recovery: "Recovery code"
+      recovery_hint: "One of the codes you saved when you turned this on. Each works once."
+      use_recovery: "Use a recovery code"
+      use_code: "Use the authenticator app"
+    setup:
+      title: "Set up two-step sign-in"
+      text: "When you sign in, you will also type a code from an authenticator app on your phone."
+      required: "Your account has to have this before you can use the app."
+      scan: "Scan this in the authenticator app, or open it on this device."
+      qr: "QR code to scan with an authenticator app"
+      open: "Open in the authenticator app"
+      by_hand: "Can't scan? Type this key in the app"
+      then: "Then type the code the app shows."
+      others: "Turning this on signs out your other devices."
+      submitting: "Turning on..."
+      submit: "Turn on"
+      cancel: "Not now"
+    codes:
+      title: "Save your recovery codes"
+      text: "If you lose your phone, one of these codes signs you in. Each works once, and this page shows them only now."
+      done: "I saved the codes"
+    index:
+      title: "Two-step sign-in"
+      off: "Off. You sign in without a code."
+      on: "On. You sign in with a code from your authenticator app."
+      required: "Your account has to have this. If you turn it off, you set it up again right away."
+      left:
+        one: "You have {count} recovery code left."
+        other: "You have {count} recovery codes left."
+      turn_on: "Set up"
+      change: "To change the phone, turn it off and set it up again."
+      turn_off: "Turn off"
+      new_codes: "Make new recovery codes"
+      submitting: "Checking..."
+      back: "Back"
+
+  confirm:
+    title: "Confirm it's you"
+    text: "The next step needs a confirmation."
+    password: "Password"
+    sign_in: "Sign in again to continue. You come back to the same place."
+    submitting: "Checking..."
+    submit: "Continue"
+    sign_in_button: "Sign in again"
+
   mail:
     link_works_for: "The link works for {works_for}"
     providers_or: " or "
@@ -256,6 +311,33 @@ auth:
       reset_html: "If you did not change it, reset your password now: <a href=\"{url}\">{url}</a>."
       reset_text: "If you did not change it, reset your password now: {url}"
       contact: "If you did not change it, contact the app's administrator now."
+    second_factor:
+      at: "It was on {at}."
+      not_you_html: "If it was not you, reset your password now: <a href=\"{url}\">{url}</a>."
+      not_you_text: "If it was not you, reset your password now: {url}"
+      contact: "If it was not you, contact the app's administrator now."
+      on:
+        title: "Two-step sign-in is on"
+        body: "Your account now asks for a code from an authenticator app when you sign in. Your other devices were signed out."
+      off:
+        title: "Two-step sign-in is off"
+        body: "Your account no longer asks for a code when you sign in. Your other devices were signed out."
+      codes:
+        title: "You have new recovery codes"
+        body: "New recovery codes were made for your account. The old ones no longer work."
+      recovery_used:
+        title: "A recovery code was used"
+        body:
+          one: "One of your recovery codes was used in your account. You have {count} left."
+          other: "One of your recovery codes was used in your account. You have {count} left."
+      failures:
+        title: "Wrong codes in your account"
+        body: "Someone passed the first step of your sign-in and typed 5 wrong codes in a row."
+      released:
+        title: "Two-step sign-in was removed"
+        body: "The app's support removed two-step sign-in from your account, and every device was signed out."
+        new_password: "The password was removed too. To choose a new one, open this link. It works for {works_for}."
+        button: "Set a new password"
     invite:
       subject: "Set your password"
       title: "Set your password"
@@ -374,6 +456,7 @@ auth:
     sso_password_first: "An account already uses this email. Sign in with its password, then use {provider} again."
     sso_ask_admin: "An account already uses this email. Ask an administrator."
     session_failed: "Failed to create session"
+    second_factor_off: "Two-step sign-in is off."
     signed_in_sso: "Signed in with SSO"
 
   limits:
@@ -417,8 +500,16 @@ auth:
       wait: "Too many undo attempts. Try again in {wait}."
       no_wait: "Too many undo attempts."
       unavailable: "Undoing the change is temporarily unavailable. Try again in a moment."
+    second_factor:
+      wait: "Too many codes. Try again in {wait}."
+      no_wait: "Too many codes."
+      unavailable: "Codes can't be checked right now. Try again in a moment."
 
   errors:
+    code_required: "Type the code"
+    wrong_code: "Wrong code. Wait for the next one and try again"
+    used_code: "This code was already used. Wait for the next one and try again"
+    code_unavailable: "Your authenticator can't be checked right now. Use a recovery code, or contact the app's administrator"
     invalid_email: "Invalid email address"
     password_required: "Password is required"
     name_required: "Name is required"

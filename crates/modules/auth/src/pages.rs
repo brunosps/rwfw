@@ -6,8 +6,9 @@ use axum::http::header::{CACHE_CONTROL, REFERRER_POLICY};
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use rwfw_core::app::AppState;
+use rwfw_core::auth::{HalfSession, Owes};
 use rwfw_core::client_ip::ClientIp;
 use rwfw_core::error::AppError;
 use rwfw_core::i18n;
@@ -138,6 +139,60 @@ impl Session {
     }
 }
 
+/// [`Session`] on the pages that confirm an email: in `optional`, whoever has to set a second factor up
+/// confirms the email first, and is signed in there.
+pub(crate) struct Confirming(pub Session);
+
+impl<S: Send + Sync> FromRequestParts<S> for Confirming {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let Session(session) = Session::from_request_parts(parts, state).await?;
+        let half = parts.extensions.get::<HalfSession>();
+        Ok(Confirming(Session(session.or_else(|| {
+            let half = half.filter(|half| half.owes == Owes::Setup)?;
+            let token = rwfw_core::auth::extract_session_token(&parts.headers);
+            Some((half.user.clone(), token))
+        }))))
+    }
+}
+
+/// Who sets a second factor up, or confirms: the person signed in, the one who still has to set one
+/// up included, and the session's token. Who owes the code goes to its page first.
+pub(crate) struct Person {
+    pub user: rwfw_core::auth::CurrentUser,
+    pub token: String,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Person {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let Ok(Asked { path, json }) = Asked::from_request_parts(parts, state).await;
+        let half = parts.extensions.get::<HalfSession>();
+        let user = match (parts.extensions.get::<rwfw_core::auth::CurrentUser>(), half) {
+            (Some(user), _) => user.clone(),
+            (None, Some(half)) if half.owes == Owes::Setup => half.user.clone(),
+            (None, Some(half)) if json => {
+                return Err(error(StatusCode::FORBIDDEN, half.owes.code()));
+            }
+            (None, Some(half)) => return Err(Redirect::to(half.owes.path()).into_response()),
+            (None, None) => {
+                return Err(
+                    match parts.extensions.get::<rwfw_core::auth::PendingUser>() {
+                        Some(pending) => pending.refusal(&path, &parts.headers, json),
+                        None => sign_in_first(json),
+                    },
+                );
+            }
+        };
+        match rwfw_core::auth::extract_session_token(&parts.headers) {
+            Some(token) => Ok(Person { user, token }),
+            None => Err(sign_in_first(json)),
+        }
+    }
+}
+
 /// Nobody is signed in where a session is needed: the login page, or a 401 in JSON.
 pub fn sign_in_first(json: bool) -> Response {
     if json {
@@ -214,6 +269,22 @@ pub(crate) async fn guest_link_sent(
         &[("email", &email)],
     );
     Ok(back.with_success(text))
+}
+
+/// The page that shows the recovery codes, once: it is the answer to the form, and no address has
+/// it.
+pub(crate) fn recovery_codes(
+    v: View,
+    json: bool,
+    codes: &[crate::second_factor::recovery::RecoveryCode],
+    return_to: Option<&str>,
+) -> Response {
+    let codes: Vec<String> = codes.iter().map(|code| code.reveal()).collect();
+    if json {
+        return self::json(StatusCode::OK, json!({ "recovery_codes": codes }));
+    }
+    let context = json!({ "codes": codes, "return_to": return_to.unwrap_or(HOME) });
+    v.render("auth/second_factor/codes", context)
 }
 
 /// The session cookie of a session just made, on `response`.

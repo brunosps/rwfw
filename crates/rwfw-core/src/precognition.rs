@@ -180,6 +180,8 @@ fn reached_the_handler(response: &Response) -> bool {
             .is_some_and(|location| {
                 location.starts_with("/auth/login")
                     || location.starts_with(crate::auth::PENDING_PATH)
+                    || location.starts_with(crate::auth::CONFIRM_PATH)
+                    || location.starts_with("/auth/second-factor")
             })
 }
 

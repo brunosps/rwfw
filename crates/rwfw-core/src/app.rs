@@ -45,6 +45,8 @@ pub struct AppState {
     role: crate::config::Role,
     /// `auth.email_confirmation`, read at the boot.
     email_confirmation: crate::auth::EmailConfirmation,
+    /// `auth.second_factor` and `auth.confirm_ttl`, read at the boot.
+    second_factor: crate::auth::SecondFactorRules,
     /// What runs once when the worker starts ([`RwfwApp::on_worker`]).
     on_worker: Arc<Vec<WorkerHook>>,
     /// The cache (`docs/CACHE.md`).
@@ -140,6 +142,12 @@ impl AppState {
     /// `auth.email_confirmation`: what a user without a confirmed email may do.
     pub fn email_confirmation(&self) -> crate::auth::EmailConfirmation {
         self.email_confirmation
+    }
+
+    /// `auth.second_factor`: who has to have a second factor, and how long a confirmation is
+    /// worth.
+    pub fn second_factor(&self) -> &crate::auth::SecondFactorRules {
+        &self.second_factor
     }
 
     pub(crate) fn worker_hooks(&self) -> &[WorkerHook] {
@@ -491,6 +499,13 @@ impl RwfwApp {
                 "auth.email_confirmation is {}, and the app has no module `auth` to confirm the \
                  emails: register mod-auth or set it to off",
                 email_confirmation.as_str()
+            );
+        }
+        let second_factor = self.config.second_factor()?;
+        if second_factor.enabled() && !self.modules.iter().any(|module| module.name() == "auth") {
+            anyhow::bail!(
+                "auth.second_factor.enabled is true, and the app has no module `auth` to ask for \
+                 the codes: register mod-auth or set it to false"
             );
         }
         // As the login: the runtime role and its grants. Then the app's pools act as the role,
@@ -973,6 +988,7 @@ impl RwfwApp {
             services: Arc::new(self.services),
             role,
             email_confirmation,
+            second_factor,
             on_worker: Arc::new(self.on_worker),
             cache,
             limits: limiter,

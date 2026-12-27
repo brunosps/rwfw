@@ -76,11 +76,27 @@ pub struct AuthConfig {
     /// Where the links in the mails point, for an app with a front of its own.
     #[serde(default)]
     pub links: Links,
+    /// The code of an authenticator app after the first step (R39). The core reads who has to have
+    /// one (`required_roles`) and `auth.confirm_ttl` (`AppConfig::second_factor`).
+    #[serde(default)]
+    pub second_factor: SecondFactor,
     /// `auth.email_confirmation`, as the core reads it.
     #[serde(skip)]
     pub email_confirmation: EmailConfirmation,
     #[serde(default)]
     pub oidc: OidcConfig,
+}
+
+/// `auth.second_factor`, as mod-auth reads it.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[non_exhaustive]
+pub struct SecondFactor {
+    /// People may turn it on. Off, who has one still gives the code.
+    #[serde(default)]
+    pub enabled: bool,
+    /// The name the authenticator shows. The app's title when absent.
+    #[serde(default)]
+    pub issuer: Option<String>,
 }
 
 /// `auth.links`: a path that starts with `/` (after `app.url`) or an `https://` URL, with
@@ -319,6 +335,18 @@ impl AuthConfig {
                  app's own mails are made with it"
             );
         }
+        // The secrets of the authenticators are encrypted with a key made from it.
+        let weak = |secret: Vec<u8>| secret.len() < rwfw_core::seal::LEAST_SECRET;
+        if auth.second_factor.enabled
+            && !matches!(config.env().as_str(), "development" | "test")
+            && config.secret_key().is_none_or(weak)
+        {
+            anyhow::bail!(
+                "auth.second_factor needs RWFW_SECRET_KEY with {} characters or more outside \
+                 development and test: the secrets of the authenticators are encrypted with it",
+                rwfw_core::seal::LEAST_SECRET
+            );
+        }
         Ok(())
     }
 
@@ -482,7 +510,23 @@ pub fn account_exists_on(config: &AppConfig) -> bool {
 /// `when` of the job `auth.link_request`: a feature whose requests go by the worker.
 pub fn any_mail_on(config: &AppConfig) -> bool {
     let auth = AuthConfig::from_config(config);
-    auth.password_reset || auth.login_link || auth.confirmation_on() || auth.email_change
+    auth.password_reset
+        || auth.login_link
+        || auth.confirmation_on()
+        || auth.email_change
+        || second_factor_mail_on(config)
+}
+
+/// `when` of `auth.second_factor`: on in an app that sends mail. One that sends none has the second
+/// factor without the notices. With `enabled: false`, whoever has one still gets them, where mod-auth
+/// sends mail.
+pub fn second_factor_mail_on(config: &AppConfig) -> bool {
+    let auth = AuthConfig::from_config(config);
+    auth.sends_mail()
+        || (auth.second_factor.enabled
+            && config
+                .module_config::<serde_json::Value>("mail.transports")
+                .is_ok_and(|transports| !transports.is_null()))
 }
 
 impl Default for AuthConfig {
@@ -508,6 +552,7 @@ impl Default for AuthConfig {
             guest_links_per_email: default_guest_links_per_email(),
             guest_links_per_inviter: default_guest_links_per_inviter(),
             links: Links::default(),
+            second_factor: SecondFactor::default(),
             email_confirmation: EmailConfirmation::Off,
             oidc: OidcConfig::default(),
         }

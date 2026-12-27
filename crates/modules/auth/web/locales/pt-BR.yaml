@@ -215,6 +215,61 @@ auth:
       submit: "Enviar o link"
       back: "Voltar para o login"
 
+  second_factor:
+    code:
+      title: "Digite o código"
+      text: "Abra o aplicativo autenticador e digite o código de 6 números de {email}."
+      submitting: "Conferindo..."
+      submit: "Continuar"
+      sign_out: "Sair"
+    field:
+      code: "Código de 6 números"
+      code_hint: "Está no seu aplicativo autenticador."
+      recovery: "Código de recuperação"
+      recovery_hint: "Um dos códigos que você guardou ao ativar. Cada um funciona uma vez só."
+      use_recovery: "Usar um código de recuperação"
+      use_code: "Usar o aplicativo autenticador"
+    setup:
+      title: "Ative o login em duas etapas"
+      text: "Ao entrar, você também vai digitar um código de um aplicativo autenticador no seu celular."
+      required: "Sua conta precisa disso para você usar o app."
+      scan: "Leia este código com o aplicativo autenticador, ou abra nele por aqui."
+      qr: "Código QR para ler com o aplicativo autenticador"
+      open: "Abrir no aplicativo autenticador"
+      by_hand: "Não consegue ler? Digite esta chave no aplicativo"
+      then: "Depois, digite o código que o aplicativo mostrar."
+      others: "Ao ativar, seus outros aparelhos são desconectados."
+      submitting: "Ativando..."
+      submit: "Ativar"
+      cancel: "Agora não"
+    codes:
+      title: "Guarde seus códigos de recuperação"
+      text: "Se você perder o celular, um destes códigos deixa você entrar. Cada um funciona uma vez só, e esta página só aparece agora."
+      done: "Já guardei os códigos"
+    index:
+      title: "Login em duas etapas"
+      off: "Desativado. Você entra sem código."
+      on: "Ativado. Você entra com um código do aplicativo autenticador."
+      required: "Sua conta precisa disso. Se você desativar, terá que configurar de novo em seguida."
+      left:
+        one: "Resta {count} código de recuperação."
+        other: "Restam {count} códigos de recuperação."
+      turn_on: "Configurar"
+      change: "Para trocar de celular, desative e configure de novo."
+      turn_off: "Desativar"
+      new_codes: "Criar novos códigos de recuperação"
+      submitting: "Conferindo..."
+      back: "Voltar"
+
+  confirm:
+    title: "Confirme que é você"
+    text: "O próximo passo precisa de uma confirmação."
+    password: "Senha"
+    sign_in: "Entre de novo para continuar. Você volta para o mesmo lugar."
+    submitting: "Conferindo..."
+    submit: "Continuar"
+    sign_in_button: "Entrar de novo"
+
   mail:
     link_works_for: "O link vale por {works_for}"
     providers_or: " ou "
@@ -255,6 +310,33 @@ auth:
       reset_html: "Se não foi você, redefina sua senha agora: <a href=\"{url}\">{url}</a>."
       reset_text: "Se não foi você, redefina sua senha agora: {url}"
       contact: "Se não foi você, fale agora com o administrador do app."
+    second_factor:
+      at: "Foi em {at}."
+      not_you_html: "Se não foi você, redefina sua senha agora: <a href=\"{url}\">{url}</a>."
+      not_you_text: "Se não foi você, redefina sua senha agora: {url}"
+      contact: "Se não foi você, fale agora com o administrador do app."
+      on:
+        title: "O login em duas etapas está ativado"
+        body: "Sua conta agora pede um código do aplicativo autenticador na hora de entrar. Seus outros aparelhos foram desconectados."
+      off:
+        title: "O login em duas etapas foi desativado"
+        body: "Sua conta não pede mais um código na hora de entrar. Seus outros aparelhos foram desconectados."
+      codes:
+        title: "Você tem novos códigos de recuperação"
+        body: "Novos códigos de recuperação foram criados para sua conta. Os antigos não funcionam mais."
+      recovery_used:
+        title: "Um código de recuperação foi usado"
+        body:
+          one: "Um dos seus códigos de recuperação foi usado na sua conta. Resta {count}."
+          other: "Um dos seus códigos de recuperação foi usado na sua conta. Restam {count}."
+      failures:
+        title: "Códigos errados na sua conta"
+        body: "Alguém passou pela primeira etapa do seu login e digitou 5 códigos errados seguidos."
+      released:
+        title: "O login em duas etapas foi retirado"
+        body: "O suporte do app retirou o login em duas etapas da sua conta, e todos os aparelhos foram desconectados."
+        new_password: "A senha também foi removida. Para escolher uma nova, abra este link. Ele vale por {works_for}."
+        button: "Criar uma senha nova"
     invite:
       subject: "Crie sua senha"
       title: "Crie sua senha"
@@ -373,6 +455,7 @@ auth:
     sso_password_first: "Já existe uma conta com este e-mail. Entre com a senha dela e depois use {provider} de novo."
     sso_ask_admin: "Já existe uma conta com este e-mail. Fale com um administrador."
     session_failed: "Não foi possível abrir a sessão"
+    second_factor_off: "O login em duas etapas foi desativado."
     signed_in_sso: "Você entrou com SSO"
 
   limits:
@@ -416,8 +499,16 @@ auth:
       wait: "Muitas tentativas de desfazer a troca. Tente de novo em {wait}."
       no_wait: "Muitas tentativas de desfazer a troca."
       unavailable: "A opção de desfazer a troca está temporariamente indisponível. Tente de novo em instantes."
+    second_factor:
+      wait: "Muitos códigos. Tente de novo em {wait}."
+      no_wait: "Muitos códigos."
+      unavailable: "Não é possível conferir códigos agora. Tente de novo em instantes."
 
   errors:
+    code_required: "Digite o código"
+    wrong_code: "Código errado. Espere o próximo e tente de novo"
+    used_code: "Este código já foi usado. Espere o próximo e tente de novo"
+    code_unavailable: "Não é possível conferir seu autenticador agora. Use um código de recuperação ou fale com o administrador do app"
     invalid_email: "Endereço de e-mail inválido"
     password_required: "Informe a senha"
     name_required: "Informe o nome"

@@ -1218,6 +1218,10 @@ auth:
   # login_link_ttl: 900
   # A guest opens one resource by a link in an email (`rwfw docs auth`, "Guests").
   # guests: true
+  # The code of an authenticator app after the first step (`rwfw docs second-factor`).
+  # second_factor:
+  #   enabled: true
+  #   required_roles: [admin]
   sso: true
   oidc:
     redirect_base_url: "http://localhost:3000"
@@ -1487,7 +1491,8 @@ fn main() -> anyhow::Result<()> {
         .with_override("auth.login_link", false)?
         .with_override("auth.guests", false)?
         .with_override("auth.email_confirmation", "off")?
-        .with_override("auth.email_change", false)?;
+        .with_override("auth.email_change", false)?
+        .with_override("auth.second_factor.enabled", false)?;
     rwfw_core::logging::init_default();
 
     // Apply migrations (creates the SQLite file on first run) before the window.
@@ -1580,6 +1585,10 @@ auth:
   # login_link_ttl: 900
   # A guest opens one resource by a link in an email (`rwfw docs auth`, "Guests").
   # guests: true
+  # The code of an authenticator app after the first step (`rwfw docs second-factor`).
+  # second_factor:
+  #   enabled: true
+  #   required_roles: [admin]
   sso: true
   oidc:
     redirect_base_url: "http://localhost:8080"

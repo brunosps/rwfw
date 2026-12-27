@@ -141,7 +141,12 @@ gets the 401.
 ## The page that manages them
 
 Only a person with a live session creates, rotates, revokes and keeps. A `CurrentUser` the code built has no
-session and is refused (403 `session_required`). No new sign-in is asked and no mail goes out.
+session and is refused (403 `session_required`). No new sign-in is asked and no mail goes out: to ask for the
+password or the code first, put `Confirmed` in the handler
+([SECOND_FACTOR.md](SECOND_FACTOR.md#the-confirmation-before-a-sensitive-action)).
+
+A token does not go through two-step sign-in. Whoever turns it on keeps the personal ones they had, and the
+support's release stops them.
 
 ```rust
 // The tokens of a project, for whoever may do the action given.

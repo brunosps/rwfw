@@ -322,7 +322,7 @@ CREATE TABLE auth_users (id UUID PRIMARY KEY, name VARCHAR(255) NOT NULL,
     email VARCHAR(255) NOT NULL UNIQUE, password_hash VARCHAR(255),
     created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL,
     email_verified_at TIMESTAMPTZ,
-    credentials_changed_at TIMESTAMPTZ);
+    credentials_changed_at TIMESTAMPTZ, second_factor_at TIMESTAMPTZ);
 CREATE TABLE auth_roles (id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name VARCHAR(255) NOT NULL UNIQUE, description TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
@@ -336,7 +336,8 @@ CREATE TABLE auth_role_permissions (role_id UUID NOT NULL, permission_id UUID NO
 CREATE TABLE auth_sessions (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id UUID NOT NULL,
     token TEXT NOT NULL UNIQUE, expires_at TIMESTAMPTZ NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), oidc_provider TEXT, id_token TEXT,
-    auth_method TEXT, authenticated_at TIMESTAMPTZ);
+    auth_method TEXT, authenticated_at TIMESTAMPTZ, second_factor_at TIMESTAMPTZ,
+    confirmed_at TIMESTAMPTZ);
 CREATE TABLE ak_orgs (id BIGINT PRIMARY KEY);
 CREATE TABLE ak_projects (id BIGINT PRIMARY KEY, tenant_id TEXT,
     archived BOOLEAN NOT NULL DEFAULT FALSE, created_by UUID);
@@ -357,7 +358,7 @@ const SQLITE: &str = "
 CREATE TABLE auth_users (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
     email TEXT NOT NULL UNIQUE, password_hash TEXT, created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL, email_verified_at TEXT,
-    credentials_changed_at TEXT);
+    credentials_changed_at TEXT, second_factor_at TEXT);
 CREATE TABLE auth_roles (id TEXT PRIMARY KEY NOT NULL DEFAULT (lower(hex(randomblob(16)))),
     name TEXT NOT NULL UNIQUE, description TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -375,7 +376,8 @@ CREATE TABLE auth_role_permissions (role_id TEXT NOT NULL, permission_id TEXT NO
 CREATE TABLE auth_sessions (id TEXT PRIMARY KEY NOT NULL DEFAULT (lower(hex(randomblob(16)))),
     user_id TEXT NOT NULL, token TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-    oidc_provider TEXT, id_token TEXT, auth_method TEXT, authenticated_at TEXT);
+    oidc_provider TEXT, id_token TEXT, auth_method TEXT, authenticated_at TEXT,
+    second_factor_at TEXT, confirmed_at TEXT);
 CREATE TABLE ak_orgs (id INTEGER PRIMARY KEY);
 CREATE TABLE ak_projects (id INTEGER PRIMARY KEY, tenant_id TEXT,
     archived BOOLEAN NOT NULL DEFAULT 0, created_by TEXT);

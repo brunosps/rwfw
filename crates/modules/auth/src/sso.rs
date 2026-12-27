@@ -6,7 +6,7 @@
 
 use axum::http::HeaderMap;
 use rwfw_core::app::AppState;
-use rwfw_core::auth::email_key;
+use rwfw_core::auth::{PASSED_SECOND_FACTOR, email_key};
 use rwfw_core::i18n::{self, Locale};
 use rwfw_core::jobs::JobConnection;
 use rwfw_core::sql::{Sql, sql};
@@ -226,6 +226,16 @@ pub async fn resolve(
         return Ok(Outcome::Refused(Refusal::UsualMethod));
     }
     let here = signed_in(&txn, session).await? == Some(account.id);
+    // A new way in to an account with a second factor waits for a session that gave the code: it
+    // would outlive the authenticator.
+    if !here && crate::second_factor::is_on(&txn, account.id).await? {
+        return Ok(Outcome::Refused(
+            match password_login && account.has_password() {
+                true => Refusal::PasswordFirst,
+                false => Refusal::UsualMethod,
+            },
+        ));
+    }
     let marks = if !identity.email_verified {
         if !here {
             return Ok(Outcome::Refused(Refusal::UsualMethod));
@@ -254,11 +264,14 @@ async fn signed_in(db: &impl ConnectionTrait, token: Option<&str>) -> Result<Opt
         return Ok(None);
     };
     let (hash, now) = (rwfw_core::auth::session_token_hash(token), Sql::now());
-    sql!("SELECT user_id FROM auth_sessions WHERE token = {hash} AND expires_at > {now}")
-        .optional(db)
-        .await?
-        .map(|row| row.try_get("", "user_id"))
-        .transpose()
+    sql!(
+        "SELECT user_id FROM auth_sessions WHERE token = {hash} AND expires_at > {now} \
+         AND {PASSED_SECOND_FACTOR:raw}"
+    )
+    .optional(db)
+    .await?
+    .map(|row| row.try_get("", "user_id"))
+    .transpose()
 }
 
 /// The session of a resolved identity, with the account locked: `None` when the identity went away

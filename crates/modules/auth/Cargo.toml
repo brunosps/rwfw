@@ -12,9 +12,9 @@ categories.workspace = true
 description = "Auth module of RWFW: email and password sign-in, registration and OIDC single sign-on."
 
 [dependencies]
-rwfw-core = { path = "../../rwfw-core", version = "=0.1.0-alpha.36", default-features = false }
-rwfw-shared = { path = "../../rwfw-shared", version = "=0.1.0-alpha.36" }
-rwfw-macros = { path = "../../rwfw-macros", version = "=0.1.0-alpha.36" }
+rwfw-core = { path = "../../rwfw-core", version = "=0.1.0-alpha.37", default-features = false }
+rwfw-shared = { path = "../../rwfw-shared", version = "=0.1.0-alpha.37" }
+rwfw-macros = { path = "../../rwfw-macros", version = "=0.1.0-alpha.37" }
 axum = { workspace = true }
 axum-extra = { workspace = true }
 async-trait = { workspace = true }
@@ -29,6 +29,12 @@ anyhow = { workspace = true }
 config = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
+thiserror = { workspace = true }
+ring = { workspace = true }
+# The base 32 of an authenticator's secret; already in the tree.
+data-encoding = "2"
+# The QR of the authenticator (R39): only its squares, the page draws the SVG.
+qrcode = { version = "0.15", default-features = false }
 validator = { version = "0.20", features = ["derive"] }
 openidconnect = { version = "4.0.1", optional = true }
 

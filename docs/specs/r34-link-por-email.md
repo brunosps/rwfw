@@ -89,7 +89,7 @@ Escolhas do agente, com o motivo. Cada uma pode mudar antes da publicação.
 - **A senha nova pelo link de redefinição apaga também a ligação de SSO que o provedor não confirmou**, mesmo em conta
   já confirmada (decisão do Bruno em 25/12, na alpha.35). A escolha 9 do R22a só fazia isso quando a conta ganhava a
   marca. Só pesa em app com `require_verified_email: false`: quem usava o provedor o liga de novo, entrando com a senha.
-- **O portão do app** (recusar uma conta bloqueada em toda porta) ficou para o R39: nenhum app usa hoje.
+- **O portão do app** (recusar uma conta bloqueada em toda porta) ficou de fora: nenhum app usa hoje.
 - **O quarto convite em 24 horas para a mesma conta dá erro**, também nos apps com senha.
 - **Limites:** os números da tabela da parte 1, 10 convites por dia por caixa e 200 por quem convida, e a concessão de
   até 365 dias.
@@ -361,7 +361,7 @@ Dentro dele, quando há um convidado:
 ## Fora do R34
 
 - O código numérico, a opção de exigir o mesmo navegador e o login por link em conta só de SSO.
-- Um portão do app que recusa a entrada de uma conta: nenhum app usa hoje. Entra no `enter`, com o R39.
+- Um portão do app que recusa a entrada de uma conta: nenhum app usa hoje. Tem linha própria no ROADMAP, em espera.
 - O app abrir o acesso do convidado sem o e-mail (`guests::open`), e a concessão num tipo do meio da cadeia.
 - O convidado em canais, streams, sockets e jobs, e o convidado que vira conta.
 - A trilha de auditoria do framework, a CLI de concessões e o painel.

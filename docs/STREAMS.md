@@ -428,7 +428,7 @@ again:
 |---|---|---|
 | `invalid` | a token out of shape, an unknown pattern, a refused origin | stays closed until the tokens change; `console.error` |
 | `invalid` with `"key":true` | a token signed with another key (the secret changed, a restart without one) | refreshes the page, once a tab in 10 minutes, and opens with the new tokens |
-| `signed_out` | the `u` is not the session's (logout, expiry, another account) | opens again when a token's `u` changes |
+| `signed_out` | the `u` is not the session's (logout, expiry, another account) | opens again when the page comes back with new tokens: signed in as another person, or as the same one by a session that has a new value |
 | `denied` | the rule says no | opens again when the person navigates to other tokens, not on the stream's own refresh |
 | `full` | a slot or the rate (`retry`: 60 to 300 s) | tries again after `retry`, or when the tab comes back |
 | `renew` | the lifetime, the shutdown, a rule that could not decide at the opening (`retry`) | opens again with `r=retry` after `retry` |
@@ -484,7 +484,8 @@ A check that says no sends the refresh and then `signed_out` or `denied`.
 A check that cannot decide (the database is down, a rule's error) keeps the stream and tries again
 in 30 s; `rules::can_on` denies instead, and the page opens again when the person navigates. A
 pending user listens where the rule lets them: `rules::anyone` and a rule that reads `l.signed_in()`
-do, `rules::authenticated` does not.
+do, `rules::authenticated` does not. Whoever owes the second step ([SECOND_FACTOR.md](SECOND_FACTOR.md)) is
+nobody here, and only `rules::anyone` lets them in.
 
 ## Outside the browser: `streams::Data`
 

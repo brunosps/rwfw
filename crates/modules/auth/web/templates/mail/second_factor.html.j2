@@ -1,0 +1,12 @@
+{% extends "rwfw/mail/layout.html.j2" %}
+{% block content %}
+{#- `notice`: "on", "off", "codes", "recovery_used", "failures" or "released"; `title` and `body` are
+    its text. `link`: to a new password, when the support removed the old one. #}
+<h1>{{ title }}</h1>
+<p>{{ body }} {{ t("auth.mail.second_factor.at", at=at) }}</p>
+{% if link %}
+<p>{{ t("auth.mail.second_factor.released.new_password", works_for=works_for) }}</p>
+<p><a class="button" href="{{ absolute_url(link) }}">{{ t("auth.mail.second_factor.released.button") }}</a></p>
+{% endif %}
+<p>{% if reset %}{{ t("auth.mail.second_factor.not_you_html", url=route('/auth/password/forgot')) }}{% else %}{{ t("auth.mail.second_factor.contact") }}{% endif %}</p>
+{% endblock %}

@@ -170,6 +170,82 @@ async fn confirm_email_keeps_the_only_way_in_and_confirms_it(app: TestApp) {
     assert!(identities[0].email_verified);
 }
 
+async fn two_steps() -> TestApp {
+    boot_with(
+        TestApp::builder()
+            .config("auth.second_factor.enabled", true)
+            .config("auth.password_reset", true),
+    )
+    .await
+}
+
+#[rwfw_macros::test(app = two_steps)]
+async fn reset_second_factor_lets_the_person_in(app: TestApp) {
+    let user = UserFactory::new().email(EMAIL).create(&app).await;
+    let reset = async |more: &[&str]| {
+        let mut args = vec!["auth:reset-second-factor", "ANA@example.com"];
+        args.extend(more);
+        command(&app, &args).await
+    };
+    let who = ["--by", "bruno", "--reason", "lost the phone"];
+    let off = reset(&who).await.unwrap_err();
+    assert!(off.contains("a***@example.com"), "{off}");
+    app.second_factor(user.id).await;
+    app.sign_in(user.id).await;
+    // Without who or why, nothing happens.
+    for missing in [&who[..2], &who[2..], &["--by", "bruno", "--reason", " "]] {
+        reset(missing).await.unwrap_err();
+    }
+    app.assert_database_count("auth_second_factors", 1).await;
+
+    let printed = reset(&who).await.unwrap();
+    assert_eq!(
+        printed,
+        "Took the second factor of a***@example.com out; its sessions and API tokens stopped. Its \
+         password stopped working, and the mail has the link to a new one.\n"
+    );
+    for table in [
+        "auth_second_factors",
+        "auth_recovery_codes",
+        "auth_sessions",
+    ] {
+        app.assert_database_count(table, 0).await;
+    }
+    app.jobs().drain().await.assert_all_completed();
+    let mail = app.mail().last_to(EMAIL);
+    assert!(mail.link_containing("/auth/password/reset/").is_some());
+}
+
+/// The change of email has the page of a new password, and nobody to send another link to it.
+async fn two_steps_alone() -> TestApp {
+    boot_with(
+        TestApp::builder()
+            .config("auth.second_factor.enabled", true)
+            .config("auth.email_change", true),
+    )
+    .await
+}
+
+/// An app that sends no link to a new password has to say that the old one stays.
+#[rwfw_macros::test(app = two_steps_alone)]
+async fn reset_second_factor_without_the_page_of_a_password(app: TestApp) {
+    let user = UserFactory::new().email(EMAIL).create(&app).await;
+    app.second_factor(user.id).await;
+    let who = ["--by", "bruno", "--reason", "lost the phone"];
+    let args = [&["auth:reset-second-factor", EMAIL][..], &who].concat();
+    let refused = command(&app, &args).await.unwrap_err();
+    assert!(refused.contains("--keep-password"), "{refused}");
+    app.assert_database_count("auth_second_factors", 1).await;
+    command(&app, &[&args[..], &["--keep-password"]].concat())
+        .await
+        .unwrap();
+    app.assert_database_count("auth_second_factors", 0).await;
+    app.post("/auth/login")
+        .form(&[("email", EMAIL), ("password", "password")])
+        .await
+        .assert_redirect("/home");
+}
+
 #[rwfw_macros::test]
 async fn the_boot_counts_the_accounts_the_confirmation_leaves_out(app: TestApp) {
     // Two with a password and no mark, one of them with a live link; one SSO-only account whose
