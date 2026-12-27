@@ -218,6 +218,12 @@ Avisos enviados:
 | 26/12/2026 | alpha.36 | `brunosps-neodrive` | alpha.36 no ar; os passos de cada versão desde a que o app usa; o token de aparelho fica no app |
 | 26/12/2026 | alpha.36 | `brunosps-vizzita` | alpha.36 no ar, só para informação; o NestJS fica |
 | 26/12/2026 | alpha.36 | clia-studio, TripHost e Coffrebox (sessões) | alpha.36 no ar; o studio pode copiar as chaves dele com o mesmo id e o mesmo hash; o conserto da validação ao vivo vale para o TripHost |
+| 27/12/2026 | alpha.37 | `brunosps-clia-wks` | alpha.37 no ar, sem pressa; `migrate` (duas migrações do mod-auth); as duas etapas vêm desligadas |
+| 27/12/2026 | alpha.37 | `brunosps-coffrebox` | alpha.37 no ar, sem pressa; as duas etapas próprias do app continuam |
+| 27/12/2026 | alpha.37 | `brunosps-lettrebox` | alpha.37 no ar, sem pressa; os mesmos passos |
+| 27/12/2026 | alpha.37 | `brunosps-neodrive` | alpha.37 no ar, sem pressa; o passo a mais é o `migrate` |
+| 27/12/2026 | alpha.37 | `brunosps-vizzita` | alpha.37 no ar, só para informação; o NestJS fica |
+| 27/12/2026 | alpha.37 | clia-studio, TripHost, NeoDrive e Coffrebox (sessões) | alpha.37 no ar, sem pressa; o TripHost recebeu o uso do `Confirmed` no envio, a liberação pelo suporte e a troca das páginas |
 
 ## Ordem
 
