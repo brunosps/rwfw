@@ -15,12 +15,12 @@ Status: ⬜ a fazer · 🟨 em andamento · ✅ pronto · ⏸️ adiado
    que todo app já tem (a linha do Solid Queue/Cache/Cable do Rails 8). Barramento com driver em memória
    para dev, SQLite e desktop; a fila usa a mesma tabela no SQLite (R19). Redis fica como driver opcional
    para depois.
-3. **O padrão é o app fazer o seu (regra de 26/12/2026, combinada com os apps).** Entra no framework só o que dois
-   apps precisam, com nome e data, ou o que não dá para fazer de fora. Login, sessão e cifra podem entrar com um app
-   só, no tamanho mínimo: a tela, o texto, o papel e o fluxo ficam no app. Conserto de defeito ou de segurança no que
-   já existe entra sempre. Nenhum app é obrigado a trocar o que tem, nem a subir de versão por uma peça nova. Um
-   pedido diz o caso mínimo, quem usa, para quando, e o que impede de fazer no app. A spec oferece primeiro a versão
-   pequena.
+3. **Ideia nova: o padrão é o app fazer o seu (regra de 26/12/2026, combinada com os apps; desde 27/12/2026 não vale
+   para os itens que já estão neste roadmap).** Fora do roadmap, entra no framework só o que dois apps precisam, com
+   nome e data, ou o que não dá para fazer de fora. Login, sessão e cifra podem entrar com um app só, no tamanho
+   mínimo: a tela, o texto, o papel e o fluxo ficam no app. Conserto de defeito ou de segurança no que já existe entra
+   sempre. Nenhum app é obrigado a trocar o que tem, nem a subir de versão por uma peça nova. Um pedido diz o caso
+   mínimo, quem usa, para quando, e o que impede de fazer no app. A spec oferece primeiro a versão pequena.
 4. **Quebra com guia.** Pode quebrar entre alphas; toda quebra entra no `UPGRADING.md` com o que trocar, e
    cada app sobe de tag quando quiser. Quando for barato, a API velha fica uma alpha como `#[deprecated]`.
 5. **Um item por vez, sem pressa.** Spec → código → testes → doc → tag.
@@ -470,10 +470,10 @@ ganhou um device de mentira. O guia é `rwfw docs sockets`.
 | R26 | Notificações: e-mail e banco (sininho ao vivo), opt-out e canal do app | R19, R22, R23, R24 | ✅ | [r26-notificacoes](specs/r26-notificacoes.md) |
 | R27 | Storage local/S3 com URLs assinadas e upload multipart | — | ✅ | [r27-storage](specs/r27-storage.md) |
 | R28 | Chains e batches de jobs | R19 | ✅ | [r28-chains-batches](specs/r28-chains-batches.md) |
-| R29 | Workflows duráveis (`#[workflow]`, `run.step`, `run.sleep`) | R19, R20 | ⏸️ | — |
-| R30 | Painel de filas em `/admin/queues` | R19, R28, R29 | ⏸️ | — |
-| R31 | Feature flags no Postgres | R21 | ⏸️ | — |
-| R32 | OpenTelemetry (requests, queries, jobs), com a contagem de queries por requisição nos testes e em dev | R19 | ⏸️ | — |
+| R29 | Workflows duráveis (`#[workflow]`, `run.step`, `run.sleep`) | R19, R20 | ⬜ | — |
+| R30 | Painel de filas em `/admin/queues` | R19, R28 | ⬜ | — |
+| R31 | Feature flags no Postgres | R21 | ⬜ | — |
+| R32 | OpenTelemetry (requests, queries, jobs), com a contagem de queries por requisição nos testes e em dev | R19 | ⬜ | — |
 | R37 | O flash e os erros do formulário sobrevivem ao refresh de um stream: hoje somem quando o stream recarrega a página logo depois de um redirect (no boot, numa reconexão do bus, num gap) | R23 | ✅ | [r28-chains-batches](specs/r28-chains-batches.md) |
 
 O R26 ficou pronto e saiu na 0.1.0-alpha.28 em 21/12/2026. Uma notificação é uma struct com `#[notification]` no
@@ -529,8 +529,16 @@ Na mesma alpha também saíram:
 - o R38 corre em paralelo ao R33;
 - o R39 vem depois do R35.
 
-**Fila em espera (decisão de 26/12/2026):** R29, R30, R31, R32 e R36 esperam um app pedir com data, pela regra do
-princípio 3. Os apps foram consultados, e nenhum precisa deles agora. Depois do R39, o framework só recebe consertos.
+**Fila reaberta (decisão de 27/12/2026):** R29, R30, R31, R32 e R36 voltam para a fila, com o bloqueio de conta, que
+virou o R40. O objetivo é terminar o roadmap. Pedido ou defeito que trave um app passa na frente. A ordem, dos mais
+usados para os menos:
+
+1. R40 (bloquear uma conta) e R30 (painel das filas: o que falhou ou morreu, com o erro e o botão de repetir).
+2. R32 (contagem de queries e rastreio) e R31 (chave geral, mudada por comando; por usuário, papel ou percentual fica
+   fora até um app pedir).
+3. R36 (SSO por organização).
+4. R29 na versão pequena: cada passo gravado, retomada depois de uma queda e espera até uma data. Esperar um
+   acontecimento fica fora.
 
 **Correção pequena, feita na alpha.37:** no Postgres, uma rodada do agendador que falha às vezes não grava `failed_at`
 nem `last_error`. O `?` em `Scheduler::round` descarta a transação, o rollback termina depois, e o `fail`, que usa
@@ -545,10 +553,10 @@ log. O conserto foi esperar o rollback antes de gravar a falha, e avisar quando 
 | R33 | Autorização por recurso: papel por tenant ou por recurso (um projeto, por exemplo), além dos papéis globais, declarado sobre a tabela do app; um "principal" (o usuário agora, o token no R35) que o handler, o `#[input]`, os canais, os jobs e os templates checam | R17 | ✅ | [spec](specs/r33-autorizacao-por-recurso.md) |
 | R34 | Link mágico por e-mail: login sem senha, uso único, validade curta, só o hash guardado, limite por e-mail e por IP; serve ao convidado de fora. Parte 1 (login por link e convite sem senha) na alpha.34; parte 2 (convidado) na alpha.35 | R21, R22, R33 | ✅ | [spec](specs/r34-link-por-email.md) |
 | R35 | Tokens de API com escopo: Bearer por tenant e recurso, com papel ou permissões, nome, validade e último uso; mostrado uma vez, guardado como hash, revogável e rotacionável, limite por token, nunca no log. Saiu na alpha.36 | R17, R21, R33 | ✅ | [spec](specs/r35-tokens-de-api.md) |
-| R36 | SSO por tenant no banco: OIDC por organização (issuer, client id, secret cifrado), domínio de e-mail verificado que leva ao IdP certo, SSO obrigatório opcional | R17 | ⏸️ | — |
+| R36 | SSO por tenant no banco: OIDC por organização (issuer, client id, secret cifrado), domínio de e-mail verificado que leva ao IdP certo, SSO obrigatório opcional | R17 | ⬜ | — |
 | R38 | Catálogo de mensagens por locale: os textos do framework e dos módulos em inglês por padrão, com override do app por locale; o idioma escolhido por requisição, usuário, e-mail e notificação; as páginas de erro em HTML com código estável | — | ✅ | [spec](specs/r38-catalogo-de-mensagens.md) |
 | R39 | Login em duas etapas no mod-auth: código do autenticador, códigos de recuperação, obrigatório por papel, confirmação antes de ação sensível e liberação pelo suporte. Saiu na alpha.37 | R17, R21, R34 | ✅ | [spec](specs/r39-login-em-duas-etapas.md) |
-| — | Bloquear uma conta em toda porta (login, sessão aberta, chave de API). Saiu do R39 | R39 | ⏸️ | — |
+| R40 | Bloquear uma conta em toda porta (login, sessão aberta, chave de API). Saiu do R39 | R39 | ⬜ | — |
 
 ## Decisões por tema
 
@@ -658,8 +666,8 @@ log. O conserto foi esperar o rollback antes de gravar a falha, e avisar quando 
   falam com fora vão pela fila, enfileirados na mesma transação (escolha 4 da spec, que mudou o "sempre pela
   fila"). O usuário desliga por notificação e canal; a obrigatória ignora. Webhook de saída e Slack prontos ficaram
   para depois (escolha 1).
-- **Feature flags (R31):** no Postgres, com rollout por usuário, papel RBAC ou percentual; `feature("x")` no
-  template.
+- **Feature flags (R31):** no Postgres, `feature("x")` no template. Em 27/12/2026 ficou só a chave geral, ligada ou
+  desligada para todos; o rollout por usuário, papel RBAC ou percentual volta quando um app pedir.
 - **OpenTelemetry (R32):** traces OTLP de requests, queries e jobs com o mesmo correlation id, ligado por
   config.
 - **Contagem de queries (R32, 20/12/2026):** da leitura do artigo da Shopify sobre a reescrita do Storefront
