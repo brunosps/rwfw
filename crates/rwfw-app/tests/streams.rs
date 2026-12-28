@@ -11,6 +11,7 @@ use rwfw_core::config::AppConfig;
 use rwfw_core::sql::sql;
 use rwfw_core::streams::{Listen, rules};
 use rwfw_core::testing::{TestApp, TestStream, UserFactory};
+use sea_orm::TransactionTrait;
 
 /// The dogfood with two channels of its own.
 async fn build(config: AppConfig) -> anyhow::Result<Router> {
@@ -204,6 +205,33 @@ async fn who_owes_the_second_step_listens_as_nobody() {
         let token = app.channel_token(channel, &[], Some(bia.id));
         stopped(&app, &token, "denied").await;
     }
+}
+
+/// R40: the open page of a blocked person stops, and the session they get next listens as nobody.
+#[rwfw_macros::test]
+async fn a_block_stops_the_open_page() {
+    let app = TestApp::boot(build, rwfw_app::run_migrations).await;
+    let ana = UserFactory::new()
+        .email("ana@example.com")
+        .create(&app)
+        .await;
+    login(&app, "ana@example.com").await;
+    let as_ana = app.channel_token("members.board", &[], Some(ana.id));
+    let mut stream = opened(&app, &as_ana).await;
+
+    let txn = app.db().begin().await.unwrap();
+    let block = mod_auth::accounts::Block::by("bruno", "a disputed charge");
+    mod_auth::accounts::block(app.state(), &txn, ana.id, block)
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+    stream.assert_refresh().await;
+    stream.assert_stopped("signed_out").await;
+
+    login(&app, "ana@example.com").await;
+    stopped(&app, &as_ana, "signed_out").await;
+    let as_nobody = app.channel_token("members.board", &[], None);
+    stopped(&app, &as_nobody, "denied").await;
 }
 
 async fn login(app: &TestApp, email: &str) {

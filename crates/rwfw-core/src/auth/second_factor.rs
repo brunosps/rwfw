@@ -1,8 +1,9 @@
 //! What the core knows of the second step of a sign-in (R39): the state of a session, and the
 //! gate that sends a person to the page it owes. mod-auth has the pages, the codes and the rest.
 //!
-//! A session is in one of three states:
+//! A session is in one of four states:
 //!
+//! - it is **blocked** (R40): the account is, and the session is nobody, whatever else it owes;
 //! - it **owes the code**: the account has a second factor and the session did not pass it. It is
 //!   nobody: [`find_current_user_by_hash`](super::find_current_user_by_hash) does not give its
 //!   user, so nothing that reads one sees it, and it lasts [`HALF_TTL`];
@@ -25,6 +26,8 @@ pub const HALF_TTL: Duration = Duration::from_secs(10 * 60);
 pub const CODE_PATH: &str = "/auth/second-factor/code";
 /// Where a session that owes the setup goes.
 pub const SETUP_PATH: &str = "/auth/second-factor/setup";
+/// Where the session of a blocked account goes.
+pub const BLOCKED_PATH: &str = "/auth/blocked";
 /// How far ahead of the clock a time written by another instance may be.
 const AHEAD: chrono::Duration = chrono::Duration::seconds(60);
 
@@ -80,6 +83,8 @@ pub enum Owes {
     Code,
     /// A second factor: the person has to turn one on.
     Setup,
+    /// Nothing it can give: the account is blocked.
+    Blocked,
 }
 
 impl Owes {
@@ -88,6 +93,7 @@ impl Owes {
         match self {
             Owes::Code => CODE_PATH,
             Owes::Setup => SETUP_PATH,
+            Owes::Blocked => BLOCKED_PATH,
         }
     }
 
@@ -96,6 +102,7 @@ impl Owes {
         match self {
             Owes::Code => "second_factor_required",
             Owes::Setup => "second_factor_setup_required",
+            Owes::Blocked => "account_blocked",
         }
     }
 
@@ -106,7 +113,7 @@ impl Owes {
 }
 
 /// Request extension: a session that owes something, and whose it is. No [`CurrentUser`] goes with
-/// it. Only the pages of the second step, the confirmation and the sign-out read it.
+/// it. Only the pages of the second step, the confirmation, the block and the sign-out read it.
 #[derive(Debug, Clone)]
 pub struct HalfSession {
     pub user: CurrentUser,
@@ -214,7 +221,13 @@ mod tests {
         for path in ["/auth/login", "/auth/register", "/", "/home", "/authors"] {
             assert!(!open(&get, path), "{path}");
         }
-        for path in [CODE_PATH, SETUP_PATH, "/auth/confirm", "/auth/link/x"] {
+        for path in [
+            CODE_PATH,
+            SETUP_PATH,
+            BLOCKED_PATH,
+            "/auth/confirm",
+            "/auth/link/x",
+        ] {
             assert!(open(&get, path), "{path}");
         }
         assert!(open(&Method::POST, "/auth/login"), "signing in as another");

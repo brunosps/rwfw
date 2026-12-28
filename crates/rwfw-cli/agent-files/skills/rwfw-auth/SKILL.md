@@ -64,6 +64,10 @@ description: "Work on sign-in, registration, sessions, users, roles and permissi
      write a TOTP check of the app's own. Someone who lost the phone and the recovery codes is let in with
      `rwfw auth reset-second-factor`, or `mod_auth::second_factor::reset` on an admin page that takes
      `Confirmed`;
+   - closing someone's account (fraud, a charge, a person who left) is `mod_auth::accounts::block`, in a
+     transaction, with who does it and why, and `accounts::unblock` lets them back. It covers every door, the
+     app's own included: never add an `active` column checked at the login. It checks only the last admin, so the
+     handler checks who may block whom and takes `Confirmed`. By hand, `rwfw auth block` and `rwfw auth unblock`;
    - someone without an account who opens one resource is a guest (`auth.guests`, off by default; section
      "Guests" of the auth guide): `mod_auth::guests::invite` gives the grant and mails the link, and only
      the routes marked with `.guests()` see it. Each of those checks a resource, or the answer is a 500.
@@ -78,7 +82,8 @@ description: "Work on sign-in, registration, sessions, users, roles and permissi
      app's own for this;
    - a route that needs a confirmed email takes `rwfw_core::auth::Verified` (not with
      `email_confirmation: off`); a page a user who has not confirmed yet must reach takes `SignedIn`. A
-     user the app builds itself (a device token) goes through `rwfw_core::auth::admit`, and
+     user the app builds itself (a device token) comes from `rwfw_core::auth::find_user_by_id`, which
+     is `None` for a blocked account, at each use of the token, and goes through `admit`; and
      the app refuses its own tokens issued before `credentials_changed_at`. `CurrentUser` is built with
      `CurrentUser::new`;
    - an app's own login template keeps the "Forgot your password?" link (`passwordReset`), and its copy of

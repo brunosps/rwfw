@@ -54,11 +54,12 @@ pub(crate) fn routes() -> axum::Router<AppState> {
         .route(declare("/__rwfw/notifications/{id}/read"), post(read_one))
 }
 
-/// The admitted user of the request's session.
+/// The admitted user of the request's session, read again: it is a request, and nothing says when
+/// a command blocks the account.
 async fn session_user(state: &AppState, headers: &HeaderMap) -> Option<CurrentUser> {
     let session = crate::auth::extract_session_token(headers)
         .map(|token| crate::auth::session_token_hash(&token));
-    match crate::streams::machine::session_user(state, session.as_deref(), true).await {
+    match crate::streams::machine::session_user(state, session.as_deref(), false).await {
         Ok(user) => crate::streams::machine::admitted(state, user).1,
         Err(error) => {
             tracing::warn!(

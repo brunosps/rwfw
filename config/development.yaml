@@ -43,6 +43,10 @@ auth:
 #   enabled: true
 #   prefix: demo
 
+# R30: /admin/queues, what failed and died in the queues (docs/JOBS.md, "The panel").
+jobs:
+  panel: true
+
 blog:
   posts_per_page: 20
   allow_comments: true

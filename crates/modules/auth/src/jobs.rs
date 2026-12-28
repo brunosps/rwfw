@@ -212,14 +212,14 @@ async fn providers(
     Ok(config.provider_names(&names))
 }
 
-/// `before`, locked: `None` when it went away, or its email changed since it was read. A link of the
-/// account never goes to an address it has just left.
+/// `before`, locked: `None` when it went away, its email changed since it was read, or it is blocked.
+/// A link of the account never goes to an address it has just left.
 async fn lock_same(
     db: &impl ConnectionTrait,
     before: &Account,
 ) -> Result<Option<Account>, sea_orm::DbErr> {
     let locked = accounts::lock(db, before.id).await?;
-    Ok(locked.filter(|account| account.email_key() == before.email_key()))
+    Ok(locked.filter(|account| !account.blocked && account.email_key() == before.email_key()))
 }
 
 async fn password_reset(
@@ -277,6 +277,9 @@ async fn second_factor_released(
     let Some(account) = accounts::lock(&txn, user_id).await? else {
         return Ok(());
     };
+    if account.blocked {
+        return Ok(());
+    }
     let Some(to) = address(&account.email) else {
         return Ok(());
     };
@@ -445,6 +448,9 @@ async fn signup(
     let txn = ctx.db().begin().await?;
     tokens::lock_key(&txn, &key).await?;
     if let Some(account) = accounts::find(&txn, &email).await? {
+        if account.blocked {
+            return Ok(());
+        }
         let Some(to) = address(&account.email) else {
             return Ok(());
         };
@@ -591,11 +597,12 @@ async fn email_change(
     let Some(account) = accounts::lock(&txn, user_id).await? else {
         return Ok(());
     };
-    if !account.verified {
+    if !account.verified || account.blocked {
         return Ok(());
     }
     if let Some(to) = to_new {
         match &owner {
+            Some(owner) if owner.blocked => {}
             Some(owner) => {
                 let providers = providers(&txn, &config, owner.id).await?;
                 let exists = mail::AccountExists {

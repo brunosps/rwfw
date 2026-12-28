@@ -250,7 +250,8 @@ impl<I, C, R> SocketStream<I, C, R> {
 
     /// The user of the socket: the notices of the user ([`recheck_user`](super::recheck_user),
     /// sign-out) run its check, and the calls' scope is the user's unless
-    /// [`scope`](Self::scope) gives another.
+    /// [`scope`](Self::scope) gives another. The socket of a blocked account does not open, and an
+    /// open one stops with `denied`.
     pub fn user(mut self, user: Uuid) -> Self {
         self.setup.user = Some(user);
         self
@@ -364,7 +365,8 @@ impl<I, C> SocketStream<I, C, RecheckMissing> {
 
     /// No check: nothing the route authorized can change while the socket is open (it still
     /// ends at `streams.max_lifetime_secs`, and the client opens it again through the route).
-    /// A socket opened with a session's cookie still stops with `signed_out` at the sign-out.
+    /// A socket opened with a session's cookie still stops with `signed_out` at the sign-out, and
+    /// one with a [`user`](Self::user), with `denied` when the account is blocked.
     pub fn no_recheck(self) -> SocketStream<I, C, RecheckSet> {
         self.stage(RecheckSet(None))
     }
@@ -886,12 +888,14 @@ pub(crate) struct SocketCheck {
     recheck: Option<RecheckFn>,
     /// The hash of the session's cookie, and the user it had at the opening.
     session: Option<(String, Uuid)>,
+    /// The user the route gave, who may have come without a session.
+    user: Option<Uuid>,
     link: Arc<Link>,
 }
 
 impl SocketCheck {
     pub(crate) fn is_none(&self) -> bool {
-        self.recheck.is_none() && self.session.is_none()
+        self.recheck.is_none() && self.session.is_none() && self.user.is_none()
     }
 
     /// The check ran now (the stream's own).
@@ -899,10 +903,11 @@ impl SocketCheck {
         self.link.checked();
     }
 
-    /// The session first (`signed_out`), then the route's check.
+    /// The session first (`signed_out`), then the block of the user and the route's check. The
+    /// session is read again, not remembered: a command that blocks sends no notice.
     pub(crate) async fn run(&self, state: &AppState) -> Checked {
         if let Some((hash, user)) = &self.session {
-            match machine::session_user(state, Some(hash), true).await {
+            match machine::session_user(state, Some(hash), false).await {
                 Err(error) => {
                     tracing::warn!(
                         target: "rwfw::streams",
@@ -926,10 +931,10 @@ impl SocketCheck {
                 Ok(_) => {}
             }
         }
-        match &self.recheck {
-            Some(recheck) => machine::recheck_data(state, recheck, "socket").await,
-            None => Checked::Fine,
-        }
+        // A session of a blocked account is nobody's: its person is checked already.
+        let of_session = self.session.as_ref().map(|(_, user)| *user);
+        let user = self.user.filter(|user| Some(*user) != of_session);
+        machine::recheck_data(state, user, self.recheck.as_ref(), "socket").await
     }
 }
 
@@ -1602,7 +1607,17 @@ async fn serve<I: Send + Sync + 'static>(socket: WebSocket, opening: Opening<I>)
             }
         },
     };
+    let given = user;
     let user = user.or(session.as_ref().map(|(_, id)| *id));
+    let refused = match machine::unblocked(&state, given, "socket").await {
+        Checked::Fine => None,
+        Checked::Retry => Some((Stop::Renew(0), Some(random_ms(1_000, 10_000)))),
+        Checked::Stop(stop) => Some((stop, None)),
+    };
+    if let Some((stop, retry)) = refused {
+        refuse_open(socket, stop, retry, write).await;
+        return;
+    }
 
     // 2. The rate of the key's opens, and its slot.
     let bucket = Bucket::Key(key.clone());
@@ -1677,6 +1692,7 @@ async fn serve<I: Send + Sync + 'static>(socket: WebSocket, opening: Opening<I>)
     let check = Arc::new(SocketCheck {
         recheck,
         session,
+        user: given,
         link: link.clone(),
     });
     let ticket = presence.map(|channels| state.streams.presence().ticket(key.clone(), channels));

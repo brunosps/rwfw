@@ -30,8 +30,8 @@ pub(crate) enum Stop {
 }
 
 impl Found {
-    /// What stops it before anyone asks about the owner's role. A blocked account (R39) is one more
-    /// reason here.
+    /// What stops it before anyone asks about the owner's role. The account of the owner stops it when
+    /// it is gone, blocked (R40), or not confirmed where the app asks for it.
     pub(super) fn stop(&self, state: &AppState) -> Option<Stop> {
         let key = &self.key;
         if key.expires_at <= crate::clock::now() {

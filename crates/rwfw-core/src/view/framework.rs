@@ -36,6 +36,22 @@ const TEMPLATES: &[(&str, &str)] = &[
         include_str!("../../templates/rwfw/notifications/bell.html.j2"),
     ),
     (
+        "rwfw/queues/layout.html.j2",
+        include_str!("../../templates/rwfw/queues/layout.html.j2"),
+    ),
+    (
+        "rwfw/queues/_style.html.j2",
+        include_str!("../../templates/rwfw/queues/_style.html.j2"),
+    ),
+    (
+        "rwfw/queues/index.html.j2",
+        include_str!("../../templates/rwfw/queues/index.html.j2"),
+    ),
+    (
+        "rwfw/queues/show.html.j2",
+        include_str!("../../templates/rwfw/queues/show.html.j2"),
+    ),
+    (
         "rwfw/mail/notification.html.j2",
         include_str!("../../templates/rwfw/mail/notification.html.j2"),
     ),

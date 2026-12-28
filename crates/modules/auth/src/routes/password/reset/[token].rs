@@ -31,7 +31,7 @@ pub fn route() -> axum::routing::MethodRouter<AppState> {
         .layer(axum::middleware::from_fn(pages::token_page))
 }
 
-/// The live token, when it was made for the address the account has now.
+/// The live token, when it was made for the address the account has now, and nobody blocked it.
 async fn valid(
     db: &impl sea_orm::ConnectionTrait,
     token: Option<Token>,
@@ -48,7 +48,7 @@ async fn valid(
     else {
         return Ok(None);
     };
-    if account.email_key() != token.email_key {
+    if account.blocked || account.email_key() != token.email_key {
         return Ok(None);
     }
     Ok(Some((token, account)))

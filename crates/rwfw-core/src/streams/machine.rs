@@ -252,11 +252,18 @@ pub(crate) type RecheckFn = Arc<
     dyn Fn(AppState) -> Pin<Box<dyn Future<Output = Result<bool, AppError>> + Send>> + Send + Sync,
 >;
 
-/// What a stream checks again: a page's session and rules, a data stream's closure (none
-/// with `no_recheck`), or a socket's closure and session.
+/// What a data stream checks again: the block of its user, and the route's closure (none with
+/// `no_recheck`).
+pub(crate) struct DataCheck {
+    pub(crate) user: Option<uuid::Uuid>,
+    pub(crate) recheck: Option<RecheckFn>,
+}
+
+/// What a stream checks again: a page's session and rules, or what a data stream and a socket
+/// check.
 pub(crate) enum Check {
     Page(PageCheck),
-    Data(Option<RecheckFn>),
+    Data(DataCheck),
     Socket(Arc<super::socket::SocketCheck>),
 }
 
@@ -265,7 +272,7 @@ impl Check {
     fn is_none(&self) -> bool {
         match self {
             Check::Page(_) => false,
-            Check::Data(recheck) => recheck.is_none(),
+            Check::Data(data) => data.recheck.is_none() && data.user.is_none(),
             Check::Socket(socket) => socket.is_none(),
         }
     }
@@ -307,12 +314,21 @@ pub(crate) fn start_data(
     slot: Slot,
     channels: Vec<String>,
     since: Option<u64>,
-    recheck: Option<RecheckFn>,
+    check: DataCheck,
     presence: Option<super::presence::Ticket>,
 ) -> Response {
     let (sender, receiver) = mpsc::channel::<Result<Bytes, Infallible>>(16);
     let clock = state.clock.clone();
     tokio::spawn(clock.scope(async move {
+        let stop = match unblocked(&state, check.user, "data stream").await {
+            Checked::Fine => None,
+            Checked::Retry => Some(Stop::Renew(random_ms(1_000, 10_000))),
+            Checked::Stop(stop) => Some(stop),
+        };
+        if let Some(stop) = stop {
+            let _ = Transport::Sse(sender).send(Out::Stop(stop)).await;
+            return;
+        }
         let subscription = match state.bus.subscribe(channels.clone()).await {
             Ok(subscription) => subscription,
             Err(error) => {
@@ -342,7 +358,7 @@ pub(crate) fn start_data(
             subscription: Some(subscription),
             slot,
             due,
-            check: Check::Data(recheck),
+            check: Check::Data(check),
             channels: channels.len(),
             presence,
         };
@@ -643,8 +659,10 @@ pub(crate) async fn run(live: Live, transport: Transport) -> &'static str {
                     last_check = Some(now);
                     let checked = match &check {
                         Check::Page(page) => recheck(&state, page).await,
-                        Check::Data(Some(recheck)) => recheck_data(&state, recheck, "data stream").await,
-                        Check::Data(None) => Checked::Fine,
+                        Check::Data(data) => {
+                            recheck_data(&state, data.user, data.recheck.as_ref(), "data stream")
+                                .await
+                        }
                         Check::Socket(socket) => socket.run(&state).await,
                     };
                     if let Check::Socket(socket) = &check {
@@ -691,9 +709,44 @@ async fn next_delivery(subscription: &mut Option<Subscription>) -> Option<Delive
     }
 }
 
-/// A data stream's or a socket's check (`what`): its closure, within the rules' deadline.
-pub(crate) async fn recheck_data(state: &AppState, recheck: &RecheckFn, what: &str) -> Checked {
-    match tokio::time::timeout(RULES_DEADLINE, recheck(state.clone())).await {
+/// Whether the user a route gave a data stream or a socket (`what`) is not blocked: the route's own
+/// credential says nothing of it, and `no_recheck` neither.
+pub(crate) async fn unblocked(state: &AppState, user: Option<uuid::Uuid>, what: &str) -> Checked {
+    let Some(user) = user else {
+        return Checked::Fine;
+    };
+    match state.streams.registry().blocked(&state.db, user).await {
+        Ok(false) => Checked::Fine,
+        Ok(true) => {
+            tracing::debug!(target: "rwfw::streams", reason = "denied", "{what} of a blocked account");
+            Checked::Stop(Stop::Denied)
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "rwfw::streams",
+                error = %error,
+                "a {what} could not check its user; it tries again"
+            );
+            Checked::Retry
+        }
+    }
+}
+
+/// A data stream's or a socket's check (`what`): the block of its user, then its closure, the two
+/// within the rules' deadline.
+pub(crate) async fn recheck_data(
+    state: &AppState,
+    user: Option<uuid::Uuid>,
+    recheck: Option<&RecheckFn>,
+    what: &str,
+) -> Checked {
+    let checks = async {
+        match (unblocked(state, user, what).await, recheck) {
+            (Checked::Fine, Some(recheck)) => Ok(recheck(state.clone()).await),
+            (checked, _) => Err(checked),
+        }
+    };
+    match tokio::time::timeout(RULES_DEADLINE, checks).await {
         Err(_) => {
             tracing::warn!(
                 target: "rwfw::streams",
@@ -701,7 +754,8 @@ pub(crate) async fn recheck_data(state: &AppState, recheck: &RecheckFn, what: &s
             );
             Checked::Retry
         }
-        Ok(answer) => match Verdict::of(answer) {
+        Ok(Err(checked)) => checked,
+        Ok(Ok(answer)) => match Verdict::of(answer) {
             Verdict::Yes => Checked::Fine,
             Verdict::No => {
                 tracing::debug!(target: "rwfw::streams", reason = "denied", "{what} stopped");

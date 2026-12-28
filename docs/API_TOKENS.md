@@ -272,6 +272,7 @@ mine.revoke(token_id).await?; // a personal one. One of a resource is for whoeve
 | The resource was deleted | ended | ended |
 | The person loses that role | stops | goes on |
 | Password reset by link, change of email, account deleted | stops | goes on, in review |
+| The account of the person is blocked | stops, and does not serve again by itself with the end of the block | goes on, in review |
 
 - **Stopped is not revoked.** It serves again when the owner has the role back, or rotates it after a change of
   credentials, while it has not expired.
@@ -541,7 +542,10 @@ A token does not follow by itself what the app does to an account. In the transa
 out:
 
 ```rust
-// The whole app: their sessions end, their personal tokens stop, the ones they saw go to review.
+// The whole app, by a block (docs/AUTH.md, "Blocking an account"): it does what the next three do, and more.
+mod_auth::accounts::block(&state, &tx, user_id, Block::by(&operator.email, "left the company")).await?;
+
+// The whole app, by a rule of the app's own: their sessions end, their personal tokens stop, the ones they saw go to review.
 rwfw_core::auth::revoke_sessions(&tx, user_id, None).await?;
 rwfw_core::auth::mark_credentials_changed(&tx, user_id).await?;
 mod_auth::accounts::credentials_changed(&state, &tx, user_id).await?;

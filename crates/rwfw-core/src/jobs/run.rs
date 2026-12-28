@@ -539,7 +539,15 @@ impl Runner {
         let probe = ctx.clone();
         let future = match start(ctx) {
             Ok(future) => future,
-            Err(error) => return self.undecodable(claimed, error.to_string()).await,
+            Err(error) => {
+                // serde quotes the value it could not read.
+                let sensitive = plan.options.sensitive || plan.clear_args.is_some();
+                let error = match sensitive {
+                    true => "the job is sensitive, so the reason is left out".to_string(),
+                    false => error.to_string(),
+                };
+                return self.undecodable(claimed, error).await;
+            }
         };
         let timeout_at = Instant::now() + timeout;
         let ran = self.execute(&plan, future, timeout, &stop, &fenced).await;

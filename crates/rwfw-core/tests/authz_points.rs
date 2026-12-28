@@ -148,7 +148,7 @@ const POSTGRES: &str = "
 CREATE TABLE auth_users (id UUID PRIMARY KEY, name VARCHAR(255) NOT NULL,
     email VARCHAR(255) NOT NULL UNIQUE, password_hash VARCHAR(255),
     created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL,
-    email_verified_at TIMESTAMPTZ, second_factor_at TIMESTAMPTZ);
+    email_verified_at TIMESTAMPTZ, second_factor_at TIMESTAMPTZ, blocked_at TIMESTAMPTZ, blocked_by TEXT, blocked_reason TEXT);
 CREATE TABLE auth_roles (id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name VARCHAR(255) NOT NULL UNIQUE, description TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
@@ -174,7 +174,7 @@ const SQLITE: &str = "
 CREATE TABLE auth_users (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
     email TEXT NOT NULL UNIQUE, password_hash TEXT, created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL, email_verified_at TEXT,
-    second_factor_at TEXT);
+    second_factor_at TEXT, blocked_at TEXT, blocked_by TEXT, blocked_reason TEXT);
 CREATE TABLE auth_roles (id TEXT PRIMARY KEY NOT NULL DEFAULT (lower(hex(randomblob(16)))),
     name TEXT NOT NULL UNIQUE, description TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),

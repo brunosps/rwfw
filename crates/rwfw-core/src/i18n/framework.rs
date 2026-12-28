@@ -43,6 +43,11 @@ const FILES: &[(&str, &str, &str)] = &[
     ),
     (
         "en",
+        "en/queues.yaml",
+        include_str!("../../locales/en/queues.yaml"),
+    ),
+    (
+        "en",
         "en/upload.yaml",
         include_str!("../../locales/en/upload.yaml"),
     ),
@@ -85,6 +90,11 @@ const FILES: &[(&str, &str, &str)] = &[
         "pt-BR",
         "pt-BR/bell.yaml",
         include_str!("../../locales/pt-BR/bell.yaml"),
+    ),
+    (
+        "pt-BR",
+        "pt-BR/queues.yaml",
+        include_str!("../../locales/pt-BR/queues.yaml"),
     ),
     (
         "pt-BR",

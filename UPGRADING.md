@@ -3,6 +3,44 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.37 → 0.1.0-alpha.38
+
+### Blocking an account (R40)
+
+Nobody is blocked until someone blocks them ([docs/AUTH.md](docs/AUTH.md#blocking-an-account)).
+
+1. **Run `migrate` before serving** (mod-auth `202612270001`). The boot stops without the new columns.
+2. **An app, or a test, that makes `auth_users` itself** adds the columns. On Postgres:
+
+   ```sql
+   ALTER TABLE auth_users ADD COLUMN blocked_at TIMESTAMPTZ;
+   ALTER TABLE auth_users ADD COLUMN blocked_by TEXT;
+   ALTER TABLE auth_users ADD COLUMN blocked_reason TEXT;
+   ```
+
+   On SQLite, the same with `TEXT`.
+3. **`rwfw_core::auth::find_user_by_id` gives `None` for a blocked account.** Code that uses it to show a name
+   reads `auth_users` instead.
+4. **SQL of the app that reads `auth_sessions`** goes: `rwfw_core::auth::find_current_user` and then `admit`. The
+   block does not reach that SQL.
+5. **A door of the app's own that uses `LoginUserUseCase` or `LocalAuthStrategy`** gets a 403 `account_blocked` for
+   a blocked account. A token the app issues checks `find_user_by_id` too, besides `credentials_changed_at`.
+6. **An app that has a block of its own** may go on with it. To give way to this one, call
+   `mod_auth::accounts::block` for whoever is blocked today.
+7. **`rwfw agents sync`** updates the skill `rwfw-auth`.
+
+Block the first account after alpha.38 is in every instance: one of alpha.37 on the same database lets the person
+in. For the same reason, **going back to alpha.37** lets back whoever is blocked.
+
+### The panel of the queues (R30)
+
+`/admin/queues` is off by default ([docs/JOBS.md](docs/JOBS.md#the-panel)). `migrate` creates the permissions
+`jobs.view` and `jobs.retry`; the role `admin` may do both without them.
+
+To turn it on, run `migrate` and set `jobs.panel: true`. The panel shows the jobs of every tenant, with their
+errors and data: before giving `jobs.view` to a role, look at who has it. An app with a route `/admin/queues` of
+its own, or with a permission of the same name for something else, leaves the panel off.
+
 ## 0.1.0-alpha.36 → 0.1.0-alpha.37
 
 ### Two-step sign-in (R39)

@@ -68,7 +68,7 @@ extractor, so its 401 is an HTTP answer before the upgrade.
 socket
     .channels(names)                    // ChannelNames from channel!, of declared patterns
     .key("device:7")                    // required: the slots, the rate, the presence, recheck_key, the log
-    .user(user_id)                      // optional: recheck_user, and the calls' default scope
+    .user(user_id)                      // optional: recheck_user, the calls' default scope, and the block of the account
     .scope(scope)                       // optional: the calls' scope
     .presence(channels)                 // optional: the key's presence
     .with(identity)                     // optional, before the first .on: call.who()

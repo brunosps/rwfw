@@ -12,6 +12,8 @@ use rwfw_core::sql::{Sql, get_bool, sql};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, QueryResult};
 use uuid::Uuid;
 
+pub use crate::blocking::{Block, BlockError, block, unblock};
+
 /// An account, as a flow reads it.
 #[derive(Debug, Clone)]
 pub struct Account {
@@ -21,6 +23,8 @@ pub struct Account {
     pub password_hash: Option<String>,
     /// `email_verified_at` is set.
     pub verified: bool,
+    /// `blocked_at` is set ([`block`]).
+    pub blocked: bool,
 }
 
 impl Account {
@@ -94,8 +98,8 @@ pub async fn create_without_password(
     Ok(insert(conn, name, email, None, false).await?)
 }
 
-const COLUMNS: &str =
-    "id, name, email, password_hash, email_verified_at IS NOT NULL AS email_verified";
+const COLUMNS: &str = "id, name, email, password_hash, email_verified_at IS NOT NULL AS email_verified, \
+     blocked_at IS NOT NULL AS blocked";
 
 fn account_of(row: &QueryResult) -> Result<Account, DbErr> {
     Ok(Account {
@@ -104,6 +108,7 @@ fn account_of(row: &QueryResult) -> Result<Account, DbErr> {
         email: row.try_get("", "email")?,
         password_hash: row.try_get("", "password_hash")?,
         verified: get_bool(row, "email_verified")?,
+        blocked: get_bool(row, "blocked")?,
     })
 }
 
@@ -243,6 +248,9 @@ pub async fn set_password(
 
 /// Give the account `email` (its domain in the canonical form), proved now: a change of email,
 /// or the undo of one. Who calls holds the account's lock and the key's.
+///
+/// On a blocked account, the guest accesses given to that email end, as the block does with the
+/// ones of the email it finds.
 pub async fn set_email(db: &impl ConnectionTrait, user_id: Uuid, email: &str) -> Result<(), DbErr> {
     let email = email_to_store(email);
     let now = Sql::now();
@@ -252,6 +260,9 @@ pub async fn set_email(db: &impl ConnectionTrait, user_id: Uuid, email: &str) ->
     )
     .execute(db)
     .await?;
+    if let Some(account) = load(db, user_id).await?.filter(|account| account.blocked) {
+        crate::guests::revoke_account(db, &account).await?;
+    }
     Ok(())
 }
 
@@ -284,7 +295,9 @@ pub struct Proof<'a> {
 ///   only way in (no password, no other identity and no `proof.other_way_in`), they stay and become
 ///   confirmed: the mailbox was proved another way;
 /// - every other session goes and `credentials_changed_at` is written: the session of whoever
-///   planted an identity does not outlive it.
+///   planted an identity does not outlive it;
+/// - on a blocked account, the guest accesses given to the email end: the block left them, since
+///   nobody had confirmed it.
 ///
 /// The caller calls [`credentials_changed`] after it.
 pub async fn proved(
@@ -302,6 +315,14 @@ pub async fn proved(
     )
     .execute(db)
     .await?;
+    if account.blocked {
+        // A copy: what follows compares with the account as it was before the proof.
+        let proved = Account {
+            verified: true,
+            ..account.clone()
+        };
+        crate::guests::revoke_account(db, &proved).await?;
+    }
     let identities = identities(db, user_id).await?;
     let unconfirmed: Vec<&Identity> = identities
         .iter()

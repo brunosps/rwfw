@@ -36,6 +36,10 @@ description: "Add or change background work in an RWFW app: a job (#[job]), an e
      between steps: each writes to the app's table and the next reads it by id. Only `unique = "active"`,
      no `.scope(..)`, `debounce` or `throttle` inside a group; a fan-out across tenants is one batch per
      tenant. `rwfw jobs batches`, `batch <id>` and `cancel --batch <id>` look at them;
+   - what failed or died shows at `/admin/queues` with `jobs.panel: true`, for who has `jobs.view` (and
+     `jobs.retry` for the button). It shows every tenant, with errors and args: a job whose args are secret
+     takes `sensitive`. A page of the app's own uses `state.jobs.failures(..)`, `details` and `retry`, never
+     SQL on `rwfw_jobs`, and checks the permission itself;
    - `main.rs` calls `rwfw_core::process::run`; the roles are `web`, `worker` and `all`;
    - a test uses `let jobs = app.jobs();` with `jobs.run_due()`, `jobs.perform(job)` and the
      `assert_enqueued*` asserts (`assert_waiting()` for a job a budget or a limit refused); a fake service

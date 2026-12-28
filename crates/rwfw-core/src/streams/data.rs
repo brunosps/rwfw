@@ -271,6 +271,10 @@ impl DataStream<RecheckSet> {
         };
         registry.hear_notices(&state.bus);
         let ticket = presence.map(|channels| streams.presence().ticket(presence_key, channels));
-        machine::start_data(state.clone(), slot, channels, data.since, recheck.0, ticket)
+        let check = machine::DataCheck {
+            user,
+            recheck: recheck.0,
+        };
+        machine::start_data(state.clone(), slot, channels, data.since, check, ticket)
     }
 }

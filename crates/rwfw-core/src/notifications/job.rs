@@ -132,6 +132,9 @@ impl<N: Notification> NotificationJob<N> {
                 let Some(found) = crate::auth::user_address(ctx.db(), user).await? else {
                     return self.skip(ctx, Skip::NoUser);
                 };
+                if found.blocked {
+                    return self.skip(ctx, Skip::Blocked);
+                }
                 let required =
                     ctx.state().email_confirmation() == crate::auth::EmailConfirmation::Required;
                 if required && !found.verified {

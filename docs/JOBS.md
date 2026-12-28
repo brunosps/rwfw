@@ -578,6 +578,36 @@ expires waiting jobs past `expire_after`, and makes `dead(unknown_kind)` the wai
 knew for `unknown_dead_hours` (a warning after `unknown_warn_mins`). The waiting jobs of a type whose `when` is
 false in this app become `dead(off)` at once, with a `warn` ([On by the config](#on-by-the-config-when)).
 
+### The panel
+
+With `jobs.panel: true`, `/admin/queues` shows the numbers of each queue, the jobs that died and the ones that
+failed and will run again, 50 a page, with a filter by queue and by name. The page of a job has the whole error,
+its data and, when it is dead or cancelled, the button that puts it back: one job at a time, as
+`rwfw jobs retry <id>` does. The page changes only when it is loaded again. It has no script; its style is in
+the page, so a Content-Security-Policy without `'unsafe-inline'` in `style-src` leaves it plain, and it still works.
+
+- **Who gets in.** An account with the permission `jobs.view`; the button takes `jobs.retry` too. `migrate`
+  creates both. The role `admin` may do everything already; another role gets them as any permission of a module.
+- **What it shows.** Every tenant, so give `jobs.view` only to who runs the app. The error and the data of a job
+  may carry someone's personal data. The list has no data, and a job marked `sensitive` never shows its own. No
+  page of the panel stays in the browser's cache.
+- **It needs mod-auth**: the boot stops without its tables. It also stops when the app has a route `/admin/queues`
+  of its own, or a module that declares a permission `jobs.view` or `jobs.retry` for something else.
+- **The look.** The templates bring their own style and use no class of the app. To put them inside the app's
+  page, write `web/templates/rwfw/queues/layout.html.j2`, which extends the app's layout and has the block
+  `content`. The texts are the keys `rwfw.queues.*`, in English and Portuguese.
+
+An app that makes its own page leaves the panel off and uses the same functions, which ask for no permission:
+
+```rust
+use rwfw_core::jobs::Failures;
+
+let dead = state.jobs.failures(Failures::dead().queue("mail").limit(20)).await?;
+let failing = state.jobs.failures(Failures::retrying()).await?;
+let job = state.jobs.details(id).await?;    // with the args, except of a `sensitive` job
+state.jobs.retry(id).await?;                // RetryError says why not
+```
+
 ### Runaway
 
 A queue that grows without end is the failure a job queue makes worst. Every process with jobs samples
@@ -707,6 +737,7 @@ jobs:
   max_args_bytes: 65536
   max_backlog: 1000000     # per queue, sampled; 0 turns it off
   backlog_warn: 10000
+  panel: false             # the page /admin/queues
   maintenance_secs: 30
   unknown_warn_mins: 10
   unknown_dead_hours: 24

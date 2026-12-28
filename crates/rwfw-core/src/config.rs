@@ -540,6 +540,8 @@ pub struct JobsConfig {
     pub max_waits: u32,
     /// Days a finished batch's row is kept (`0` removes it on the next maintenance round).
     pub batch_days: u64,
+    /// The page `/admin/queues`, for who has the permission `jobs.view`.
+    pub panel: bool,
     pub defaults: JobDefaults,
     pub retention: JobRetention,
 }
@@ -565,6 +567,7 @@ impl Default for JobsConfig {
             unknown_dead_hours: 24,
             max_waits: 10_000,
             batch_days: 7,
+            panel: false,
             defaults: JobDefaults::default(),
             retention: JobRetention::default(),
         }

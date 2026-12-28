@@ -1,0 +1,21 @@
+{#- The frame of the panel of the queues (/admin/queues). It stands alone: no class of the app's
+    CSS and no script. An app that wants its own look writes rwfw/queues/layout.html.j2, which extends the
+    one of the app and keeps the block `content`: the pages bring the rest of the look with them. -#}
+<!DOCTYPE html>
+<html lang="{{ locale }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{% block title %}{{ t("rwfw.queues.title") }}{% endblock %} · {{ app_title }}</title>
+<style>
+  :root { color-scheme: light dark; --line: #d4d4d8; --muted: #5f5f68; --accent: #1d4ed8; --bad: #b91c1c; --good: #15803d; --back: #ffffff; --text: #18181b; }
+  @media (prefers-color-scheme: dark) { :root { --line: #3f3f46; --muted: #a1a1aa; --accent: #93c5fd; --bad: #fca5a5; --good: #86efac; --back: #18181b; --text: #f4f4f5; } }
+  body { margin: 0; background: var(--back); color: var(--text); font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 1rem; line-height: 1.5; }
+  main { max-width: 72rem; margin: 0 auto; padding: 1.5rem; box-sizing: border-box; }
+</style>
+</head>
+<body>
+<main>{% block content %}{% endblock %}</main>
+</body>
+</html>

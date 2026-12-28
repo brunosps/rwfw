@@ -216,6 +216,23 @@ async fn reset_second_factor_lets_the_person_in(app: TestApp) {
     assert!(mail.link_containing("/auth/password/reset/").is_some());
 }
 
+/// No mail goes to a blocked account, and the command does not promise one.
+#[rwfw_macros::test(app = two_steps)]
+async fn reset_second_factor_of_a_blocked_account_promises_no_mail(app: TestApp) {
+    let user = UserFactory::new().email(EMAIL).create(&app).await;
+    app.second_factor(user.id).await;
+    app.jobs().drain().await.assert_all_completed();
+    let before = app.mail().sent().len();
+    let who = ["--by", "bruno", "--reason", "lost the phone"];
+    let args = [&["auth:block", EMAIL][..], &who].concat();
+    command(&app, &args).await.unwrap();
+    let args = [&["auth:reset-second-factor", EMAIL][..], &who].concat();
+    let printed = command(&app, &args).await.unwrap();
+    assert!(printed.contains("no mail goes"), "{printed}");
+    app.jobs().drain().await.assert_all_completed();
+    assert_eq!(app.mail().sent().len(), before);
+}
+
 /// The change of email has the page of a new password, and nobody to send another link to it.
 async fn two_steps_alone() -> TestApp {
     boot_with(
@@ -302,4 +319,63 @@ async fn send_reset_sets_a_password_and_passes_the_spent_slots(app: TestApp) {
     command(&app, &["auth:send-reset", EMAIL]).await.unwrap();
     app.jobs().drain().await.assert_all_completed();
     assert_eq!(app.mail().last_to(EMAIL).subject(), "Set your password");
+}
+
+#[rwfw_macros::test]
+async fn block_and_unblock(app: TestApp) {
+    UserFactory::new().email(EMAIL).create(&app).await;
+    let sign_in = async || {
+        app.post("/auth/login")
+            .form(&[("email", EMAIL), ("password", "password")])
+            .await;
+        app.get("/home").await.status()
+    };
+    assert_eq!(sign_in().await, 200);
+    let block = ["auth:block", "ANA@example.com", "--by", "bruno"];
+    // Without the reason, or for nobody, nothing happens.
+    let usage = command(&app, &block).await.unwrap_err();
+    assert!(usage.contains("--reason <why>"), "{usage}");
+    let why = ["--reason", "a disputed charge"];
+    let blank = [&block[..], &["--reason", " "]].concat();
+    command(&app, &blank).await.unwrap_err();
+    let nobody = [&["auth:block", "x@example.com"], &block[2..], &why[..]].concat();
+    command(&app, &nobody).await.unwrap_err();
+    assert_eq!(app.get("/home").await.status(), 200);
+
+    let block = [&block[..], &why].concat();
+    assert_eq!(
+        command(&app, &block).await.unwrap(),
+        "Blocked a***@example.com; its sessions, links and personal API tokens stopped.\n"
+    );
+    assert_eq!(
+        command(&app, &block).await.unwrap(),
+        "a***@example.com is blocked already; nothing changed.\n"
+    );
+    assert_eq!(sign_in().await, 303);
+    let unblock = ["auth:unblock", EMAIL, "--by", "bruno"];
+    command(&app, &unblock[..2]).await.unwrap_err();
+    assert_eq!(
+        command(&app, &unblock).await.unwrap(),
+        "Let a***@example.com back; it signs in as before.\n"
+    );
+    assert_eq!(
+        command(&app, &unblock).await.unwrap(),
+        "a***@example.com is not blocked; nothing changed.\n"
+    );
+    app.remove_cookie(rwfw_core::auth::SESSION_COOKIE);
+    assert_eq!(sign_in().await, 200);
+}
+
+/// The support does not mail a link to a blocked account.
+#[rwfw_macros::test(app = resets)]
+async fn send_reset_refuses_a_blocked_account(app: TestApp) {
+    UserFactory::new().email(EMAIL).create(&app).await;
+    let block = ["auth:block", EMAIL, "--by", "bruno", "--reason", "fraud"];
+    command(&app, &block).await.unwrap();
+    let refused = command(&app, &["auth:send-reset", EMAIL])
+        .await
+        .unwrap_err();
+    assert!(refused.contains("is blocked"), "{refused}");
+    app.jobs().drain().await.assert_all_completed();
+    app.mail().assert_nothing_sent();
 }

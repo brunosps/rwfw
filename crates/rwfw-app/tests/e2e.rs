@@ -2189,6 +2189,129 @@ async fn two_step_sign_in_in_the_browser() {
     handler_task.abort();
 }
 
+/// R40: an account blocked with its page open, and let back.
+#[rwfw_macros::test]
+async fn a_blocked_account_in_the_browser() {
+    use mod_auth::accounts;
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let (app, base) = served(rwfw_core::testing::TestApp::builder()).await;
+    let ana = rwfw_core::testing::UserFactory::new()
+        .email("ana@example.com")
+        .password("supersecret123")
+        .create(&app)
+        .await;
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    record_csp_violations(&page).await;
+    let sign_in = async || {
+        wait_until(&page, "!!document.querySelector('#password')").await;
+        page.evaluate(
+            "document.querySelector('#email').value = 'ana@example.com';
+             document.querySelector('#password').value = 'supersecret123';",
+        )
+        .await
+        .expect("fill the login");
+        click(&page, "form[action='/auth/login'] button[type=submit]").await;
+    };
+    page.goto(format!("{base}/auth/login"))
+        .await
+        .expect("goto login");
+    sign_in().await;
+    wait_until(&page, "location.pathname === '/home'").await;
+
+    let block = accounts::Block::by("bruno", "a disputed charge");
+    accounts::block(app.state(), app.db(), ana.id, block)
+        .await
+        .expect("block");
+    // The next step ends at the login, and the login at the page of the block.
+    page.goto(format!("{base}/demo/projects"))
+        .await
+        .expect("goto projects");
+    wait_until(&page, "location.pathname === '/auth/login'").await;
+    sign_in().await;
+    wait_until(&page, "location.pathname === '/auth/blocked'").await;
+    assert_eq!(text_of(&page, "h2").await, "Your account is blocked");
+    page.goto(format!("{base}/demo/projects"))
+        .await
+        .expect("goto projects");
+    wait_until(&page, "location.pathname === '/auth/blocked'").await;
+    click(&page, "form[action='/auth/logout'] button").await;
+    wait_until(&page, "location.pathname === '/auth/login'").await;
+
+    accounts::unblock(app.db(), ana.id, "bruno")
+        .await
+        .expect("unblock");
+    sign_in().await;
+    wait_until(&page, "location.pathname === '/home'").await;
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
+/// R30: a dead job of `/demo/batch`, found in the panel and retried by its button.
+#[rwfw_macros::test]
+async fn a_dead_job_retried_in_the_panel() {
+    use rwfw_core::jobs::Failures;
+    if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {
+        eprintln!("skipping e2e: set RWFW_E2E=1 (and have Chromium) to run browser tests");
+        return;
+    }
+    let (app, base) =
+        served(rwfw_core::testing::TestApp::builder().config("jobs.panel", true)).await;
+    rwfw_core::testing::UserFactory::new()
+        .email("ana@example.com")
+        .password("supersecret123")
+        .permission("jobs.view")
+        .permission("jobs.retry")
+        .create(&app)
+        .await;
+    app.post("/demo/batch/run")
+        .form(&[("fail", "1"), ("ms", "0")])
+        .await;
+    app.jobs().drain().await;
+
+    let (mut browser, mut handler, _profile) = launch_browser().await;
+    let handler_task = tokio::spawn(async move { while handler.next().await.is_some() {} });
+    let page = browser.new_page("about:blank").await.expect("new page");
+    page.goto(format!("{base}/admin/queues"))
+        .await
+        .expect("goto the panel");
+    wait_until(&page, "!!document.querySelector('#password')").await;
+    page.evaluate(
+        "document.querySelector('#email').value = 'ana@example.com';
+         document.querySelector('#password').value = 'supersecret123';",
+    )
+    .await
+    .expect("fill the login");
+    click(&page, "form[action='/auth/login'] button[type=submit]").await;
+    wait_until(&page, "location.pathname === '/home'").await;
+    page.goto(format!("{base}/admin/queues"))
+        .await
+        .expect("goto the panel");
+    wait_until(&page, "location.pathname === '/admin/queues'").await;
+    click(&page, "tbody th a[href^='/admin/queues/']").await;
+    wait_until(
+        &page,
+        "!!document.querySelector('form[action$=\"/retry\"]')",
+    )
+    .await;
+    assert_eq!(text_of(&page, "pre").await, "item 3 fails on purpose");
+    click(&page, "form[action$='/retry'] button").await;
+    wait_until(&page, "!!document.querySelector('[role=status]')").await;
+    wait_until(&page, "!document.querySelector('form[action$=\"/retry\"]')").await;
+    let which = Failures::dead().name("demo.batch_item");
+    let dead = app.state().jobs.failures(which).await.expect("failures");
+    assert!(dead.is_empty(), "{dead:?}");
+
+    let _ = browser.close().await;
+    handler_task.abort();
+}
+
 #[rwfw_macros::test]
 async fn a_sign_up_confirmed_by_its_link_in_the_browser() {
     if std::env::var("RWFW_E2E").ok().as_deref() != Some("1") {

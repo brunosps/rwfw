@@ -112,6 +112,8 @@ pub enum Skip {
     NoUser,
     /// `auth.email_confirmation: required`, and the user's address is not confirmed.
     Unconfirmed,
+    /// The user's account is blocked. An address fixed with [`Recipient::mail_to`] still gets it.
+    Blocked,
     /// A deploy took the channel out of `via`.
     ViaChanged,
     /// `To<C>::to` gave nothing for this recipient.
@@ -125,6 +127,7 @@ impl Skip {
             Skip::ShouldSend => "should_send",
             Skip::NoUser => "no_user",
             Skip::Unconfirmed => "unconfirmed",
+            Skip::Blocked => "blocked",
             Skip::ViaChanged => "via_changed",
             Skip::NoMessage => "no_message",
         }

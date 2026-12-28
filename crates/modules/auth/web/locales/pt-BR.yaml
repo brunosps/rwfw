@@ -270,6 +270,11 @@ auth:
     submit: "Continuar"
     sign_in_button: "Entrar de novo"
 
+  blocked:
+    title: "Sua conta está bloqueada"
+    text: "Por enquanto, você não pode usá-la. Se acha que é um engano, fale com o suporte deste site."
+    sign_out: "Sair"
+
   mail:
     link_works_for: "O link vale por {works_for}"
     providers_or: " ou "
@@ -510,6 +515,7 @@ auth:
     used_code: "Este código já foi usado. Espere o próximo e tente de novo"
     code_unavailable: "Não é possível conferir seu autenticador agora. Use um código de recuperação ou fale com o administrador do app"
     invalid_email: "Endereço de e-mail inválido"
+    cannot_invite: "Não é possível convidar esta pessoa."
     password_required: "Informe a senha"
     name_required: "Informe o nome"
     password_too_short: "A senha precisa ter pelo menos 8 caracteres"

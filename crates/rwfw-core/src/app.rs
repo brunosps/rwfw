@@ -533,6 +533,11 @@ impl RwfwApp {
             &authz,
         )
         .await?;
+        // The panel of the queues asks who is looking.
+        let queues_panel = self.config.jobs()?.panel;
+        if queues_panel {
+            crate::jobs::panel::check(&db, &self.modules).await?;
+        }
         // A worker answers no request, so it has no pool for the requests' transactions.
         let scope_pool = match db.get_database_backend() {
             sea_orm::DatabaseBackend::Postgres if role.serves_http() => {
@@ -851,6 +856,21 @@ impl RwfwApp {
                 routes.insert(path).map_err(anyhow::Error::msg)?;
             }
             router = router.merge(storage_routes);
+        }
+
+        // The panel of the queues, only with `jobs.panel`.
+        if queues_panel {
+            let (panel_routes, panel_paths) = crate::routes::collect(crate::jobs::panel::routes);
+            for path in &panel_paths {
+                if routes.contains(path) {
+                    anyhow::bail!(
+                        "jobs.panel is on and the app has a route `{path}`: turn the panel off, or \
+                         move the route"
+                    );
+                }
+                routes.insert(path).map_err(anyhow::Error::msg)?;
+            }
+            router = router.merge(panel_routes);
         }
 
         for path in &self.declared_routes {

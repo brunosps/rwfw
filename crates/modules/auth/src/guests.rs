@@ -70,7 +70,9 @@ pub enum GuestError {
     InvalidEmail,
     /// No account has the id of `for_account`.
     NoAccount,
-    /// The account behind the grant is gone, or its email changed: invite it again.
+    /// The account of `for_account` is blocked ([`accounts::block`]).
+    Blocked,
+    /// The account behind the grant is gone or blocked, or its email changed: invite it again.
     AccountChanged,
     /// The grant is revoked, past its date, or was never given.
     Ended,
@@ -96,6 +98,7 @@ impl std::fmt::Display for GuestError {
             }
             GuestError::InvalidEmail => f.write_str("not an email address"),
             GuestError::NoAccount => f.write_str("no account has this id"),
+            GuestError::Blocked => f.write_str("the account is blocked"),
             GuestError::AccountChanged => f.write_str(
                 "the account behind the grant is gone or changed its email: invite it again",
             ),
@@ -132,8 +135,9 @@ impl From<TargetError> for GuestError {
     }
 }
 
-/// The two limits are a 429 with their text; an invalid email, a 422 on `email`; the rest are
-/// mistakes of the app, or of the moment: a 500.
+/// The two limits are a 429 with their text; an invalid email and a blocked account, a 422 on
+/// `email`, and the one of the block does not say so; the rest are mistakes of the app, or of the
+/// moment: a 500.
 impl From<GuestError> for AppError {
     fn from(error: GuestError) -> Self {
         let on_email = |key: &str| HashMap::from([("email".to_string(), vec![text(key)])]);
@@ -146,6 +150,9 @@ impl From<GuestError> for AppError {
             }
             GuestError::InvalidEmail => {
                 AppError::Validation(on_email(i18n::key!("auth.errors.invalid_email")))
+            }
+            GuestError::Blocked => {
+                AppError::Validation(on_email(i18n::key!("auth.errors.cannot_invite")))
             }
             GuestError::Db(error) => AppError::from(error),
             error => AppError::Internal(error.into()),
@@ -267,6 +274,9 @@ fn on(state: &AppState) -> Result<std::sync::Arc<AuthConfig>, GuestError> {
 /// takes both. Inviting an email again on the same resource keeps the grant's id and changes the
 /// rest, also when it was past its date; with another account behind, the old grant is revoked and
 /// a new one is given.
+///
+/// It locks the account of the person: in a transaction that also revokes or forgets a grant of
+/// theirs, invite first.
 pub async fn invite<C>(state: &AppState, conn: &C, invite: GuestInvite) -> Result<Grant, GuestError>
 where
     C: JobConnection + ConnectionTrait,
@@ -284,12 +294,19 @@ where
             if !validator::ValidateEmail::validate_email(&email.trim()) {
                 return Err(GuestError::InvalidEmail);
             }
+            if of_blocked(conn, &email).await? {
+                return Err(GuestError::Blocked);
+            }
             (email_to_store(&email), invite.name, None)
         }
         Whom::Account(id) => {
-            let account = accounts::load(conn, id)
+            // Locked: a block at the same time ends the grants it finds, and this one would stay.
+            let account = accounts::lock(conn, id)
                 .await?
                 .ok_or(GuestError::NoAccount)?;
+            if account.blocked {
+                return Err(GuestError::Blocked);
+            }
             let name = invite.name.or(Some(account.name));
             (account.email, name, Some(id))
         }
@@ -398,6 +415,36 @@ pub async fn revoke(conn: &impl ConnectionTrait, grant_id: Uuid) -> Result<bool,
 pub async fn revoke_user(conn: &impl ConnectionTrait, user_id: Uuid) -> Result<u64, DbErr> {
     let ids = store::of_user(conn, user_id).await?;
     store::revoke(conn, &ids).await
+}
+
+/// End what a blocked account opens as a guest: the grants with it behind, and the ones given to its
+/// email, once confirmed. An address nobody confirmed may be of another person.
+pub(crate) async fn revoke_account(
+    conn: &impl ConnectionTrait,
+    account: &accounts::Account,
+) -> Result<u64, DbErr> {
+    let mut ids = store::of_user(conn, account.id).await?;
+    if account.verified {
+        ids.extend(store::of_email(conn, &account.email_key()).await?);
+    }
+    store::revoke(conn, &ids).await
+}
+
+/// Whether `email` is the confirmed one of a blocked account. Its accounts are locked (two that
+/// differ in capitals may be there from before): a block at the same time ends the grants it finds,
+/// and the one of this invite would stay.
+async fn of_blocked(conn: &impl ConnectionTrait, email: &str) -> Result<bool, DbErr> {
+    let mut found = rwfw_core::auth::users_with_email_key(conn, email)
+        .await
+        .map_err(|error| DbErr::Custom(format!("{error:#}")))?;
+    found.sort();
+    let mut blocked = false;
+    for (id, _) in found {
+        blocked |= accounts::lock(conn, id).await?.is_some_and(|account| {
+            account.blocked && account.verified && account.email_key() == email_key(email)
+        });
+    }
+    Ok(blocked)
 }
 
 /// Delete every grant on `resource`, with the names and the emails, in the transaction that deletes

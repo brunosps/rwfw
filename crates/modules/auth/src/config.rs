@@ -1017,6 +1017,7 @@ mod tests {
             email: "ana@example.com".into(),
             password_hash: password.then(|| "hash".into()),
             verified: true,
+            blocked: false,
         };
         let identity = |provider: &str, email_verified: bool| crate::accounts::Identity {
             id: uuid::Uuid::nil(),

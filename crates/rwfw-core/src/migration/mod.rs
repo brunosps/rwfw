@@ -374,6 +374,7 @@ pub async fn run_pending_migrations(
 
     if crate::auth::rbac_tables_available(db).await? {
         crate::auth::ensure_role(db, "admin", "Full framework administrator").await?;
+        crate::auth::ensure_permissions(db, "rwfw", &crate::jobs::panel::PERMISSIONS).await?;
         for (module_name, permissions) in declared_permissions {
             crate::auth::ensure_permissions(db, &module_name, &permissions).await?;
         }

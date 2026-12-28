@@ -44,7 +44,7 @@ pub enum StopReason {
     Role,
     /// The owner changed the password or the email.
     Credentials,
-    /// The account is gone, or has to confirm its email.
+    /// The account is gone or blocked, or has to confirm its email.
     Account,
     /// The code no longer declares the type or the role. Of the resource too.
     Undeclared,
@@ -192,7 +192,7 @@ where
                 t.last_used_at, t.previous_expires_at, t.revoked_at, t.revoked_reason, \
                 o.name AS o_name, o.email AS o_email, c.name AS c_name, c.email AS c_email, \
                 s.name AS s_name, s.email AS s_email, r.name AS r_name, r.email AS r_email, \
-                o.id IS NOT NULL AS owner_found, \
+                (o.id IS NOT NULL AND o.blocked_at IS NULL) AS owner_found, \
                 o.email_verified_at IS NOT NULL AS owner_verified, \
                 (t.secret_by IS NOT NULL AND (s.id IS NULL \
                     OR s.credentials_changed_at IS DISTINCT FROM t.secret_mark)) \

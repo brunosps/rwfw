@@ -198,6 +198,8 @@ pub(crate) struct Registry {
     rules: Mutex<HashMap<(String, String), (Instant, bool)>>,
     users: Mutex<HashMap<String, (Instant, Option<CurrentUser>)>>,
     user_ttl: Duration,
+    /// Whether the app has accounts (`auth_users`), asked once.
+    accounts: tokio::sync::OnceCell<bool>,
     notices: AtomicBool,
     refusals: Mutex<Aggregate>,
     warned_unknown: AtomicBool,
@@ -226,6 +228,7 @@ impl Registry {
             rules: Mutex::default(),
             users: Mutex::default(),
             user_ttl: (recheck / 2).min(RULE_CACHE),
+            accounts: tokio::sync::OnceCell::new(),
             notices: AtomicBool::new(false),
             refusals: Mutex::new(Aggregate {
                 counts: HashMap::new(),
@@ -450,6 +453,20 @@ impl Registry {
             .get(session)
             .filter(|(at, _)| at.elapsed() < self.user_ttl)
             .map(|(_, user)| user.clone())
+    }
+
+    /// Whether the account `user` is blocked. The id a route gives a stream with `.user(..)` may be
+    /// of an app without mod-auth: nobody is blocked there.
+    pub(crate) async fn blocked(
+        &self,
+        db: &sea_orm::DatabaseConnection,
+        user: Uuid,
+    ) -> Result<bool, sea_orm::DbErr> {
+        let accounts = self
+            .accounts
+            .get_or_try_init(|| crate::auth::has_table(db, "auth_users"))
+            .await?;
+        Ok(*accounts && crate::auth::is_blocked(db, user).await?)
     }
 
     pub(crate) fn remember_user(&self, session: &str, user: Option<CurrentUser>) {

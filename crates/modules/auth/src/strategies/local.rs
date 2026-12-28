@@ -1,3 +1,5 @@
+use rwfw_core::error::AppError;
+
 use super::{AuthError, AuthRequest, AuthResult, AuthStrategy};
 
 pub struct LocalAuthStrategy;
@@ -60,7 +62,27 @@ impl AuthStrategy for LocalAuthStrategy {
         db: &sea_orm::DatabaseConnection,
         req: &AuthRequest,
     ) -> Result<AuthResult, AuthError> {
-        self.check(db, req).await.map(|(result, _)| result)
+        let (result, _) = self.check(db, req).await?;
+        not_blocked(db, result.user_id).await?;
+        Ok(result)
+    }
+}
+
+/// A door of the app's own makes no session, which is what stops a blocked account at `/auth/login`:
+/// it gets the 403 `account_blocked` here, after the password, so only who has it learns of the block.
+pub(crate) async fn not_blocked(
+    db: &sea_orm::DatabaseConnection,
+    user_id: sea_orm::prelude::Uuid,
+) -> Result<(), AuthError> {
+    let account = crate::accounts::load(db, user_id)
+        .await
+        .map_err(|error| AuthError::Infra(error.into()))?;
+    match account.is_some_and(|account| account.blocked) {
+        true => Err(AuthError::Infra(AppError::public(
+            axum::http::StatusCode::FORBIDDEN,
+            rwfw_core::auth::Owes::Blocked.code(),
+        ))),
+        false => Ok(()),
     }
 }
 
