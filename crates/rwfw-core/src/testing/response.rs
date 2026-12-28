@@ -30,6 +30,8 @@ pub struct TestResponse {
     /// What the response left for the next page (flash, `errors`, `old`), read without
     /// taking it.
     carried: Option<Carried>,
+    /// What the request asked of the database: `None` for what is not traced (a static file).
+    measured: Option<crate::trace::Measured>,
 }
 
 impl std::fmt::Debug for TestResponse {
@@ -46,6 +48,7 @@ impl TestResponse {
         status: StatusCode,
         headers: HeaderMap,
         body: Bytes,
+        measured: Option<crate::trace::Measured>,
     ) -> Self {
         let token = headers
             .get_all(SET_COOKIE)
@@ -72,6 +75,7 @@ impl TestResponse {
             headers,
             body,
             carried,
+            measured,
         }
     }
 
@@ -192,6 +196,82 @@ impl TestResponse {
     /// The `Location` as a path, when it is on the test host.
     fn location_path(&self) -> Option<String> {
         path_on_test_host(self.header(LOCATION.as_str())?)
+    }
+
+    // --- the database ------------------------------------------------------------------
+
+    /// How many statements the request sent to the database, the framework's own included (the
+    /// session, the permissions, the tenant). `BEGIN` and `COMMIT` are not among them, nor what a
+    /// task the app spawned ran, nor what a body sent after the answer began (`docs/TRACING.md`).
+    #[track_caller]
+    pub fn queries(&self) -> u32 {
+        self.record().total().0
+    }
+
+    /// The request sent at most `max` statements to the database. The failure lists them.
+    ///
+    /// ```ignore
+    /// app.get("/orders").await.assert_ok().assert_queries_at_most(6);
+    /// ```
+    #[track_caller]
+    pub fn assert_queries_at_most(self, max: u32) -> Self {
+        let count = self.queries();
+        assert!(
+            count <= max,
+            "{} {}: {count} queries, more than {max}:\n{}",
+            self.method,
+            self.path,
+            self.statements()
+        );
+        self
+    }
+
+    /// No statement ran 5 times or more in the request, whatever its values: what a query inside
+    /// a loop over a list does.
+    #[track_caller]
+    pub fn assert_no_repeated_queries(self) -> Self {
+        let most = self
+            .record()
+            .groups()
+            .first()
+            .map_or(0, |group| group.count);
+        assert!(
+            most < crate::trace::REPEATED,
+            "{} {}: the same statement ran {most} times; one query with a join or an IN (..) does \
+             it once:\n{}",
+            self.method,
+            self.path,
+            self.statements()
+        );
+        self
+    }
+
+    #[track_caller]
+    fn record(&self) -> &crate::trace::Record {
+        match &self.measured {
+            Some(crate::trace::Measured(record)) => record,
+            None => panic!(
+                "{} {}: the static files, /health and the live reload are not measured",
+                self.method, self.path
+            ),
+        }
+    }
+
+    /// The statements of the request, the most run first, one to a line.
+    fn statements(&self) -> String {
+        self.record()
+            .groups()
+            .iter()
+            .map(|group| {
+                format!(
+                    "  {:>4}x {:>8.1} ms  {}",
+                    group.count,
+                    group.elapsed.as_secs_f64() * 1000.0,
+                    crate::trace::one_line(&group.sql)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     // --- body ---------------------------------------------------------------------------

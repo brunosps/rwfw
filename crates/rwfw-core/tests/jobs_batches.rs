@@ -38,6 +38,64 @@ async fn five_thousand_jobs_go_in_together(app: TestApp) {
         .await
         .unwrap();
     assert_eq!(row.try_get::<i64>("", "d").unwrap(), 5000);
+    // The results follow the order given: the id of each is the row of its own args.
+    let rows = sql!("SELECT id, args FROM rwfw_jobs ORDER BY id")
+        .all(app.db())
+        .await
+        .unwrap();
+    for (n, (row, result)) in rows.iter().zip(&results).enumerate() {
+        let args = row
+            .try_get::<serde_json::Value>("", "args")
+            .map(|args| args.to_string())
+            .or_else(|_| row.try_get::<String>("", "args"))
+            .unwrap();
+        assert!(args.contains(&format!("\"{n}\"")), "{n}: {args}");
+        let id = JobId(row.try_get("", "id").unwrap());
+        assert!(matches!(result, Enqueued::New(new) if *new == id), "{n}");
+    }
+}
+
+/// A list goes in as one statement, and each job keeps its own time and state.
+#[rwfw_macros::test(app = app)]
+async fn a_list_keeps_what_each_job_asked_for(app: TestApp) {
+    let tx = Scope::new().begin(app.db()).await.unwrap();
+    let job = |label: &str| {
+        Enqueue::new(Record {
+            label: label.into(),
+        })
+    };
+    let hour = std::time::Duration::from_secs(3600);
+    app.jobs()
+        .handle()
+        .enqueue_many_in(
+            &tx,
+            [
+                job("now"),
+                job("later").delay(hour),
+                job("short").expire_after(hour),
+            ],
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    for (label, asked) in [
+        ("now", "state = 'available' AND expires_at IS NULL"),
+        (
+            "later",
+            "state = 'scheduled' AND expires_at IS NULL AND run_at > created_at",
+        ),
+        (
+            "short",
+            "state = 'available' AND expires_at > run_at AND expire_after_ms = 3600000",
+        ),
+    ] {
+        let text = if postgres(&app) { "args::text" } else { "args" };
+        assert_eq!(
+            count(&app, &format!("{text} LIKE '%{label}%' AND {asked}")).await,
+            1,
+            "{label}"
+        );
+    }
 }
 
 /// On the pool the slices still make one transaction: a rolled back caller leaves none.
@@ -74,7 +132,7 @@ async fn the_worker_refuses_a_schema_without_the_batches_table(app: TestApp) {
     assert!(text.contains("run the app's `migrate`"), "{text}");
 }
 
-use rwfw_core::jobs::{Batch, Chain, Enqueue, QueueError};
+use rwfw_core::jobs::{Batch, Chain, Enqueue, Enqueued, JobId, QueueError};
 
 async fn start(app: &TestApp, batch: Batch) -> rwfw_core::jobs::BatchEnqueued {
     let tx = Scope::new().tenant("acme").begin(app.db()).await.unwrap();

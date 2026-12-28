@@ -289,7 +289,17 @@ impl TestRequest {
             .await
             .unwrap_or_else(|error| panic!("reading the body of {method} {path}: {error}"));
 
-        TestResponse::new(app, method, path, parts.status, parts.headers, body).await
+        let measured = parts.extensions.get::<crate::trace::Measured>().cloned();
+        TestResponse::new(
+            app,
+            method,
+            path,
+            parts.status,
+            parts.headers,
+            body,
+            measured,
+        )
+        .await
     }
 }
 

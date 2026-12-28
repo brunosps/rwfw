@@ -27,6 +27,10 @@ description: "Write or fix tests of an RWFW app: routes, forms, sign-in, flash, 
    - check pages with the asserts (`assert_redirect`, `assert_errors`, `assert_flash`,
      `assert_select`, `assert_see_text`, `assert_turbo_stream`, `app.assert_database_has`), not with
      `contains` on the body: a CSS selector does not break when a class changes;
+   - a page that lists rows takes `.assert_no_repeated_queries()`, which fails on a query for each row, and
+     `.assert_queries_at_most(n)` when its cost matters (`rwfw docs tracing`);
+   - a feature of the app is turned on for one test with `app.set_feature(NEW_CHECKOUT, true).await`
+     (`rwfw docs features`);
    - code reads the time with `rwfw_core::clock::now()`, never `chrono::Utc::now()`, so a test can
      move it with `app.travel(..)`, `app.travel_to(..)` and `app.freeze()`. `NOW()` in SQL and `Instant`
      do not follow the test clock;

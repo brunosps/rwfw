@@ -8,6 +8,9 @@
 //!
 //! The core's own counters are in `rwfw_job_batches`; `rwfw jobs batch <id>`, which the page
 //! prints, shows them.
+//!
+//! The box that makes a member fail is behind a feature, [`BATCH_FAILURE`]: `rwfw features off
+//! demo-batch-failure` takes it off the page without a restart (`docs/FEATURES.md`).
 
 use std::time::Duration;
 
@@ -23,6 +26,11 @@ use rwfw_core::sql::{Sql, sql};
 use rwfw_core::view::View;
 use rwfw_macros::route;
 use serde::{Deserialize, Serialize};
+
+rwfw_core::feature! {
+    /// The box of /demo/batch that makes one job of the batch fail.
+    pub BATCH_FAILURE = "demo-batch-failure", default: true;
+}
 
 /// The members of the batch.
 const ITEMS: u32 = 50;
@@ -190,7 +198,7 @@ pub async fn run(
     Form(params): Form<Params>,
 ) -> Result<Redirect, AppError> {
     let ms = params.ms.unwrap_or(ITEM_MS).min(5_000);
-    let fail = params.fail.is_some();
+    let fail = params.fail.is_some() && state.features.on(BATCH_FAILURE);
     let run = new_run(&db, "batch", ITEMS).await?;
     let made = state
         .jobs

@@ -37,6 +37,8 @@ type CommandFn = Box<dyn FnOnce(AppConfig, Vec<String>) -> LocalFuture<anyhow::R
 /// How long the pools get to close at the end.
 const CLOSE_POOLS: Duration = Duration::from_secs(1);
 
+/// How long the shutdown waits for the traces that did not go out yet.
+const FLUSH_TRACES: Duration = Duration::from_secs(5);
 /// How long the shutdown waits for the statement that closes the presence rows.
 const CLOSE_PRESENCE: Duration = Duration::from_secs(5);
 
@@ -342,9 +344,24 @@ pub async fn serve(app: App, role: Role) -> anyhow::Result<()> {
         server.abort();
     }
 
-    // 6. The pools, then out, without the runtime's drop.
+    // 6. The last traces; the pools; then out, without the runtime's drop.
+    tokio::select! {
+        _ = state.tracer.flush(FLUSH_TRACES) => {}
+        _ = signals.next() => tracing::warn!("another signal: the last traces are not sent"),
+    }
     let _ = tokio::time::timeout(CLOSE_POOLS, state.db.clone().close()).await;
     std::process::exit(0)
+}
+
+/// The executable's file name: what an app is called when its config does not say.
+pub(crate) fn name() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "app".to_string())
 }
 
 /// Resolves once `stopped` is set. (The `Ref` of `wait_for` is not `Send`, so it stays

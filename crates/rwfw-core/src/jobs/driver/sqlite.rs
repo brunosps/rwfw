@@ -112,15 +112,16 @@ fn insert_sql(
     let scheduled_for = time_opt(job.scheduled_for);
     let chain = job.chain.as_ref().map(json_text);
     let batch_id = job.batch_id.clone();
+    let trace = job.trace.clone();
     sql!(
         "INSERT INTO rwfw_jobs (name, queue, state, priority, args, tenant_id, user_id,
                                scope_values, unique_key, unique_mode, run_at, run_by, expires_at,
                                expire_after_ms, max_attempts, timeout_ms, sensitive, created_at,
-                               schedule, scheduled_for, chain, batch_id)
+                               schedule, scheduled_for, chain, batch_id, trace)
          SELECT {name}, {queue}, {state}, {priority}, {args}, {tenant}, {user}, {values}, {key},
                 {mode}, {run_at}, {run_by}, {expires_at}, {expire_after_ms}, {max_attempts},
                 {timeout_ms}, {sensitive}, {created_at}, {schedule}, {scheduled_for}, {chain},
-                {batch_id}
+                {batch_id}, {trace}
           WHERE true{condition}
          ON CONFLICT DO NOTHING
          RETURNING id, state"
@@ -155,23 +156,69 @@ pub(crate) async fn insert(
     }
 }
 
-/// Plain jobs one by one, in order (SQLite has no `xmax`, and a statement per row is cheap on a
-/// local file).
+/// Several plain jobs (no rule, no key) in one statement; their ids in the order given.
 pub(crate) async fn insert_many(
     conn: &impl ConnectionTrait,
     jobs: &[NewJob],
     now: Option<DateTime<Utc>>,
 ) -> Result<Vec<(i64, bool)>, DbErr> {
-    let mut out = Vec::with_capacity(jobs.len());
-    for job in jobs {
-        match insert(conn, job, now).await? {
-            Inserted::New(id, available) => out.push((id, available)),
-            Inserted::Nothing => {
-                return Err(DbErr::Custom("a plain job did not go in".into()));
-            }
-        }
+    if jobs.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(out)
+    let now = at(now);
+    let mut available = Vec::with_capacity(jobs.len());
+    let mut rows = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        let run_at = job.run_at.unwrap_or(now + secs(job.delay_secs));
+        let ready = run_at <= now;
+        available.push(ready);
+        let state = if ready { "available" } else { "scheduled" };
+        let expires_at = time_opt(
+            job.expire_after_ms
+                .map(|ms| run_at + Duration::milliseconds(ms)),
+        );
+        let run_at = Sql::time(run_at);
+        let created_at = Sql::time(now);
+        let args = json_text(&job.args);
+        let values = job.values.as_ref().map(json_text);
+        let chain = job.chain.as_ref().map(json_text);
+        let priority = i32::from(job.priority);
+        let NewJob {
+            name,
+            queue,
+            tenant,
+            user,
+            expire_after_ms,
+            max_attempts,
+            timeout_ms,
+            sensitive,
+            batch_id,
+            trace,
+            ..
+        } = job.clone();
+        rows.push(sql!(
+            "({name}, {queue}, {state}, {priority}, {args}, {tenant}, {user}, {values}, {run_at},
+              {expires_at}, {expire_after_ms}, {max_attempts}, {timeout_ms}, {sensitive},
+              {created_at}, {chain}, {batch_id}, {trace})"
+        ));
+    }
+    let values = Sql::join(rows, ", ");
+    let rows = sql!(
+        "INSERT INTO rwfw_jobs (name, queue, state, priority, args, tenant_id, user_id,
+                               scope_values, run_at, expires_at, expire_after_ms, max_attempts,
+                               timeout_ms, sensitive, created_at, chain, batch_id, trace)
+         VALUES {values}
+         RETURNING id"
+    )
+    .all(conn)
+    .await?;
+    let mut ids = rows
+        .iter()
+        .map(|row| get_int(row, "id"))
+        .collect::<Result<Vec<_>, DbErr>>()?;
+    // The rows go in as they are listed and the id only grows; `RETURNING` promises no order.
+    ids.sort_unstable();
+    Ok(ids.into_iter().zip(available).collect())
 }
 
 pub(crate) async fn conflict(
@@ -295,12 +342,14 @@ pub(crate) async fn debounce<C: ConnectionTrait + TransactionTrait>(
                 let new_run_at = Sql::time(new_run_at);
                 let args = json_text(&job.args);
                 let ms = job.expire_after_ms;
+                let trace = job.trace.clone();
                 let schedule = job.schedule.clone();
                 let scheduled_for = time_opt(job.scheduled_for);
                 sql!(
                     "UPDATE rwfw_jobs SET args = {args}, run_at = {new_run_at},
                             expire_after_ms = {ms}, expires_at = {expires_at},
-                            schedule = {schedule}, scheduled_for = {scheduled_for}
+                            schedule = {schedule}, scheduled_for = {scheduled_for},
+                            trace = {trace}
                       WHERE id = {id}"
                 )
                 .execute(&tx)
@@ -366,10 +415,11 @@ pub(crate) async fn throttle_merge<C: ConnectionTrait + TransactionTrait>(
         None => {
             let args = json_text(&job.args);
             let schedule = job.schedule.clone();
+            let trace = job.trace.clone();
             let scheduled_for = time_opt(job.scheduled_for);
             let row = sql!(
                 "UPDATE rwfw_jobs SET args = {args}, schedule = {schedule},
-                                      scheduled_for = {scheduled_for}
+                                      scheduled_for = {scheduled_for}, trace = {trace}
                   WHERE name = {name} AND tenant_id = {tenant} AND unique_key = {key}
                     AND unique_mode IS NOT NULL AND state IN ('scheduled', 'available')
                  RETURNING id"
@@ -473,7 +523,7 @@ pub(crate) async fn next_due(
 
 const RETURNING_CLAIM: &str = "RETURNING id, name, queue, args, tenant_id, user_id, scope_values, \
      attempt, runs, max_attempts, timeout_ms, expires_at, created_at, snoozes, releases, \
-     decode_failures, run_at, attempted_at, schedule, scheduled_for, chain, \
+     decode_failures, run_at, attempted_at, schedule, scheduled_for, chain, trace, \
      CASE WHEN batch_counted THEN NULL ELSE batch_id END AS batch_id";
 
 pub(crate) async fn claim(
@@ -885,9 +935,9 @@ pub(crate) async fn insert_hook(
     let created = now.clone();
     let inserted = sql!(
         "INSERT INTO rwfw_jobs (name, queue, state, args, tenant_id, user_id, scope_values, run_at,
-                               created_at)
+                               created_at, trace)
          VALUES ({name}, {queue}, 'available', {args}, {tenant}, {user}, {values}, {now},
-                 {created})
+                 {created}, (SELECT trace FROM rwfw_jobs WHERE id = {dead_id}))
          RETURNING id"
     )
     .one(conn)
@@ -1315,6 +1365,45 @@ pub(crate) async fn schedules_exist(db: &impl ConnectionTrait) -> Result<bool, D
     Ok(get_int(&row, "n")? > 0)
 }
 
+/// The trace of the first attempt of a job whose row had none.
+pub(crate) async fn keep_trace(
+    conn: &impl ConnectionTrait,
+    id: i64,
+    runs: i32,
+    trace: &str,
+) -> Result<(), DbErr> {
+    sql!(
+        "UPDATE rwfw_jobs SET trace = {trace}
+          WHERE id = {id} AND runs = {runs} AND state = 'running'"
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The trace of the job `id`.
+pub(crate) async fn trace_of(
+    conn: &impl ConnectionTrait,
+    id: i64,
+) -> Result<Option<String>, DbErr> {
+    let row = sql!("SELECT trace FROM rwfw_jobs WHERE id = {id}")
+        .optional(conn)
+        .await?;
+    row.map_or(Ok(None), |row| row.try_get("", "trace"))
+}
+
+/// The trace of the batch `id`: its members have the one of whoever enqueued it.
+pub(crate) async fn trace_of_batch(
+    conn: &impl ConnectionTrait,
+    id: &str,
+) -> Result<Option<String>, DbErr> {
+    let row =
+        sql!("SELECT trace FROM rwfw_jobs WHERE batch_id = {id} AND trace IS NOT NULL LIMIT 1")
+            .optional(conn)
+            .await?;
+    row.map_or(Ok(None), |row| row.try_get("", "trace"))
+}
+
 /// The `catch` of the chain of `id` was enqueued: a retry and a second death do not enqueue it
 /// again.
 pub(crate) async fn mark_caught(conn: &impl ConnectionTrait, id: i64) -> Result<(), DbErr> {
@@ -1327,14 +1416,15 @@ pub(crate) async fn mark_caught(conn: &impl ConnectionTrait, id: i64) -> Result<
     Ok(())
 }
 
-/// Whether R28's migration ran: `rwfw_job_batches` and the columns of `rwfw_jobs` come
-/// together.
+/// Whether the migrations of R28 (`rwfw_job_batches`, with its columns of `rwfw_jobs`) and of R32
+/// (`trace`) ran.
 pub(crate) async fn batches_exist(db: &impl ConnectionTrait) -> Result<bool, DbErr> {
     let row = sql!(
         "SELECT (SELECT count(*) FROM sqlite_master
                   WHERE type = 'table' AND name = 'rwfw_job_batches') = 1
                 AND (SELECT count(*) FROM pragma_table_info('rwfw_jobs')
-                      WHERE name IN ('chain', 'batch_id', 'batch_counted')) = 3 AS present"
+                      WHERE name IN ('chain', 'batch_id', 'batch_counted', 'trace')) = 4
+                AS present"
     )
     .one(db)
     .await?;

@@ -275,6 +275,8 @@ pub struct ViewRenderer {
     streams: crate::streams::template::StreamsCell,
     /// The catalogs `t()` reads: set at the boot.
     catalog: crate::i18n::CatalogCell,
+    /// The features `feature()` reads: set at the boot.
+    features: crate::features::FeaturesCell,
 }
 
 impl ViewRenderer {
@@ -319,6 +321,8 @@ impl ViewRenderer {
         let channels = streams.clone();
         let catalog: crate::i18n::CatalogCell = Arc::default();
         let catalogs = catalog.clone();
+        let features: crate::features::FeaturesCell = Arc::default();
+        let feature_cell = features.clone();
         let reloader = AutoReloader::new(move |notifier| {
             let mut env = Environment::new();
             // Forgiving for HTML authors: `undefined.attr` yields undefined.
@@ -368,6 +372,10 @@ impl ViewRenderer {
                 crate::streams::template::channel_function(channels.clone()),
             );
             env.add_function("t", crate::i18n::t_function(catalogs.clone()));
+            env.add_function(
+                "feature",
+                crate::features::feature_function(feature_cell.clone()),
+            );
             env.add_function("rwfw_asset", crate::streams::template::rwfw_asset);
             env.add_function(
                 "rwfw_bell",
@@ -390,7 +398,14 @@ impl ViewRenderer {
             app_url,
             streams,
             catalog,
+            features,
         }
+    }
+
+    /// The features `feature()` reads (`docs/FEATURES.md`): set at the boot, before the first
+    /// render.
+    pub(crate) fn set_features(&self, features: crate::features::Features) {
+        *self.features.write().unwrap_or_else(|e| e.into_inner()) = Some(features);
     }
 
     /// The catalogs `t()` translates with (`docs/I18N.md`): set at the boot, before the first

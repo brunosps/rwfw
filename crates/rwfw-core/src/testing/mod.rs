@@ -531,6 +531,14 @@ impl TestApp {
         self.inner.clock.travel_back();
     }
 
+    /// Turn a feature on or off for this app (`docs/FEATURES.md`): the next request sees it.
+    pub async fn set_feature(&self, feature: crate::features::Feature, enabled: bool) {
+        self.clock()
+            .scope(self.state().features.set(feature, enabled, None))
+            .await
+            .unwrap_or_else(|error| panic!("set_feature({}): {error:#}", feature.name()));
+    }
+
     /// A cookie in the jar.
     pub fn cookie(&self, name: &str) -> Option<String> {
         self.jar().get(name, self.now()).map(str::to_string)

@@ -179,6 +179,7 @@ pub(crate) async fn resolve(parts: &mut Parts, state: &AppState) -> Result<Scope
     if scope.is_guest_only() {
         GuestOnly::leave_out(&mut parts.extensions);
     }
+    crate::trace::record::tenant(scope.tenant_id());
     parts.extensions.insert(ResolvedScope(scope.clone()));
     Ok(scope)
 }

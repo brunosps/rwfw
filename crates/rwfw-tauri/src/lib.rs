@@ -93,6 +93,9 @@ impl ServerHandle {
             tracing::warn!("rwfw-tauri: open connections held the server past 8s; it stops");
             self.join.abort();
         }
+        if let Some(state) = &self.state {
+            rwfw_core::trace::flush(state, SHUTDOWN).await;
+        }
     }
 }
 

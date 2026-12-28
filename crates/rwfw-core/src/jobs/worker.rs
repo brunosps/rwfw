@@ -84,7 +84,7 @@ impl Worker {
         }
         if !dispatch!(&db, batches_exist(&db)).map_err(anyhow::Error::from)? {
             anyhow::bail!(
-                "the rwfw_job_batches table or the chain columns of rwfw_jobs are missing \
+                "the rwfw_job_batches table, or the chain or trace columns of rwfw_jobs, are missing \
                  (rwfw_jobs is older than this rwfw): run the app's `migrate` command"
             );
         }
@@ -856,16 +856,7 @@ pub(crate) fn worker_id() -> String {
 
 /// The `{app}` of `worked_by`: `jobs.app_name`, or the executable's file name.
 fn app_name(configured: Option<&str>) -> String {
-    if let Some(name) = configured {
-        return name.to_string();
-    }
-    std::env::current_exe()
-        .ok()
-        .and_then(|path| {
-            path.file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-        })
-        .unwrap_or_else(|| "app".to_string())
+    configured.map_or_else(crate::process::name, str::to_string)
 }
 
 /// What the heartbeat thread connects with.
@@ -925,7 +916,7 @@ pub(crate) mod pools {
             .min_connections(0)
             .acquire_timeout(acquire)
             .connect_lazy_with(options);
-        SqlxPostgresConnector::from_sqlx_postgres_pool(pool)
+        crate::trace::record::watch(SqlxPostgresConnector::from_sqlx_postgres_pool(pool))
     }
 
     /// The heartbeat and the auto-fence, on a thread with a runtime of its own and a pool of one

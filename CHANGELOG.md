@@ -4,7 +4,29 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
-## Unreleased
+## 0.1.0-alpha.39 (2026-12-28)
+
+### Added
+
+- Counting the queries of a request ([docs/TRACING.md](docs/TRACING.md)): `assert_queries_at_most(n)`,
+  `assert_no_repeated_queries()` and `queries()` on a `TestResponse`. In development, the log warns when a
+  statement runs 5 times or more in a request, and each answer has a `Server-Timing` header. (R32)
+- A number for each request, in every line of its log (`request{trace=…}`) and in the jobs it enqueues
+  (`job{trace=…}`); `rwfw_core::trace::current()` gives it to the app. (R32)
+- `trace.endpoint` sends the requests, their queries and their jobs to a tool that speaks OpenTelemetry, without
+  the values, the paths, the errors, the user or the address. Off by default. (R32)
+- Features an app turns on and off by command, without a new version ([docs/FEATURES.md](docs/FEATURES.md)):
+  `rwfw_core::feature!`, `state.features.on(..)`, `feature("…")` in the templates, `rwfw features list`, `on`,
+  `off` and `reset`, and `TestApp::set_feature`. (R31)
+- Two migrations of RWFW: `202612280001` (the column `trace` of `rwfw_jobs`) and `202612280002`
+  (`rwfw_features`). (R31, R32)
+
+### Changed
+
+- The lines of the log of a request are inside `request{…}`. (R32)
+- The worker does not start without the column `trace` of `rwfw_jobs`. (R32)
+- On SQLite, the plain jobs of a batch and of `enqueue_many_in` go in one statement for each 1000, as on Postgres; before,
+  one for each job. (R32)
 
 ### Fixed
 

@@ -3,11 +3,30 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
-## Unreleased
+## 0.1.0-alpha.38 → 0.1.0-alpha.39
 
 - **Code that changes an email with `UserRepository::update`** now leaves the account unconfirmed: call
   `mod_auth::links::send_email_confirmation` after it. With `auth.email_confirmation: required`, the person sees
   `/auth/email/pending` until then.
+
+### Counting queries and tracing (R32)
+
+Nothing leaves the app until `trace.endpoint` says where ([docs/TRACING.md](docs/TRACING.md)).
+
+1. **Run `migrate` before serving** (`202612280001`). Until then the worker does not start and enqueueing fails.
+2. **A program that reads the log** finds `request{trace=… method=… route=…}` in the lines of a request, and
+   `trace` in `job{…}`.
+3. **An app that calls `set_metric_callback`** on RWFW's connection takes the place of the count, which then says 0.
+4. **With `trace.endpoint`, the shutdown takes up to 5 s more**: `stop_grace_period` goes from 12 s to 17 s.
+5. **A config section named `trace` of the app's own** has to change its name: the boot refuses the keys it does
+   not know.
+
+### Features by command (R31)
+
+1. **Run `migrate`** (`202612280002`). An app that declares no feature neither reads the table nor listens to the
+   bus ([docs/FEATURES.md](docs/FEATURES.md)).
+2. **A template with a variable or a macro named `feature`** keeps its own, and does not reach RWFW's until it
+   changes the name.
 
 ## 0.1.0-alpha.37 → 0.1.0-alpha.38
 

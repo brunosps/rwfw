@@ -101,6 +101,8 @@ impl Step {
             scheduled_for: None,
             chain: None,
             batch_id: None,
+            // A later step goes in while the one before it ends, inside its trace.
+            trace: crate::trace::for_row(),
         }
     }
 }
@@ -562,8 +564,15 @@ async fn fire<C: ConnectionTrait>(
             due.push(("finally of a batch", step));
         }
     }
+    // The maintenance ends jobs too, outside any trace: the callbacks keep the batch's.
+    let trace = match crate::trace::for_row() {
+        None if !due.is_empty() => dispatch!(conn, trace_of_batch(conn, id))?,
+        trace => trace,
+    };
     for (what, step) in due {
-        put(conn, &step.new_job(), now, wake, what).await?;
+        let mut job = step.new_job();
+        job.trace.clone_from(&trace);
+        put(conn, &job, now, wake, what).await?;
     }
     if finished {
         dispatch!(conn, clear_callbacks(conn, id))?;
@@ -673,7 +682,12 @@ pub(crate) async fn settle<C: ConnectionTrait>(
                 && !chain.caught
                 && let Some(catch) = &chain.catch
             {
-                put(conn, &catch.new_job(), now, &mut wake, "catch of a chain").await?;
+                let mut job = catch.new_job();
+                if job.trace.is_none() {
+                    // A step the maintenance ended, outside any trace.
+                    job.trace = dispatch!(conn, trace_of(conn, ended.id))?;
+                }
+                put(conn, &job, now, &mut wake, "catch of a chain").await?;
                 dispatch!(conn, mark_caught(conn, ended.id))?;
             }
             Tally {

@@ -152,3 +152,38 @@ async fn a_batch_with_a_member_that_fails_runs_catch_and_finally_but_not_then(ap
     let page = page.assert_select_text("#batch-pending", "0");
     page.assert_select_text("#batch-status", "ended");
 }
+
+/// R31's dogfood: with the feature off, the box leaves the page and the form's `fail` counts for
+/// nothing.
+#[rwfw_macros::test]
+async fn the_failure_is_behind_a_feature(app: TestApp) {
+    let page = app.get("/demo/batch").await.assert_ok();
+    page.assert_select("#run-batch input[name=fail]");
+    app.set_feature(mod_demo::batch::BATCH_FAILURE, false).await;
+    let page = app.get("/demo/batch").await.assert_ok();
+    page.assert_dont_select("#run-batch input[name=fail]");
+    let (run, _) = start(&app, "/demo/batch/run", &[("ms", "1"), ("fail", "1")]).await;
+    app.jobs().drain().await;
+    let lines = log(&app, run).await;
+    assert!(
+        !lines.iter().any(|line| line.ends_with(":failed")),
+        "{lines:?}"
+    );
+}
+
+/// R32's dogfood: the page and the 50 jobs of the batch cost the same few queries.
+#[rwfw_macros::test]
+async fn the_page_and_the_batch_do_not_repeat_a_query(app: TestApp) {
+    let started = app
+        .post("/demo/batch/run")
+        .form(&[("ms", "1")])
+        .await
+        .assert_status(303)
+        .assert_no_repeated_queries();
+    let location = started.header("location").unwrap().to_string();
+    app.jobs().drain().await;
+    app.get(&location)
+        .await
+        .assert_ok()
+        .assert_no_repeated_queries();
+}

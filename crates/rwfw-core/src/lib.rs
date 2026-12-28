@@ -18,6 +18,7 @@ pub mod db;
 pub mod dev_reload;
 pub mod error;
 pub mod events;
+pub mod features;
 pub mod flash;
 pub mod forms;
 pub mod health;
@@ -47,6 +48,7 @@ pub mod storage;
 pub mod streams;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod trace;
 pub mod use_case;
 pub mod validation;
 pub mod view;

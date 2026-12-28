@@ -42,7 +42,8 @@ For `0.1.0-alpha.3`, RWFW should be treated as a local-framework alpha:
   `/api/*`), and two modules cannot share one. Mount API routes through `api_routes()` rather than merging a
   router after `build()`, or they miss the security headers and CSRF, and the `ClientIp` extractor and
   `limits::layer` answer 500 there.
-- A request goes through `rwfw_core::method_override` (a form's `_method` turns a POST into PUT, PATCH or
+- A request goes first through the layer that gives it a number and counts its queries
+  ([TRACING.md](TRACING.md)), then through `rwfw_core::method_override` (a form's `_method` turns a POST into PUT, PATCH or
   DELETE), then routing, then a layer that reads the client's address once (`ClientIp`, through the
   trusted proxies; [LIMITS.md](LIMITS.md)), then the security headers, CSRF, precognition and shared props
   layers, then the handler.

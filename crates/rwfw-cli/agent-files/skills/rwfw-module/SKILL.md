@@ -61,6 +61,9 @@ description: "Create or change an RWFW module: its routes (src/routes), migratio
    - a rate limit or an outbound budget is declared in the module's `src/limits.rs`, which
      `Module::limits` calls, named `<module>.<what>` (`rwfw docs modules`, "Rate limits and budgets"):
      use the `rwfw-limits` skill. A value kept for a while goes in `state.cache`: use the `rwfw-cache`
-     skill.
+     skill;
+   - a function of the app that someone turns on and off without a new version is a
+     `rwfw_core::feature!`, read with `state.features.on(..)` and `feature("..")` in the templates, never an
+     environment variable (`rwfw docs features`). It is not a permission.
 4. Verify: `cargo check --workspace`, `cargo test --workspace`, `rwfw migrate`, `rwfw migrate status`,
    then open the pages under `rwfw dev`.
