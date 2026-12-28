@@ -553,7 +553,7 @@ Pedido de um app em que agentes publicam por MCP e o cliente aprova versões. A 
 - **A trilha de eventos (`rwfw_events`)** (R24, escolha 3). O evento não é gravado; quem quer auditoria escreve um
   listener na transação. Volta quando dois apps quiserem a mesma auditoria pronta.
 - **Webhook de saída e Slack prontos** (R26, escolha 1). Nenhum dos cinco apps manda webhook de saída nem Slack
-  hoje. O desenho está em `~/trabalho/rwfw/r26/pesquisa-referencias.md`: o formato Standard Webhooks, as
+  hoje. O desenho: o formato Standard Webhooks, as
   retentativas em dias, a desativação do endpoint e a defesa contra SSRF na URL do cliente. Volta quando um app
   pedir; até lá, o app escreve um `Channel`.
 - **O handler saber quais blocos o refresh pediu (`v.blocks()`)** (R25, escolha 4). Hoje o refresh de um bloco roda o
