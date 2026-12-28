@@ -1,4 +1,4 @@
-//! What the boot does for mail (`docs/specs/r22-email.md`, sections 5, 7, 11, 13 and 17): the
+//! What the boot does for mail (the R22 spec, sections 5, 7, 11, 13 and 17): the
 //! transports from `mail:`, the implicit ones, the swap of the tests, the checks, the budgets
 //! `rwfw.mail.*`, the app's URL and the templates of each Mailable.
 

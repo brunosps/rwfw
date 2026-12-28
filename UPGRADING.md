@@ -265,15 +265,14 @@ change.
 
 For an app that adopts it ("Authorization by resource" in `rwfw docs auth`):
 
-- **clia studio.** Moves the role on a project (with the groups), the inheritance from the organization (owner
-  and administrator), the cuts of state and of membership (to `refine` and `refine_sql`) and the 404 of the
-  children. The hand-written `filtro_*` become `filter`, and their comparison becomes
+- **An app with roles on a project.** Moves the role on a project (with the groups), the inheritance from the
+  organization (owner and administrator), the cuts of state and of membership (to `refine` and `refine_sql`) and the
+  404 of the children. The hand-written filters become `filter`, and their comparison becomes
   `assert_filter_matches`. The token, the reach of a restricted token and the request link stay in the app
   until R35 and R34.
-- **Coffrebox.** It is on alpha.7 and upgrades first. Declare `vault_members` with
-  `.active("status", &["active"])`. Its `admin` role is a role of the vault, not the global `admin`. The check
-  does not lock the row: where `travar_cofre_na_versao` serializes, lock first and check with `fresh()` inside
-  the transaction.
+- **An app whose members have a status.** Declare the table of members with `.active("status", &["active"])`. An
+  `admin` role of the resource is not the global `admin`. The check does not lock the row: where the app serializes
+  the writes of a resource, lock first and check with `fresh()` inside the transaction.
 
 ### Messages by locale and error pages (R38)
 
@@ -1104,7 +1103,7 @@ share a database hear each other's messages. Give each one its own channel, `[a-
 
 ```yaml
 bus:
-  channel: coffrebox_staging
+  channel: myapp_staging
 ```
 
 Apps on different databases do not hear each other, even on one server, and keep the default.
@@ -1121,11 +1120,11 @@ On Postgres, add the role to `config/*.yaml`:
 
 ```yaml
 database:
-  runtime_role: coffrebox_runtime
+  runtime_role: myapp_runtime
 ```
 
 A superuser login makes it, and gives it its grants, at boot. A login without `CREATEROLE` stops with the
-SQL a database admin runs once: `CREATE ROLE coffrebox_runtime NOLOGIN NOINHERIT; GRANT coffrebox_runtime
+SQL a database admin runs once: `CREATE ROLE myapp_runtime NOLOGIN NOINHERIT; GRANT myapp_runtime
 TO <login>;`. Put it in `config/test.yaml` too, so the tests act as it.
 
 ### Protect the tables, one at a time

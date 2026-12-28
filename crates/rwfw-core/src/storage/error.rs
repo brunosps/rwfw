@@ -1,4 +1,4 @@
-//! The storage's errors (`docs/specs/r27-storage.md`, "Mensagens").
+//! The storage's errors (the R27 spec, "Mensagens").
 
 use std::collections::HashMap;
 

@@ -1,6 +1,6 @@
 //! The `mail:*` commands, as `<app> __rwfw mail:list` (`rwfw mail ..` hands them over): the
 //! ledger for support, the retry of a mail, and a test message straight through a transport
-//! (`docs/specs/r22-email.md`, sections 12 and 14).
+//! (the R22 spec, sections 12 and 14).
 
 use std::collections::HashMap;
 use std::io::Write;

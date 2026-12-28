@@ -1,5 +1,5 @@
 //! `/__rwfw/mail`: each Mailable of the app, rendered from its `preview()` without sending
-//! (`docs/specs/r22-email.md`, section 12). Only in the declared development (and under the
+//! (the R22 spec, section 12). Only in the declared development (and under the
 //! test harness, which no network reaches) and to a client on the loopback; 404 anywhere else.
 
 use axum::Router;

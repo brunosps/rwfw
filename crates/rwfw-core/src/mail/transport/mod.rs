@@ -1,6 +1,6 @@
 //! The transports: the [`Transport`] trait an app implements, and the framework's drivers
 //! (`smtp`, `ses`, `log`, `memory`), each saying what a failure means for the failover
-//! (`docs/specs/r22-email.md`, section 6).
+//! (the R22 spec, section 6).
 
 pub(crate) mod log;
 pub(crate) mod memory;

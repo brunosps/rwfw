@@ -35,20 +35,20 @@ the app acts as another role, which owns nothing:
 
 ```yaml
 database:
-  url: "postgres://rwfw:rwfw@localhost:54329/coffrebox"
-  runtime_role: coffrebox_runtime
+  url: "postgres://rwfw:rwfw@localhost:54329/myapp"
+  runtime_role: myapp_runtime
 ```
 
 - **The app's connections act as the role.** `state.db` and the pool of the requests connect
-  with the URL and ask for the role when they connect (`options=-c role=coffrebox_runtime`), so
+  with the URL and ask for the role when they connect (`options=-c role=myapp_runtime`), so
   no query runs before the switch. `current_user` is the role; `session_user` is still the login.
 - **The migrations run as the login,** the owner of the tables, and so do `rwfw migrate`,
   `rollback` and `status`. `db::connect` and the app's `run_migrations` do not change.
 - **At boot, on `rwfw migrate` and in the test harness, RWFW connects as the login and:**
-  - makes the role when it is missing (`CREATE ROLE coffrebox_runtime NOLOGIN NOINHERIT`), if the
+  - makes the role when it is missing (`CREATE ROLE myapp_runtime NOLOGIN NOINHERIT`), if the
     login may; otherwise it stops and shows the SQL a database admin runs;
   - checks that the login may act as the role: a superuser always may, another login needs
-    `GRANT coffrebox_runtime TO login`; otherwise it stops the same way;
+    `GRANT myapp_runtime TO login`; otherwise it stops the same way;
   - grants the role `USAGE` on the database's schemas (all but `pg_*` and `information_schema`),
     `SELECT, INSERT, UPDATE, DELETE` on their tables and views, and `USAGE, SELECT, UPDATE` on
     their sequences, also for the tables the login makes later (`ALTER DEFAULT PRIVILEGES`).
@@ -100,7 +100,7 @@ SELECT rwfw_protect('items', 'vault_id');
 - adds the policy `rwfw_unscoped`, for [`Scope::unscoped`](#crossing-tenants-scopeunscoped);
 - runs again without error.
 
-The table may have a schema: `rwfw_protect('lettrebox.mailboxes', 'account_id')`. A row whose
+The table may have a schema: `rwfw_protect('mail.mailboxes', 'account_id')`. A row whose
 tenant column is `NULL` shows only to `Scope::unscoped`.
 
 The owner of the table, the login that runs the migrations, passes the policies (there is no
@@ -110,8 +110,8 @@ whose role owns a protected table.
 ### A policy of the app's own
 
 When the rule is not "the column is the tenant", `rwfw_enable(table)` does the same without
-`rwfw_tenant`, and the app writes its policy. In Coffrebox an item is open to the members of its
-vault:
+`rwfw_tenant`, and the app writes its policy. In a password manager, an item is open to the members
+of its vault:
 
 ```sql
 SELECT rwfw_enable('items');

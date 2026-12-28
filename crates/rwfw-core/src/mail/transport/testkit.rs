@@ -1,5 +1,5 @@
 //! What the tests of the `smtp` and `ses` drivers share: a message, a gate that runs a probe
-//! and the name of each class of the tables of `docs/specs/r22-email.md`, section 6.
+//! and the name of each class of the tables of the R22 spec, section 6.
 
 use std::sync::Arc;
 use std::time::SystemTime;

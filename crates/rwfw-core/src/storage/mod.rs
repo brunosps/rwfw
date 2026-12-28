@@ -1,6 +1,6 @@
 //! Files on named disks: a folder of the server (`local`), S3 and compatible (`s3`, with the
 //! `s3` feature), or memory (the tests). The guide is `docs/STORAGE.md`; the design,
-//! `docs/specs/r27-storage.md`.
+//! the R27 spec.
 //!
 //! ```ignore
 //! let pending = state.storage.put(Put::new("exports", csv).content_type("text/csv")).await?;

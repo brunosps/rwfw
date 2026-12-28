@@ -1,5 +1,5 @@
 //! One attempt of the worker at a mail, the `run` of [`MailJob<M>`]
-//! (`docs/specs/r22-email.md`, section 3, steps 1 to 6, and sections 6 to 8).
+//! (the R22 spec, section 3, steps 1 to 6, and sections 6 to 8).
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};

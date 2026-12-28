@@ -5,7 +5,7 @@
 //! [`shared_props_middleware`] builds them once per request and stores them as the
 //! [`SharedProps`] request extension; the [`View`](crate::view::View) extractor merges
 //! them under the handler's props. An app middleware that runs inside this one can add
-//! keys by editing the extension (the Coffrebox i18n module injects the locale this way).
+//! keys by editing the extension (an app's i18n module injects the locale this way).
 
 use crate::app::AppState;
 use crate::auth::{CurrentUser, HalfSession, Loaded, Owes};

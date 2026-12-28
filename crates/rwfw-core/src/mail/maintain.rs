@@ -1,5 +1,5 @@
 //! The ledger's part of the worker's maintenance and of `/health`
-//! (`docs/specs/r22-email.md`, sections 8 and 15).
+//! (the R22 spec, sections 8 and 15).
 
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};

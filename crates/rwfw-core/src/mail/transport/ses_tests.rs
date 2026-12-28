@@ -1,6 +1,6 @@
 //! The `ses` driver against a scripted HTTP server on the loopback: the SigV4 signature with
 //! the system's time, the raw message in base64, the error's type from the header or the body,
-//! and each row of the SES table (`docs/specs/r22-email.md`, section 6).
+//! and each row of the SES table (the R22 spec, section 6).
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

@@ -1,4 +1,4 @@
-//! `/demo/files`, the dogfood of R27's storage (`docs/specs/r27-storage.md`, sections 9, 10 and
+//! `/demo/files`, the dogfood of R27's storage (the R27 spec, sections 9, 10 and
 //! 18): a form with `<x-upload>`, which sends the file straight to the disk before the form goes.
 //! `POST /demo/files/uploads` gives the browser its ticket; `POST /demo/files` confirms the ticket
 //! the form carries, claims the upload in the request's connection and writes the row of

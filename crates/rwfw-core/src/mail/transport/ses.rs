@@ -1,5 +1,5 @@
 //! `driver: ses`: SES's API v2 with the raw message, signed with SigV4 over the reqwest rwfw
-//! already has (`docs/specs/r22-email.md`, section 5). Behind the feature `ses`.
+//! already has (the R22 spec, section 5). Behind the feature `ses`.
 
 use std::time::{Duration, SystemTime};
 

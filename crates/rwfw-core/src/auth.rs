@@ -1029,7 +1029,7 @@ pub async fn renew_session(
 /// Existe para quem ja autenticou por outro meio e tem o id em maos: token de
 /// dispositivo, chave de API, job de fundo. Sem isso, cada consumidor reescreve
 /// SELECT contra `auth_users`, `auth_roles` e `auth_user_roles` — tabelas que
-/// pertencem ao mod-auth. Foi o que aconteceu no neodrive, cujo `mod-sync`
+/// pertencem ao mod-auth. Ja aconteceu num app, que
 /// reimplementou `load_roles` linha a linha.
 ///
 /// Duplicar esse SQL nao e so repeticao: no dia em que o formato de papeis mudar
@@ -2013,7 +2013,7 @@ mod session_token_hash_tests {
 
     #[test]
     fn hex_minusculo_do_sha256_dos_bytes_do_token() {
-        // Vetores do FIPS 180-2; o mesmo `sha256_hex(token.as_bytes())` do Coffrebox.
+        // Vetores do FIPS 180-2.
         assert_eq!(
             session_token_hash(""),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"

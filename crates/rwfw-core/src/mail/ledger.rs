@@ -1,5 +1,5 @@
 //! The ledger `rwfw_mails`: one row per mail, written at the enqueue in the sender's
-//! transaction, and moved by guarded transitions (`docs/specs/r22-email.md`, section 8).
+//! transaction, and moved by guarded transitions (the R22 spec, section 8).
 //!
 //! Every transition is an `UPDATE .. WHERE id = $1` with its guard: an update that matches no
 //! row means another execution owns the mail. The times come from the app's clock, never the

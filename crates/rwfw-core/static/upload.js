@@ -1,4 +1,4 @@
-// The direct upload of rwfw (docs/specs/r27-storage.md, section 10). For each file: a ticket from
+// The direct upload of rwfw (the R27 spec, section 10). For each file: a ticket from
 // the app (POST, JSON), then the file to the ticket's URL (XMLHttpRequest, the only one that tells
 // the progress of a send), then the ticket's token in a hidden field of the form.
 // The listeners are on the document, so a visit of Turbo leaves them working. It uses window.Turbo

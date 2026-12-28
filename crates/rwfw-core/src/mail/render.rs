@@ -1,4 +1,4 @@
-//! A mail's render (`docs/specs/r22-email.md`, sections 2 and 4): the templates by the
+//! A mail's render (the R22 spec, sections 2 and 4): the templates by the
 //! locale, the context with the absolute URLs, the CSS moved into the elements, the text made
 //! from the HTML, and the MIME message.
 

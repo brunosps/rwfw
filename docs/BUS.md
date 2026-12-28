@@ -116,7 +116,7 @@ Every role may call `pg_notify` unless an admin revoked it from `PUBLIC`. When i
 error says what to run:
 
 ```text
-the app's role cannot call pg_notify; run as a database admin: `GRANT EXECUTE ON FUNCTION pg_notify(text, text) TO coffrebox_runtime`
+the app's role cannot call pg_notify; run as a database admin: `GRANT EXECUTE ON FUNCTION pg_notify(text, text) TO myapp_runtime`
 ```
 
 ### A full notification queue

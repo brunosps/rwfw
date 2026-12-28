@@ -1,5 +1,5 @@
 //! The death of a mail: the `on_dead` of [`MailJob<M>`] writes the ledger's final state and
-//! runs the Mailable's `failed` (`docs/specs/r22-email.md`, section 9).
+//! runs the Mailable's `failed` (the R22 spec, section 9).
 
 use anyhow::anyhow;
 

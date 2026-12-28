@@ -1,5 +1,5 @@
 //! `driver: smtp`: rwfw drives the conversation over lettre's low-level connection, with a
-//! deadline on each call, so it knows the phase of every failure (`docs/specs/r22-email.md`,
+//! deadline on each call, so it knows the phase of every failure (the R22 spec,
 //! sections 5 and 6). One connection per send, ended with `QUIT`.
 
 use std::sync::Arc;

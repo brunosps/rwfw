@@ -3,7 +3,7 @@
 > Origem: o Laravel Rust saiu em beta em 01/12/2026 (crate `laravel-rust` 0.1.x, Axum + Tokio + MiniJinja,
 > [anúncio](https://laravel.com/blog/introducing-laravel-for-rust), [docs](https://laravel.com/rust/docs)).
 > Comparamos os dois e fizemos 7 rodadas de decisão em 03–04/12/2026. Este arquivo registra **o que foi
-> decidido e em que ordem vamos fazer**. Cada item ganha uma spec em `docs/specs/` antes de ir para o código.
+> decidido e em que ordem vamos fazer**. Cada item ganha uma spec antes de ir para o código.
 
 Status: ⬜ a fazer · 🟨 em andamento · ✅ pronto · ⏸️ adiado
 
@@ -27,7 +27,7 @@ Status: ⬜ a fazer · 🟨 em andamento · ✅ pronto · ⏸️ adiado
 
 ## Definição de pronto (vale para todo item)
 
-- Spec em `docs/specs/rNN-<tema>.md`, escrita antes do código e atualizada se o plano mudar.
+- Spec escrita antes do código e atualizada se o plano mudar.
 - Testes: integração (reqwest) e, quando o item mexe no navegador, e2e chromiumoxide sob a CSP estrita.
 - Guia de uso em inglês (`docs/FRONTEND.md` ou `docs/<TEMA>.md`), com exemplo que compila.
 - Skill do app gerado atualizada (a partir do R02): guia novo ganha link em `crates/rwfw-core/docs/`, e a
@@ -39,191 +39,11 @@ Status: ⬜ a fazer · 🟨 em andamento · ✅ pronto · ⏸️ adiado
 
 ## Avisar os apps que usam o rwfw
 
-Quando um item quebra API ou corrige algo que os apps contornaram, o agente que fez o item manda uma mensagem
-pela caixa do ai-memory (`memory_message_send`, workspace `default`) para cada app afetado. A mensagem deve se
-bastar: o que mudou, a partir de qual alpha, o que trocar (com o trecho do `UPGRADING.md`) e até quando a API
-velha vale. A mensagem só sai depois do item pronto na branch, não na fase de spec.
+Quando um item quebra API ou corrige algo que os apps contornaram, quem fez o item avisa cada app afetado. O aviso
+deve se bastar: o que mudou, a partir de qual alpha, o que trocar (com o trecho do `UPGRADING.md`) e até quando a API
+velha vale. Ele só sai depois do item pronto na branch, não na fase de spec.
 
-| App | Projeto no ai-memory | O que usa do rwfw |
-|---|---|---|
-| Coffrebox | `brunosps-coffrebox` | core, auth, i18n próprio sobre as props compartilhadas, `web_session` próprio |
-| Vizzita: `services/api-broker` | `brunosps-vizzita` (`vizzita` sozinho é ambíguo e é recusado) | app web; core e uma cópia antiga do módulo auth |
-| Vizzita: `agent/vizzita-connect` (`edge-agent`) | `brunosps-vizzita` | serviço local (systemd/Windows) que serve a página do instalador em `127.0.0.1:18194`; usa do core só `view::{ViewRenderer, Layers, TemplateEmbed}` e `auth::{hash_password, verify_password}`, por `rev` |
-| lettrebox | `brunosps-lettrebox` | app web; core, módulos próprios |
-| neodrive | `brunosps-neodrive` | `server/` é app web (core, módulos próprios); o app Tauri (`app/`) é React/Vite e só usa core e `mod-auth` nos testes |
-| clia (portal) | sem caixa no ai-memory (o `clia-wks` não existe lá; o conhecimento antigo está em `clia-local`) | app web; core por path dep absoluto. O app Tauri (`clia-wks/app`) e o `clia-local` não usam o rwfw |
-
-Nenhum app usa o `rwfw-tauri` (levantamento de 06/12/2026): os apps desktop que existem (neodrive, clia) são
-Tauri com React/Vite, fora do rwfw. Item pensado para desktop ainda não tem usuário real para validar.
-
-Para achar quem usa uma API antes de mudar, procure em `~/code` (fora de `rwfw/`):
-`grep -rn --include=*.rs '<api>' ~/code --exclude-dir=target --exclude-dir=rwfw`.
-
-Avisos enviados:
-
-| Data | Item | Para | Assunto |
-|---|---|---|---|
-| 04/12/2026 | R01 + S01 | `brunosps-coffrebox` | `InertiaSharedProps` → `SharedProps` no i18n; achado de sessão de 19/11 vira S01, com SHA-256 em hex igual ao deles |
-| 04/12/2026 | R01 + S01 | `brunosps-vizzita` | `Inertia::redirect*` → `Redirect::to(..).with_*(..)` na cópia do auth do api-broker; S01 vai exigir migration e novo login |
-| 05/12/2026 | S01 | `brunosps-coffrebox` | formato do hash igual ao deles, migration não toca as linhas deles, três chaves substituem o bloqueio de rotas do `web_session` |
-| 05/12/2026 | S01 | `brunosps-vizzita` | **quebra ao subir**: `resolve_or_create_session` do api-broker grava o token em claro; tem que gravar `session_token_hash(&token)`; copiar a migration para não deslogar |
-| 05/12/2026 | alpha.8 | `brunosps-coffrebox` | alpha.8 no ar (tag e crates.io); trocar a tag ou ir para `=0.1.0-alpha.8` sem misturar; com crates.io o `migracoes.py` deixa de achar o commit do `mod-auth` no `Cargo.lock`; a migration do S01 precisa de dispensa |
-| 05/12/2026 | alpha.8 | `brunosps-vizzita` | alpha.8 no ar; lembrete da quebra no `resolve_or_create_session` e da cópia da migration ao trocar o `rev` |
-| 06/12/2026 | alpha.9 | `brunosps-coffrebox` | alpha.9 no ar; **quebra**: `InertiaSharedProps` no `i18n` (src e dois testes) vira `view::shared::SharedProps`; avisos da alpha.8 seguem valendo; `rwfw agents sync` na raiz convive com o dev-workflow |
-| 06/12/2026 | alpha.9 | `brunosps-vizzita` | alpha.9 no ar; **quebra**: `Inertia` em `logout.rs` e nas rotas SSO da cópia do auth vira `Redirect::to(..).with_*(..)`; S01 segue pendente; `rwfw agents sync` em `services/api-broker` ou `--dir .` na raiz |
-| 06/12/2026 | alpha.9 | `brunosps-lettrebox` | alpha.9 no ar; app na alpha.3, sem `inertia`; salto grande, UPGRADING só cobre alpha.7 em diante; `agents sync` e `docs` já funcionam no pino atual |
-| 06/12/2026 | alpha.9 | `brunosps-neodrive` | alpha.9 no ar; `server/` na alpha.7, sem `inertia`; S01 e `serve_in_background_with` da alpha.8; sem `rwfw.toml`, `agents sync` precisa de `--dir` |
-| 06/12/2026 | alpha.9 | `brunosps-vizzita` | complemento sobre o Connect (`edge-agent`): só usa `ViewRenderer`/`Layers`/`TemplateEmbed` e `hash_password`/`verify_password`; compila e passa nos testes de `connect_auth` e `connect_host` com a alpha.9; nada a fazer |
-| 06/12/2026 | alpha.9 | clia-wks | **não enviado**: o clia-wks não tem inbox no ai-memory. O portal usa path dep para `~/code/rwfw`, já está na alpha.9 e não usa `inertia` |
-| 08/12/2026 | alpha.10 | `brunosps-coffrebox` | alpha.10 no ar (R03–R11a), nada quebra; pino ainda na tag alpha.7; `{% block meta %}` → `{% block description %}`, `app.url`, trecho de head, `asset()`, `importmap()`, `.rwfw/templates`; aviso antecipado do R12 (tabela `rwfw_flash`, `migrate`; forms por JSON não mudam) |
-| 08/12/2026 | alpha.10 | `brunosps-vizzita` | alpha.10 no ar; api-broker: `data-turbo="false"` no logout e SSO da cópia do auth, sufixo de título, import map à mão → `importmap()` com `rwfw-reactive` por caminho, script do lock só aceita `@hotwired/*`; S01 segue pendente; R12: `migrate` e `forms.secret_fields: [cpf, cnpj]` |
-| 08/12/2026 | alpha.10 | `brunosps-lettrebox` | alpha.10 no ar; app na alpha.3; logout/SSO, `importmap()`, títulos, `.rwfw/templates`; R12 resolve os 16 forms (errors por campo, `old`, lista de membros que some) |
-| 08/12/2026 | alpha.10 | `brunosps-neodrive` | alpha.10 no ar; `server/` só API, nada a fazer; R12 troca o 400 do `normalize_required` por 422 com campo, e pede `migrate` |
-| 08/12/2026 | alpha.10 | clia-wks | **não enviado**: o clia-wks não tem inbox no ai-memory (`brunosps-clia-wks` não existe). O portal usa path dep e já está na alpha.10; o R12 chega pela main e pede `migrate` |
-| 08/12/2026 | alpha.11 | `brunosps-coffrebox` | alpha.11 no ar (R12); `migrate` obrigatório (tabela `rwfw_flash`); forms JSON e ApiError próprio não mudam; `data-turbo="false"` se sobrescreve login/cadastro do mod-auth |
-| 08/12/2026 | alpha.11 | `brunosps-vizzita` | alpha.11 no ar; api-broker: `migrate` (o flash da cópia do auth vai para a tabela), `forms.secret_fields: [cpf, cnpj]`, `render_status` do `salvar_teto` não muda, migrar os 11 forms um por vez; S01 segue pendente |
-| 08/12/2026 | alpha.11 | `brunosps-lettrebox` | alpha.11 no ar; app na alpha.3; receita para migrar os 16 forms (`#[input]`, GET sem `old`, `old.x` com `default`), lista de membros volta no erro, `migrate` |
-| 08/12/2026 | alpha.11 | `brunosps-neodrive` | alpha.11 no ar; `server/` só API, 422 JSON igual; `migrate` obrigatório; `#[input]` opcional troca o 400 do `normalize_required` por 422 com campo |
-| 08/12/2026 | alpha.11 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal usa path dep e já recebeu o R12 pela main: precisa rodar o `migrate` (tabela `rwfw_flash`) |
-| 08/12/2026 | alpha.12 | `brunosps-coffrebox` | alpha.12 no ar (R13); nada obrigatório; protocolo Precognition (204 ou 422 por campo) disponível para o JS próprio nas rotas com `#[input]`; avisos da alpha.11 seguem valendo |
-| 08/12/2026 | alpha.12 | `brunosps-vizzita` | alpha.12 no ar; api-broker pode ligar a validação ao vivo nos forms do dashboard já em `#[input]` (copiar `precognition.js`, registrar no `boot.js`, atualizar a cópia do `field`); `check` para "já cadastrado"; nunca no `salvar_teto` enquanto usar `render_status` |
-| 08/12/2026 | alpha.12 | `brunosps-lettrebox` | alpha.12 no ar; passos da alpha.11 primeiro (app na alpha.3); depois, receita para ligar a validação ao vivo form por form e mover "já existe" para o `check` |
-| 08/12/2026 | alpha.12 | `brunosps-neodrive` | alpha.12 no ar; `server/` sem nada obrigatório; protocolo Precognition disponível para o cliente nas rotas com `#[input]` |
-| 08/12/2026 | alpha.12 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal pode ligar a validação ao vivo nos forms em `#[input]` (copiar `precognition.js` e a cópia do `field`) |
-| 09/12/2026 | alpha.14 | `brunosps-coffrebox` | alpha.14 no ar (R14; a alpha.13 ficou só como tag); app na alpha.7; clone por teste no lugar do testcontainers, `travel` no lugar de voltar datas no SQL e do `sleep` do TOTP, `.config()` no lugar do `set_var`, jar no lugar dos helpers de cookie; procurar `RegisterUserUseCase` chamado direto |
-| 09/12/2026 | alpha.14 | `brunosps-vizzita` | alpha.14 no ar; api-broker: banco por teste no lugar do SQLite por arquivo e do Postgres compartilhado, `clock` no lugar do `Relogio`, `testing::serve` no lugar dos cinco stubs; a cópia própria do mod-auth não recebe a correção do `RegisterUserUseCase` |
-| 09/12/2026 | alpha.14 | `brunosps-lettrebox` | alpha.14 no ar; passos da alpha.11 primeiro (app na alpha.3); clone por teste no lugar do testcontainers e do `LETTREBOX_IT`; fakes de e-mail só com o R22; procurar `RegisterUserUseCase` chamado direto |
-| 09/12/2026 | alpha.14 | `brunosps-neodrive` | alpha.14 no ar; `server/` pode testar em Postgres (clone por teste) no lugar do SQLite `:memory:`, `.config()` no lugar do `ENV_LOCK`, um harness no lugar dos dois; procurar `RegisterUserUseCase` chamado direto |
-| 09/12/2026 | alpha.14 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal usa o mod-auth por path e pode começar os testes pelo `#[rwfw_macros::test]` (quase não tem testes) |
-| 09/12/2026 | alpha.15 | `brunosps-coffrebox` | alpha.15 no ar (R14a), nada quebra; app na alpha.7, harness da alpha.14 antes; factory de tabela (sem entidade) no lugar de INSERT e de criar pelo HTTP; `UserFactory` com `.role`/`.permission`; `.rwfw/templates` próprio segue com o schema por módulo, sem migration SQLite, até seguir o UPGRADING |
-| 09/12/2026 | alpha.15 | `brunosps-vizzita` | alpha.15 no ar; api-broker: `model =` nas 3 entidades, `table =` no resto; `auth_users` da cópia do mod-auth tem as colunas do rwfw (conferido), então a `UserFactory` serve; `.rwfw/templates` próprio como no Coffrebox; Connect não afetado |
-| 09/12/2026 | alpha.15 | `brunosps-lettrebox` | alpha.15 no ar; app na alpha.3, passos da alpha.11 e harness da alpha.14 antes; os 17 `INSERT INTO` e os helpers `seed_billing_account`/`insert_verified_domain`/`insert_mailbox` viram factories de tabela; `accounts.state` pede `setter = with_state`; `.rwfw/templates` próprio |
-| 09/12/2026 | alpha.15 | `brunosps-neodrive` | alpha.15 no ar; `server/` na alpha.7, harness da alpha.14 antes; sem INSERT nos testes hoje, factory de tabela quando precisar; sem `.rwfw/templates`, o scaffold já sai no formato novo |
-| 09/12/2026 | alpha.15 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal usa path dep e já recebeu o R14a pela main; tem `.rwfw/templates/migration.sql.tera` próprio, então o scaffold segue sem migration SQLite até seguir o UPGRADING |
-| 09/12/2026 | alpha.16 | `brunosps-coffrebox` | alpha.16 no ar (R15), nada quebra; app na alpha.7, passos do meio antes; `--voltar` segue seguro (colunas novas aceitam nulo); `migracoes.py` e `inventario_de_migracoes.rs` devem aceitar ou ignorar `.down.sql`; `command::run` com o `run_migrations` que fixa a ordem; down só com `migration.down.sql.tera` próprio |
-| 09/12/2026 | alpha.16 | `brunosps-vizzita` | alpha.16 no ar; api-broker: `/ready` pode usar `migration::status` no lugar do `readiness.rs`; instalador pode rodar `__rwfw migrate:status`; migrations com trigger, função ou dado ficam sem down; transação cobre as sem `IF NOT EXISTS`; `.rwfw/templates` próprio |
-| 09/12/2026 | alpha.16 | `brunosps-lettrebox` | alpha.16 no ar; app na alpha.3, passos do meio antes; `command::run` com o `run_migrations` que fixa a ordem; rollback no lugar do `dev-reset.sh` para refazer migration nova; lock no boot; `.rwfw/templates` próprio |
-| 09/12/2026 | alpha.16 | `brunosps-neodrive` | alpha.16 no ar; `server/` na alpha.7, passos do meio antes; com o lock, a nota do `docker-entrypoint.sh` (migrate como job à parte) pode sair; sem `.rwfw/templates`, o scaffold já escreve o down |
-| 09/12/2026 | alpha.16 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal recebe o R15 pela main; o rollback dá ao dev o caminho que hoje é registrar o arquivo com outra versão; a migration de "Development reset" (19 `DELETE`) fica sem down |
-| 10/12/2026 | alpha.17 | `brunosps-coffrebox` | alpha.17 no ar (R16), nada quebra; app na alpha.7, passos do meio antes; os ~148 `$N` à mão viram `sql!`; WHERE opcional do `audit` vira `Vec<Sql>` com `Sql::join`; `sql_situacao(t)` vira fn que devolve `Sql`; guarda quando um módulo estiver todo no `sql!` |
-| 10/12/2026 | alpha.17 | `brunosps-vizzita` | alpha.17 no ar; api-broker: as 6 cópias do `stmt()`/`sql()` (~206 lugares) saem; IN do `cache.rs` vira `{chaves:list}`; as 17 listas por JSON viram `{ids:list}` ou `= ANY({ids})`; tabela do `audit.rs` vira `match` com `{tabela:raw}`; Connect não afetado |
-| 10/12/2026 | alpha.17 | `brunosps-lettrebox` | alpha.17 no ar; app na alpha.3, passos do meio antes; ~161 lugares e as duas cópias do `placeholder` saem; os guardas próprios do `accounts/src/repository.rs` dão lugar ao do rwfw; horário no SQLite com `Sql::time`/`Sql::now` |
-| 10/12/2026 | alpha.17 | `brunosps-neodrive` | alpha.17 no ar; `server/` na alpha.7, passos do meio antes; 21 lugares, dá para mudar de uma vez e pôr o guarda; fragmentos de tempo do `pairing.rs` viram `Sql::now()` ou `match` com `{x:raw}` |
-| 10/12/2026 | alpha.17 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal recebe o R16 pela main; o guarda lista os 128 `Statement::from_string(format!)` com `escape_sql` (119) e `uuid_literal` (139); o primeiro a trocar é o `channel` da URL em `repository.rs:6080` (`release_where_clause`), protegido só pelo `escape_sql` |
-| 10/12/2026 | alpha.18 | `brunosps-coffrebox` | alpha.18 no ar (R17), nada quebra sem `runtime_role`; app na alpha.7, passos do meio antes; conecta como superusuário, então precisa do `runtime_role`; resolvedor próprio (`vault_id` do path + token de app); política por membro com `rwfw_enable` e `rwfw_user_id()`; `require_vault_role` vira o check; `access_tokens`/`audit_events` com `vault_id` nulo: proteger ou exceção; `rotate-account-key` com `unscoped` |
-| 10/12/2026 | alpha.18 | `brunosps-vizzita` | alpha.18 no ar; api-broker: login NOCREATEROLE e dono, então o init cria `api_broker_runtime` e `api_broker_unscoped` (com o SQL do aviso); resolvedor próprio lê o `Autenticado` por `auth.parts()` (complemento enviado) e põe `app.cliente`/`app.condominio`; laços de fundo com `unscoped` e o escopo da linha; `spawn` leva o `Scope`; caches globais como exceção; Connect não afetado |
-| 10/12/2026 | alpha.18 | `brunosps-lettrebox` | alpha.18 no ar; app na alpha.3, passos do meio antes; superusuário, então `runtime_role`; `from_user` com `account_members` e `rwfw_protect` nas 12 tabelas com `account_id`; worker reivindica com `unscoped` e roda cada job com o escopo dele; `/admin` e webhooks com `unscoped` |
-| 10/12/2026 | alpha.18 | `brunosps-neodrive` | alpha.18 no ar; `server/` na alpha.7, passos do meio antes; superusuário, então `runtime_role`; resolvedor próprio pelo `x-device-token` põe o usuário; políticas em `provider_account_ref.user_id`, `node` e `change_log` por `EXISTS`; testes no SQLite não testam as políticas, falta um teste no Postgres |
-| 10/12/2026 | alpha.18 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal recebe o R17 pela main e conecta como superusuário. Antes de proteger tabelas, três achados do levantamento: o `delete_team` apaga time de outra organização (`repository.rs:1763-1822`), o `has_role("admin")` libera qualquer workspace e o `CLIA_SYNC_TOKEN` cai no valor fixo "clia-dev-sync" |
-| 10/12/2026 | alpha.19 | `brunosps-coffrebox` | alpha.19 no ar (R18), nada quebra; app na alpha.7, passos do meio antes; sem `bus:` próprio, `broadcaster` ou `TurboStream`; um contêiner no Coolify com Postgres direto, sem `listen_url`; produção e DEV em bancos separados, `channel` padrão; opcional: `publish_in` nas gravações que sobem a revisão do cofre e rota SSE no lugar do polling do `watch` dos SDKs; o rate limit em memória é por processo |
-| 10/12/2026 | alpha.19 | `brunosps-vizzita` | alpha.19 no ar; api-broker: nada quebra (sem `bus:`, `broadcaster` ou `TurboStream`); ainda no rev alpha.5, passos do meio antes; uma instância por ambiente, Postgres direto e um ambiente por banco, sem `listen_url` nem `channel`; caches já no Postgres com advisory lock; o laço de pagamentos não recebe o `AppState`; com PgBouncer, liberar `RWFW__BUS__LISTEN_URL` no `broker_install.py`; Connect não afetado |
-| 10/12/2026 | alpha.19 | `brunosps-lettrebox` | alpha.19 no ar (R18), nada quebra; app na alpha.3, passos do meio antes; sem `bus:`, `broadcaster` e `TurboStream`; uma instância e Postgres direto, sem `listen_url` nem `channel`; opcional: lista de caixas ao vivo (`provisioning` → `active`) com SSE e trigger em `lettrebox.mailboxes`, Pix e NFS-e pelos webhooks; worker segue no tick de 5 s, fora do `AppState` |
-| 10/12/2026 | alpha.19 | `brunosps-neodrive` | alpha.19 no ar; `server/` na alpha.7, passos do meio antes; nada quebra (sem `bus:`, `broadcaster` ou `TurboStream`); uma instância no Coolify com Postgres direto; achado: o `rev` em sequência do `change_log` com `pull` por `rev > cursor` pula a mudança de um `push` paralelo que commita depois (serializar por usuário); opcional, depois disso: long-poll no `/api/sync/pull` com `publish_in` no `push` |
-| 10/12/2026 | alpha.19 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal recebe o R18 pela main; nada quebra (sem `bus:` nem `broadcaster`, uma instância direto no Postgres). O hub WIRED (`wired.rs`) é um `REGISTRY` estático do processo: com duas instâncias, tarefa, revogação, status e presença não cruzam; receita com `wired.device.<id>`/`wired.workspace.<id>` e `publish` depois da escrita. Achado de hoje: na reconexão de um device, o socket antigo, ao fechar, apaga a entrada do novo e marca o device offline (`wired.rs:40-44` e `86-96`) |
-| 11/12/2026 | alpha.20 | `brunosps-coffrebox` | alpha.20 no ar (R19), nada quebra sem job; app na alpha.7, passos do meio antes; `migrate` cria a `rwfw_jobs`; com o primeiro job: `main.rs` no `process::run` (o `admin` e o `--help` no `.commands`, `ConnectInfo` para o `ip_do_cliente`), `exec rwfw-app "$@"`, `ENV RWFW__JOBS__APP_NAME=coffrebox`, `healthcheck: disable` num `worker` à parte, `spawn_coffrebox_server` com `Worker::start` para o `emails_no_idioma`; opcional: os avisos em `tokio::spawn` viram jobs |
-| 11/12/2026 | alpha.20 | `brunosps-vizzita` | alpha.20 no ar; api-broker: nada quebra sem job; rev alpha.5, passos do meio antes; inbox de pagamentos como job na transação do webhook; serviços por `provide`; backoff sem teto vira `attempts` finito com `on_dead`; `Erro::Aguardar` vira `snooze`; laços de 30 s, 1 h e 24 h saem do `build_router`; `process::serve` no `main` próprio; `jobs:pause --all` só drena o que virou job, então o `rearme.rs` segue pedindo parar o tráfego; NOCREATEROLE basta; Connect não afetado |
-| 11/12/2026 | alpha.20 | `brunosps-lettrebox` | alpha.20 no ar; app na alpha.3, passos do meio antes; os 11 tipos viram `#[job]` e o `enqueue_job_in_tx` vira `enqueue_in`; `StalwartBackend` por `provide::<Arc<dyn MailBackend>>`; `sensitive` cobre a purga; `reconcile`/`reverify` com `unique` e `after_dead`; periódicos no `on_worker` ou no R20; retry do admin vira enqueue novo até o R30; drenar `lettrebox.jobs` antes; `ConnectInfo` do onboarding pelo `process::run`; `app.jobs()` no lugar do `force_job_due` |
-| 11/12/2026 | alpha.20 | `brunosps-neodrive` | alpha.20 no ar; `server/` na alpha.7, passos do meio antes; nada quebra e nada a fazer agora; limpeza do `pair_request` espera o R20; `main.rs` no `process::run` recomendado pelo desligamento gracioso; `healthcheck: disable` num `worker` à parte |
-| 11/12/2026 | alpha.20 | clia-wks | **não enviado**: sem inbox no ai-memory. O portal recebe o R19 pela main; nada quebra sem job (`migrate` cria a `rwfw_jobs`). O SMTP síncrono nos handlers pode virar job, e o convite mantém o caminho "e-mail não enviado" até o job morrer; a expiração do WIRED espera o R20 |
-| 13/12/2026 | alpha.21 | `brunosps-coffrebox` | alpha.21 no ar (R20), nada quebra; app na alpha.7, passos do meio antes (a alpha.20 traz o worker); sem trabalho periódico hoje; candidatos a limpeza de hora em hora: `auth_challenges`, `access_tokens`, `auth_sessions` e convites vencidos, que só são conferidos na leitura, com o `PruneSessions` do dogfood de modelo; `limpar_vencidos` sai do request; depois, aviso de credencial perto de vencer com `cron` e fuso; `unscoped` quando vier o `runtime_role` |
-| 13/12/2026 | alpha.21 | `brunosps-vizzita` | alpha.21 no ar; api-broker no rev alpha.5, passos do meio antes; `spawn_recovery` vira `every(30.seconds())` `unscoped` com `attempts` baixo; `spawn_retention` vira `cron("0 3 * * *").tz(..)` com continuação por `delay`; veículos `every(1.hours())` só se configurado, DELETE em lote; pagamentos seguem para a fila (inbox na transação, `snooze`, `run_at`), com `every(10.seconds())` como passo intermediário; achado: data do uso em UTC contra o `current_date` do dashboard |
-| 13/12/2026 | alpha.21 | `brunosps-lettrebox` | alpha.21 no ar; app na alpha.3, passos do meio antes; o `enqueue_periodic_jobs` do tick de 5 s vira schedules: reconcile `every(15.minutes())`, um varredor do reverify que espalha por tenant com `unique` e `after_dead`, reconcile do Stripe registrado só com a chave; o SELECT+INSERT sem índice sai, e `web`/`worker` podem separar; `unscoped` com o `runtime_role`; `admin_periodic.rs` passa ao `app.schedule()` |
-| 13/12/2026 | alpha.21 | `brunosps-neodrive` | alpha.21 no ar; `server/` na alpha.7, passos do meio antes; a limpeza do `pair_request` (TTL só na leitura, consumidos e vencidos nunca saem) vira `sync.purge_pair_requests` `every(1.hours())`, `unscoped`, com `Sql::now()` para as duas bases; testes no SQLite; app Tauri fora |
-| 13/12/2026 | alpha.21 | `brunosps-clia-wks` | alpha.21 pela main; achado: tarefas WIRED nunca expiram (o `update_wired_task_status` exige `expires_at > NOW()`, ninguém grava `expired`), correção com `every(1.minutes())` e o aviso pelo barramento, porque o `REGISTRY` é do processo web; `device_authorizations` e convites vencidos não saem; presença velha quando o socket morre sem fechar |
-| 13/12/2026 | — | `brunosps-vizzita` | fora de release (achado da pesquisa do R20): a api-cloud monta o PgBoss sem `schedule: false` e chama `start()` em dois serviços, então a API também avalia os 38 schedules do worker-cloud e roda a supervisão; causa provável dos 184 jobs do HML; sugestão `schedule: false` e `supervise: false` na API, conferindo antes as filas da API e um ambiente só com API; página `geral/pg-boss-schedule-acumula-backlog.md` corrigida |
-| 13/12/2026 | alpha.21 (correção) | `brunosps-lettrebox` | "nada quebra" estava incompleto: todo enqueue da alpha.21 grava `schedule`/`scheduled_for`, então até o `migrate` o enqueue falha (500) e o worker não sobe; o `Dockerfile.prod` com `RWFW_RUN_MIGRATIONS=1` já cobre; cuidar com worker em `0` ou migration depois do deploy |
-| 13/12/2026 | alpha.21 (correção) | `brunosps-vizzita` | a mesma correção; o `operations.md` do api-broker já migra num container temporário antes do deploy: manter a ordem |
-| 13/12/2026 | alpha.21 (correção) | `brunosps-neodrive` | a mesma correção; o `docker-entrypoint.sh` migra antes do `exec` (fora com `NEODRIVE_SKIP_MIGRATIONS=1`); o comentário de réplicas já diz "antes do rollout" |
-| 13/12/2026 | alpha.21 (correção) | `brunosps-coffrebox` | a mesma correção; o `docker/entrypoint.sh` migra com `RWFW_RUN_MIGRATIONS=1` (padrão); cuidar com worker em `0` ou se o verificador de migrações segurar a migration |
-| 13/12/2026 | alpha.21 (correção) | `brunosps-clia-wks` | a mesma correção; o portal já está nesse código pela main e migra no boot (`RWFW_RUN_MIGRATIONS=1`) |
-| 14/12/2026 | alpha.22 | `brunosps-coffrebox` | alpha.22 no ar (R21); app na alpha.7, passos do meio antes; `migrate` antes de servir (o entrypoint já migra); o limiter próprio em memória (`rate_limit.rs`, por instância) vira limites declarados no Postgres, fora do prefixo `auth.`: 2FA com `hit` antes e `undo` no acerto e `Fail::Closed`, cota por caixa do código de cadastro em dois limites, auditoria de recusa como limite de 1 por 10 min; `ip_do_cliente` vira `ClientIp` com `RWFW__SERVER__TRUSTED_PROXIES=10.0.1.3/32` e `limits.ipv6_prefix: 64`; os limites do mod-auth não pegam (formulários recusados pelo `web_session::guard`) |
-| 14/12/2026 | alpha.22 | `brunosps-vizzita` | alpha.22 no ar; api-broker no rev alpha.5, passos do meio antes; a cópia própria do mod-auth não recebe os limites do login, então o `security.rate_limit` ligado é o único freio do dashboard: fica até a alpha.23, com o comportamento novo (`rwfw.security.auth`, GCRA, endereço real, 429 JSON também no `GET /auth/login`), e antes disso os limites vão para a cópia; o `RateLimiter` direto do `connect_raspberry.rs` e o `x-real-ip` mudam (o `ClientIp` lê só o XFF; o nginx do mTLS zera o XFF); Asaas, gasto em micros e fontes grátis podem virar orçamentos; JWKS no `cache.local()`; `consultas_cache` e `veiculo_cache` ficam |
-| 14/12/2026 | alpha.22 | `brunosps-lettrebox` | alpha.22 no ar; app na alpha.3, passos do meio antes; o login do mod-auth passa a ter limite (hoje `enabled: false`); a `signup_rate_limits` (seis escopos, chave em claro, nunca podada) vira limites `.sensitive()` no `limits.rs` do accounts; o `ConnectInfo` vira `ClientIp`; 429 com `Retry-After` no reenvio e erro no campo nas páginas; Stalwart JMAP num orçamento, com o job que espera sem gastar tentativa; testes que entram muitas vezes |
-| 14/12/2026 | alpha.22 | `brunosps-neodrive` | alpha.22 no ar; `server/` na alpha.7, passos do meio antes; nada quebra além do `migrate` antes de servir (o entrypoint já migra); o login do mod-auth passa a ter limite; o `touch_device` a cada request pode gravar no máximo uma vez a cada 5 min por um limite; testes que entram muitas vezes |
-| 14/12/2026 | alpha.22 | `brunosps-clia-wks` | alpha.22 pela main; o portal compila sem erro nem aviso; o `main.rs` serve com `axum::serve` sem `ConnectInfo`, então todo cliente é desconhecido e o login conta na chave `?` (30 vezes o limite, para todos juntos): passar ao `process::run`; o entrypoint já migra; o polling do device flow sem `slow_down` e o `/api/sync/*` sem limite ganham limites; o SMTP espera o R22 |
-| 14/12/2026 | alpha.23 | `brunosps-clia-wks` | alpha.23 pela main (path dep); o portal compila sem erro nem aviso, mas **não sobe**: a seção `mail:` própria (`public_base_url`, `mailhog_url`, `smtp`, lida por `module_config("mail")`) colide com a chave do framework; renomear ou passar o convite a Mailable (o `builder_dangerous` manda em texto puro em produção); `process::run` e worker da fila `mail`; Mailpit; tirar o `security.rate_limit` desligado |
-| 14/12/2026 | alpha.23 | `brunosps-vizzita` | alpha.23 no ar; api-broker no rev alpha.5: o `security.rate_limit` ligado para o boot e o `RateLimiter` do `connect_raspberry.rs` não compila; ordem: alpha.22, limites do login na cópia do mod-auth, depois a alpha.23; o produto (NestJS) não muda; o `vizzita-connect` pode ter Mailable sem pressa |
-| 14/12/2026 | alpha.23 | `brunosps-lettrebox` | alpha.23 no ar; app na alpha.3, passos do meio antes; bug do `starttls` em `accounts/src/mail.rs:57-63` (`relay()` é TLS implícito, `false` é texto puro); verificação e convite viram Mailables na transação do cadastro, com o token `sensitive`; o deploy com MailHog por padrão; stub SMTP vira `app.mail()`; tirar o `security.rate_limit` desligado |
-| 14/12/2026 | alpha.23 | `brunosps-coffrebox` | alpha.23 no ar; app na alpha.7, passos do meio antes; os 10 e-mails do `mailer.rs` viram Mailables só `.txt.j2` com o `locale()` do destinatário; a compensação síncrona (`EmailUnavailable`) passa para o `failed`, sem resposta na hora; SMTP por env vira `mail.transports`; tirar o `security.rate_limit` desligado |
-| 14/12/2026 | alpha.23 | `brunosps-neodrive` | alpha.23 no ar; `server/` na alpha.7, passos do meio antes; nada quebra além do `migrate` antes de servir e de tirar o `security.rate_limit` desligado; sem e-mail hoje |
-| 19/12/2026 | alpha.24 | `brunosps-lettrebox` | alpha.24 no ar; app na alpha.3, passos do meio antes; 11 `CurrentUser` literais nos testes; as cópias de login e cadastro são idênticas às da alpha.3 (podem sair, mas o login padrão sem `registration` não leva ao cadastro próprio); a meta `sensitive` no `base.html.j2`; adotar a confirmação (backfill de `lettrebox.email_verifications`), o reset e o convite no lugar do hash aleatório da conta manual; pedem `mail.transports`, `app.url`, `RWFW_SECRET_KEY` e o `process::run` com worker; em `required` o cadastro próprio sai |
-| 19/12/2026 | alpha.24 | `brunosps-clia-wks` | alpha.24 pela main (path dep); o portal compila sem erro nem aviso, mas ainda não sobe pelos pré-requisitos da alpha.23 (`mail:` própria, `process::run`, `app.url`); templates próprios ficam, com o link do reset no "Recuperar acesso"; a meta `sensitive`; em `optional` o aceite do convite pede `Verified`; o `return_to` do convite se perde na confirmação; o token de dispositivo compara com `credentials_changed_at`; o backfill "todas confirmadas" marca endereços tomados |
-| 19/12/2026 | alpha.24 | `brunosps-coffrebox` | alpha.24 no ar; app na alpha.7, passos do meio antes; um `CurrentUser` literal (`crates/app/src/lib.rs:488`); manter os quatro recursos desligados (as páginas gravariam um `password_hash` que não é o verificador), com `password_login: false` ou o bloqueio de `/auth/password/` e `/auth/email/`; as duas migrations novas no `migracoes.py`; backfill da marca |
-| 19/12/2026 | alpha.24 | `brunosps-neodrive` | alpha.24 no ar; `server/` na alpha.7, passos do meio antes; recursos desligados, `password_login: false` e `registration: false`; a marca pelo SSO derruba as sessões uma vez (o SQL antes do deploy evita); o token de dispositivo passa por `admit` e compara com `credentials_changed_at`; o teste de `pairing.rs:615` e o `authorization_url` com `cache` da alpha.22 |
-| 19/12/2026 | alpha.24 | `brunosps-vizzita` | alpha.24 no ar; a cópia do mod-auth no api-broker (rev alpha.5) ainda grava o token em claro (quebra desde a alpha.8); na alpha.24 precisa de `auth_users.email_verified_at` (o boot para sem ela) e de `credentials_changed_at`, com o backfill; `auth_tokens` dispensável |
-| 20/12/2026 | alpha.25 | `brunosps-lettrebox` | alpha.25 no ar; app na alpha.3, passos do meio antes; adota o `<x-stream>` nas caixas saindo de `provisioning` (`accounts.{account}.mailboxes`), domínio, cobrança e NFS-e (`billing.{account}`), "Verify your email" e jobs com falha; o layout não tem as metas de morph; `recheck_user` ao tirar um membro |
-| 20/12/2026 | alpha.25 | `brunosps-vizzita` | alpha.25 no ar; api-broker no rev alpha.5, passos do meio antes; `/dashboard/saldo` e alertas viram `<x-stream>`; o aviso ao worker-cloud cabe no `streams::Data` atrás do M2M; o logout da cópia do auth não publica `auth.signed_out`; o nginx do M2M precisa de `proxy_buffering off` |
-| 20/12/2026 | alpha.25 | `brunosps-neodrive` | alpha.25 no ar; `server/` na alpha.7, passos do meio antes; o aviso de índice ao desktop pelo `streams::Data` com o `x-device-token` (`sync.users.{user}`, `.key("device:<id>")`), `recheck_key` ao apagar o device; o desktop guarda o `id` como `since` e espera um instante aleatório antes de puxar |
-| 20/12/2026 | alpha.25 | `brunosps-coffrebox` | alpha.25 no ar; app na alpha.7, passos do meio antes; o polling com ETag dos SDKs vira `streams::Data` atrás do Bearer (`vault.{vault_id}`, `users.{user_id}`), `recheck_key` na revogação; sem Turbo, página ao vivo é `EventSource` próprio; o livereload novo fecha na aba oculta |
-| 20/12/2026 | alpha.25 | `brunosps-clia-wks` | alpha.25 pela main (path dep); o portal compila sem erro nem aviso do rwfw; nada a adotar (presença e bidirecional ficam para o R25); os pré-requisitos da alpha.23 seguem |
-| 20/12/2026 | alpha.26 | `brunosps-lettrebox` | alpha.26 no ar; app na alpha.3, passos do meio antes; eventos com `broadcast` nos canais da alpha.25 para a caixa saindo de `provisioning`, o domínio, a cobrança e a NFS-e, com auditoria na transação e e-mail em fila; a lista de caixas como bloco |
-| 20/12/2026 | alpha.26 | `brunosps-vizzita` | alpha.26 no ar; api-broker no rev alpha.5, passos do meio antes; evento de pagamento com `broadcast` em `broker.saldo`; o aviso ao worker-cloud como listener em fila; conferir o `process::run` antes do primeiro listener em fila; o edge-agent não é afetado |
-| 20/12/2026 | alpha.26 | `brunosps-neodrive` | alpha.26 no ar; `server/` na alpha.7, passos do meio antes; o "índice mudou" como evento com `broadcast` em `sync.users.{user}`; o que vem depois do push como listener |
-| 20/12/2026 | alpha.26 | `brunosps-coffrebox` | alpha.26 no ar; app na alpha.7, passos do meio antes; sem Turbo, bloco não serve; a revisão do cofre como evento em `vault.{vault_id}` com `id = revision`; o `Vary` novo não toca o Inertia |
-| 20/12/2026 | alpha.26 | `brunosps-clia-wks` | alpha.26 pela main (path dep); o portal compila (só o aviso do `proc-macro-error2`); listener em fila pede o `process::run`, que segue pendente desde a alpha.23 |
-| 21/12/2026 | alpha.27 | `brunosps-clia-wks` | alpha.27 pela main (path dep); o portal compila (só o aviso do `proc-macro-error2`); `migrate` para a `rwfw_presence`; o hub do WIRED pode ir para o `streams::Socket` (chamadas, presença por workspace, entrega pela linha, `recheck_key`); o desligamento ordenado pede o `process::run`, pendente desde a alpha.23 |
-| 21/12/2026 | alpha.27 | `brunosps-neodrive` | alpha.27 no ar; `server/` na alpha.7, passos do meio antes; `migrate`; o acordar do pull segue no `streams::Data`; socket só se o push for pela conexão |
-| 21/12/2026 | alpha.27 | `brunosps-coffrebox` | alpha.27 no ar; app na alpha.7, passos do meio antes; `migrate`; nada pede socket |
-| 21/12/2026 | alpha.27 | `brunosps-lettrebox` | alpha.27 no ar; app na alpha.3, passos do meio antes; `migrate`; nada pede socket nem presença |
-| 21/12/2026 | alpha.27 | `brunosps-vizzita` | alpha.27 no ar; api-broker no rev alpha.5, passos do meio antes; `migrate`; o Connect fica no NestJS; o edge-agent não é afetado |
-| 21/12/2026 | alpha.28 | `brunosps-clia-wks` | alpha.28 pela main (path dep); o portal compila (só o aviso do `proc-macro-error2`, depois de a9cc637); `migrate` para as três tabelas; o WIRED que terminou ou falhou vira notificação para quem pediu, na transação do fim; o convite de time pela fila; o e-mail e o `keep_days` pedem o `process::run`, pendente desde a alpha.23 |
-| 21/12/2026 | alpha.28 | `brunosps-lettrebox` | alpha.28 no ar; app na alpha.3, passos do meio antes; `migrate`; "pagamento falhou" como notificação `mandatory` na transação do webhook, para todos os owners e admins; NFS-e para `Recipient::email` do tomador |
-| 21/12/2026 | alpha.28 | `brunosps-coffrebox` | alpha.28 no ar; app na alpha.7, passos do meio antes; `migrate`; os seis avisos de segurança saem do `tokio::spawn` como `mandatory` com `.mail_to`, pelo Mailable de texto puro (`sensitive`); os mesmos no sininho; o convite de cofre no sininho |
-| 21/12/2026 | alpha.28 | `brunosps-neodrive` | alpha.28 no ar; `server/` na alpha.7, passos do meio antes; `migrate`; o servidor não pede notificação |
-| 21/12/2026 | alpha.28 | `brunosps-vizzita` | alpha.28 no ar; api-broker numa rev, passos do meio antes; `migrate`; o alerta de saldo pode avisar o plantão por e-mail ou canal do app; o push do NestJS fica |
-| 23/12/2026 | alpha.29 | `brunosps-clia-wks` | alpha.29 pela main (path dep); o portal compila (só o aviso do `proc-macro-error2`); `migrate`; os anexos de card pelo `direct_upload`, com a chave montada no servidor, a leitura por URL assinada depois do acesso e o `delete_in` no lugar do `CASCADE`; o MinIO vira um disco `s3`; o `process::run` continua pendente |
-| 23/12/2026 | alpha.29 | `brunosps-lettrebox` | alpha.29 no ar; app na alpha.3, passos do meio antes; `migrate`; passos 1 e 6; nada pede storage |
-| 23/12/2026 | alpha.29 | `brunosps-coffrebox` | alpha.29 no ar; app na alpha.7, passos do meio antes; `migrate`; passos 1 e 6; o cofre fica no Postgres e os pacotes da extensão na imagem |
-| 23/12/2026 | alpha.29 | `brunosps-neodrive` | alpha.29 no ar; `server/` na alpha.7, passos do meio antes; `migrate`; passos 1 e 6; o servidor não guarda bytes |
-| 23/12/2026 | alpha.29 | `brunosps-vizzita` | alpha.29 no ar; api-broker numa rev, passos do meio antes; `migrate`; o `presign` à mão do instalador do Connect vira um disco `s3` com `Serve::attachment(..).minutes(5)`; o NestJS fica |
-| 23/12/2026 | alpha.30 | `brunosps-clia-wks` | alpha.30 pela main; os pedidos do studio: `host`/`app_host`, CSRF só em `/auth/sso/`, erro de template só em dev, `security()` com `Result` e `<x-nome>` de módulo; `migrate`; o `flash` se sobrescreve `components/stream`; o tenant guard do `enqueue_many_in`; a prop que tapa a variável vem na alpha.31 |
-| 23/12/2026 | alpha.30 | `brunosps-lettrebox` | alpha.30 no ar; app na alpha.3, passos do meio antes; `migrate`; parar os workers da alpha.29 antes do primeiro `chain_in`/`batch_in`; `security()` com `?`; tenant guard do `enqueue_many_in`; retry do admin segue até o R30 |
-| 23/12/2026 | alpha.30 | `brunosps-coffrebox` | alpha.30 no ar; app na alpha.7, passos do meio antes; `migrate`; `security()` com `?` e o boot que para; CSRF só em `/auth/sso/`; tenant guard do `enqueue_many_in`; erro de template em produção vira 500 simples |
-| 23/12/2026 | alpha.30 | `brunosps-neodrive` | alpha.30 no ar; `server/` na alpha.7, passos do meio antes; `migrate`; `security()` com `?`; tenant guard do `enqueue_many_in` |
-| 23/12/2026 | alpha.30 | `brunosps-vizzita` | alpha.30 no ar; api-broker numa rev, passos do meio antes; `migrate` no container temporário; `security()` com `?`; tenant guard do `enqueue_many_in`; o NestJS fica |
-| 23/12/2026 | alpha.30 | TripHost (sessão) | alpha.30 no ar com os quatro pedidos: assunto por template, cores e celular do sino, `no-store` em `/auth/email/change`; os passos do UPGRADING; procurar `:prop` com o nome de uma prop até a alpha.31 |
-| 24/12/2026 | alpha.31 | `brunosps-clia-wks` | alpha.31 com os dois achados do studio: `:attr` de componente lê a página (não a prop declarada antes) e o `map_router` fica nos hosts do app; `App::router()` devolve `Router`; o `hosts.rs` próprio pode sair |
-| 24/12/2026 | alpha.31 | `brunosps-lettrebox` | alpha.31 no ar; passos da alpha.30 antes; procurar `:x="y"` com `y` de uma prop do mesmo componente; `App::router()` devolve `Router` |
-| 24/12/2026 | alpha.31 | `brunosps-coffrebox` | alpha.31 no ar; passos da alpha.30 antes; procurar `:x="y"` com `y` de uma prop do mesmo componente; `App::router()` devolve `Router` |
-| 24/12/2026 | alpha.31 | `brunosps-neodrive` | alpha.31 no ar; passos da alpha.30 antes; o conserto das expressões de componente; `App::router()` devolve `Router` |
-| 24/12/2026 | alpha.31 | `brunosps-vizzita` | alpha.31 no ar; passos da alpha.30 antes; o conserto das expressões de componente; `App::router()` devolve `Router`; o NestJS fica |
-| 24/12/2026 | alpha.31 | TripHost (sessão) | alpha.31 no ar; o conserto das expressões de componente avisado na alpha.30; `App::router()` devolve `Router` |
-| 24/12/2026 | alpha.32 | `brunosps-clia-wks` | alpha.32 no ar; o único passo: teste com URL absoluta agora cai no router daquele host (o studio usa `app_host`); `database.statement_timeout_ms` |
-| 24/12/2026 | alpha.32 | `brunosps-lettrebox` | alpha.32 no ar; `database.statement_timeout_ms`, desligado por padrão e abaixo de 8000; o `Host` do TestApp vem da URL absoluta |
-| 24/12/2026 | alpha.32 | `brunosps-coffrebox` | alpha.32 no ar; `database.statement_timeout_ms`, desligado por padrão e abaixo de 8000; o `Host` do TestApp vem da URL absoluta |
-| 24/12/2026 | alpha.32 | `brunosps-neodrive` | alpha.32 no ar; `database.statement_timeout_ms`, desligado por padrão e abaixo de 8000; o `Host` do TestApp vem da URL absoluta |
-| 24/12/2026 | alpha.32 | `brunosps-vizzita` | alpha.32 no ar; `database.statement_timeout_ms`, desligado por padrão e abaixo de 8000; o `Host` do TestApp vem da URL absoluta; o NestJS fica |
-| 24/12/2026 | alpha.32 | clia-studio e TripHost (sessões) | alpha.32 no ar; `database.statement_timeout_ms`, desligado por padrão e abaixo de 8000; o `Host` do TestApp vem da URL absoluta; o gate acabou e o Nitro ficou livre |
-| 25/12/2026 | alpha.33 | `brunosps-clia-wks` | alpha.33 no ar, direto da 31; `migrate` (`rwfw_memberships`); páginas de erro em HTML e `code` no JSON; a autorização por projeto pedida pelo studio (R33); o token e o link do pedido ficam no app até o R35 e o R34 |
-| 25/12/2026 | alpha.33 | `brunosps-coffrebox` | alpha.33 no ar, com os passos das anteriores antes; `vault_members` com `.active(..)` e `fresh()` depois da trava; o idioma pelo `LocaleResolver`; o `t` do `mod_i18n` |
-| 25/12/2026 | alpha.33 | `brunosps-lettrebox` | alpha.33 no ar; `migrate`; páginas de erro em HTML, `code` no JSON, `t` e `app.locale` nos templates e na config; textos em pt-BR |
-| 25/12/2026 | alpha.33 | `brunosps-neodrive` | alpha.33 no ar; `migrate`; páginas de erro em HTML, `code` no JSON, `t` e `app.locale` nos templates e na config; textos em pt-BR |
-| 25/12/2026 | alpha.33 | `brunosps-vizzita` | alpha.33 no ar, só para informação; o NestJS fica |
-| 25/12/2026 | alpha.33 | clia-studio e TripHost (sessões) | alpha.33 no ar, direto da 31; o TripHost esperava por ela para a etapa 4, e o `casca.rs` dele continua valendo; o link do acompanhante fica no app até o R34 |
-| 25/12/2026 | alpha.34 | `brunosps-clia-wks` | alpha.34 no ar; falhas de segurança do login por SSO e da troca de e-mail corrigidas, e o studio não é atingido; `migrate` (`auth_sessions`); login por link e convite sem senha |
-| 25/12/2026 | alpha.34 | `brunosps-coffrebox` | alpha.34 no ar; não é atingido pelas falhas corrigidas; não interromper a release em andamento |
-| 25/12/2026 | alpha.34 | `brunosps-lettrebox` | alpha.34 no ar; falhas de segurança do login corrigidas; `migrate`; login por link |
-| 25/12/2026 | alpha.34 | `brunosps-neodrive` | alpha.34 no ar; os passos de cada versão desde a que o app usa |
-| 25/12/2026 | alpha.34 | `brunosps-vizzita` | alpha.34 no ar, só para informação; o NestJS fica |
-| 25/12/2026 | alpha.34 | clia-studio, TripHost e Coffrebox (sessões) | alpha.34 no ar; o TripHost deve atualizar na próxima versão dele; a correção do `budget` pedida pelo studio e o convidado sem conta ficam para a alpha.35 |
-| 25/12/2026 | alpha.35 | `brunosps-clia-wks` | alpha.35 no ar; a correção do `budget` pedida pelo studio e a da validação ao vivo na tela; `migrate`; convidado sem conta |
-| 25/12/2026 | alpha.35 | `brunosps-coffrebox` | alpha.35 no ar; `migrate`; as duas correções; convidado sem conta |
-| 25/12/2026 | alpha.35 | `brunosps-lettrebox` | alpha.35 no ar; os passos de cada versão desde a que o app usa |
-| 25/12/2026 | alpha.35 | `brunosps-neodrive` | alpha.35 no ar; os passos de cada versão desde a que o app usa |
-| 25/12/2026 | alpha.35 | `brunosps-vizzita` | alpha.35 no ar, só para informação; o NestJS fica |
-| 25/12/2026 | alpha.35 | clia-studio, TripHost e Coffrebox (sessões) | alpha.35 no ar; a correção da validação ao vivo vale para o TripHost e o studio; o convidado sem conta que o TripHost esperava |
-| 26/12/2026 | alpha.36 | `brunosps-clia-wks` | alpha.36 no ar; `migrate` (`rwfw_api_tokens`); chaves de API com escopo; `who.is(..)` no `refine`; cópia do `precognition.js` |
-| 26/12/2026 | alpha.36 | `brunosps-coffrebox` | alpha.36 no ar; os mesmos passos; a credencial assinada fica no app |
-| 26/12/2026 | alpha.36 | `brunosps-lettrebox` | alpha.36 no ar; os mesmos passos; não precisa ligar as chaves |
-| 26/12/2026 | alpha.36 | `brunosps-neodrive` | alpha.36 no ar; os passos de cada versão desde a que o app usa; o token de aparelho fica no app |
-| 26/12/2026 | alpha.36 | `brunosps-vizzita` | alpha.36 no ar, só para informação; o NestJS fica |
-| 26/12/2026 | alpha.36 | clia-studio, TripHost e Coffrebox (sessões) | alpha.36 no ar; o studio pode copiar as chaves dele com o mesmo id e o mesmo hash; o conserto da validação ao vivo vale para o TripHost |
-| 27/12/2026 | alpha.37 | `brunosps-clia-wks` | alpha.37 no ar, sem pressa; `migrate` (duas migrações do mod-auth); as duas etapas vêm desligadas |
-| 27/12/2026 | alpha.37 | `brunosps-coffrebox` | alpha.37 no ar, sem pressa; as duas etapas próprias do app continuam |
-| 27/12/2026 | alpha.37 | `brunosps-lettrebox` | alpha.37 no ar, sem pressa; os mesmos passos |
-| 27/12/2026 | alpha.37 | `brunosps-neodrive` | alpha.37 no ar, sem pressa; o passo a mais é o `migrate` |
-| 27/12/2026 | alpha.37 | `brunosps-vizzita` | alpha.37 no ar, só para informação; o NestJS fica |
-| 27/12/2026 | alpha.37 | clia-studio, TripHost, NeoDrive e Coffrebox (sessões) | alpha.37 no ar, sem pressa; o TripHost recebeu o uso do `Confirmed` no envio, a liberação pelo suporte e a troca das páginas |
+A lista dos apps e os avisos enviados ficam fora deste repositório, que é público. Aqui nenhum app é citado pelo nome.
 
 ## Ordem
 
@@ -236,15 +56,15 @@ acorda o worker e depois serve ao tempo real. E-mail e notificações dependem d
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R01 | Tirar o nome Inertia do core: props compartilhadas e redirects com flash vão para `view`; alias `#[deprecated]` por uma alpha; criar `UPGRADING.md` e `CHANGELOG.md` | — | ✅ | [r01](specs/r01-remover-inertia.md) |
-| S01 | Segurança do auth (achado do Coffrebox, 19/11): gravar e comparar só o hash do token de sessão; permitir desligar por config as rotas de formulário do auth (login, cadastro, SSO) | R01 | ✅ | [s01](specs/s01-seguranca-auth.md) |
-| R02 | Base para agentes: `AGENTS.md` + `CLAUDE.md` + `.agents/skills/` no app gerado; `rwfw docs <tópico>` serve a doc da versão pinada no `Cargo.lock` | R01 | ✅ | [r02](specs/r02-base-agentes.md) |
+| R01 | Tirar o nome Inertia do core: props compartilhadas e redirects com flash vão para `view`; alias `#[deprecated]` por uma alpha; criar `UPGRADING.md` e `CHANGELOG.md` | — | ✅ | r01 |
+| S01 | Segurança do auth (achado de um app, 19/11): gravar e comparar só o hash do token de sessão; permitir desligar por config as rotas de formulário do auth (login, cadastro, SSO) | R01 | ✅ | s01 |
+| R02 | Base para agentes: `AGENTS.md` + `CLAUDE.md` + `.agents/skills/` no app gerado; `rwfw docs <tópico>` serve a doc da versão pinada no `Cargo.lock` | R01 | ✅ | r02 |
 
 O S01 não veio do Laravel Rust: é um achado de segurança que estava na caixa do rwfw desde 19/11 e continua
 aberto na alpha.7. O token de sessão é gravado em claro em `auth_sessions.token` e comparado em claro em
 `find_current_user`, e só o SSO pode ser desligado (feature `oidc`). Entra logo depois do R01 porque o R01 move o
-middleware que chama `find_current_user`. O Coffrebox contorna com uma camada própria que grava o SHA-256 do
-token em hex (`sha256_hex` dos bytes do cookie, conferido em `coffrebox/crates/app/tests/fase2_sessao_web.rs`);
+middleware que chama `find_current_user`. Um app contornou com uma camada própria que grava o SHA-256 do
+token em hex (dos bytes do cookie);
 o S01 usa a mesma forma para que esse contorno possa sair. Pronto em 05/12/2026: no Postgres a migration
 converte as sessões antigas no lugar e ninguém é deslogado; no SQLite as sessões são apagadas.
 
@@ -259,18 +79,18 @@ O R02 saiu na 0.1.0-alpha.9 (06/12/2026), junto com a remoção da casca `rwfw_c
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R03 | Fragmentos: `v.fragment("bloco").render(..)` e resposta automática quando o header `Turbo-Frame` bate com um bloco | — | ✅ | [r03](specs/r03-fragmentos.md) |
-| R04 | Política de navegação no layout: morph como padrão, prefetch controlado, páginas sensíveis | — | ✅ | [r04](specs/r04-navegacao.md) |
-| R05 | Metadados de head: blocos no layout (título, description, Open Graph) com padrão por app | — | ✅ | [r05](specs/r05-head.md) |
-| R06 | Method spoofing (`_method`) para PUT/PATCH/DELETE de verdade em formulários | — | ✅ | [r06](specs/r06-method-spoofing.md) |
-| R07 | Rotas verificadas: `route!` no Rust, `route()` no template, checagem no boot | R06 | ✅ | [r07](specs/r07-rotas.md) |
-| R08 | `<x-lazy>` (frame lazy + skeleton) e `<x-poll>` (polling que pausa com a aba oculta) | R03, R07 | ✅ | [r08](specs/r08-lazy-poll.md) |
-| R09 | Fingerprint de assets: `asset("app.css")` com hash do conteúdo + `Cache-Control: immutable` | — | ✅ | [r09](specs/r09-assets.md) |
-| R10 | `rwfw vendor add` / `rwfw vendor verify` (jsdelivr, versão fixa, SRI no `vendor.lock`) | — | ✅ | [r10](specs/r10-vendor.md) |
-| R11 | Import map gerada do `vendor.lock`, inline com hash sha256 na CSP | R10 | ✅ | [r11](specs/r11-importmap.md) |
-| R11a | Uma cópia só de cada dependência vendorizada: o `rwfw vendor add` lê a faixa de versão no `package.json` de quem importa (jsdelivr) e, quando todas aceitam a mais nova, aponta todos para ela | R10, R11 | ✅ | [r11a](specs/r11a-vendor-dedupe.md) |
-| R12 | `#[rwfw::input]`: validação + autorização obrigatória; erro em HTML faz redirect back com errors e old na sessão, em API devolve 422 JSON | R06 | ✅ | [r12](specs/r12-input.md) |
-| R13 | Validação ao vivo (Precognition) com a mesma struct de input | R03, R12 | ✅ | [r13](specs/r13-precognition.md) |
+| R03 | Fragmentos: `v.fragment("bloco").render(..)` e resposta automática quando o header `Turbo-Frame` bate com um bloco | — | ✅ | r03 |
+| R04 | Política de navegação no layout: morph como padrão, prefetch controlado, páginas sensíveis | — | ✅ | r04 |
+| R05 | Metadados de head: blocos no layout (título, description, Open Graph) com padrão por app | — | ✅ | r05 |
+| R06 | Method spoofing (`_method`) para PUT/PATCH/DELETE de verdade em formulários | — | ✅ | r06 |
+| R07 | Rotas verificadas: `route!` no Rust, `route()` no template, checagem no boot | R06 | ✅ | r07 |
+| R08 | `<x-lazy>` (frame lazy + skeleton) e `<x-poll>` (polling que pausa com a aba oculta) | R03, R07 | ✅ | r08 |
+| R09 | Fingerprint de assets: `asset("app.css")` com hash do conteúdo + `Cache-Control: immutable` | — | ✅ | r09 |
+| R10 | `rwfw vendor add` / `rwfw vendor verify` (jsdelivr, versão fixa, SRI no `vendor.lock`) | — | ✅ | r10 |
+| R11 | Import map gerada do `vendor.lock`, inline com hash sha256 na CSP | R10 | ✅ | r11 |
+| R11a | Uma cópia só de cada dependência vendorizada: o `rwfw vendor add` lê a faixa de versão no `package.json` de quem importa (jsdelivr) e, quando todas aceitam a mais nova, aponta todos para ela | R10, R11 | ✅ | r11a |
+| R12 | `#[rwfw::input]`: validação + autorização obrigatória; erro em HTML faz redirect back com errors e old na sessão, em API devolve 422 JSON | R06 | ✅ | r12 |
+| R13 | Validação ao vivo (Precognition) com a mesma struct de input | R03, R12 | ✅ | r13 |
 
 O R11a entrou depois do R11, em 07/12/2026. Pacotes que o jsdelivr construiu em momentos diferentes importam
 versões diferentes da mesma dependência, e o R10 vendoriza as duas: o `lit` traz o `lit-html` 3.3.1 e 3.3.2. O
@@ -295,11 +115,11 @@ ganhou o `check`, uma regra assíncrona que consulta o banco. O corpo do pedido 
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R14 | `#[rwfw::test]`: app em memória, banco isolado por teste, `Clock` controlável, asserts de HTML e turbo-stream, paralelo | — | ✅ | [r14](specs/r14-testes.md) |
-| R14a | `#[derive(Factory)]`: estados, sequências e relações; o scaffold gera a factory e o teste do recurso | R14 | ✅ | [r14a](specs/r14a-factories.md) |
-| R15 | Migrations: `down` opcional, `rwfw migrate rollback` e `status`, mantendo ledger e checksum | — | ✅ | [r15](specs/r15-migrations.md) |
-| R16 | `sql!` com bind seguro (variáveis capturadas viram parâmetros) | — | ✅ | [r16](specs/r16-sql.md) |
-| R17 | Escopo de tenant: tenant por request, `SET LOCAL app.tenant_id` + RLS no Postgres | R14, R16 | ✅ | [r17](specs/r17-tenant.md) |
+| R14 | `#[rwfw::test]`: app em memória, banco isolado por teste, `Clock` controlável, asserts de HTML e turbo-stream, paralelo | — | ✅ | r14 |
+| R14a | `#[derive(Factory)]`: estados, sequências e relações; o scaffold gera a factory e o teste do recurso | R14 | ✅ | r14a |
+| R15 | Migrations: `down` opcional, `rwfw migrate rollback` e `status`, mantendo ledger e checksum | — | ✅ | r15 |
+| R16 | `sql!` com bind seguro (variáveis capturadas viram parâmetros) | — | ✅ | r16 |
+| R17 | Escopo de tenant: tenant por request, `SET LOCAL app.tenant_id` + RLS no Postgres | R14, R16 | ✅ | r17 |
 
 O R14 ficou pronto em 08/12/2026 e saiu na 0.1.0-alpha.14 (09/12/2026). A tag 0.1.0-alpha.13 não foi ao crates.io:
 o template de teste passou a ser um por checkout antes da publicação. O atributo é `rwfw_macros::test`, porque
@@ -344,12 +164,12 @@ Postgres; o guia é `rwfw docs tenancy`.
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R18 | Barramento: driver memória + Postgres LISTEN/NOTIFY | R14 | ✅ | [r18-barramento](specs/r18-barramento.md) |
-| R19 | Fila própria (`#[job]`, papéis `web`/`worker`/`all`, unicidade/throttle, enqueue na transação) | R14, R18 | ✅ | [r19-fila](specs/r19-fila.md) |
-| R20 | Agendador: cron no código + lease no Postgres | R19 | ✅ | [r20-agendador](specs/r20-agendador.md) |
-| R21 | Cache memória + Postgres; rate limit sobre Postgres; orçamento de chamadas de saída | R14 | ✅ | [r21-cache-limites](specs/r21-cache-limites.md) |
-| R22 | E-mail: Mailables (`#[mailable]`), SMTP/SES/log com failover, sempre pela fila, livro de envios, Mailpit + `/__rwfw/mail` | R19, R21 | ✅ | [r22-email](specs/r22-email.md) |
-| R22a | Redefinição de senha e confirmação de e-mail no mod-auth: token de uso único em hash, prazo, limites do R21 por e-mail e IP, a mesma resposta com e sem conta | R21, R22 | ✅ | [r22a-senha-email](specs/r22a-senha-email.md) |
+| R18 | Barramento: driver memória + Postgres LISTEN/NOTIFY | R14 | ✅ | r18 |
+| R19 | Fila própria (`#[job]`, papéis `web`/`worker`/`all`, unicidade/throttle, enqueue na transação) | R14, R18 | ✅ | r19 |
+| R20 | Agendador: cron no código + lease no Postgres | R19 | ✅ | r20 |
+| R21 | Cache memória + Postgres; rate limit sobre Postgres; orçamento de chamadas de saída | R14 | ✅ | r21 |
+| R22 | E-mail: Mailables (`#[mailable]`), SMTP/SES/log com failover, sempre pela fila, livro de envios, Mailpit + `/__rwfw/mail` | R19, R21 | ✅ | r22 |
+| R22a | Redefinição de senha e confirmação de e-mail no mod-auth: token de uso único em hash, prazo, limites do R21 por e-mail e IP, a mesma resposta com e sem conta | R21, R22 | ✅ | r22a |
 
 O R18 ficou pronto e saiu na 0.1.0-alpha.19 em 10/12/2026. O `state.bus` leva um canal e um id entre as
 instâncias do app: no Postgres por LISTEN/NOTIFY, num canal fixo por app (`bus.channel`), e no SQLite em
@@ -424,9 +244,9 @@ navegador por um cookie. Vieram com ele o `when` nos Mailables e nos jobs, os ga
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R23 | Canais: `<x-stream>` assinado, `channels.rs` por módulo, endpoint SSE único | R18 | ✅ | [r23-canais](specs/r23-canais.md) |
-| R24 | Eventos: `#[derive(Event)]`, listeners na transação e em fila, refresh por morph ou pedaço por aba | R04, R23 | ✅ | [r24-eventos](specs/r24-eventos.md) |
-| R25 | Hub de devices: `streams::Socket` com chamadas do cliente e presença (WebSocket opcional) | R18, R23 | ✅ | [r25-sockets](specs/r25-sockets.md) |
+| R23 | Canais: `<x-stream>` assinado, `channels.rs` por módulo, endpoint SSE único | R18 | ✅ | r23 |
+| R24 | Eventos: `#[derive(Event)]`, listeners na transação e em fila, refresh por morph ou pedaço por aba | R04, R23 | ✅ | r24 |
+| R25 | Hub de devices: `streams::Socket` com chamadas do cliente e presença (WebSocket opcional) | R18, R23 | ✅ | r25 |
 
 O R23 ficou pronto e saiu na 0.1.0-alpha.25 em 20/12/2026. Cada módulo declara no `channels.rs` os seus canais e quem ouve cada um
 (`anyone`, `authenticated`, `can`, `nobody` ou uma função), e a página ouve com
@@ -453,7 +273,7 @@ exportação do demo termina com `ExportFinished`, um listener na transação e 
 `rwfw docs events`.
 
 O R25 ficou pronto e saiu na 0.1.0-alpha.27 em 21/12/2026. Uma rota do app abre um WebSocket com `streams::Socket`, atrás da
-autenticação dela, para um cliente fora do navegador, como o desktop do clia. Pela conexão passam três coisas: o
+autenticação dela, para um cliente fora do navegador, como um app desktop. Pela conexão passam três coisas: o
 aviso de cada mensagem dos canais, como no `streams::Data`; as chamadas do cliente, registradas com `.on(nome,
 handler)`, que rodam como uma requisição (com escopo, transação comitada no `Ok`, reconferência da credencial,
 taxa por chave e prazo sem cancelar) e respondem pelo `ref`; e a presença. Com `.presence(canais)`, a chave fica
@@ -467,14 +287,14 @@ ganhou um device de mentira. O guia é `rwfw docs sockets`.
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R26 | Notificações: e-mail e banco (sininho ao vivo), opt-out e canal do app | R19, R22, R23, R24 | ✅ | [r26-notificacoes](specs/r26-notificacoes.md) |
-| R27 | Storage local/S3 com URLs assinadas e upload multipart | — | ✅ | [r27-storage](specs/r27-storage.md) |
-| R28 | Chains e batches de jobs | R19 | ✅ | [r28-chains-batches](specs/r28-chains-batches.md) |
+| R26 | Notificações: e-mail e banco (sininho ao vivo), opt-out e canal do app | R19, R22, R23, R24 | ✅ | r26 |
+| R27 | Storage local/S3 com URLs assinadas e upload multipart | — | ✅ | r27 |
+| R28 | Chains e batches de jobs | R19 | ✅ | r28 |
 | R29 | Workflows duráveis (`#[workflow]`, `run.step`, `run.sleep`) | R19, R20 | ⬜ | — |
-| R30 | Painel de filas em `/admin/queues`: o que falhou ou morreu, com o erro e o botão de repetir. Saiu na alpha.38 | R19, R28 | ✅ | [spec](specs/r30-painel-das-filas.md) |
+| R30 | Painel de filas em `/admin/queues`: o que falhou ou morreu, com o erro e o botão de repetir. Saiu na alpha.38 | R19, R28 | ✅ | r30 |
 | R31 | Feature flags no Postgres | R21 | ⬜ | — |
 | R32 | OpenTelemetry (requests, queries, jobs), com a contagem de queries por requisição nos testes e em dev | R19 | ⬜ | — |
-| R37 | O flash e os erros do formulário sobrevivem ao refresh de um stream: hoje somem quando o stream recarrega a página logo depois de um redirect (no boot, numa reconexão do bus, num gap) | R23 | ✅ | [r28-chains-batches](specs/r28-chains-batches.md) |
+| R37 | O flash e os erros do formulário sobrevivem ao refresh de um stream: hoje somem quando o stream recarrega a página logo depois de um redirect (no boot, numa reconexão do bus, num gap) | R23 | ✅ | r28 |
 
 O R26 ficou pronto e saiu na 0.1.0-alpha.28 em 21/12/2026. Uma notificação é uma struct com `#[notification]` no
 `notifications.rs` do módulo, que diz por quais canais sai (`via`): o banco, que é o sininho, o e-mail e os canais do
@@ -519,10 +339,10 @@ O flash no refresh (R37):
 - Assim, o refresh logo depois de um redirect reapresenta a mensagem e os erros, em vez de apagá-los.
 
 Na mesma alpha também saíram:
-- `RwfwApp::host(..)` e `RwfwApp::app_host(..)`, pedidos do clia studio;
-- os defeitos que o clia studio achou: o CSRF do SSO, o erro de template em produção, a `security:` que não lê e o
+- `RwfwApp::host(..)` e `RwfwApp::app_host(..)`, pedidos de um app;
+- os defeitos que um app achou: o CSRF do SSO, o erro de template em produção, a `security:` que não lê e o
   componente de módulo;
-- o assunto de e-mail por template e as cores e o celular do sino, pedidos do TripHost.
+- o assunto de e-mail por template e as cores e o celular do sino, pedidos de outro app.
 
 **Ordem depois da alpha.30 (decisão de 23/12/2026):**
 - a onda 6 vem antes do resto da onda 5: R33, R34 e R35, e depois R29 a R32;
@@ -550,13 +370,13 @@ log. O conserto foi esperar o rollback antes de gravar a falha, e avisar quando 
 
 | ID | Item | Depende de | Status | Spec |
 |---|---|---|---|---|
-| R33 | Autorização por recurso: papel por tenant ou por recurso (um projeto, por exemplo), além dos papéis globais, declarado sobre a tabela do app; um "principal" (o usuário agora, o token no R35) que o handler, o `#[input]`, os canais, os jobs e os templates checam | R17 | ✅ | [spec](specs/r33-autorizacao-por-recurso.md) |
-| R34 | Link mágico por e-mail: login sem senha, uso único, validade curta, só o hash guardado, limite por e-mail e por IP; serve ao convidado de fora. Parte 1 (login por link e convite sem senha) na alpha.34; parte 2 (convidado) na alpha.35 | R21, R22, R33 | ✅ | [spec](specs/r34-link-por-email.md) |
-| R35 | Tokens de API com escopo: Bearer por tenant e recurso, com papel ou permissões, nome, validade e último uso; mostrado uma vez, guardado como hash, revogável e rotacionável, limite por token, nunca no log. Saiu na alpha.36 | R17, R21, R33 | ✅ | [spec](specs/r35-tokens-de-api.md) |
+| R33 | Autorização por recurso: papel por tenant ou por recurso (um projeto, por exemplo), além dos papéis globais, declarado sobre a tabela do app; um "principal" (o usuário agora, o token no R35) que o handler, o `#[input]`, os canais, os jobs e os templates checam | R17 | ✅ | r33 |
+| R34 | Link mágico por e-mail: login sem senha, uso único, validade curta, só o hash guardado, limite por e-mail e por IP; serve ao convidado de fora. Parte 1 (login por link e convite sem senha) na alpha.34; parte 2 (convidado) na alpha.35 | R21, R22, R33 | ✅ | r34 |
+| R35 | Tokens de API com escopo: Bearer por tenant e recurso, com papel ou permissões, nome, validade e último uso; mostrado uma vez, guardado como hash, revogável e rotacionável, limite por token, nunca no log. Saiu na alpha.36 | R17, R21, R33 | ✅ | r35 |
 | R36 | SSO por tenant no banco: OIDC por organização (issuer, client id, secret cifrado), domínio de e-mail verificado que leva ao IdP certo, SSO obrigatório opcional | R17 | ⬜ | — |
-| R38 | Catálogo de mensagens por locale: os textos do framework e dos módulos em inglês por padrão, com override do app por locale; o idioma escolhido por requisição, usuário, e-mail e notificação; as páginas de erro em HTML com código estável | — | ✅ | [spec](specs/r38-catalogo-de-mensagens.md) |
-| R39 | Login em duas etapas no mod-auth: código do autenticador, códigos de recuperação, obrigatório por papel, confirmação antes de ação sensível e liberação pelo suporte. Saiu na alpha.37 | R17, R21, R34 | ✅ | [spec](specs/r39-login-em-duas-etapas.md) |
-| R40 | Bloquear uma conta em toda porta (login, sessão aberta, chave de API), por função e por comando. Saiu do R39, na alpha.38 | R39 | ✅ | [spec](specs/r40-bloquear-conta.md) |
+| R38 | Catálogo de mensagens por locale: os textos do framework e dos módulos em inglês por padrão, com override do app por locale; o idioma escolhido por requisição, usuário, e-mail e notificação; as páginas de erro em HTML com código estável | — | ✅ | r38 |
+| R39 | Login em duas etapas no mod-auth: código do autenticador, códigos de recuperação, obrigatório por papel, confirmação antes de ação sensível e liberação pelo suporte. Saiu na alpha.37 | R17, R21, R34 | ✅ | r39 |
+| R40 | Bloquear uma conta em toda porta (login, sessão aberta, chave de API), por função e por comando. Saiu do R39, na alpha.38 | R39 | ✅ | r40 |
 
 ## Decisões por tema
 
@@ -634,7 +454,7 @@ log. O conserto foi esperar o rollback antes de gravar a falha, e avisar quando 
   - Por que não os outros: o `pgboss` em Rust é 0.1.0-rc5 e amarraria o rwfw ao schema do pg-boss; o apalis
     1.3 é maduro, mas unicidade, chains, workflows e painel teriam de ser feitos por cima das abstrações dele;
     o graphile_worker tem o mesmo problema de schema e API alheios.
-  - Lição da Vizzita (fila descontrolada com 1,9 milhão de jobs, backlog de schedule): unicidade, throttle e
+  - Lição de uma fila que cresceu sem controle: unicidade, throttle e
     debounce entram já no R19, não depois.
 - **Worker (R19):** mesmo binário, papel por flag ou env (`web`, `worker`, `all`). Dev e apps pequenos rodam
   tudo num processo; produção escala o worker à parte com a mesma imagem.
@@ -649,7 +469,6 @@ log. O conserto foi esperar o rollback antes de gravar a falha, e avisar quando 
 - **E-mail (R22, pronto):** `#[mailable]` com template MiniJinja (HTML + texto gerado), envio sempre pela fila (um job
   por Mailable), drivers SMTP (lettre async, prazo por fase), Amazon SES e `log`, com failover só quando o
   provedor certamente não pegou, e um livro de envios. Em dev, Mailpit no compose e preview em `/__rwfw/mail`.
-  Hoje o clia usa lettre síncrono dentro do handler.
 - **Cache e rate limit (R21, pronto):** API única de cache com driver memória e Postgres (tabela LOGGED com
   prazo; a UNLOGGED zerava no failover e não ia para a réplica). Limites de taxa e orçamentos de saída no
   Postgres, entre instâncias.
@@ -680,18 +499,17 @@ log. O conserto foi esperar o rollback antes de gravar a falha, e avisar quando 
 
 ### Identidade e acesso (rodada 8, 08/12/2026)
 
-Pedido do clia studio, um SaaS novo em que agentes publicam protótipos por MCP e o cliente aprova versões. A
-espera pelo roadmap inteiro caiu em 11/12/2026, e o studio está no ar desde 24/12/2026.
+Pedido de um app em que agentes publicam por MCP e o cliente aprova versões. A espera pelo roadmap inteiro caiu em
+11/12/2026.
 
-- **Autorização por recurso (R33):** no studio, os papéis são por projeto (Gestor, Autor, Desenvolvedor,
-  Revisor, Observador, Aprovador). O RBAC de hoje só tem papéis globais. O R33 vem antes dos tokens, porque o
+- **Autorização por recurso (R33):** nesse app, os papéis são por projeto. O RBAC de hoje só tem papéis globais. O R33 vem antes dos tokens, porque o
   token tem papel num recurso.
 - **Link mágico (R34):** também é o login do convidado de fora, o cliente que aprova, sem criar senha. O token é
   guardado só como hash, como a sessão no S01.
-- **Tokens de API (R35):** para agentes chamarem o app por Bearer, como o servidor MCP do studio. O extractor
+- **Tokens de API (R35):** para agentes chamarem o app por Bearer, como um servidor MCP. O extractor
   devolve o principal do R33.
-- **SSO por tenant (R36):** hoje o OIDC é um só para o app, no arquivo de config. No studio, cada organização do
-  plano Empresa liga o próprio IdP (Google Workspace, Microsoft Entra, Keycloak, OIDC genérico).
+- **SSO por tenant (R36):** hoje o OIDC é um só para o app, no arquivo de config. Num app com várias organizações, cada uma
+  liga o próprio IdP (Google Workspace, Microsoft Entra, Keycloak, OIDC genérico).
 
 ### Testes, dados e agentes (rodada 7)
 
@@ -704,7 +522,7 @@ espera pelo roadmap inteiro caiu em 11/12/2026, e o studio está no ar desde 24/
 - **Migrations (R15):** `down` opcional, `rwfw migrate rollback` e `status`. Hoje são só para frente.
 - **SQL (R16):** `sql!` captura variáveis e manda como parâmetro, para o SQL cru dos apps parar de montar string.
 - **Tenant (R17):** tenant atual por request com `SET LOCAL app.tenant_id` + RLS, para não depender de lembrar
-  o `WHERE account_id` em toda query (a dor do clia). O Laravel Rust só tem banco por tenant.
+  o `WHERE account_id` em toda query. O Laravel Rust só tem banco por tenant.
 - **Agentes (R02):** o app gerado traz `AGENTS.md`, `CLAUDE.md` e skills (módulos, input, filas, tempo real,
   testes), e o CLI serve a doc da versão pinada no `Cargo.lock`, para o agente não ler doc de outra versão.
 
@@ -712,7 +530,7 @@ espera pelo roadmap inteiro caiu em 11/12/2026, e o studio está no ar desde 24/
 
 - O módulo Inertia sai do core (R01). Ele não renderiza mais React; sobraram as props compartilhadas e os
   redirects com flash, que vão para `view`.
-- Documentação: este roadmap + uma spec por item em `docs/specs/`. Specs e decisões em português; guias de uso
+- Documentação: este roadmap + uma spec por item, guardada fora deste repositório. Specs e decisões em português; guias de uso
   em inglês, como hoje.
 
 ## Fora desta leva
@@ -754,8 +572,8 @@ espera pelo roadmap inteiro caiu em 11/12/2026, e o studio está no ar desde 24/
   um aviso publicado nesse intervalo só chega na reconferência periódica. Volta se um app precisar revogar no
   primeiro segundo de uma instância.
 
-- **i18n.** O Coffrebox tem um módulo i18n próprio que injeta locale nas props compartilhadas; é candidato a
-  subir para o rwfw.
+- **i18n.** Um app tem um módulo i18n próprio que injeta locale nas props compartilhadas; é candidato a subir para o
+  rwfw.
 - Painel administrativo genérico (CRUD), além do `rwfw generate scaffold`.
 - **`rwfw check` com regras fixas** (do mesmo artigo da Shopify, 20/12/2026). Fica de fora por ora. No rwfw o
   verificador é o compilador e o boot: `route!`, `channel!`, `sql!`, o checksum das migrations e as recusas do

@@ -1,5 +1,5 @@
 //! The `smtp` driver against a scripted server on the loopback: each row of the SMTP table by
-//! phase (`docs/specs/r22-email.md`, section 6), the deadlines, the gate after the 354,
+//! phase (the R22 spec, section 6), the deadlines, the gate after the 354,
 //! STARTTLS and the recipients one by one.
 
 use std::net::SocketAddr;

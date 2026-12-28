@@ -448,9 +448,9 @@ async fn session_hash_migration_converts_old_rows(app: TestApp) {
     };
     let live = old_token();
     let expired = old_token();
-    // An app that already stored the hash (Coffrebox). This one does not match
+    // An app that already stored the hash. This one does not match
     // the old token pattern, so it must come out unchanged.
-    let already_hashed = session_token_hash("coffrebox-cookie");
+    let already_hashed = session_token_hash("already-hashed-cookie");
 
     let txn = app.db().begin().await.expect("begin");
     txn.execute_unprepared(match backend {

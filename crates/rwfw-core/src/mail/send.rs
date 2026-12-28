@@ -1,5 +1,5 @@
 //! `state.mail`: the enqueue of a mail, with its ledger row in the same transaction
-//! (`docs/specs/r22-email.md`, section 3).
+//! (the R22 spec, section 3).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

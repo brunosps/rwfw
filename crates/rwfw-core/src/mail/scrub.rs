@@ -1,4 +1,4 @@
-//! The errors of a mail's job, without personal data (`docs/specs/r22-email.md`, section 10):
+//! The errors of a mail's job, without personal data (the R22 spec, section 10):
 //! what goes to `rwfw_jobs.last_error` and to the log. The full text stays in the ledger only.
 
 use super::Address;

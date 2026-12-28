@@ -1,4 +1,4 @@
-//! A scripted S3 on the loopback, for the tests of the `s3` driver (`docs/specs/r27-storage.md`,
+//! A scripted S3 on the loopback, for the tests of the `s3` driver (the R27 spec,
 //! sections 3 and 14). Path-style only. It trusts nobody: it signs the request again from what
 //! arrived, with its own HMAC and SHA-256 and never the `aws-sigv4` the client uses, and it refuses
 //! the checksum headers the design never sends.

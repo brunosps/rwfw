@@ -1,5 +1,5 @@
 //! What each failure of a transport means for the failover: the tables of
-//! `docs/specs/r22-email.md`, section 6.
+//! the R22 spec, section 6.
 
 #[cfg(any(feature = "ses", test))]
 use std::time::Duration;

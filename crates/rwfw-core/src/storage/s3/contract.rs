@@ -1,5 +1,5 @@
 //! The S3 driver against a real provider (AWS, R2, MinIO, another S3): what the stub cannot
-//! answer (docs/specs/r27-storage.md, "O que fica aberto"). The gate runs every check against the
+//! answer (the R27 spec, "O que fica aberto"). The gate runs every check against the
 //! stub (`the_contract_holds_against_the_stub`), which proves the checks; against a provider,
 //! out of the gate, each test returns at once unless these are set:
 //!

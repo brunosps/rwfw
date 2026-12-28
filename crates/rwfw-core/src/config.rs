@@ -1131,7 +1131,7 @@ impl AppConfig {
         }
     }
 
-    /// The `storage:` section (`docs/specs/r27-storage.md`): `None` when it is absent or null,
+    /// The `storage:` section (the R27 spec): `None` when it is absent or null,
     /// an error naming the key when it does not read.
     pub fn storage(&self) -> anyhow::Result<Option<crate::storage::StorageConfig>> {
         match self.inner.get::<config::Value>("storage") {

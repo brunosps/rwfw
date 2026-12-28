@@ -1,5 +1,5 @@
 //! The notifications' part of the worker's maintenance, of `/health` and of the boot
-//! (`docs/specs/r26-notificacoes.md`, section 12).
+//! (the R26 spec, section 12).
 
 use std::time::{Duration, Instant};
 

@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn role_names_are_plain_identifiers() {
-        for role in ["coffrebox_runtime", "_r", "app2"] {
+        for role in ["myapp_runtime", "_r", "app2"] {
             assert!(validate(role).is_ok(), "{role}");
         }
         for role in [
