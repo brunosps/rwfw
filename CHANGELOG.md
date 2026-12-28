@@ -4,6 +4,14 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## Unreleased
+
+### Fixed
+
+- `UserRepository::update` of mod-auth kept `email_verified_at` when it changed the email, so an address nobody proved
+  counted as confirmed. The mark now goes with the old email, and the account confirms the new one. The same email in
+  another case keeps it.
+
 ## 0.1.0-alpha.38 (2026-12-27)
 
 ### Added

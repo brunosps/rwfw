@@ -3,6 +3,12 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## Unreleased
+
+- **Code that changes an email with `UserRepository::update`** now leaves the account unconfirmed: call
+  `mod_auth::links::send_email_confirmation` after it. With `auth.email_confirmation: required`, the person sees
+  `/auth/email/pending` until then.
+
 ## 0.1.0-alpha.37 → 0.1.0-alpha.38
 
 ### Blocking an account (R40)

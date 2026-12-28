@@ -80,20 +80,37 @@ impl UserRepository {
         Ok(model.insert(&self.db).await?)
     }
 
+    /// Change the name or the email of the account.
+    ///
+    /// An email with another canonical form (`rwfw_core::auth::email_key`) is one nobody proved, so
+    /// the mark `email_verified_at` goes with the old one, and the account confirms the new one:
+    /// `mod_auth::links::send_email_confirmation`. The same email in another case keeps the mark.
+    ///
+    /// For a person who changes their own email there is `/auth/email/change`, with the password,
+    /// the link to the new address and the undo at the old one.
     pub async fn update(&self, id: uuid::Uuid, data: UpdateUser) -> anyhow::Result<user::Model> {
+        let txn = self.db.begin().await?;
+        // Locked, so no confirmation of the old email lands between the read and the write.
+        crate::accounts::lock(&txn, id).await?;
         let user = UserEntity::find_by_id(id)
-            .one(&self.db)
+            .one(&txn)
             .await?
             .ok_or_else(|| anyhow::anyhow!("User not found"))?;
 
+        let old_key = rwfw_core::auth::email_key(&user.email);
         let mut active: ActiveModel = user.into();
         if let Some(name) = data.name {
             active.name = Set(name);
         }
         if let Some(email) = data.email {
+            if rwfw_core::auth::email_key(&email) != old_key {
+                active.email_verified_at = Set(None);
+            }
             active.email = Set(rwfw_core::auth::email_to_store(&email));
         }
         active.updated_at = Set(rwfw_core::clock::now().fixed_offset());
-        Ok(active.update(&self.db).await?)
+        let user = active.update(&txn).await?;
+        txn.commit().await?;
+        Ok(user)
     }
 }

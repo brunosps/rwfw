@@ -508,6 +508,63 @@ async fn a_confirmation_link_works_only_for_the_address_it_was_made_for(app: Tes
     app.get(&path).await.assert_not_found();
 }
 
+/// `UserRepository::update` is for the app's own code (an admin page, an import): the mark belongs
+/// to the email that was proved.
+#[rwfw_macros::test(app = required)]
+async fn an_update_to_another_email_takes_the_mark_out(app: TestApp) {
+    use mod_auth::repositories::user_repo::{UpdateUser, UserRepository};
+
+    let id = UserFactory::new()
+        .email("ana@example.com")
+        .create(&app)
+        .await
+        .id;
+    let repo = UserRepository::new(app.db().clone());
+    let update = |name: Option<&str>, email: Option<&str>| UpdateUser {
+        name: name.map(str::to_string),
+        email: email.map(str::to_string),
+    };
+    app.sign_in(id).await;
+
+    // The name, and the same email typed in another case: still the one that was proved.
+    let user = repo.update(id, update(Some("Ana B"), None)).await.unwrap();
+    assert_eq!(user.name, "Ana B");
+    assert!(user.email_verified_at.is_some());
+    let user = repo
+        .update(id, update(None, Some(" Ana@Example.COM ")))
+        .await
+        .unwrap();
+    assert_eq!(user.email, "Ana@example.com");
+    assert!(user.email_verified_at.is_some());
+    app.get("/blog/posts/create").await.assert_ok();
+
+    let user = repo
+        .update(id, update(None, Some("ana@example.org")))
+        .await
+        .unwrap();
+    assert_eq!(user.email, "ana@example.org");
+    assert!(user.email_verified_at.is_none());
+    assert!(!verified(&app, "ana@example.org").await);
+    app.get("/blog/posts/create")
+        .await
+        .assert_redirect("/auth/email/pending");
+
+    // The link goes to the new address, and brings the mark back.
+    let path = confirmation_link(&app, id).await;
+    app.post(&path)
+        .form(&[("_back", path.as_str())])
+        .await
+        .assert_redirect("/home");
+    assert!(verified(&app, "ana@example.org").await);
+    app.get("/blog/posts/create").await.assert_ok();
+
+    assert!(
+        repo.update(uuid::Uuid::new_v4(), update(Some("Nobody"), None))
+            .await
+            .is_err()
+    );
+}
+
 #[rwfw_macros::test(app = optional)]
 async fn the_resend_of_a_signed_in_user_in_json(app: TestApp) {
     let user = UserFactory::new().unverified().create(&app).await;
