@@ -916,13 +916,13 @@ impl Acquire {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let clock = self.budget.budgets.inner.clock.clone();
         let flight = InFlight::of(&self.budget.budgets);
-        tokio::spawn(clock.scope(async move {
+        tokio::spawn(crate::trace::carry(clock.scope(async move {
             let _flight = flight;
             let result = acquire.take(extra_us).await;
             if let Err(Ok(taken)) = sender.send(result) {
                 taken.undo().await;
             }
-        }));
+        })));
         receiver
             .await
             .unwrap_or_else(|_| Err(self.budget.unavailable()))
@@ -1189,10 +1189,10 @@ impl Parts {
     async fn detached(&self, work: impl Future<Output = ()> + Send + 'static) {
         let clock = self.budget.budgets.inner.clock.clone();
         let flight = InFlight::of(&self.budget.budgets);
-        let _ = tokio::spawn(clock.scope(async move {
+        let _ = tokio::spawn(crate::trace::carry(clock.scope(async move {
             let _flight = flight;
             work.await;
-        }))
+        })))
         .await;
     }
 }

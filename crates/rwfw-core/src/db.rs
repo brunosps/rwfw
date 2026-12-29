@@ -127,7 +127,8 @@ async fn connect_pool(
     #[cfg(not(feature = "postgres"))]
     let _ = statement_timeout_ms;
 
-    let db = Database::connect(opts).await?;
+    // Before any clone: each one counts its queries in the request or the job that runs them.
+    let db = crate::trace::record::watch(Database::connect(opts).await?);
 
     if db.get_database_backend() == DatabaseBackend::Sqlite {
         // WAL for concurrent reads; foreign_keys ON so ON DELETE CASCADE is

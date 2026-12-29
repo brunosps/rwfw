@@ -54,6 +54,24 @@ pub(crate) enum Settled {
     Abandoned,
 }
 
+impl Settled {
+    /// The end for a trace, and whether it is a failure: never the reason's text, which an app
+    /// writes.
+    fn in_a_word(&self) -> (&'static str, bool) {
+        match self {
+            Settled::Completed => ("completed", false),
+            Settled::Retrying => ("retrying", true),
+            Settled::Snoozed => ("snoozed", false),
+            Settled::Waiting => ("waiting", false),
+            Settled::Released => ("released", false),
+            Settled::Cancelled => ("cancelled", false),
+            Settled::Dead(_) => ("dead", true),
+            Settled::Fenced => ("fenced", true),
+            Settled::Abandoned => ("abandoned", true),
+        }
+    }
+}
+
 /// The jobs this process runs now: what the heartbeat renews and the auto-fence watches.
 #[derive(Default)]
 pub(crate) struct Live {
@@ -296,9 +314,18 @@ impl Runner {
         let wait_ms = (claimed.attempted_at - claimed.run_at)
             .num_milliseconds()
             .max(0);
-        let span = tracing::info_span!(
+        let trace = self
+            .state
+            .tracer
+            .attempt(claimed.trace.as_deref(), &claimed.tenant);
+        if !trace.follows() {
+            self.keep_trace(&claimed, &trace.traceparent()).await;
+        }
+        // At `ERROR`, as the request's: a level of `warn` keeps the number on what it lets through.
+        let span = tracing::error_span!(
             target: TARGET,
             "job",
+            trace = %trace.id(),
             job.name = %claimed.name,
             job.id = claimed.id,
             job.queue = %claimed.queue,
@@ -309,14 +336,39 @@ impl Runner {
             job.run_ms = tracing::field::Empty,
         );
         let started = Instant::now();
-        let settled = self
-            .attempt_inner(&claimed, stop, fenced)
+        let settled = trace
+            .scope(self.attempt_inner(&claimed, stop, fenced))
             .instrument(span.clone())
             .await;
         self.live.remove(claimed.id, claimed.runs);
         span.record("job.outcome", tracing::field::debug(&settled));
         span.record("job.run_ms", started.elapsed().as_millis() as u64);
+        let (outcome, failed) = settled.in_a_word();
+        span.in_scope(|| {
+            trace.end(
+                &claimed.name,
+                &claimed.queue,
+                claimed.id,
+                claimed.attempt,
+                outcome,
+                failed,
+            );
+        });
         settled
+    }
+
+    /// Give the row of a job of the scheduler, of a command or of an older version the trace of
+    /// its first attempt: the others, its `on_dead` and `jobs show` have the same number.
+    async fn keep_trace(&self, claimed: &Claimed, trace: &str) {
+        let conn = &self.control;
+        let kept = dispatch!(conn, keep_trace(conn, claimed.id, claimed.runs, trace));
+        if let Err(error) = kept {
+            tracing::debug!(
+                target: TARGET,
+                "job #{}: its row did not keep the trace: {error}",
+                claimed.id
+            );
+        }
     }
 
     async fn attempt_inner(
@@ -667,7 +719,7 @@ impl Runner {
     ) -> Ran {
         let claimed = plan.claimed;
         let clock = self.state.clock.clone();
-        let mut task = tokio::spawn(clock.scope(future).in_current_span());
+        let mut task = tokio::spawn(crate::trace::carry(clock.scope(future)).in_current_span());
         let abort = task.abort_handle();
         self.live.set_abort(claimed.id, claimed.runs, abort.clone());
         let mut deadline = self.deadline.subscribe();

@@ -277,11 +277,13 @@ test and shows the status, the `Location`, the `Content-Type` and the start of t
 | `assert_errors(&[fields])` | the form failed on these fields (others may fail too) |
 | `assert_no_errors()` | the form had no error |
 | `assert_flash(kind, message)` | the response left the flash `success`, `error` or `info` |
+| `assert_queries_at_most(n)` | the request sent at most `n` statements to the database ([TRACING.md](TRACING.md)) |
+| `assert_no_repeated_queries()` | no statement ran 5 times or more in the request |
 | `assert_json(pointer, value)` | the JSON at the pointer (`/errors/title/0`, or `""` for all) equals `value` |
 
 To read rather than assert: `status()`, `header(name)`, `text()`, `bytes()`, `json::<T>()`,
 `select(css)` (a list of `Node`, with `text()`, `html()`, `inner_html()`, `attr(name)` and its own
-`select`), `turbo_stream(action, target)` (the `Node` of its `<template>`) and `carried()`.
+`select`), `turbo_stream(action, target)` (the `Node` of its `<template>`), `carried()` and `queries()`.
 
 - `follow().await` sends the GET a redirect asks for, with the jar.
 - **Errors and flash** of a form that goes back to its page (`rwfw docs frontend`, "Forms &
@@ -298,6 +300,11 @@ app.assert_database_count("blog_posts", 1).await;
 
 The values are strings, numbers, booleans or null. A string compares with the column's text: a
 uuid matches in any case, on both databases; a timestamp must be written as the database prints it.
+
+### A feature
+
+`app.set_feature(NEW_CHECKOUT, true).await` turns a feature on or off for that app alone
+([FEATURES.md](FEATURES.md)).
 
 ## The clock
 

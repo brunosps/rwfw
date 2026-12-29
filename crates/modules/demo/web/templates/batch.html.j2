@@ -20,7 +20,9 @@
     <form id="run-batch" method="post" action="{{ route('/demo/batch/run') }}" class="flex items-center gap-4">
       <input type="hidden" name="_csrf" value="{{ csrf_token }}">
       <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white">{{ t("demo.batch.run_batch") }}</button>
+      {% if feature("demo-batch-failure") %}
       <label class="text-sm text-slate-600"><input type="checkbox" name="fail" value="1"> {{ t("demo.batch.make_fail") }}</label>
+      {% endif %}
     </form>
   </div>
 

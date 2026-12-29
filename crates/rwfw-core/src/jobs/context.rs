@@ -356,9 +356,10 @@ impl JobContext {
         let guard = BlockingGuard(blocking);
         let flag = self.inner.stop.flag().clone();
         let clock = self.inner.state.clock.clone();
+        let record = crate::trace::record::here();
         let handle = tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            clock.sync_scope(|| f(flag))
+            crate::trace::record::sync_scope(record, || clock.sync_scope(|| f(flag)))
         });
         async move {
             match handle.await {

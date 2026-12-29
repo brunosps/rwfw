@@ -76,6 +76,11 @@ pub struct AppState {
     pub(crate) api_tokens: Arc<crate::api_tokens::ApiTokens>,
     /// The catalogs, `app.locale` and the app's resolver (`docs/I18N.md`).
     pub(crate) i18n: Arc<crate::i18n::I18n>,
+    /// The app's features, turned on and off by command: `state.features.on(NEW_CHECKOUT)` (see
+    /// [`crate::features`] and `docs/FEATURES.md`).
+    pub features: crate::features::Features,
+    /// The records of the requests and the jobs, and where they go (`docs/TRACING.md`).
+    pub(crate) tracer: Arc<crate::trace::Tracer>,
 }
 
 /// A hook of [`RwfwApp::on_worker`].
@@ -551,8 +556,11 @@ impl RwfwApp {
             self.resolver.clone(),
             scope_pool,
         ));
+        let tracer = crate::trace::Tracer::start(&self.config, db.get_database_backend())?;
         // The bus, on the app's pool: the boot refuses a `bus:` section that would not work.
         let bus = crate::bus::Bus::start(&self.config, &db).await?;
+        // The app's features, read before anything asks for one.
+        let features = crate::features::Features::start(db.clone(), bus.clone()).await?;
         let jobs_config = self.config.jobs()?;
         let registry = Arc::new(crate::jobs::registry::Registry::load(&self.config)?);
         // The schedules of the modules and of the app, checked before anything runs.
@@ -945,6 +953,7 @@ impl RwfwApp {
         view.set_app_url(app_url.clone());
         view.set_streams(streams.clone());
         view.set_catalog(catalog.clone());
+        view.set_features(features.clone());
         let i18n = Arc::new(crate::i18n::I18n::new(
             catalog,
             &app_locale,
@@ -1022,6 +1031,8 @@ impl RwfwApp {
             authz: Arc::new(authz),
             api_tokens: Arc::new(api_tokens),
             i18n,
+            features,
+            tracer: Arc::new(tracer),
         };
 
         // Dev-only: watch the app + module `web/` dirs and push reload signals to
@@ -1123,6 +1134,9 @@ impl RwfwApp {
         router = router.layer(axum::Extension(state.limits.clone())).layer(
             middleware::from_fn_with_state(state.client_ip.clone(), crate::client_ip::middleware),
         );
+        // The route's pattern, for the record of the request (R32): outside every layer that may
+        // answer by itself, such as CSRF's 403.
+        router = router.layer(middleware::from_fn(crate::trace::note_route));
 
         // The modules' own start, with the state ready.
         for module in &self.modules {
@@ -1173,7 +1187,8 @@ impl RwfwApp {
                         .layer(middleware::from_fn_with_state(
                             state.clock.clone(),
                             crate::clock::clock_middleware,
-                        ));
+                        ))
+                        .layer(middleware::from_fn(crate::trace::note_route));
                     (pattern, router)
                 })
                 .collect::<Vec<_>>();
@@ -1377,10 +1392,15 @@ impl App {
         } else {
             router
         };
-        match &self.hosts {
+        let router = match &self.hosts {
             Some(split) => by_host(router, split),
             None => router,
-        }
+        };
+        // Outside everything: what the door and the error pages ask of the database counts too.
+        router.layer(middleware::from_fn_with_state(
+            self.state.tracer.clone(),
+            crate::trace::layer,
+        ))
     }
 }
 

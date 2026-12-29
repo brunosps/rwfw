@@ -211,6 +211,9 @@ to a provider that takes one.
 **`ctx`** also has `state()`, `get::<T>()`, `id()`, `name()`, `queue()`, `attempt()`, `max_attempts()`,
 `is_last_attempt()`, `enqueued_at()`, `scope()`, `cancelled()`, `is_cancelled()` and `cancel_reason()`.
 
+**The trace.** The lines of the log of an attempt are inside `job{trace=…}`, with the number of the request that
+enqueued the job ([TRACING.md](TRACING.md)).
+
 **`on_dead`.** A job that dies (attempts done, `fatal`, expired, lost too often) enqueues a hook,
 `rwfw.dead_hook`, in its queue; the hook runs the type's `on_dead(self, ctx, failure)` with the dead job's
 scope. `failure.reason()`, `error()` and `attempt()` say why. A hook that fails retries; one that dies only
@@ -517,7 +520,7 @@ services:
     image: my-app
     command: ["worker"]
     environment: { RWFW_RUN_MIGRATIONS: "0" }
-    stop_grace_period: 12s      # above jobs.shutdown_secs + 2
+    stop_grace_period: 12s      # above jobs.shutdown_secs + 2; 17s with trace.endpoint
     healthcheck: { disable: true }
 ```
 

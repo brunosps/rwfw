@@ -48,6 +48,16 @@ enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Turn the app's features on and off: list, on <name>.., off <name>.., reset <name>, with
+    /// [--reason R] on `on` and `off` (`rwfw docs features`). They run inside the app's binary, as
+    /// `__rwfw features:<what>`
+    Features {
+        /// list, on, off or reset
+        what: String,
+        /// The command's own arguments: features' names and `--reason`
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Look at and clear the rate limits' keys: show [<name>], reset <name> [<key>], prune
     /// (`rwfw docs limits`). They run inside the app's binary, as `__rwfw limits:<what>`
     Limits {
@@ -452,6 +462,9 @@ async fn main() -> anyhow::Result<()> {
             commands::migrate::run(&forwarded).await?
         }
         Commands::Cache { what, args } => forward("cache", &["clear", "prune"], what, args).await?,
+        Commands::Features { what, args } => {
+            forward("features", &["list", "on", "off", "reset"], what, args).await?
+        }
         Commands::Limits { what, args } => {
             forward("limits", &["show", "reset", "prune"], what, args).await?
         }

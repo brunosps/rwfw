@@ -468,6 +468,7 @@ mod tests {
                 "cli-contract",
                 "distribution",
                 "events",
+                "features",
                 "frontend",
                 "i18n",
                 "jobs",
@@ -486,6 +487,7 @@ mod tests {
                 "template-contract",
                 "tenancy",
                 "testing",
+                "tracing",
                 "upgrading",
             ]
         );

@@ -70,6 +70,8 @@ pub(crate) struct NewJob {
     /// The batch this job is a member of, and still owes a count to. A step that continues a
     /// chain already counted is born without one: it runs on its own.
     pub batch_id: Option<String>,
+    /// The `traceparent` of who enqueued the job (R32).
+    pub trace: Option<String>,
 }
 
 /// What an insert of the plain or unique form gave.
@@ -123,6 +125,8 @@ pub(crate) struct Claimed {
     /// The batch the job still owes a count to: `None` for a job outside a batch, and for a
     /// member that was already counted (a retry of it runs on its own).
     pub batch: Option<String>,
+    /// The trace of who enqueued it, as stored.
+    pub trace: Option<String>,
 }
 
 impl Claimed {
@@ -340,7 +344,7 @@ pub(crate) struct RetryTarget {
 }
 
 /// The columns `jobs:show` prints, in order.
-pub(crate) const SHOW_COLUMNS: [&str; 34] = [
+pub(crate) const SHOW_COLUMNS: [&str; 35] = [
     "id",
     "name",
     "queue",
@@ -373,6 +377,7 @@ pub(crate) const SHOW_COLUMNS: [&str; 34] = [
     "last_error",
     "schedule",
     "scheduled_for",
+    "trace",
     "sensitive",
     "args",
 ];
@@ -554,6 +559,7 @@ pub(crate) fn claimed_from(row: &QueryResult) -> Result<Claimed, DbErr> {
         scheduled_for: get_time(row, "scheduled_for")?,
         chain: get_json(row, "chain")?,
         batch: row.try_get("", "batch_id")?,
+        trace: row.try_get("", "trace")?,
     })
 }
 

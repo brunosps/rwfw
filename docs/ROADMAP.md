@@ -292,8 +292,8 @@ ganhou um device de mentira. O guia é `rwfw docs sockets`.
 | R28 | Chains e batches de jobs | R19 | ✅ | r28 |
 | R29 | Workflows duráveis (`#[workflow]`, `run.step`, `run.sleep`) | R19, R20 | ⬜ | — |
 | R30 | Painel de filas em `/admin/queues`: o que falhou ou morreu, com o erro e o botão de repetir. Saiu na alpha.38 | R19, R28 | ✅ | r30 |
-| R31 | Feature flags no Postgres | R21 | ⬜ | — |
-| R32 | OpenTelemetry (requests, queries, jobs), com a contagem de queries por requisição nos testes e em dev | R19 | ⬜ | — |
+| R31 | Chave geral: ligar e desligar uma função do app por comando. Saiu na alpha.39 | R21 | ✅ | r31 |
+| R32 | Contagem de queries por requisição, nos testes e em dev, e rastreio (requests, queries, jobs) com envio por OpenTelemetry. Saiu na alpha.39 | R19 | ✅ | r32 |
 | R37 | O flash e os erros do formulário sobrevivem ao refresh de um stream: hoje somem quando o stream recarrega a página logo depois de um redirect (no boot, numa reconexão do bus, num gap) | R23 | ✅ | r28 |
 
 O R26 ficou pronto e saiu na 0.1.0-alpha.28 em 21/12/2026. Uma notificação é uma struct com `#[notification]` no

@@ -116,6 +116,7 @@ pub(crate) async fn insert(
         sensitive,
         chain,
         batch_id,
+        trace,
         ..
     } = job.clone();
     let mode = job.mode.map(str::to_string);
@@ -129,12 +130,13 @@ pub(crate) async fn insert(
          INSERT INTO public.rwfw_jobs (name, queue, state, priority, args, tenant_id, user_id,
                                        scope_values, unique_key, unique_mode, run_at, expires_at,
                                        expire_after_ms, max_attempts, timeout_ms, sensitive,
-                                       created_at, schedule, scheduled_for, chain, batch_id)
+                                       created_at, schedule, scheduled_for, chain, batch_id,
+                                       trace)
          SELECT {name}, {queue}, CASE WHEN c.run_at <= c.ts THEN 'available' ELSE 'scheduled' END,
                 {priority}, {args}, {tenant}, {user}, {values}, {key}, {mode}, c.run_at,
                 c.run_at + make_interval(secs => {expire}), {expire_after_ms}, {max_attempts},
                 {timeout_ms}, {sensitive}, c.ts, {schedule}, {scheduled_for}::timestamptz,
-                {chain}::jsonb, {batch_id}::text
+                {chain}::jsonb, {batch_id}::text, {trace}::text
            FROM c
           WHERE {guard}{dead}
          ON CONFLICT DO NOTHING
@@ -180,20 +182,23 @@ pub(crate) async fn insert_many(
             delay_secs,
             chain,
             batch_id,
+            trace,
             ..
         } = job.clone();
         rows.push(sql!(
             "({ordinal}::bigint, {name}::text, {queue}::text, {priority}::smallint, {args}::jsonb,
               {tenant}::text, {user}::text, {values}::jsonb, {run_at}::timestamptz,
               {delay_secs}::float8, {expire_after_ms}::bigint, {max_attempts}::integer,
-              {timeout_ms}::integer, {sensitive}::boolean, {chain}::jsonb, {batch_id}::text)"
+              {timeout_ms}::integer, {sensitive}::boolean, {chain}::jsonb, {batch_id}::text,
+              {trace}::text)"
         ));
     }
     let values = Sql::join(rows, ", ");
     let rows = sql!(
         "WITH t AS (SELECT {ts} AS ts),
               v (ordinal, name, queue, priority, args, tenant_id, user_id, scope_values, run_at,
-                 delay, expire_after_ms, max_attempts, timeout_ms, sensitive, chain, batch_id)
+                 delay, expire_after_ms, max_attempts, timeout_ms, sensitive, chain, batch_id,
+                 trace)
                  AS (VALUES {values}),
               c AS (SELECT v.*, t.ts,
                            COALESCE(v.run_at, t.ts + make_interval(secs => v.delay)) AS at
@@ -201,11 +206,11 @@ pub(crate) async fn insert_many(
          INSERT INTO public.rwfw_jobs (name, queue, state, priority, args, tenant_id, user_id,
                                        scope_values, run_at, expires_at, expire_after_ms,
                                        max_attempts, timeout_ms, sensitive, created_at, chain,
-                                       batch_id)
+                                       batch_id, trace)
          SELECT name, queue, CASE WHEN at <= ts THEN 'available' ELSE 'scheduled' END, priority,
                 args, tenant_id, user_id, scope_values, at,
                 at + make_interval(secs => (expire_after_ms / 1000.0)::float8), expire_after_ms,
-                max_attempts, timeout_ms, sensitive, ts, chain, batch_id
+                max_attempts, timeout_ms, sensitive, ts, chain, batch_id, trace
            FROM c
           ORDER BY ordinal
          RETURNING id, state"
@@ -315,6 +320,7 @@ pub(crate) async fn debounce(
         sensitive,
         schedule,
         scheduled_for,
+        trace,
         ..
     } = job.clone();
     let row = sql!(
@@ -322,13 +328,13 @@ pub(crate) async fn debounce(
          INSERT INTO public.rwfw_jobs (name, queue, state, priority, args, tenant_id, user_id,
                                        scope_values, unique_key, unique_mode, run_at, run_by,
                                        expires_at, expire_after_ms, max_attempts, timeout_ms,
-                                       sensitive, created_at, schedule, scheduled_for)
+                                       sensitive, created_at, schedule, scheduled_for, trace)
          SELECT {name}, {queue}, 'scheduled', {priority}, {args}, {tenant}, {user}, {values},
                 {key}, 'pending', c.ts + make_interval(secs => {wait_secs}::float8),
                 c.ts + make_interval(secs => {max_wait_secs}::float8),
                 c.ts + make_interval(secs => {wait_secs}::float8) + make_interval(secs => {expire}),
                 {expire_after_ms}, {max_attempts}, {timeout_ms}, {sensitive}, c.ts, {schedule},
-                {scheduled_for}::timestamptz
+                {scheduled_for}::timestamptz, {trace}::text
            FROM c
           WHERE {guard}{dead}
          ON CONFLICT (name, tenant_id, unique_key)
@@ -337,6 +343,7 @@ pub(crate) async fn debounce(
             args = EXCLUDED.args,
             schedule = EXCLUDED.schedule,
             scheduled_for = EXCLUDED.scheduled_for,
+            trace = EXCLUDED.trace,
             run_at = CASE WHEN rwfw_jobs.state = 'scheduled' AND rwfw_jobs.runs = 0
                           THEN LEAST(EXCLUDED.run_at, rwfw_jobs.run_by) ELSE rwfw_jobs.run_at END,
             expire_after_ms = EXCLUDED.expire_after_ms,
@@ -386,6 +393,7 @@ pub(crate) async fn throttle_merge(
         sensitive,
         schedule,
         scheduled_for,
+        trace,
         ..
     } = job.clone();
     let row = sql!(
@@ -394,16 +402,17 @@ pub(crate) async fn throttle_merge(
          INSERT INTO public.rwfw_jobs (name, queue, state, priority, args, tenant_id, user_id,
                                        scope_values, unique_key, unique_mode, run_at, expires_at,
                                        expire_after_ms, max_attempts, timeout_ms, sensitive,
-                                       created_at, schedule, scheduled_for)
+                                       created_at, schedule, scheduled_for, trace)
          SELECT {name}, {queue}, CASE WHEN s.run_at <= s.ts THEN 'available' ELSE 'scheduled' END,
                 {priority}, {args}, {tenant}, {user}, {values}, {key}, 'pending', s.run_at,
                 s.run_at + make_interval(secs => {expire}), {expire_after_ms}, {max_attempts},
-                {timeout_ms}, {sensitive}, s.ts, {schedule}, {scheduled_for}::timestamptz
+                {timeout_ms}, {sensitive}, s.ts, {schedule}, {scheduled_for}::timestamptz,
+                {trace}::text
            FROM s
          ON CONFLICT (name, tenant_id, unique_key)
             WHERE unique_mode IS NOT NULL AND state IN ('scheduled', 'available')
          DO UPDATE SET args = EXCLUDED.args, schedule = EXCLUDED.schedule,
-                       scheduled_for = EXCLUDED.scheduled_for
+                       scheduled_for = EXCLUDED.scheduled_for, trace = EXCLUDED.trace
          RETURNING id, (xmax = 0) AS inserted, run_at, state"
     )
     .one(conn)
@@ -548,7 +557,7 @@ pub(crate) async fn claim(
          RETURNING j.id, j.name, j.queue, j.args, j.tenant_id, j.user_id, j.scope_values,
                    j.attempt, j.runs, j.max_attempts, j.timeout_ms, j.expires_at, j.created_at,
                    j.snoozes, j.releases, j.decode_failures, j.run_at, j.attempted_at,
-                   j.schedule, j.scheduled_for, j.chain,
+                   j.schedule, j.scheduled_for, j.chain, j.trace,
                    CASE WHEN j.batch_counted THEN NULL ELSE j.batch_id END AS batch_id"
     )
     .all(db)
@@ -577,7 +586,7 @@ pub(crate) async fn claim_one(
          RETURNING j.id, j.name, j.queue, j.args, j.tenant_id, j.user_id, j.scope_values,
                    j.attempt, j.runs, j.max_attempts, j.timeout_ms, j.expires_at, j.created_at,
                    j.snoozes, j.releases, j.decode_failures, j.run_at, j.attempted_at,
-                   j.schedule, j.scheduled_for, j.chain,
+                   j.schedule, j.scheduled_for, j.chain, j.trace,
                    CASE WHEN j.batch_counted THEN NULL ELSE j.batch_id END AS batch_id"
     )
     .optional(db)
@@ -953,8 +962,9 @@ pub(crate) async fn insert_hook(
     let inserted = sql!(
         "WITH c AS (SELECT {ts} AS ts)
          INSERT INTO public.rwfw_jobs (name, queue, state, args, tenant_id, user_id, scope_values,
-                                       run_at, created_at)
-         SELECT {name}, {queue}, 'available', {args}, {tenant}, {user}, {values}, c.ts, c.ts
+                                       run_at, created_at, trace)
+         SELECT {name}, {queue}, 'available', {args}, {tenant}, {user}, {values}, c.ts, c.ts,
+                (SELECT d.trace FROM public.rwfw_jobs d WHERE d.id = {dead_id})
            FROM c
          RETURNING id"
     )
@@ -1447,6 +1457,46 @@ pub(crate) async fn schedules_exist(db: &impl ConnectionTrait) -> Result<bool, D
     get_bool(&row, "present")
 }
 
+/// The trace of the first attempt of a job whose row had none.
+pub(crate) async fn keep_trace(
+    conn: &impl ConnectionTrait,
+    id: i64,
+    runs: i32,
+    trace: &str,
+) -> Result<(), DbErr> {
+    sql!(
+        "UPDATE public.rwfw_jobs SET trace = {trace}
+          WHERE id = {id} AND runs = {runs} AND state = 'running'"
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The trace of the job `id`.
+pub(crate) async fn trace_of(
+    conn: &impl ConnectionTrait,
+    id: i64,
+) -> Result<Option<String>, DbErr> {
+    let row = sql!("SELECT trace FROM public.rwfw_jobs WHERE id = {id}")
+        .optional(conn)
+        .await?;
+    row.map_or(Ok(None), |row| row.try_get("", "trace"))
+}
+
+/// The trace of the batch `id`: its members have the one of whoever enqueued it.
+pub(crate) async fn trace_of_batch(
+    conn: &impl ConnectionTrait,
+    id: &str,
+) -> Result<Option<String>, DbErr> {
+    let row = sql!(
+        "SELECT trace FROM public.rwfw_jobs WHERE batch_id = {id} AND trace IS NOT NULL LIMIT 1"
+    )
+    .optional(conn)
+    .await?;
+    row.map_or(Ok(None), |row| row.try_get("", "trace"))
+}
+
 /// The `catch` of the chain of `id` was enqueued: a retry and a second death do not enqueue it
 /// again.
 pub(crate) async fn mark_caught(conn: &impl ConnectionTrait, id: i64) -> Result<(), DbErr> {
@@ -1459,14 +1509,14 @@ pub(crate) async fn mark_caught(conn: &impl ConnectionTrait, id: i64) -> Result<
     Ok(())
 }
 
-/// Whether R28's migration ran: `rwfw_job_batches` and the columns of `rwfw_jobs` come
-/// together.
+/// Whether the migrations of R28 (`rwfw_job_batches`, with its columns of `rwfw_jobs`) and of R32
+/// (`trace`) ran.
 pub(crate) async fn batches_exist(db: &impl ConnectionTrait) -> Result<bool, DbErr> {
     let row = sql!(
         "SELECT to_regclass('public.rwfw_job_batches') IS NOT NULL
                 AND (SELECT count(*) FROM information_schema.columns
                       WHERE table_schema = 'public' AND table_name = 'rwfw_jobs'
-                        AND column_name IN ('chain', 'batch_id', 'batch_counted')) = 3
+                        AND column_name IN ('chain', 'batch_id', 'batch_counted', 'trace')) = 4
                 AS present"
     )
     .one(db)

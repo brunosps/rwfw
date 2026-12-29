@@ -443,9 +443,9 @@ impl Jobs {
     /// results follow the order given, as calls one by one would: the first job of a key gets
     /// `New` (or what the key's state gives), the later ones `Duplicate` or `Merged`.
     ///
-    /// On Postgres up to 1000 plain jobs go in one statement; on SQLite each goes in a statement of
-    /// its own. More than that, or jobs under a rule, go in several statements: they run in a
-    /// transaction (a savepoint inside one), so a failure leaves none of them.
+    /// Up to 1000 plain jobs go in one statement. More than that, or jobs under a rule, go in
+    /// several: they run in a transaction (a savepoint inside one), so a failure leaves none of
+    /// them.
     pub async fn enqueue_many_in<C: JobConnection, J: Job>(
         &self,
         conn: &C,
@@ -460,11 +460,9 @@ impl Jobs {
             return Ok(Vec::new());
         }
         let connection = conn.__connection();
-        // One statement a slice on Postgres, one a job on SQLite: more than one is a transaction.
+        // One statement a slice of plain jobs, else one a job: more than one is a transaction.
         let several = if matches!(prepared[0].dedupe, Dedupe::None) {
             prepared.len() > SLICE
-                || (prepared.len() > 1
-                    && connection.get_database_backend() != sea_orm::DatabaseBackend::Postgres)
         } else {
             prepared.len() > 1
         };
@@ -823,6 +821,7 @@ impl Jobs {
                 scheduled_for: enqueue.scheduled_for,
                 chain: None,
                 batch_id: None,
+                trace: crate::trace::for_row(),
             },
         })
     }

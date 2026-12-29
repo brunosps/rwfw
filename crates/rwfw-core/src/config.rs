@@ -1106,6 +1106,19 @@ impl AppConfig {
         Ok(cache)
     }
 
+    /// The `trace:` section (`docs/TRACING.md`): the defaults, which send nothing, when it is
+    /// absent or null, an error naming the key when it does not read.
+    pub fn trace(&self) -> anyhow::Result<crate::trace::TraceConfig> {
+        match self.inner.get::<config::Value>("trace") {
+            Ok(value) if matches!(value.kind, config::ValueKind::Nil) => {
+                Ok(crate::trace::TraceConfig::default())
+            }
+            Ok(value) => crate::trace::config::read(value),
+            Err(config::ConfigError::NotFound(_)) => Ok(crate::trace::TraceConfig::default()),
+            Err(error) => anyhow::bail!("config `trace` is invalid: {error}"),
+        }
+    }
+
     /// The `limits:` section, with the rate limits and budgets of `rates` and `budgets` by name
     /// (see [`crate::limits::config`]): the defaults when it is absent or null.
     pub fn limits(&self) -> anyhow::Result<crate::limits::LimitsConfig> {

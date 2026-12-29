@@ -23,6 +23,8 @@
 //! - `limits:show`, `limits:reset` and `limits:prune` look at and clear the rate limits' keys;
 //!   `budgets:show` and `budgets:resume` look at a budget and lift its pause
 //!   (`docs/LIMITS.md`). They read the tables, not the declarations.
+//! - `features:list`, `features:on`, `features:off` and `features:reset` look at and change the
+//!   app's features (`docs/FEATURES.md`).
 //! - `mail:list`, `mail:show` and `mail:retry` look at the mail ledger and send a mail again;
 //!   `mail:send-test` sends a fixed message straight through a transport (`docs/MAIL.md`).
 //! - `storage:check [<disk>]` writes, reads and deletes a probe on each disk, and checks the
@@ -117,6 +119,9 @@ where
         }
         command if crate::limits::admin::COMMANDS.contains(&command) => {
             crate::limits::admin::run(command, rest, config, out).await
+        }
+        command if crate::features::admin::COMMANDS.contains(&command) => {
+            crate::features::admin::run(command, rest, config, out).await
         }
         command if crate::budget::admin::COMMANDS.contains(&command) => {
             crate::budget::admin::run(command, rest, config, out).await

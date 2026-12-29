@@ -902,10 +902,17 @@ async fn sso_logout_reaches_the_idp_only_without_turbo() {
     // The form as it was before R04: a Turbo form post.
     let (_, token) = app.admin_session(sso).await;
     sign_in(&page, &app, &token).await;
+    // The screen is read at the error itself: the sign out also tells the open pages of the session,
+    // and this one shows itself signed out as soon as the notice comes.
     page.evaluate(
         "window.__rwfw_marker = 'kept';
-         window.__fetch_errors = 0;
-         document.addEventListener('turbo:fetch-request-error', () => { window.__fetch_errors += 1; });
+         document.addEventListener('turbo:fetch-request-error', () => {
+           window.__at_error ??= {
+             marker: window.__rwfw_marker || null,
+             origin: location.origin,
+             signed_in: !!document.querySelector(\"form[action='/auth/logout']\"),
+           };
+         });
          document.querySelector(\"form[action='/auth/logout']\").removeAttribute('data-turbo');",
     )
     .await
@@ -916,13 +923,8 @@ async fn sso_logout_reaches_the_idp_only_without_turbo() {
         .click()
         .await
         .expect("click sign out");
-    wait_until(&page, "window.__fetch_errors > 0").await;
-    let state = eval(
-        &page,
-        "({ marker: window.__rwfw_marker || null, origin: location.origin,
-            signed_in: !!document.querySelector(\"form[action='/auth/logout']\") })",
-    )
-    .await;
+    wait_until(&page, "!!window.__at_error").await;
+    let state = eval(&page, "window.__at_error").await;
     assert_eq!(state["marker"], "kept");
     assert_eq!(state["origin"], app.base_url.as_str());
     assert_eq!(
