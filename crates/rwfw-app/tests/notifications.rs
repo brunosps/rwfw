@@ -138,6 +138,46 @@ async fn a_pending_user_has_no_bell() {
         .assert_dont_see("rwfw-bell-");
 }
 
+/// The hour of the bell is the one on the wall of its zone, and the `datetime` stays in UTC.
+#[rwfw_macros::test]
+async fn the_bell_shows_the_hour_of_its_zone() {
+    let noon = "2026-12-29T12:30:00Z".parse().unwrap();
+    for (settings, hour) in [
+        (&[][..], "2026-12-29 12:30"),
+        (
+            &[("schedule.timezone", "America/Sao_Paulo")][..],
+            "2026-12-29 09:30",
+        ),
+        (
+            &[
+                ("schedule.timezone", "America/Sao_Paulo"),
+                ("notifications.timezone", "Asia/Tokyo"),
+            ][..],
+            "2026-12-29 21:30",
+        ),
+    ] {
+        let mut builder = TestApp::builder();
+        for (key, value) in settings {
+            builder = builder.config(key, *value);
+        }
+        let app = builder.boot(build, rwfw_app::run_migrations).await;
+        app.freeze();
+        app.travel_to(noon);
+        let user = signed_in(&app).await;
+        send(&app, user, ping(1)).await;
+        let page = app
+            .get("/__rwfw/notifications/bell")
+            .send()
+            .await
+            .assert_ok()
+            .assert_select_text(".rwfw-bell-time", hour);
+        assert!(
+            page.text().contains("datetime=\"2026-12-29T12:30:00Z\""),
+            "{settings:?}"
+        );
+    }
+}
+
 #[rwfw_macros::test]
 async fn the_bell_shows_the_newest_rows_and_the_unseen() {
     let app = TestApp::boot(build, rwfw_app::run_migrations).await;

@@ -42,6 +42,10 @@ pub async fn build_app(config: AppConfig) -> anyhow::Result<rwfw_core::app::App>
     // checks the declaration against the tables, so `migrate` comes first.
     app_builder = mod_demo::projects::resources(app_builder);
 
+    // `auth.org_sso`: whoever comes from an organization's provider is a member there
+    // (`/demo/orgs`, `docs/SSO.md`).
+    app_builder = mod_demo::companies::sign_in(app_builder);
+
     // Run by the worker (the `worker` and `all` roles), once an hour across every instance.
     app_builder = app_builder.schedule(|s| {
         s.job(jobs::PruneSessions).every(1.hours());

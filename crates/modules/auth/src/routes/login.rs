@@ -34,6 +34,7 @@ async fn get(
             "registration": config.registration,
             "loginLink": config.login_link,
             "ssoProviders": config.login_providers(),
+            "orgSso": config.org_sso_on(),
             "return_to": return_to
         }),
     )

@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::Request;
-use axum::http::header::{CONTENT_TYPE, COOKIE, SET_COOKIE};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -77,7 +77,9 @@ pub fn verify_token(request_token: &str, session_token: &str) -> bool {
 /// CSRF protection middleware (outermost layer).
 ///
 /// - Issues/propagates the token (cookie + request extension) for every
-///   non-static request, so pages can render it.
+///   non-static request, so pages can render it. An answer a shared cache may
+///   keep (`Cache-Control: public`) goes without the cookie: the cache would
+///   give one token to everybody.
 /// - Verifies the double-submit on mutating, form-encoded, non-exempt requests.
 pub async fn csrf_middleware(request: Request, next: Next) -> Response {
     csrf_with_idle(READ_IDLE, request, next).await
@@ -127,7 +129,7 @@ async fn csrf_with_idle(idle: Duration, mut request: Request, next: Next) -> Res
     }
 
     let mut response = next.run(request).await;
-    if fresh {
+    if fresh && !shared_caches_keep(response.headers()) {
         // `Secure` outside development so the token cookie is HTTPS-only.
         // `SameSite=Lax` (not Strict) is required so the cookie survives the
         // top-level redirect back from an SSO provider.
@@ -138,6 +140,22 @@ async fn csrf_with_idle(idle: Duration, mut request: Request, next: Next) -> Res
         }
     }
     response
+}
+
+/// Whether the answer says a cache shared by many people (a CDN, a proxy) may keep it: `public` or
+/// `s-maxage`, without `private` or `no-store`.
+fn shared_caches_keep(headers: &HeaderMap) -> bool {
+    let (mut shared, mut kept_apart) = (false, false);
+    for value in headers.get_all(CACHE_CONTROL) {
+        let Ok(value) = value.to_str() else { continue };
+        for directive in value.split(',') {
+            let name = directive.split('=').next().unwrap_or_default().trim();
+            shared |= name.eq_ignore_ascii_case("public") || name.eq_ignore_ascii_case("s-maxage");
+            kept_apart |=
+                name.eq_ignore_ascii_case("private") || name.eq_ignore_ascii_case("no-store");
+        }
+    }
+    shared && !kept_apart
 }
 
 /// The 403 of a request without a valid token. The browser gets `text/plain`, which the apps read
@@ -581,6 +599,44 @@ mod tests {
             .unwrap();
         let response = router.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn an_answer_a_shared_cache_may_keep_goes_without_the_cookie() {
+        use tower::ServiceExt;
+        for (cache_control, sets) in [
+            (None, true),
+            (Some("no-cache"), true),
+            (Some("max-age=60"), true),
+            (Some("private, max-age=60"), true),
+            (Some("public, no-store"), true),
+            (Some("public, max-age=300"), false),
+            (Some("max-age=0, S-MaxAge=300"), false),
+            (Some("Public"), false),
+        ] {
+            let router = axum::Router::new()
+                .route(
+                    "/precos",
+                    axum::routing::get(move || async move {
+                        let mut response = "ok".into_response();
+                        if let Some(value) = cache_control {
+                            let value = axum::http::HeaderValue::from_static(value);
+                            response.headers_mut().insert(CACHE_CONTROL, value);
+                        }
+                        response
+                    }),
+                )
+                .layer(axum::middleware::from_fn(csrf_middleware));
+            let request = axum::http::Request::get("/precos")
+                .body(Body::empty())
+                .unwrap();
+            let response = router.oneshot(request).await.unwrap();
+            assert_eq!(
+                response.headers().contains_key(SET_COOKIE),
+                sets,
+                "{cache_control:?}"
+            );
+        }
     }
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";

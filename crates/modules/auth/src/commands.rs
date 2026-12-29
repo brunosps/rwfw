@@ -14,6 +14,7 @@ use sea_orm::{ConnectionTrait, TransactionTrait};
 use crate::accounts::{self, Block, Proof};
 use crate::config::AuthConfig;
 use crate::jobs::{LinkRequest, Request};
+use crate::org_sso::{self, OrgSsoError};
 use crate::second_factor::{self, Reset, ResetError};
 use crate::tokens::{self, Purpose};
 
@@ -49,6 +50,12 @@ pub fn commands() -> Vec<ModuleCommand> {
             about: "Let a blocked account back",
             run: |ctx| Box::pin(unblock(ctx)),
         },
+        ModuleCommand {
+            name: "org-sso",
+            usage: "list | confirm-domain <org> <domain> --issuer <issuer> --by <who> [--with-admins] | remove-domain <org> <domain> --by <who>",
+            about: "The sign-in of each organization: its provider and the domains it speaks for",
+            run: |ctx| Box::pin(org_sso_command(ctx)),
+        },
     ]
 }
 
@@ -82,17 +89,20 @@ async fn send_reset(ctx: &mut CommandContext) -> anyhow::Result<()> {
         anyhow::bail!("the account of {masked} is blocked: rwfw auth unblock lets it back");
     }
     if !account.has_password() && !config.password_reset_for_sso {
-        let identities = accounts::identities(ctx.db(), account.id).await?;
+        let identities = org_sso::ways_in(ctx.db(), &config, &account).await?;
         if !identities.is_empty() {
             let providers: Vec<String> = identities
                 .into_iter()
                 .map(|identity| identity.provider)
                 .collect();
-            let names = config.provider_names(&providers).join(", ");
-            anyhow::bail!(
-                "{masked} signs in only through SSO ({names}): turn auth.password_reset_for_sso \
-                 on to give it a password"
-            );
+            let names = org_sso::provider_names(ctx.db(), &config, &providers).await?;
+            if !names.is_empty() {
+                let names = names.join(", ");
+                anyhow::bail!(
+                    "{masked} signs in only through SSO ({names}): turn \
+                     auth.password_reset_for_sso on to give it a password"
+                );
+            }
         }
     }
     let request = LinkRequest::new(
@@ -259,6 +269,146 @@ async fn unblock(ctx: &mut CommandContext) -> anyhow::Result<()> {
         true => writeln!(ctx.out(), "Let {masked} back; it signs in as before.")?,
         false => writeln!(ctx.out(), "{masked} is not blocked; nothing changed.")?,
     }
+    Ok(())
+}
+
+/// `rwfw auth org-sso <what>`.
+async fn org_sso_command(ctx: &mut CommandContext) -> anyhow::Result<()> {
+    if !auth_config(ctx)?.org_sso_on() {
+        anyhow::bail!("auth.org_sso is off in the app's config");
+    }
+    let args = ctx.args().to_vec();
+    let mut rest = args.iter().skip(1);
+    let (mut names, mut issuer, mut by, mut with_admins) = (Vec::new(), None, None, false);
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--issuer" => issuer = rest.next(),
+            "--by" => by = rest.next(),
+            "--with-admins" => with_admins = true,
+            _ if arg.starts_with('-') => anyhow::bail!("unknown argument {arg}"),
+            _ => names.push(arg.as_str()),
+        }
+    }
+    match (
+        args.first().map(String::as_str),
+        names.as_slice(),
+        issuer,
+        by,
+    ) {
+        (Some("list"), [], None, None) => list_connections(ctx).await,
+        (Some("confirm-domain"), [org, domain], Some(issuer), Some(by)) => {
+            confirm_domain(ctx, org, domain, issuer, by, with_admins).await
+        }
+        (Some("remove-domain"), [org, domain], None, Some(by)) => {
+            remove_domain(ctx, org, domain, by).await
+        }
+        _ => anyhow::bail!(
+            "usage: rwfw auth org-sso list\n       \
+             rwfw auth org-sso confirm-domain <org> <domain> --issuer <issuer> --by <who> \
+             [--with-admins]\n       \
+             rwfw auth org-sso remove-domain <org> <domain> --by <who>"
+        ),
+    }
+}
+
+async fn list_connections(ctx: &mut CommandContext) -> anyhow::Result<()> {
+    let config = auth_config(ctx)?;
+    let all = org_sso::all(ctx.db(), &config).await?;
+    if all.is_empty() {
+        writeln!(ctx.out(), "No organization connected its provider.")?;
+    }
+    for connection in all {
+        writeln!(
+            ctx.out(),
+            "{}  {}\n  issuer:    {}\n  callback:  {}",
+            connection.org,
+            connection.name,
+            connection.issuer,
+            connection.callback_url
+        )?;
+        if connection.domains.is_empty() {
+            writeln!(ctx.out(), "  no domain confirmed: nobody comes in by it")?;
+        }
+        for domain in &connection.domains {
+            writeln!(
+                ctx.out(),
+                "  {}  confirmed by {} at {}",
+                domain.domain,
+                domain.confirmed_by,
+                domain.confirmed_at.format("%Y-%m-%d %H:%M UTC")
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// [`org_sso::confirm_domain`], and what it opens: the issuer that now speaks for the domain, and
+/// how many accounts are there already. One of the app's administrators among them stops it,
+/// without `--with-admins`: the company's provider would open that account too.
+async fn confirm_domain(
+    ctx: &mut CommandContext,
+    org: &str,
+    domain: &str,
+    issuer: &str,
+    by: &str,
+    with_admins: bool,
+) -> anyhow::Result<()> {
+    let txn = ctx.db().begin().await?;
+    let (accounts, admins) = org_sso::accounts_at(&txn, domain)
+        .await
+        .map_err(|error| anyhow::anyhow!("{org}, {domain}: {error}"))?;
+    if admins > 0 && !with_admins {
+        anyhow::bail!(
+            "{admins} of the accounts at {domain} have the role admin, and the provider at {issuer} \
+             would open them: nothing changed. Give them another email, or say --with-admins"
+        );
+    }
+    match org_sso::confirm_domain(&txn, org, domain, issuer, by).await {
+        Ok(()) => {}
+        Err(OrgSsoError::OtherIssuer) => anyhow::bail!(
+            "the connection of {org} has another issuer than {issuer}: see it with \
+             rwfw auth org-sso list, and make sure it is the company's"
+        ),
+        Err(error) => anyhow::bail!("{org}, {domain}: {error}"),
+    }
+    txn.commit().await?;
+    writeln!(
+        ctx.out(),
+        "Confirmed {domain} for {org}. The provider at {issuer} now opens every account with an \
+         email there: {accounts} today."
+    )?;
+    Ok(())
+}
+
+/// [`org_sso::remove_domain`]. A command has no bus: a page that is open stops at its next check.
+async fn remove_domain(
+    ctx: &mut CommandContext,
+    org: &str,
+    domain: &str,
+    by: &str,
+) -> anyhow::Result<()> {
+    if by.trim().is_empty() {
+        anyhow::bail!("say who does it: --by <who>");
+    }
+    let txn = ctx.db().begin().await?;
+    let gone = org_sso::drop_domain(&txn, org, domain)
+        .await
+        .map_err(|error| anyhow::anyhow!("{org}, {domain}: {error}"))?;
+    txn.commit().await?;
+    let Some(gone) = gone else {
+        writeln!(
+            ctx.out(),
+            "{domain} is not confirmed for {org}; nothing changed."
+        )?;
+        return Ok(());
+    };
+    tracing::info!(org = %org, domain = %domain, by = %by, "A domain was taken out by command");
+    writeln!(
+        ctx.out(),
+        "Took {domain} out of {org}. Nobody with an email there comes in by the company's \
+         sign-in any more; {} accounts lost that way in, and stay.",
+        gone.len()
+    )?;
     Ok(())
 }
 

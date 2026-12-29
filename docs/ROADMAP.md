@@ -356,7 +356,7 @@ usados para os menos:
 1. R40 (bloquear uma conta) e R30 (painel das filas: o que falhou ou morreu, com o erro e o botão de repetir).
 2. R32 (contagem de queries e rastreio) e R31 (chave geral, mudada por comando; por usuário, papel ou percentual fica
    fora até um app pedir).
-3. R36 (SSO por organização).
+3. R36 (SSO por organização). Saiu na alpha.40.
 4. R29 na versão pequena: cada passo gravado, retomada depois de uma queda e espera até uma data. Esperar um
    acontecimento fica fora.
 
@@ -373,7 +373,7 @@ log. O conserto foi esperar o rollback antes de gravar a falha, e avisar quando 
 | R33 | Autorização por recurso: papel por tenant ou por recurso (um projeto, por exemplo), além dos papéis globais, declarado sobre a tabela do app; um "principal" (o usuário agora, o token no R35) que o handler, o `#[input]`, os canais, os jobs e os templates checam | R17 | ✅ | r33 |
 | R34 | Link mágico por e-mail: login sem senha, uso único, validade curta, só o hash guardado, limite por e-mail e por IP; serve ao convidado de fora. Parte 1 (login por link e convite sem senha) na alpha.34; parte 2 (convidado) na alpha.35 | R21, R22, R33 | ✅ | r34 |
 | R35 | Tokens de API com escopo: Bearer por tenant e recurso, com papel ou permissões, nome, validade e último uso; mostrado uma vez, guardado como hash, revogável e rotacionável, limite por token, nunca no log. Saiu na alpha.36 | R17, R21, R33 | ✅ | r35 |
-| R36 | SSO por tenant no banco: OIDC por organização (issuer, client id, secret cifrado), domínio de e-mail verificado que leva ao IdP certo, SSO obrigatório opcional | R17 | ⬜ | — |
+| R36 | Login por organização: cada uma liga o próprio provedor OIDC, guardado no banco com o segredo cifrado, e ele só fala pelos domínios de e-mail que quem opera o app confirmou. Saiu na alpha.40 | R17 | ✅ | r36 |
 | R38 | Catálogo de mensagens por locale: os textos do framework e dos módulos em inglês por padrão, com override do app por locale; o idioma escolhido por requisição, usuário, e-mail e notificação; as páginas de erro em HTML com código estável | — | ✅ | r38 |
 | R39 | Login em duas etapas no mod-auth: código do autenticador, códigos de recuperação, obrigatório por papel, confirmação antes de ação sensível e liberação pelo suporte. Saiu na alpha.37 | R17, R21, R34 | ✅ | r39 |
 | R40 | Bloquear uma conta em toda porta (login, sessão aberta, chave de API), por função e por comando. Saiu do R39, na alpha.38 | R39 | ✅ | r40 |
@@ -509,7 +509,8 @@ Pedido de um app em que agentes publicam por MCP e o cliente aprova versões. A 
 - **Tokens de API (R35):** para agentes chamarem o app por Bearer, como um servidor MCP. O extractor
   devolve o principal do R33.
 - **SSO por tenant (R36):** hoje o OIDC é um só para o app, no arquivo de config. Num app com várias organizações, cada uma
-  liga o próprio IdP (Google Workspace, Microsoft Entra, Keycloak, OIDC genérico).
+  liga o próprio IdP (Google Workspace, Microsoft Entra, Keycloak, OIDC genérico). O login obrigatório, em que a
+  organização proíbe a senha do app, ficou fora até um app pedir (decisão de 29/12/2026): mexe em toda porta de entrada.
 
 ### Testes, dados e agentes (rodada 7)
 

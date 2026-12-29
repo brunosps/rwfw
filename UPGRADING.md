@@ -3,6 +3,31 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.39 → 0.1.0-alpha.40
+
+- **The hours in the bell** follow `schedule.timezone` when the app has one, and `notifications.timezone` before it. They
+  were in UTC: an app that took the difference off by itself, in its copy of the template, stops doing it.
+- **A page with `Cache-Control: public` or `s-maxage`** no longer sets the cookie `rwfw_csrf`. A form on such a page only
+  worked for whoever already had the cookie; put it on a page of its own, or in a lazy frame.
+- **A form field with the word `secret` in its name** (`client_secret`) comes back empty after a validation error, as one
+  with `password` already did.
+
+### The sign-in of each organization (R36)
+
+Off by default ([docs/SSO.md](docs/SSO.md#the-sign-in-of-each-organization)).
+
+1. **Run `migrate`** (mod-auth `202612290001`).
+2. **An app with its own copy of `auth/login`** that turns `auth.org_sso` on adds the link: `{% if orgSso %}`, to
+   `/auth/sso`.
+3. **A path `/auth/sso` of the app's own** has to change its name.
+4. **An app whose `Content-Security-Policy` has `form-action`** lets the addresses of the providers in: `/auth/sso` is a
+   form, and the browser applies that rule to the redirect that follows.
+5. **An app that deletes organizations** calls `org_sso::disconnect` first, in the same transaction.
+6. **`rwfw agents sync`** updates the skill `rwfw-auth`.
+
+Going back to alpha.39 with connections in the database: their people do not come in by the company until the app
+goes forward again, and the sessions already open last until they expire.
+
 ## 0.1.0-alpha.38 → 0.1.0-alpha.39
 
 - **Code that changes an email with `UserRepository::update`** now leaves the account unconfirmed: call

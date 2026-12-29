@@ -12,6 +12,16 @@ pub struct ForgotPasswordInput {
     pub email: String,
 }
 
+/// "Sign in with your company's account": the email says which company.
+#[rwfw_macros::input(authorize = anyone)]
+#[derive(Debug, serde::Deserialize, Validate)]
+pub struct OrgSsoInput {
+    #[validate(email(message = "auth.errors.invalid_email"))]
+    pub email: String,
+    #[serde(default)]
+    pub return_to: Option<String>,
+}
+
 /// A new password, on the page of a reset or an invite link.
 #[rwfw_macros::input(authorize = anyone)]
 #[derive(Debug, serde::Deserialize, Validate)]

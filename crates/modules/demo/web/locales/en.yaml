@@ -218,6 +218,21 @@ demo:
       This panel polls a route that always fails. The content stays, and the browser console shows the
             wait doubling after each failure.
 
+  orgs:
+    title: "The sign-in of your organizations"
+    intro: "The owner of an organization connects its identity provider: Google Workspace, Microsoft Entra, Okta, Keycloak. Whoever runs the app confirms the domains, with rwfw auth org-sso confirm-domain."
+    empty: "You own no organization. Create the sample data in Projects."
+    name: "Name"
+    issuer: "Issuer"
+    client_id: "Client ID"
+    client_secret: "Client secret"
+    callback: "Redirect address to register at the provider:"
+    domains: "Confirmed domains:"
+    no_domains: "none, so nobody comes in by it yet"
+    connect: "Connect"
+    change: "Save"
+    disconnect: "Disconnect"
+
   projects:
     title: "Projects"
     intro: |-

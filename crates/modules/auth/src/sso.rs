@@ -11,8 +11,8 @@ use rwfw_core::i18n::{self, Locale};
 use rwfw_core::jobs::JobConnection;
 use rwfw_core::sql::{Sql, sql};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, Set,
-    TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, DbErr, EntityTrait,
+    QueryFilter, Set, TransactionTrait,
 };
 use uuid::Uuid;
 
@@ -21,6 +21,7 @@ use crate::entry::{self, Method};
 use crate::models::oauth_identity::{
     ActiveModel as IdentityActiveModel, Column as IdentityColumn, Entity as IdentityEntity,
 };
+use crate::org_sso::rules::in_domains;
 use crate::repositories::oauth_repo::ExternalIdentity;
 use crate::tokens;
 
@@ -137,6 +138,28 @@ impl Refusal {
     }
 }
 
+/// Whose provider answered.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Source<'a> {
+    /// One of the config's, which are the whole app's.
+    App { require_verified_email: bool },
+    /// An organization's (R36), which speaks for the emails at `domains` and is who confirms them.
+    /// The email of the identity is there: `org_sso::rules::speaks_for`.
+    Org { domains: &'a [String] },
+}
+
+/// What [`resolve_in`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Resolved {
+    Account {
+        user_id: Uuid,
+        /// Made now.
+        created: bool,
+        blocked: bool,
+    },
+    Refused(Refusal),
+}
+
 /// Resolve the identity to an account, in a transaction with the email's key locked.
 /// `session` is the token of the callback's session (a pending one included), never a datum kept at
 /// the start. It is read again with the account locked: a link that proved the mailbox while the
@@ -147,28 +170,56 @@ pub async fn resolve(
     require_verified_email: bool,
     session: Option<&str>,
 ) -> anyhow::Result<Outcome> {
+    let txn = state.db.begin().await?;
+    let source = Source::App {
+        require_verified_email,
+    };
+    match resolve_in(state, &txn, identity, source, session).await? {
+        Resolved::Account { user_id, .. } => {
+            txn.commit().await?;
+            Ok(Outcome::SignIn(user_id))
+        }
+        Resolved::Refused(refusal) => Ok(Outcome::Refused(refusal)),
+    }
+}
+
+/// [`resolve`] in the caller's transaction, which goes back when it refuses.
+pub(crate) async fn resolve_in(
+    state: &AppState,
+    txn: &DatabaseTransaction,
+    identity: &ExternalIdentity,
+    source: Source<'_>,
+    session: Option<&str>,
+) -> anyhow::Result<Resolved> {
     let password_login = crate::config::AuthConfig::from_state(state).password_login;
     let key = email_key(&identity.email);
-    let txn = state.db.begin().await?;
-    tokens::lock_key(&txn, &key).await?;
+    tokens::lock_key(txn, &key).await?;
 
     let existing = IdentityEntity::find()
         .filter(IdentityColumn::Provider.eq(identity.provider.as_str()))
         .filter(IdentityColumn::Subject.eq(identity.subject.as_str()))
-        .one(&txn)
+        .one(txn)
         .await?;
     if let Some(existing) = existing {
         let user_id = existing.user_id;
         // Before the identity's row, as every flow that takes both.
-        let Some(account) = accounts::lock(&txn, user_id).await? else {
+        let Some(account) = accounts::lock(txn, user_id).await? else {
             anyhow::bail!("the identity's account is gone");
         };
+        // The account left the company's domains: its provider opens it no more, and this is a new
+        // identity.
+        if let Source::Org { domains } = source
+            && !in_domains(&account.email, domains)
+        {
+            IdentityEntity::delete_by_id(existing.id).exec(txn).await?;
+            return resolve_new(state, txn, identity, source, session, password_login, &key).await;
+        }
         let mut active: IdentityActiveModel = existing.into();
         active.email = Set(Some(identity.email.clone()));
         active.email_verified = Set(identity.email_verified);
         active.claims = Set(identity.claims.clone());
         active.updated_at = Set(rwfw_core::clock::now().fixed_offset());
-        active.update(&txn).await?;
+        active.update(txn).await?;
         // The path of the SSO-only accounts made before the mark existed: the provider confirms
         // the account's own email, and no password could be someone else's.
         if identity.email_verified
@@ -176,17 +227,37 @@ pub async fn resolve(
             && !account.has_password()
             && account.email_key() == key
         {
-            mark(state, &txn, &account, &identity.provider).await?;
+            mark(state, txn, &account, &identity.provider).await?;
         }
-        txn.commit().await?;
-        return Ok(Outcome::SignIn(user_id));
+        return Ok(Resolved::Account {
+            user_id,
+            created: false,
+            blocked: account.blocked,
+        });
+    }
+    resolve_new(state, txn, identity, source, session, password_login, &key).await
+}
+
+/// An identity no account has: the table of `docs/SSO.md`, "User Policy".
+async fn resolve_new(
+    state: &AppState,
+    txn: &DatabaseTransaction,
+    identity: &ExternalIdentity,
+    source: Source<'_>,
+    session: Option<&str>,
+    password_login: bool,
+    key: &str,
+) -> anyhow::Result<Resolved> {
+    let refused = |refusal| Ok(Resolved::Refused(refusal));
+    if let Source::App {
+        require_verified_email: true,
+    } = source
+        && !identity.email_verified
+    {
+        return refused(Refusal::NotVerified);
     }
 
-    if require_verified_email && !identity.email_verified {
-        return Ok(Outcome::Refused(Refusal::NotVerified));
-    }
-
-    let ids: Vec<Uuid> = rwfw_core::auth::users_with_email_key(&txn, &key)
+    let ids: Vec<Uuid> = rwfw_core::auth::users_with_email_key(txn, key)
         .await?
         .into_iter()
         .map(|(id, _)| id)
@@ -194,51 +265,58 @@ pub async fn resolve(
     let account_id = match ids.as_slice() {
         [] => None,
         [one] => Some(*one),
-        many => match signed_in(&txn, session)
+        many => match signed_in(txn, session)
             .await?
             .filter(|id| many.contains(id))
         {
             Some(id) => Some(id),
-            None => return Ok(Outcome::Refused(Refusal::UsualMethod)),
+            None => return refused(Refusal::UsualMethod),
         },
     };
     let Some(account_id) = account_id else {
-        if tokens::reserved(&txn, &key).await? {
-            return Ok(Outcome::Refused(Refusal::UsualMethod));
+        if tokens::reserved(txn, key).await? {
+            return refused(Refusal::UsualMethod);
         }
-        let user_id = accounts::insert(
-            &txn,
+        let first = match source {
+            Source::App { .. } => accounts::First::IsAdmin,
+            // A company of the app's customers does not make the app's administrator.
+            Source::Org { .. } => accounts::First::IsAsTheOthers,
+        };
+        let user_id = accounts::insert_with(
+            txn,
             &identity.name,
             &identity.email,
             None,
             identity.email_verified,
+            first,
         )
         .await?;
-        create_identity(&txn, user_id, identity).await?;
-        txn.commit().await?;
-        return Ok(Outcome::SignIn(user_id));
+        create_identity(txn, user_id, identity).await?;
+        return Ok(Resolved::Account {
+            user_id,
+            created: true,
+            blocked: false,
+        });
     };
-    let Some(account) = accounts::lock(&txn, account_id).await? else {
+    let Some(account) = accounts::lock(txn, account_id).await? else {
         anyhow::bail!("the account went away");
     };
     if account.email_key() != key {
         // It left this address while the lock waited.
-        return Ok(Outcome::Refused(Refusal::UsualMethod));
+        return refused(Refusal::UsualMethod);
     }
-    let here = signed_in(&txn, session).await? == Some(account.id);
+    let here = signed_in(txn, session).await? == Some(account.id);
     // A new way in to an account with a second factor waits for a session that gave the code: it
     // would outlive the authenticator.
-    if !here && crate::second_factor::is_on(&txn, account.id).await? {
-        return Ok(Outcome::Refused(
-            match password_login && account.has_password() {
-                true => Refusal::PasswordFirst,
-                false => Refusal::UsualMethod,
-            },
-        ));
+    if !here && crate::second_factor::is_on(txn, account.id).await? {
+        return refused(match password_login && account.has_password() {
+            true => Refusal::PasswordFirst,
+            false => Refusal::UsualMethod,
+        });
     }
     let marks = if !identity.email_verified {
         if !here {
-            return Ok(Outcome::Refused(Refusal::UsualMethod));
+            return refused(Refusal::UsualMethod);
         }
         false
     } else if account.verified {
@@ -246,16 +324,23 @@ pub async fn resolve(
     } else if !account.has_password() || here {
         true
     } else if password_login {
-        return Ok(Outcome::Refused(Refusal::PasswordFirst));
+        return refused(Refusal::PasswordFirst);
     } else {
-        return Ok(Outcome::Refused(Refusal::AskAdmin));
+        return refused(Refusal::AskAdmin);
     };
-    create_identity(&txn, account.id, identity).await?;
-    if marks {
-        mark(state, &txn, &account, &identity.provider).await?;
+    // A blocked account gets nothing new of a company: the session only shows it the block.
+    let new = !(account.blocked && matches!(source, Source::Org { .. }));
+    if new {
+        create_identity(txn, account.id, identity).await?;
     }
-    txn.commit().await?;
-    Ok(Outcome::SignIn(account.id))
+    if new && marks {
+        mark(state, txn, &account, &identity.provider).await?;
+    }
+    Ok(Resolved::Account {
+        user_id: account.id,
+        created: false,
+        blocked: account.blocked,
+    })
 }
 
 /// The account of the session `token`, as the database has it now.

@@ -122,6 +122,7 @@ impl Tracer {
 }
 
 /// The statements of an answer, for the asserts of the test harness.
+#[cfg(feature = "testing")]
 #[derive(Clone)]
 pub(crate) struct Measured(pub(crate) Arc<Record>);
 
@@ -239,6 +240,7 @@ pub(crate) async fn layer(
         if ending.tracer.development {
             server_timing(&record, &mut response);
         }
+        #[cfg(feature = "testing")]
         if ending.tracer.under_test {
             response.extensions_mut().insert(Measured(record));
         }

@@ -202,14 +202,14 @@ fn half(ttl: u64) -> Duration {
 async fn providers(
     db: &impl ConnectionTrait,
     config: &AuthConfig,
-    user_id: Uuid,
+    account: &Account,
 ) -> anyhow::Result<Vec<String>> {
-    let names: Vec<String> = accounts::identities(db, user_id)
+    let providers: Vec<String> = crate::org_sso::ways_in(db, config, account)
         .await?
         .into_iter()
         .map(|identity| identity.provider)
         .collect();
-    Ok(config.provider_names(&names))
+    Ok(crate::org_sso::provider_names(db, config, &providers).await?)
 }
 
 /// `before`, locked: `None` when it went away, its email changed since it was read, or it is blocked.
@@ -236,7 +236,7 @@ async fn password_reset(
     let Some(to) = address(&account.email) else {
         return Ok(());
     };
-    let providers = providers(&state.db, &config, account.id).await?;
+    let providers = providers(&state.db, &config, &account).await?;
     let sso_only = !account.has_password() && !providers.is_empty();
     if !support && !counted(state, &account.email, first).await {
         return Ok(());
@@ -375,7 +375,7 @@ async fn login(
     let Some(to) = address(&account.email) else {
         return Ok(());
     };
-    let identities = accounts::identities(&state.db, account.id).await?;
+    let identities = crate::org_sso::ways_in(&state.db, &config, &account).await?;
     if config.held_by_sso(&account, &identities).is_empty()
         && tokens::live(&state.db, account.id, Purpose::Login, None).await? >= tokens::LIVE
     {
@@ -389,9 +389,10 @@ async fn login(
     let Some(account) = lock_same(&txn, &account).await? else {
         return Ok(());
     };
-    let identities = accounts::identities(&txn, account.id).await?;
-    let providers = config.held_by_sso(&account, &identities);
-    if !providers.is_empty() {
+    let identities = crate::org_sso::ways_in(&txn, &config, &account).await?;
+    let holding = config.holding(&account, &identities);
+    if !holding.is_empty() {
+        let providers = crate::org_sso::provider_names(&txn, &config, &holding).await?;
         // To whoever owns the address: the app's locale, never the one of who asked.
         let sso_only = mail::SsoOnly {
             to,
@@ -454,7 +455,7 @@ async fn signup(
         let Some(to) = address(&account.email) else {
             return Ok(());
         };
-        let providers = providers(&txn, &config, account.id).await?;
+        let providers = providers(&txn, &config, &account).await?;
         let exists = mail::AccountExists {
             to,
             reason: mail::Exists::Signup,
@@ -604,7 +605,7 @@ async fn email_change(
         match &owner {
             Some(owner) if owner.blocked => {}
             Some(owner) => {
-                let providers = providers(&txn, &config, owner.id).await?;
+                let providers = providers(&txn, &config, owner).await?;
                 let exists = mail::AccountExists {
                     to,
                     reason: mail::Exists::EmailChange,

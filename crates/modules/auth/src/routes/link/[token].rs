@@ -87,7 +87,7 @@ async fn owner(
     let Some(account) = account.filter(|account| account.email_key() == token.email_key) else {
         return Ok(None);
     };
-    let identities = accounts::identities(db, account.id)
+    let identities = crate::org_sso::ways_in(db, config, &account)
         .await
         .map_err(db_error)?;
     if !config.held_by_sso(&account, &identities).is_empty() {

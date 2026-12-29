@@ -2,17 +2,20 @@
 //! signs in whoever [`Idp::signs_in`] says. Each test crate uses part of it.
 #![allow(dead_code)]
 
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use openidconnect::core::{
-    CoreIdToken, CoreIdTokenClaims, CoreJsonWebKeySet, CoreJwsSigningAlgorithm,
+    CoreGenderClaim, CoreJsonWebKeySet, CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm,
     CoreRsaPrivateSigningKey,
 };
 use openidconnect::{
-    Audience, EmptyAdditionalClaims, EndUserEmail, IssuerUrl, JsonWebKeyId, Nonce,
-    PrivateSigningKey, StandardClaims, SubjectIdentifier,
+    AdditionalClaims, Audience, EndUserEmail, EndUserName, IdToken, IdTokenClaims, IssuerUrl,
+    JsonWebKeyId, Nonce, PrivateSigningKey, StandardClaims, SubjectIdentifier,
 };
 use rsa::pkcs1::EncodeRsaPrivateKey;
 use rwfw_core::testing::{TestApp, TestAppBuilder, TestServer};
@@ -40,15 +43,39 @@ pub struct Published {
     down: bool,
     /// Who the IdP signs in.
     claims: Claims,
+    /// The only code `/token` takes. Any, when `None`.
+    pub code: Option<String>,
+    /// The `Authorization` and the body of the last call to `/token`.
+    pub exchanged: Option<(String, String)>,
+    /// What happens elsewhere while the app waits for `/token`.
+    pub during_token: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+    /// The discovery sends whoever asks to this address.
+    pub moved_to: Option<String>,
+    /// Another address in place of `/token` in the discovery.
+    pub token_endpoint: Option<String>,
 }
 
 /// Who the IdP signs in: `sso-user-1`, `sso@example.com`, with the email confirmed.
 #[derive(Clone)]
 pub struct Claims {
     pub subject: String,
+    /// Empty: the `id_token` has none.
     pub email: String,
     pub verified: bool,
+    /// The `id_token` has no `email_verified`, as Microsoft Entra's.
+    pub silent: bool,
+    pub name: Option<String>,
+    /// The other fields: `hd`, the groups.
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct Extra {
+    #[serde(flatten)]
+    all: serde_json::Map<String, serde_json::Value>,
+}
+
+impl AdditionalClaims for Extra {}
 
 impl Default for Claims {
     fn default() -> Self {
@@ -56,6 +83,9 @@ impl Default for Claims {
             subject: "sso-user-1".into(),
             email: "sso@example.com".into(),
             verified: true,
+            silent: false,
+            name: None,
+            extra: serde_json::Map::new(),
         }
     }
 }
@@ -94,14 +124,24 @@ impl Idp {
                     "/.well-known/openid-configuration",
                     get(move || {
                         let hits = hits.clone();
-                        let document = document.clone();
-                        let down = for_discovery.lock().unwrap().down;
+                        let mut document = document.clone();
+                        let published = for_discovery.lock().unwrap();
+                        let (down, moved_to) = (published.down, published.moved_to.clone());
+                        if let Some(other) = &published.token_endpoint {
+                            document["token_endpoint"] = other.as_str().into();
+                        }
+                        drop(published);
                         async move {
                             hits.fetch_add(1, Ordering::SeqCst);
                             if down {
-                                return Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+                                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                             }
-                            Ok(axum::Json(document))
+                            match moved_to {
+                                Some(to) => {
+                                    axum::response::Redirect::temporary(&to).into_response()
+                                }
+                                None => axum::Json(document).into_response(),
+                            }
                         }
                     }),
                 )
@@ -120,8 +160,18 @@ impl Idp {
                 )
                 .route(
                     "/token",
-                    post(move || {
-                        let published = for_token.lock().unwrap();
+                    post(move |headers: HeaderMap, body: String| {
+                        let mut published = for_token.lock().unwrap();
+                        let sent = openidconnect::url::form_urlencoded::parse(body.as_bytes())
+                            .find(|(name, _)| name == "code")
+                            .map(|(_, code)| code.into_owned());
+                        let takes = published.code.is_none() || published.code == sent;
+                        let authorization = headers
+                            .get("authorization")
+                            .and_then(|value| value.to_str().ok())
+                            .unwrap_or_default();
+                        published.exchanged = Some((authorization.to_string(), body));
+                        let during = published.during_token.take();
                         let token = id_token(
                             &issuer,
                             published.signing.as_deref().expect("a signing key"),
@@ -129,12 +179,21 @@ impl Idp {
                             &published.claims,
                         );
                         async move {
+                            if !takes {
+                                let refused = serde_json::json!({ "error": "invalid_grant" });
+                                return (StatusCode::BAD_REQUEST, axum::Json(refused))
+                                    .into_response();
+                            }
+                            if let Some(during) = during {
+                                during.await;
+                            }
                             axum::Json(serde_json::json!({
                                 "access_token": "access",
                                 "token_type": "bearer",
                                 "expires_in": 300,
                                 "id_token": token,
                             }))
+                            .into_response()
                         }
                     }),
                 )
@@ -172,18 +231,27 @@ impl Idp {
 /// An `id_token` of `claims`, to the app (the client id is `CARGO_PKG_NAME`).
 fn id_token(issuer: &str, key: &CoreRsaPrivateSigningKey, nonce: &str, claims: &Claims) -> String {
     let now = chrono::Utc::now();
-    let claims = CoreIdTokenClaims::new(
+    let email = (!claims.email.is_empty()).then(|| EndUserEmail::new(claims.email.clone()));
+    let name = claims
+        .name
+        .clone()
+        .map(|name| EndUserName::new(name).into());
+    let standard = StandardClaims::new(SubjectIdentifier::new(claims.subject.clone()))
+        .set_name(name)
+        .set_email(email)
+        .set_email_verified((!claims.silent).then_some(claims.verified));
+    let claims = IdTokenClaims::<Extra, CoreGenderClaim>::new(
         IssuerUrl::new(issuer.to_string()).unwrap(),
         vec![Audience::new(env!("CARGO_PKG_NAME").to_string())],
         now + chrono::Duration::minutes(5),
         now,
-        StandardClaims::new(SubjectIdentifier::new(claims.subject.clone()))
-            .set_email(Some(EndUserEmail::new(claims.email.clone())))
-            .set_email_verified(Some(claims.verified)),
-        EmptyAdditionalClaims {},
+        standard,
+        Extra {
+            all: claims.extra.clone(),
+        },
     )
     .set_nonce(Some(Nonce::new(nonce.to_string())));
-    CoreIdToken::new(
+    IdToken::<_, _, CoreJweContentEncryptionAlgorithm, _>::new(
         claims,
         key,
         CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
@@ -217,16 +285,20 @@ pub async fn start(app: &TestApp, idp: &Idp) -> String {
         .await
         .assert_status(303);
     let location = response.header("location").expect("a redirect to the IdP");
+    at_the_idp(idp, location)("state").expect("a state")
+}
+
+/// The browser gets to the IdP by `location`: it learns the nonce. What the address says, by name.
+pub fn at_the_idp(idp: &Idp, location: &str) -> impl Fn(&str) -> Option<String> + use<> {
     assert!(location.starts_with(&idp.base_url), "{location}");
     let url = openidconnect::url::Url::parse(location).unwrap();
-    let param = |name: &str| {
+    let param = move |name: &str| {
         url.query_pairs()
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.into_owned())
-            .unwrap_or_else(|| panic!("no {name} in {location}"))
     };
-    idp.published.lock().unwrap().nonce = param("nonce");
-    param("state")
+    idp.published.lock().unwrap().nonce = param("nonce").expect("a nonce");
+    param
 }
 
 pub async fn callback(app: &TestApp, state: &str) -> rwfw_core::testing::TestResponse {

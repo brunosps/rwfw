@@ -1,7 +1,7 @@
 {% extends "layouts/auth.html.j2" %}
 {% block title %}{{ t("auth.login.title") }}{% endblock %}
 {% block content %}
-{#- `passwordLogin`, `passwordReset`, `registration`, `loginLink` and `ssoProviders` follow the `auth:` config. #}
+{#- `passwordLogin`, `passwordReset`, `registration`, `loginLink`, `ssoProviders` and `orgSso` follow the `auth:` config. #}
 {% set password_login = passwordLogin | default(true) %}
 <div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
   <div class="space-y-1 text-center">
@@ -9,13 +9,16 @@
     <p class="text-sm text-slate-500">{{ t("auth.login.intro") }}</p>
   </div>
 
-  {% if ssoProviders | length > 0 %}
+  {% if ssoProviders | length > 0 or orgSso %}
   <div class="space-y-3">
     {% for p in ssoProviders %}
       {#- data-turbo="false": the link ends at the IdP, another site, which
           Turbo cannot follow; it also keeps Turbo from prefetching it. #}
       <a href="{{ p.loginUrl }}" data-turbo="false" class="block w-full rounded-lg border border-slate-300 px-4 py-2.5 text-center text-sm font-semibold text-slate-800 transition hover:bg-slate-50">{{ t("auth.login.continue_with", provider=p.displayName) }}</a>
     {% endfor %}
+    {%- if orgSso %}
+      <a href="{{ route('/auth/sso', return_to=return_to) }}" class="block w-full rounded-lg border border-slate-300 px-4 py-2.5 text-center text-sm font-semibold text-slate-800 transition hover:bg-slate-50">{{ t("auth.login.org_sso") }}</a>
+    {%- endif %}
     {% if password_login %}
     <div class="relative py-1">
       <div class="absolute inset-0 flex items-center"><div class="w-full border-t border-slate-200"></div></div>
@@ -66,7 +69,7 @@
     <button type="submit" data-turbo-submits-with="{{ t('auth.login_link.request.submitting') }}"
             class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.login_link.request.submit") }}</button>
   </form>
-  {% elif ssoProviders | length == 0 %}
+  {% elif ssoProviders | length == 0 and not orgSso %}
   <p class="text-center text-sm text-slate-600">{{ t("auth.login.unavailable") }}</p>
   {% endif %}
 

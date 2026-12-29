@@ -17,6 +17,9 @@ pub struct NotificationsConfig {
     /// The channels of the app send outside production and the tests: a staging with a copy of
     /// production's database must say so.
     pub deliver: bool,
+    /// The zone of the hours the bell shows, an IANA name (`America/Sao_Paulo`). Absent, the one of
+    /// `schedule.timezone`; without it, UTC.
+    pub timezone: Option<String>,
 }
 
 impl Default for NotificationsConfig {
@@ -26,6 +29,7 @@ impl Default for NotificationsConfig {
             bell_items: 10,
             max_recipients: 1000,
             deliver: false,
+            timezone: None,
         }
     }
 }
@@ -40,6 +44,11 @@ impl NotificationsConfig {
         }
         if !(1..=5000).contains(&self.max_recipients) {
             anyhow::bail!("notifications.max_recipients must be from 1 to 5000");
+        }
+        if let Some(name) = &self.timezone
+            && crate::schedule::when::zone(name).is_none()
+        {
+            anyhow::bail!("notifications.timezone `{name}` is not in the tz database");
         }
         Ok(())
     }

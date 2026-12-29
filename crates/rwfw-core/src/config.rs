@@ -921,8 +921,8 @@ impl AppConfig {
     }
 
     /// Form fields never given back to a page as `old` input after a validation error
-    /// (`forms.secret_fields`), on top of `_csrf`, `_method`, `_back` and any name with
-    /// `password` in it. A name also covers the field inside brackets: `cpf` covers
+    /// (`forms.secret_fields`), on top of `_csrf`, `_method`, `_back`, any name with
+    /// `password` in it and any with the word `secret` (`client_secret`). A name also covers the field inside brackets: `cpf` covers
     /// `cliente[cpf]`.
     pub fn secret_fields(&self) -> Vec<String> {
         self.inner
@@ -1344,6 +1344,13 @@ impl AppConfig {
 
     pub fn is_test(&self) -> bool {
         self.env() == "test" || cfg!(test)
+    }
+
+    /// Whether the environment was **declared** as `development` or `test`. What a machine of a
+    /// developer may do and a server may not (an identity provider over `http` on the same
+    /// machine) needs it: a server without `RWFW_ENV` is `development` by default.
+    pub fn is_local_declared(&self) -> bool {
+        self.is_env_declared() && matches!(self.env().as_str(), "development" | "test")
     }
 
     /// Secret key used to sign stateless reactive component tokens.
@@ -1797,6 +1804,21 @@ mod tests {
                 (24, 24, 14)
             );
         }
+    }
+
+    #[test]
+    fn the_zone_of_the_bell_is_in_the_tz_database() {
+        let zone = |yaml: &str| from_yaml(yaml).notifications().map(|n| n.timezone);
+        assert_eq!(zone("server:\n  port: 1\n").unwrap(), None);
+        assert_eq!(
+            zone("notifications:\n  timezone: America/Sao_Paulo\n").unwrap(),
+            Some("America/Sao_Paulo".to_string())
+        );
+        let error = zone("notifications:\n  timezone: Sao_Paulo\n").unwrap_err();
+        assert!(
+            error.to_string().contains("notifications.timezone"),
+            "{error}"
+        );
     }
 
     #[test]

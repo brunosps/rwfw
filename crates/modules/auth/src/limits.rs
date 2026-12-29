@@ -31,6 +31,11 @@ pub const REGISTER_IP: &str = "auth.register.ip";
 pub const REGISTER_CHECK_IP: &str = "auth.register.check.ip";
 /// The start of an SSO sign-in, and a callback with an invalid `state`, by address.
 pub const SSO_IP: &str = "auth.sso.ip";
+/// The start of a sign-in with the company's account, and a callback of one with an invalid
+/// `state`, by address. More than [`SSO_IP`]: an office comes out by one address.
+pub const ORG_SSO_IP: &str = "auth.org_sso.ip";
+/// Every `org_sso::connect`, by the organization: the server goes to an address its customer types.
+pub const ORG_SSO_CONNECT: &str = "auth.org_sso.connect";
 /// Every "Forgot your password?" sent, by address.
 pub const FORGOT_IP: &str = "auth.password.forgot.ip";
 /// Every "Forgot your password?" sent, by the email typed (its canonical form), with an account
@@ -92,6 +97,8 @@ pub fn declare(limits: &mut Limits) {
     limits.rate(REGISTER_IP, 10, 15.minutes()).sensitive();
     limits.rate(REGISTER_CHECK_IP, 60, 1.minutes()).sensitive();
     limits.rate(SSO_IP, 30, 1.minutes()).sensitive();
+    limits.rate(ORG_SSO_IP, 120, 1.minutes()).sensitive();
+    limits.rate(ORG_SSO_CONNECT, 10, 10.minutes()).sensitive();
     limits.rate(FORGOT_IP, 10, 15.minutes()).sensitive();
     limits.rate(FORGOT_EMAIL, 5, 1.hours()).sensitive();
     limits.rate(RESET_IP, 20, 15.minutes()).sensitive();

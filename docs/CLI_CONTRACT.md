@@ -1,6 +1,6 @@
 # CLI Contract
 
-Version target: `0.1.0-alpha.39`.
+Version target: `0.1.0-alpha.40`.
 
 ## App Lifecycle
 
@@ -36,12 +36,12 @@ dependencies use `default-features = false` with that feature, plus `oidc` for `
 Dependency source flags are mutually exclusive:
 
 - `--rwfw-path /path/to/rwfw`: local framework checkout, preferred for framework development.
-- `--rwfw-git https://github.com/brunosps/rwfw --rwfw-tag v0.1.0-alpha.39`: a Git tag.
-- `--rwfw-version =0.1.0-alpha.39`: a crates.io version requirement, written as given.
+- `--rwfw-git https://github.com/brunosps/rwfw --rwfw-tag v0.1.0-alpha.40`: a Git tag.
+- `--rwfw-version =0.1.0-alpha.40`: a crates.io version requirement, written as given.
 
 With none of them, `rwfw new app` uses `RWFW_FRAMEWORK_PATH`, then the RWFW checkout it runs inside, then
 `RWFW_FRAMEWORK_GIT` + `RWFW_FRAMEWORK_TAG`, and otherwise the crates.io release of the CLI itself, pinned
-exactly (`=0.1.0-alpha.39`).
+exactly (`=0.1.0-alpha.40`).
 
 ## Module and Scaffold
 
@@ -115,7 +115,7 @@ rwfw agents sync --dir path/to/app
 it resolved (`<rwfw-core>/docs/`), so they match the version in `Cargo.lock` whatever the source and
 whatever `rwfw-cli` binary runs. A topic is the guide's file name in lowercase with `_` turned into `-`
 (`CLI_CONTRACT.md` is `cli-contract`); an unknown topic lists the valid ones. The listing starts with the
-version and its source, for example `RWFW 0.1.0-alpha.39 (crates.io)`; a guide prints with nothing around
+version and its source, for example `RWFW 0.1.0-alpha.40 (crates.io)`; a guide prints with nothing around
 it. It fails when the project resolves more than one `rwfw-core` (listing each, with its source) and when
 it resolves none. A release from before the guides moved into the crate (alpha.8 and older) is read from the
 Git or path checkout; from crates.io, the error links the release tag on GitHub.
@@ -145,6 +145,15 @@ rwfw auth sso add keycloak \
 ```
 
 `auth sso add` writes OIDC provider config into the generated app, keeps secrets in env vars, and supports `oidc`, `keycloak`, and `azure-b2c` provider presets.
+
+```bash
+rwfw auth org-sso list
+rwfw auth org-sso confirm-domain 42 acme.com --issuer https://acme.okta.com --by marina@example.com
+rwfw auth org-sso remove-domain 42 acme.com --by marina@example.com
+```
+
+They run inside the app's binary (`__rwfw auth:org-sso`): which email domains the provider of each organization speaks
+for ([SSO.md](SSO.md#the-sign-in-of-each-organization)).
 
 ## Roles on a Resource
 

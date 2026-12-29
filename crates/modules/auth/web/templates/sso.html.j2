@@ -1,0 +1,25 @@
+{% extends "layouts/auth.html.j2" %}
+{% block title %}{{ t("auth.org_sso.title") }}{% endblock %}
+{% block content %}
+<div class="space-y-6 rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
+  <div class="space-y-1 text-center">
+    <h2 class="font-serif text-3xl font-semibold text-slate-900">{{ t("auth.org_sso.title") }}</h2>
+    <p class="text-sm text-slate-500">{{ t("auth.org_sso.intro") }}</p>
+  </div>
+  {#- data-turbo="false": the answer goes to the company's provider, another site, which Turbo
+      cannot follow. #}
+  <form method="post" action="{{ route('/auth/sso') }}" data-turbo="false" class="space-y-6">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    {% if return_to %}<input type="hidden" name="return_to" value="{{ return_to }}">{% endif %}
+    <div>
+      <label for="email" class="block text-sm font-medium text-slate-700">{{ t("auth.org_sso.email") }}</label>
+      <input id="email" name="email" type="email" autocomplete="username" spellcheck="false" value="{{ old.email | default(email or '') }}"
+             {% if errors.email %}aria-invalid="true" aria-describedby="email-error" autofocus{% endif %}
+             class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 shadow-sm transition placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/20" required>
+      {% if errors.email %}<p id="email-error" class="mt-1.5 text-sm text-red-600">{{ errors.email }}</p>{% endif %}
+    </div>
+    <button type="submit" data-turbo-submits-with="{{ t('auth.org_sso.submitting') }}" class="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/30 disabled:opacity-50">{{ t("auth.org_sso.submit") }}</button>
+  </form>
+  <p class="text-center text-sm text-slate-600"><a href="{{ route('/auth/login', return_to=return_to) }}" class="font-medium text-slate-900 underline-offset-4 hover:underline">{{ t("auth.org_sso.back") }}</a></p>
+</div>
+{% endblock %}

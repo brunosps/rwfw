@@ -214,7 +214,7 @@ migrate`.
 
 ## mod-auth's limits
 
-For sign-in, sign-up and SSO, mod-auth declares six limits, on by default and all sensitive:
+For sign-in, sign-up and SSO, mod-auth declares eight limits, on by default and all sensitive:
 
 | name | counts | default | database down |
 |---|---|---|---|
@@ -224,6 +224,8 @@ For sign-in, sign-up and SSO, mod-auth declares six limits, on by default and al
 | `auth.register.ip` | every `POST /auth/register`, the form that does not validate included | 10 per 15 min | open |
 | `auth.register.check.ip` | the live check of the sign-up email | 60 a minute | open |
 | `auth.sso.ip` | the start of an SSO sign-in, and a callback with an invalid `state` | 30 a minute | open |
+| `auth.org_sso.ip` | the form of `/auth/sso` (`auth.org_sso`), and a callback of an organization's provider with an invalid `state`, by address | 120 a minute | open |
+| `auth.org_sso.connect` | each `org_sso::connect`, by the organization | 10 per 10 min | open |
 
 - The sign-in takes its slots **before** the password is checked, so 50 attempts at once on one email check the
   password 5 times at most. The right password resets `email_ip` and gives `email`'s slot back.

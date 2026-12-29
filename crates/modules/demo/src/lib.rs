@@ -1,5 +1,6 @@
 pub mod batch;
 pub mod channels;
+pub mod companies;
 pub mod devices;
 pub mod events;
 pub mod export;
@@ -121,6 +122,7 @@ impl Module for DemoModule {
             )
             .merge(devices::page_routes())
             .merge(projects::page_routes())
+            .merge(companies::page_routes())
             .merge(keys::routes())
     }
 

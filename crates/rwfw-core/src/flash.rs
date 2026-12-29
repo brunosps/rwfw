@@ -39,7 +39,7 @@ pub const SHOWN_TTL_SECONDS: i64 = 120;
 /// Most bytes of `old` input kept for one form; the longest values go first.
 pub const OLD_INPUT_LIMIT: usize = 64 * 1024;
 
-/// Form fields never kept in `old`, besides any name with `password` in it. The last one is the
+/// Form fields never kept in `old`, besides a [secret name](secret_name). The last one is the
 /// code of the second step (mod-auth).
 const NEVER_KEPT: [&str; 4] = ["_csrf", "_method", BACK_FIELD, "one_time_code"];
 
@@ -341,8 +341,8 @@ fn same_origin_path(referer: &str, headers: &HeaderMap, app_url: Option<&str>) -
 }
 
 /// The form fields worth giving back: never `_csrf`, `_method`, `_back`, a name with
-/// `password` in it, or one of `secret_fields` (`cpf` also covers `cliente[cpf]`). A repeated
-/// field, or one named `x[]`, becomes a list. Past [`OLD_INPUT_LIMIT`] bytes the longest values
+/// `password` in it or with the word `secret`, or one of `secret_fields` (`cpf` also covers
+/// `cliente[cpf]`). A repeated field, or one named `x[]`, becomes a list. Past [`OLD_INPUT_LIMIT`] bytes the longest values
 /// are left out; their names come back as the second value.
 pub(crate) fn old_input(
     pairs: &[(String, String)],
@@ -374,9 +374,21 @@ pub(crate) fn old_input(
     (old, dropped)
 }
 
+/// Whether a field is a secret by its name, in lower case: `password` anywhere, or a word that is
+/// or ends in `secret`, such as `client_secret` and `clientsecret`, also before a `key` or a number
+/// (`secretKey`, `secret1`). `secretaria` is not one.
+fn secret_name(lower: &str) -> bool {
+    lower.contains("password")
+        || lower
+            .split(|c: char| !c.is_alphanumeric())
+            .map(|word| word.trim_end_matches(char::is_numeric))
+            .map(|word| word.strip_suffix("key").unwrap_or(word))
+            .any(|word| word.ends_with("secret") || word.ends_with("secrets"))
+}
+
 fn kept(name: &str, secret_fields: &[String]) -> bool {
     let lower = name.to_ascii_lowercase();
-    if NEVER_KEPT.contains(&lower.as_str()) || lower.contains("password") {
+    if NEVER_KEPT.contains(&lower.as_str()) || secret_name(&lower) {
         return false;
     }
     let base = lower.strip_suffix("[]").unwrap_or(&lower);
@@ -523,18 +535,24 @@ mod tests {
                 ("password_confirmation", "p"),
                 ("current_password", "p"),
                 ("user[newPassword]", "p"),
+                ("client_secret", "s3cret"),
+                ("idp[clientSecret]", "s3cret"),
+                ("clientSecretKey", "s3cret"),
+                ("secret1", "s3cret"),
+                ("secret", "s3cret"),
                 ("cpf", "123"),
                 ("cliente[cpf]", "123"),
                 ("cnpj", "456"),
                 ("email", "a@b.test"),
                 ("name", "Ana"),
+                ("secretaria", "Saúde"),
             ]),
             &secret,
         );
         assert!(dropped.is_empty());
         assert_eq!(
             Value::Object(old),
-            serde_json::json!({ "email": "a@b.test", "name": "Ana" })
+            serde_json::json!({ "email": "a@b.test", "name": "Ana", "secretaria": "Saúde" })
         );
     }
 
