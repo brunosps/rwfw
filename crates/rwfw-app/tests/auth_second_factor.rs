@@ -354,10 +354,15 @@ async fn of_twenty_requests_with_one_code_one_gets_in(app: TestApp) {
     app.get("/auth/login").await;
     let csrf = app.cookie(CSRF_COOKIE).unwrap();
     let url = format!("{}{CODE}", app.serve().await);
-    let mut tasks = tokio::task::JoinSet::new();
+    // Every session first: on SQLite the test writes through a connection of its own, and a write in
+    // the middle of a request's transaction fails it (`SQLITE_BUSY_SNAPSHOT`). The app has only one.
+    let mut sessions = Vec::new();
     for _ in 0..20 {
         let session = rwfw_core::auth::create_session(app.db(), ana.id, 86_400, None, None);
-        let session = app.clock().scope(session).await.unwrap();
+        sessions.push(app.clock().scope(session).await.unwrap());
+    }
+    let mut tasks = tokio::task::JoinSet::new();
+    for session in sessions {
         let request = reqwest::Client::new()
             .post(&url)
             .header(
