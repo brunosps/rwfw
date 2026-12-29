@@ -1,4 +1,7 @@
 use crate::config::AuthConfig;
+use crate::models::oauth_login_state::Model as LoginState;
+use crate::org_sso::sign_in::{Settled, settle};
+use crate::org_sso::{self, Row, brief};
 use crate::pages::Session;
 use crate::sso;
 use crate::repositories::oauth_repo::OauthRepository;
@@ -13,6 +16,7 @@ use rwfw_core::i18n::{self, Locale};
 use rwfw_core::view::RedirectExt;
 use serde::Deserialize;
 use rwfw_macros::route;
+use uuid::Uuid;
 
 pub fn route() -> axum::routing::MethodRouter<AppState> {
     routing::get(get)
@@ -55,10 +59,11 @@ async fn callback(
         return StatusCode::NOT_FOUND.into_response();
     }
     if let Some(error) = query.error {
+        // Anybody opens this address, with whatever they write in it.
         tracing::warn!(
-            provider = %provider,
-            error = %error,
-            description = ?query.error_description,
+            provider = %brief(&provider),
+            error = %brief(&error),
+            description = ?query.error_description.as_ref().map(brief),
             "OIDC provider returned an error"
         );
         return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.sso_cancelled")));
@@ -71,13 +76,20 @@ async fn callback(
         return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.sso_missing_state")));
     };
 
-    let Some(provider_config) = config.oidc.providers.get(&provider) else {
+    // The id of an organization's connection, or the name of a provider of the config.
+    let connection = org_sso::connection_id(&provider).filter(|_| config.org_sso_on());
+    let provider_config = config.oidc.providers.get(&provider);
+    if connection.is_none() && provider_config.is_none() {
         return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.unknown_provider")));
+    }
+    let limit = match connection {
+        Some(_) => crate::limits::ORG_SSO_IP,
+        None => crate::limits::SSO_IP,
     };
 
     // The browser that started the sign-in finishes it.
     if !sso::state_matches(&headers, &returned_state) {
-        let _ = state.limits.rate(crate::limits::SSO_IP).hit_ip(&ip).await;
+        let _ = state.limits.rate(limit).hit_ip(&ip).await;
         return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.sso_expired_state")));
     }
 
@@ -91,11 +103,17 @@ async fn callback(
     }) else {
         // Not limited before: the IdP's code is single use and would be lost. A state that is not
         // ours counts in the start's limit.
-        let _ = state.limits.rate(crate::limits::SSO_IP).hit_ip(&ip).await;
+        let _ = state.limits.rate(limit).hit_ip(&ip).await;
         return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.sso_expired_state")));
     };
 
-    let redirect_url = callback_url(config.oidc.redirect_base_url.as_deref(), &provider);
+    if let Some(connection) = connection {
+        return from_an_org(&state, &headers, &session, &locale, connection, code, saved_state).await;
+    }
+    let Some(provider_config) = provider_config else {
+        return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.unknown_provider")));
+    };
+    let redirect_url = config.callback_url(&provider);
     let (identity, id_token) = match oidc::exchange_code(
         &state.cache,
         &provider,
@@ -133,7 +151,6 @@ async fn callback(
         }
     };
 
-    let ttl = config.session_ttl;
     let token = match sso::enter(&state, &identity, &id_token, user_id).await {
         Ok(Some(token)) => token,
         Ok(None) => {
@@ -146,16 +163,94 @@ async fn callback(
         }
     };
 
-    let target = saved_state.return_to.as_deref().unwrap_or("/home");
-    let mut response = Redirect::to(target).with_success(locale.t(i18n::key!("auth.flash.signed_in_sso")));
+    signed_in(&state, &headers, &locale, &token, saved_state.return_to.as_deref())
+}
+
+/// The person is in: the session's cookie, and the page they wanted.
+fn signed_in(
+    state: &AppState,
+    headers: &HeaderMap,
+    locale: &Locale,
+    token: &str,
+    return_to: Option<&str>,
+) -> Response {
+    let ttl = AuthConfig::from_state(state).session_ttl;
+    let mut response = Redirect::to(return_to.unwrap_or("/home"))
+        .with_success(locale.t(i18n::key!("auth.flash.signed_in_sso")));
     rwfw_core::auth::append_set_cookie(
         &mut response,
-        rwfw_core::auth::session_cookie(&token, ttl, sso::secure_cookie(&state, &headers)),
+        rwfw_core::auth::session_cookie(token, ttl, sso::secure_cookie(state, headers)),
     );
     response
 }
 
-fn callback_url(base_url: Option<&str>, provider: &str) -> String {
-    let base_url = base_url.unwrap_or("http://localhost:3000").trim_end_matches('/');
-    format!("{base_url}/auth/sso/{provider}/callback")
+/// The answer of an organization's provider (R36), with the `state` already taken. The person is
+/// told what helps them; what went wrong with the provider goes to the log.
+async fn from_an_org(
+    state: &AppState,
+    headers: &HeaderMap,
+    session: &Session,
+    locale: &Locale,
+    connection: Uuid,
+    code: String,
+    saved: LoginState,
+) -> Response {
+    let to_login = |message: String| Redirect::to(&route!("/auth/login")).with_error(message);
+    let failed = |error: anyhow::Error| {
+        tracing::warn!(
+            connection = %connection,
+            error = %brief(&error),
+            "A sign-in by an organization's provider failed"
+        );
+        to_login(locale.t(i18n::key!("auth.flash.sso_failed")))
+    };
+    let row = match Row::by_id(&state.db, connection).await {
+        Ok(Some(row)) => row,
+        // Disconnected while the person was there.
+        Ok(None) => return to_login(locale.t(i18n::key!("auth.flash.unknown_provider"))),
+        Err(error) => return failed(error.into()),
+    };
+    let back = AuthConfig::from_state(state).callback_url(&connection.to_string());
+    let answered = async {
+        let client = row.client(&state.config)?;
+        oidc::org_exchange_code(state, &client, &back, &code, &saved.nonce, &saved.pkce_verifier)
+            .await
+    };
+    let answer = match answered.await {
+        Ok(answer) => answer,
+        Err(error) => return failed(error),
+    };
+    match settle(state, connection, answer, session.token()).await {
+        Ok(Settled::In(token)) => {
+            signed_in(state, headers, locale, &token, saved.return_to.as_deref())
+        }
+        Ok(Settled::Gone) => to_login(locale.t(i18n::key!("auth.flash.unknown_provider"))),
+        Ok(Settled::Denied(denied)) => {
+            tracing::warn!(
+                org = %row.org,
+                connection = %connection,
+                ?denied,
+                "An organization's provider answered for somebody it does not speak for"
+            );
+            to_login(locale.t_with(
+                i18n::key!("auth.flash.org_sso_denied"),
+                &[("company", &row.name)],
+            ))
+        }
+        Ok(Settled::Refused(refusal)) => {
+            tracing::info!(connection = %connection, ?refusal, "SSO sign-in refused");
+            let message = refusal.translated(locale, &row.name);
+            // They sign in with the password, and come back to link the company's account.
+            let to = match refusal {
+                sso::Refusal::PasswordFirst => sso::login_then(&route!("/auth/sso")),
+                _ => route!("/auth/login"),
+            };
+            Redirect::to(&to).with_error(message)
+        }
+        Ok(Settled::ByTheApp) => {
+            tracing::info!(connection = %connection, "The app refused a sign-in by an organization's provider");
+            to_login(locale.t(i18n::key!("auth.flash.org_sso_refused")))
+        }
+        Err(error) => failed(error),
+    }
 }

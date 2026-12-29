@@ -154,6 +154,13 @@ pub async fn key_taken(db: &impl ConnectionTrait, key: &str) -> anyhow::Result<b
         || crate::tokens::reserved(db, key).await?)
 }
 
+/// Whether the first account of the app gets the role `admin`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum First {
+    IsAdmin,
+    IsAsTheOthers,
+}
+
 /// Make an account: the email with its domain in the canonical form, the mark when `verified`.
 /// The first account of the app gets the role `admin`.
 pub async fn insert(
@@ -163,7 +170,19 @@ pub async fn insert(
     password_hash: Option<&str>,
     verified: bool,
 ) -> anyhow::Result<Uuid> {
-    let first = rwfw_core::auth::user_count(db).await? == 0;
+    insert_with(db, name, email, password_hash, verified, First::IsAdmin).await
+}
+
+/// [`insert`], which says what the first account of the app gets.
+pub(crate) async fn insert_with(
+    db: &impl ConnectionTrait,
+    name: &str,
+    email: &str,
+    password_hash: Option<&str>,
+    verified: bool,
+    first: First,
+) -> anyhow::Result<Uuid> {
+    let first = first == First::IsAdmin && rwfw_core::auth::user_count(db).await? == 0;
     let id = Uuid::new_v4();
     let email = email_to_store(email);
     let name = name.trim().to_string();

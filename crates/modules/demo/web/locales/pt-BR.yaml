@@ -184,6 +184,21 @@ demo:
     start_live: "Começar uma exportação ao vivo"
     flaky: "Este painel consulta uma rota que sempre falha. O conteúdo fica, e o console do navegador mostra a espera dobrando a cada falha."
 
+  orgs:
+    title: "O login das suas organizações"
+    intro: "Quem é dono de uma organização liga o provedor de identidade dela: Google Workspace, Microsoft Entra, Okta, Keycloak. Quem opera o app confirma os domínios, com rwfw auth org-sso confirm-domain."
+    empty: "Você não é dono de nenhuma organização. Crie os dados de exemplo em Projetos."
+    name: "Nome"
+    issuer: "Emissor"
+    client_id: "ID do cliente"
+    client_secret: "Segredo do cliente"
+    callback: "Endereço de volta para cadastrar no provedor:"
+    domains: "Domínios confirmados:"
+    no_domains: "nenhum, então ninguém entra por ele ainda"
+    connect: "Ligar"
+    change: "Salvar"
+    disconnect: "Desligar"
+
   projects:
     title: "Projetos"
     intro: "Autorização por recurso: a lista traz os projetos em que você tem um papel, filtrados no SQL, e cada um diz o que você pode fazer nele. O dono de uma organização é o gerente dos projetos dela."

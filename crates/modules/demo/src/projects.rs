@@ -45,9 +45,11 @@ pub enum OrgRole {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, authz::Action)]
 pub enum OrgAction {
     View,
+    /// The sign-in of its people (`/demo/orgs`).
+    Manage,
 }
 
-/// An organization: the demo checks nothing on it, its owner's role is inherited by its projects.
+/// An organization: its owner's role is inherited by its projects.
 pub struct Org {
     pub id: i64,
 }
@@ -66,8 +68,17 @@ impl Policy for Org {
     type Role = OrgRole;
     type Action = OrgAction;
     const VIEW: OrgAction = OrgAction::View;
-    fn allows(_: OrgRole, _: OrgAction) -> bool {
-        true
+    fn allows(role: OrgRole, action: OrgAction) -> bool {
+        action == OrgAction::View || role == OrgRole::Owner
+    }
+}
+
+impl Load for Org {
+    async fn load(db: &impl ConnectionTrait, id: i64) -> Result<Option<Org>, AppError> {
+        let row = sql!("SELECT id FROM demo_orgs WHERE id = {id}")
+            .optional(db)
+            .await?;
+        Ok(row.map(|_| Org { id }))
     }
 }
 

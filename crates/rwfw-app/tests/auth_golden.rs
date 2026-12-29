@@ -1994,6 +1994,7 @@ async fn the_flashes_of_the_flows(app: TestApp) {
             subject: "sso-user-2".into(),
             email: "unverified@example.com".into(),
             verified: false,
+            ..Claims::default()
         },
     )] {
         idp.signs_in(claims);
@@ -2010,6 +2011,7 @@ async fn the_flashes_of_the_flows(app: TestApp) {
         subject: "sso-user-3".into(),
         email: "usual@example.com".into(),
         verified: false,
+        ..Claims::default()
     });
     let state = start(&sso, &idp).await;
     flashes.add("sso_callback.usual_method", &callback(&sso, &state).await);
@@ -2024,6 +2026,7 @@ async fn the_flashes_of_the_flows(app: TestApp) {
         subject: "sso-user-4".into(),
         email: "password-first@example.com".into(),
         verified: true,
+        ..Claims::default()
     });
     let state = start(&sso, &idp).await;
     flashes.add("sso_callback.password_first", &callback(&sso, &state).await);

@@ -16,6 +16,15 @@ auth:
     no_account: "Ainda não tem conta?"
     register: "Criar conta"
     by_link: "Receber um link por e-mail"
+    org_sso: "Entrar com a conta da empresa"
+
+  org_sso:
+    title: "Entrar com a conta da empresa"
+    intro: "Digite o seu e-mail de trabalho. Você vai para a página de login da sua empresa e volta para cá."
+    email: "E-mail de trabalho"
+    submitting: "Abrindo..."
+    submit: "Ir para o login da empresa"
+    back: "Entrar de outro jeito"
 
   login_link:
     request:
@@ -459,6 +468,8 @@ auth:
     sso_usual_method: "Já existe uma conta com este e-mail. Entre do jeito que você costuma entrar."
     sso_password_first: "Já existe uma conta com este e-mail. Entre com a senha dela e depois use {provider} de novo."
     sso_ask_admin: "Já existe uma conta com este e-mail. Fale com um administrador."
+    org_sso_denied: "O login de {company} respondeu com uma conta que não é da empresa. Entre com a sua conta de trabalho ou fale com quem cuida do login lá."
+    org_sso_refused: "Sua conta da empresa não tem acesso a este aplicativo. Fale com quem administra o acesso na sua empresa."
     session_failed: "Não foi possível abrir a sessão"
     second_factor_off: "O login em duas etapas foi desativado."
     signed_in_sso: "Você entrou com SSO"
@@ -515,6 +526,7 @@ auth:
     used_code: "Este código já foi usado. Espere o próximo e tente de novo"
     code_unavailable: "Não é possível conferir seu autenticador agora. Use um código de recuperação ou fale com o administrador do app"
     invalid_email: "Endereço de e-mail inválido"
+    no_company: "Nenhuma empresa com este e-mail usa este login"
     cannot_invite: "Não é possível convidar esta pessoa."
     password_required: "Informe a senha"
     name_required: "Informe o nome"

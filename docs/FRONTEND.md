@@ -393,7 +393,7 @@ names.
 **What never goes in `old`:**
 
 - `_csrf`, `_method` and `_back`;
-- any field with `password` in its name;
+- any field with `password` in its name, or with the word `secret` (`client_secret`, not `secretary`);
 - the names in `forms.secret_fields`. A name also covers the field inside brackets: `cpf` covers
   `cliente[cpf]`.
 
@@ -522,6 +522,9 @@ runs.
     the body, ending within the first 16 KiB, which browsers do when the field is the first in the form.
     Any other order is a 403 (`CSRF token missing: put the _csrf field first in a multipart form`).
   - JSON requests, `/api/*` and SSO callbacks are exempt.
+  - **A page a shared cache may keep** (`Cache-Control: public` or `s-maxage`) goes without the cookie, or the
+    cache would give one token to everybody. For the same reason it has no form and its layout does not print
+    `csrf_token`: a form there answers 403. Send the person to a page of their own for the form.
 - **Edit and delete:** a form with a `_method` field reaches the route's `PUT` or `DELETE` handler; see
   below.
 - **Busy label:** `data-turbo-submits-with="..."` gives the submit button a busy label with no JS.

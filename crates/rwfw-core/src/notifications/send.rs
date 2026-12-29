@@ -36,6 +36,8 @@ pub struct Notifications {
 
 pub(crate) struct Inner {
     pub(crate) config: NotificationsConfig,
+    /// The zone of the bell's hours: `notifications.timezone`, else `schedule.timezone`, else UTC.
+    pub(crate) zone: Option<jiff::tz::TimeZone>,
     /// The notifications that are on, by name.
     pub(crate) registered: HashMap<&'static str, &'static NotificationRegistration>,
     /// The ones whose `when` is off.
@@ -111,9 +113,17 @@ impl Notifications {
                 off.insert(registration.name);
             }
         }
+        let schedule = app.schedule().ok().and_then(|schedule| schedule.timezone);
+        let zone = config
+            .timezone
+            .clone()
+            .or(schedule)
+            .and_then(|name| crate::schedule::when::zone(&name))
+            .map(|(zone, _)| zone);
         Self {
             inner: Arc::new(Inner {
                 config,
+                zone,
                 registered,
                 off,
                 channels,

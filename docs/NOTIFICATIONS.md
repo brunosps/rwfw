@@ -306,7 +306,7 @@ context:
 |---|---|
 | `frame` | the frame's id: keep it on the `<turbo-frame>` |
 | `unseen`, `badge` | the count of the unseen (up to 100) and its text (`"99+"`) |
-| `items` | the newest rows: `id`, `notification`, `title`, `body`, `url`, `data`, `tenant`, `created_at`, `when`, `read`, `seen` and `read_url` |
+| `items` | the newest rows: `id`, `notification`, `title`, `body`, `url`, `data`, `tenant`, `created_at` (UTC, for a script), `when` (the hour in the bell's zone, below), `read`, `seen` and `read_url` |
 | `upto` | the mark of the newest row, for `seen` and "mark all as read" |
 | `more` | there are older rows |
 | `csrf` | the `_csrf` of the forms |
@@ -394,6 +394,7 @@ notifications:
   bell_items: 10         # 1..50
   max_recipients: 1000   # 1..5000, per send_in
   deliver: false         # the app's channels outside production and the tests
+  timezone: America/Sao_Paulo   # the zone of the bell's hours; without it schedule.timezone, and without both UTC
 ```
 
 The worker's maintenance deletes the rows past `keep_days`, 500 at a time for up to 10 s a round. The marks and the

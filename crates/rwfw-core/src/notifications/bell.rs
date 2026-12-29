@@ -112,7 +112,7 @@ fn badge(unseen: u32) -> String {
     }
 }
 
-fn item(notification: &StoredNotification) -> serde_json::Value {
+fn item(notification: &StoredNotification, zone: Option<&jiff::tz::TimeZone>) -> serde_json::Value {
     serde_json::json!({
         "id": notification.id.to_string(),
         "notification": notification.notification,
@@ -122,7 +122,7 @@ fn item(notification: &StoredNotification) -> serde_json::Value {
         "data": notification.data,
         "tenant": notification.tenant,
         "created_at": notification.created_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        "when": notification.created_at.format("%Y-%m-%d %H:%M").to_string(),
+        "when": crate::schedule::when::wall_clock(notification.created_at, zone),
         "read": notification.read,
         "seen": notification.seen,
         "read_url": format!("/__rwfw/notifications/{}/read", notification.id),
@@ -168,7 +168,11 @@ async fn bell(
         }
     };
     let upto = page.items.first().map(|newest| newest.mark().to_string());
-    let items: Vec<serde_json::Value> = page.items.iter().map(item).collect();
+    let items: Vec<serde_json::Value> = page
+        .items
+        .iter()
+        .map(|row| item(row, notify.inner.zone.as_ref()))
+        .collect();
     let ctx = minijinja::context! {
         frame => frame,
         unseen => unseen,

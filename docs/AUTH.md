@@ -68,6 +68,7 @@ answer, after the commit. `conn` is the transaction that proved who the person i
 | `EmailLink` | `email_link` | a sign-in link |
 | `Invite` | `invite` | an invite that signs in |
 | `Sso { provider, id_token }` | `sso` | a provider; the logout sends the `id_token` back to it |
+| `OrgSso { connection }` | `org_sso` | the provider of the person's organization ([SSO.md](SSO.md#the-sign-in-of-each-organization)) |
 | `Other(name)` | `name` | a way in of the app's own |
 
 An app with a way in of its own (a device's code, its own invite) uses `enter` in place of
@@ -175,8 +176,10 @@ auth:
   read (`PasswordLoginOn` and `RegistrationOpen` in `mod-auth`).
 - `GET /auth/login` and `GET /auth/register` keep answering, so an app can override their templates
   (`auth/login`, `auth/register`). The default templates get `passwordLogin`, `registration` and
-  `ssoProviders`, and hide whatever is off. `auth/login` also gets `passwordReset` and `loginLink`.
+  `ssoProviders`, and hide whatever is off. `auth/login` also gets `passwordReset`, `loginLink` and `orgSso`.
 - `sso: false` turns the SSO routes off even when `oidc.providers` lists providers.
+- `org_sso: true` adds `/auth/sso`, where each organization of the app signs its people in by its own provider. It is
+  off by default ([SSO.md](SSO.md#the-sign-in-of-each-organization)).
 - Logout (`POST /auth/logout`) stays on.
 
 An `auth:` section that does not read (for example `session_ttl: "one day"`) stops the boot, with the
@@ -589,6 +592,7 @@ notices, every `streams.recheck_secs` (300) and at the end of its lifetime ([STR
 | `rwfw auth reset-second-factor <email> --by <who> --reason <why>` | takes the second factor of the account out, for whom lost the phone and the recovery codes ([SECOND_FACTOR.md](SECOND_FACTOR.md#who-lost-the-phone-and-the-codes)) |
 | `rwfw auth block <email> --by <who> --reason <why>` | blocks the account ("Blocking an account" above). A page that is open may still get updates until its next check (`streams.recheck_secs`, about 5 minutes), and no click passes |
 | `rwfw auth unblock <email> --by <who>` | lets it back |
+| `rwfw auth org-sso list`, `confirm-domain` and `remove-domain` | the providers the organizations connected, and the domains each one speaks for ([SSO.md](SSO.md#confirming-a-domain)) |
 | `rwfw auth create-admin --update-password` | also signs the admin's sessions out and writes `credentials_changed_at`; the account it creates, or promotes with a new password, gets the mark |
 
 They run in the app's binary (`__rwfw auth:send-reset ..`), so use the CLI of the app's version.
@@ -760,7 +764,7 @@ sign-in does.
 
 ## Rate limits on sign-in, sign-up and SSO
 
-mod-auth declares twenty-four rate limits in its `Module::limits`, on by default: the six of sign-in, sign-up
+mod-auth declares twenty-six rate limits in its `Module::limits`, on by default: the eight of sign-in, sign-up
 and SSO below, fourteen for the links by mail ("Their limits" under "Links by mail") and four for guests
 ([LIMITS.md](LIMITS.md)). Each counts by its
 key: a limit of N per period lets N through at once, then one every period ÷ N. The limits themselves, the
@@ -774,6 +778,8 @@ client's address and the config are in [LIMITS.md](LIMITS.md) (`rwfw docs limits
 | `auth.register.ip` | every `POST /auth/register`, forms that fail validation included, by address | 10 per 15 minutes (then one every 90 s) | counts in memory |
 | `auth.register.check.ip` | the live check of the sign-up email (`Precognition`), by address | 60 a minute | counts in memory |
 | `auth.sso.ip` | the start of `/auth/sso/*`, and a callback with an invalid `state`, by address | 30 a minute | counts in memory |
+| `auth.org_sso.ip` | the form of `/auth/sso`, and a callback of an organization's provider with an invalid `state`, by address: an office comes out by one | 120 a minute | counts in memory |
+| `auth.org_sso.connect` | each `org_sso::connect`, by the organization | 10 per 10 minutes | counts in memory |
 
 All of them are sensitive: the stored key is an HMAC of the address or the email, keyed from the app's
 `secret_key` (`RWFW_SECRET_KEY`), never the address or the email as they are. Without `secret_key` the

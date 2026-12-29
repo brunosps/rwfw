@@ -58,7 +58,8 @@ async fn offer(state: &AppState, account: &Account) -> Result<Offer, AppError> {
     if account.has_password() {
         return Ok(Offer::Form);
     }
-    let identities = accounts::identities(&state.db, account.id)
+    let config = AuthConfig::from_state(state);
+    let identities = crate::org_sso::ways_in(&state.db, &config, account)
         .await
         .map_err(|error| AppError::Internal(error.into()))?;
     Ok(if identities.is_empty() {

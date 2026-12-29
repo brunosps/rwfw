@@ -17,6 +17,15 @@ auth:
     no_account: "Don't have an account?"
     register: "Register"
     by_link: "Send me a link to sign in"
+    org_sso: "Sign in with your company's account"
+
+  org_sso:
+    title: "Sign in with your company's account"
+    intro: "Type your work email. You go to your company's sign-in page and come back here."
+    email: "Work email"
+    submitting: "Opening..."
+    submit: "Go to my company's sign-in"
+    back: "Sign in another way"
 
   login_link:
     request:
@@ -460,6 +469,8 @@ auth:
     sso_usual_method: "An account already uses this email. Sign in with your usual method."
     sso_password_first: "An account already uses this email. Sign in with its password, then use {provider} again."
     sso_ask_admin: "An account already uses this email. Ask an administrator."
+    org_sso_denied: "The sign-in of {company} answered with an account that is not the company's. Use your work account, or ask whoever runs the sign-in there."
+    org_sso_refused: "Your company's account has no access to this app. Ask whoever manages the access at your company."
     session_failed: "Failed to create session"
     second_factor_off: "Two-step sign-in is off."
     signed_in_sso: "Signed in with SSO"
@@ -516,6 +527,7 @@ auth:
     used_code: "This code was already used. Wait for the next one and try again"
     code_unavailable: "Your authenticator can't be checked right now. Use a recovery code, or contact the app's administrator"
     invalid_email: "Invalid email address"
+    no_company: "No company with this email uses this sign-in"
     cannot_invite: "This person cannot be invited."
     password_required: "Password is required"
     name_required: "Name is required"

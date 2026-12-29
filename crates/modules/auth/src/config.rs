@@ -23,6 +23,11 @@ pub struct AuthConfig {
     /// provider, even when `oidc.providers` lists some.
     #[serde(default = "enabled")]
     pub sso: bool,
+    /// "Sign in with your company's account": `/auth/sso`, with the provider each organization
+    /// connected (`org_sso::connect`). It asks for `sso`, `oidc.redirect_base_url` and the app's
+    /// `org_sso::OnSignIn`.
+    #[serde(default)]
+    pub org_sso: bool,
     /// "Forgot your password?": `/auth/password/forgot` and the mails of the reset. Only with
     /// `password_login`.
     #[serde(default)]
@@ -335,8 +340,21 @@ impl AuthConfig {
                  app's own mails are made with it"
             );
         }
-        // The secrets of the authenticators are encrypted with a key made from it.
+        // The secrets of the authenticators, and of the organizations' providers, are encrypted
+        // with a key made from it.
         let weak = |secret: Vec<u8>| secret.len() < rwfw_core::seal::LEAST_SECRET;
+        if auth.org_sso {
+            auth.check_org_sso()?;
+            // Declared: a server that does not say its environment is `development` by default.
+            if !config.is_local_declared() && config.secret_key().is_none_or(weak) {
+                anyhow::bail!(
+                    "auth.org_sso needs RWFW_SECRET_KEY with {} characters or more outside \
+                     a declared development or test (RWFW_ENV): the secrets of the organizations' \
+                     providers are encrypted with it",
+                    rwfw_core::seal::LEAST_SECRET
+                );
+            }
+        }
         if auth.second_factor.enabled
             && !matches!(config.env().as_str(), "development" | "test")
             && config.secret_key().is_none_or(weak)
@@ -348,6 +366,52 @@ impl AuthConfig {
             );
         }
         Ok(())
+    }
+
+    /// What `auth.org_sso` asks of the rest of the section.
+    fn check_org_sso(&self) -> anyhow::Result<()> {
+        if !cfg!(feature = "oidc") {
+            anyhow::bail!("auth.org_sso is on, and mod-auth was built without the `oidc` feature");
+        }
+        if !self.sso {
+            anyhow::bail!("auth.org_sso is on and auth.sso is off: turn auth.sso on");
+        }
+        let base = self.oidc.redirect_base_url.as_deref().unwrap_or_default();
+        if !(base.starts_with("https://") || base.starts_with("http://")) {
+            anyhow::bail!(
+                "auth.org_sso needs auth.oidc.redirect_base_url, the app's address \
+                 (https://app.example.com): each organization registers it at its provider"
+            );
+        }
+        // The id of a connection stands where the name of a provider does.
+        if let Some(name) = self
+            .oidc
+            .providers
+            .keys()
+            .find(|name| crate::org_sso::connection_id(name).is_some())
+        {
+            anyhow::bail!(
+                "auth.oidc.providers.{name}: with auth.org_sso, a provider's name is not a UUID"
+            );
+        }
+        Ok(())
+    }
+
+    /// "Sign in with your company's account" is on.
+    pub fn org_sso_on(&self) -> bool {
+        self.sso && self.org_sso
+    }
+
+    /// The address a provider sends the browser back to: of a provider of the file, by its name; of
+    /// an organization's, by the id of its connection.
+    pub(crate) fn callback_url(&self, provider: &str) -> String {
+        let base = self
+            .oidc
+            .redirect_base_url
+            .as_deref()
+            .unwrap_or("http://localhost:3000")
+            .trim_end_matches('/');
+        format!("{base}/auth/sso/{provider}/callback")
     }
 
     /// Whether any feature that sends mail is on.
@@ -375,15 +439,27 @@ impl AuthConfig {
         self.invites && !self.password_login
     }
 
-    /// The providers an account may sign in with now, of the ones it has an identity of.
-    fn signs_in_with(&self, provider: &str) -> bool {
-        self.sso && self.oidc.providers.contains_key(provider)
+    /// The providers an account may sign in with now, of the ones it has an identity of. The
+    /// identity of an organization's connection goes with the connection, so one that is there works.
+    pub(crate) fn signs_in_with(&self, provider: &str) -> bool {
+        (self.sso && self.oidc.providers.contains_key(provider))
+            || (self.org_sso_on() && crate::org_sso::connection_id(provider).is_some())
     }
 
     /// The display names of the providers that hold `account` to SSO: it has no password that
     /// signs in, and an identity whose provider confirmed the email and is on now. Empty when
-    /// nothing holds it. A link never goes past the provider's own block and second factor.
+    /// nothing holds it. A link never goes past the provider's own block and second factor. An
+    /// organization's provider is "SSO" here: its name is in the database.
     pub fn held_by_sso(
+        &self,
+        account: &crate::accounts::Account,
+        identities: &[crate::accounts::Identity],
+    ) -> Vec<String> {
+        self.provider_names(&self.holding(account, identities))
+    }
+
+    /// The providers behind [`held_by_sso`](Self::held_by_sso), as the identities keep them.
+    pub(crate) fn holding(
         &self,
         account: &crate::accounts::Account,
         identities: &[crate::accounts::Identity],
@@ -391,12 +467,11 @@ impl AuthConfig {
         if self.password_login && account.has_password() {
             return Vec::new();
         }
-        let names: Vec<String> = identities
+        identities
             .iter()
             .filter(|identity| identity.confirms(account) && self.signs_in_with(&identity.provider))
             .map(|identity| identity.provider.clone())
-            .collect();
-        self.provider_names(&names)
+            .collect()
     }
 
     /// The seconds a token of `purpose` works.
@@ -536,6 +611,7 @@ impl Default for AuthConfig {
             password_login: true,
             registration: true,
             sso: true,
+            org_sso: false,
             password_reset: false,
             invites: false,
             login_link: false,
@@ -601,6 +677,8 @@ impl AuthConfig {
             .iter()
             .map(|name| match self.oidc.providers.get(name) {
                 Some(provider) => provider.display_name(name),
+                // An organization's: `org_sso::provider_names` reads its name.
+                None if crate::org_sso::connection_id(name).is_some() => "SSO".to_string(),
                 None => titleize_provider_name(name),
             })
             .collect()
@@ -756,6 +834,11 @@ feature_on!(
     |config| config.login_link
 );
 feature_on!(
+    /// `/auth/sso`: `auth.org_sso`.
+    OrgSsoOn,
+    |config| config.org_sso_on()
+);
+feature_on!(
     /// `/auth/invite/{token}`: `auth.invites` without `auth.password_login`.
     InvitePageOn,
     |config| config.invite_page_on()
@@ -906,6 +989,38 @@ mod tests {
         );
         let com_chave = config.with_override("secret_key", "s3cret").unwrap();
         assert!(AuthConfig::check(&com_chave).is_ok());
+    }
+
+    /// The secrets of the organizations' providers ask for a key that serves wherever the
+    /// environment was not declared as the developer's.
+    #[test]
+    fn org_sso_asks_for_a_strong_key_outside_a_declared_development() {
+        let config = |env: &str, key: Option<&str>| {
+            let config = AppConfig::for_test("sqlite::memory:")
+                .unwrap()
+                .with_override("env", env)
+                .unwrap()
+                .with_override("auth.org_sso", true)
+                .unwrap()
+                .with_override("auth.oidc.redirect_base_url", "https://app.example.com")
+                .unwrap();
+            match key {
+                Some(key) => config.with_override("secret_key", key).unwrap(),
+                None => config,
+            }
+        };
+        assert!(AuthConfig::check(&config("test", None)).is_ok());
+        // Nobody said the environment: `development` by default, and maybe a server.
+        if std::env::var_os("RWFW_ENV").is_none() {
+            let error = AuthConfig::check(&config("", None)).unwrap_err();
+            assert!(error.to_string().contains("RWFW_SECRET_KEY"), "{error}");
+        }
+        for (env, key) in [("production", None), ("production", Some("abc"))] {
+            let error = AuthConfig::check(&config(env, key)).unwrap_err();
+            assert!(error.to_string().contains("RWFW_SECRET_KEY"), "{error}");
+        }
+        let strong = "0123456789abcdef0123456789abcdef";
+        assert!(AuthConfig::check(&config("production", Some(strong))).is_ok());
     }
 
     #[test]

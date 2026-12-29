@@ -21,7 +21,8 @@ pub fn route() -> axum::routing::MethodRouter<AppState> {
 }
 
 /// Counts in `auth.sso.ip`: each start calls the IdP (or its kept documents) and stores a state
-/// row.
+/// row. The provider of an organization starts by the form of `/auth/sso`: by its id, this answers
+/// that nobody knows it.
 async fn get(
     State(state): State<AppState>,
     Path(provider): Path<String>,
@@ -42,7 +43,7 @@ async fn get(
         return Redirect::to(&route!("/auth/login")).with_error(locale.t(i18n::key!("auth.flash.unknown_provider")));
     };
 
-    let redirect_url = callback_url(config.oidc.redirect_base_url.as_deref(), &provider);
+    let redirect_url = config.callback_url(&provider);
     let auth = match oidc::authorization_url(&state.cache, provider_config, &redirect_url).await {
         Ok(auth) => auth,
         Err(error) => {
@@ -72,9 +73,4 @@ async fn get(
     let mut response = axum::response::Redirect::to(&auth.authorization_url).into_response();
     rwfw_core::auth::append_set_cookie(&mut response, cookie);
     response
-}
-
-fn callback_url(base_url: Option<&str>, provider: &str) -> String {
-    let base_url = base_url.unwrap_or("http://localhost:3000").trim_end_matches('/');
-    format!("{base_url}/auth/sso/{provider}/callback")
 }

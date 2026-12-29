@@ -37,6 +37,11 @@ pub enum Method<'a> {
         provider: &'a str,
         id_token: &'a str,
     },
+    /// The provider of the person's organization, by the id of its connection. The logout ends
+    /// the session here only: the one at the company is of all its systems.
+    OrgSso {
+        connection: &'a str,
+    },
     /// A way in of the app: a short name of its own.
     Other(&'a str),
 }
@@ -50,6 +55,7 @@ impl<'a> Method<'a> {
             Method::EmailLink => "email_link",
             Method::Invite => "invite",
             Method::Sso { .. } => "sso",
+            Method::OrgSso { .. } => "org_sso",
             Method::Other(name) => name,
         }
     }
@@ -70,6 +76,7 @@ pub async fn enter(
     let ttl = AuthConfig::from_state(state).session_ttl;
     let (provider, id_token) = match method {
         Method::Sso { provider, id_token } => (Some(provider), Some(id_token)),
+        Method::OrgSso { connection } => (Some(connection), None),
         _ => (None, None),
     };
     let mut new = NewSession::by(method.as_str());
@@ -110,6 +117,7 @@ mod tests {
                 provider: "kc",
                 id_token: "x",
             },
+            Method::OrgSso { connection: "id" },
         ];
         let mut names: Vec<&str> = all.iter().map(|method| method.as_str()).collect();
         names.sort();

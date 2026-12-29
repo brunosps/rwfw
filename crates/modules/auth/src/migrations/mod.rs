@@ -120,5 +120,12 @@ pub fn migrations() -> Vec<Migration> {
             include_str!("202612270001_auth_users_blocked.sql"),
             include_str!("202612270001_auth_users_blocked.sqlite.sql"),
         ),
+        // R36: the sign-in of each organization.
+        Migration::with_sqlite(
+            "202612290001",
+            "org_sso",
+            include_str!("202612290001_org_sso.sql"),
+            include_str!("202612290001_org_sso.sqlite.sql"),
+        ),
     ]
 }

@@ -296,6 +296,14 @@ fn zoned(at: DateTime<Utc>, tz: &TimeZone) -> Option<ZonedDateTime> {
     Some(timestamp.to_zoned_datetime(tz.clone()))
 }
 
+/// `at` as a clock on the wall of `tz` shows it, to the minute; in UTC without one.
+pub(crate) fn wall_clock(at: DateTime<Utc>, tz: Option<&TimeZone>) -> String {
+    match tz.and_then(|tz| zoned(at, tz)) {
+        Some(local) => local.strftime("%Y-%m-%d %H:%M").to_string(),
+        None => at.format("%Y-%m-%d %H:%M").to_string(),
+    }
+}
+
 fn from_zoned(at: &ZonedDateTime) -> Option<DateTime<Utc>> {
     Utc.timestamp_millis_opt(at.timestamp().as_millisecond())
         .single()

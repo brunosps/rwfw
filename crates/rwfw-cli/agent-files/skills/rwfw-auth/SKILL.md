@@ -24,11 +24,15 @@ description: "Work on sign-in, registration, sessions, users, roles and permissi
      `authz.changed(..)`;
    - OIDC client ids and secrets come from the environment variables the provider names
      (`client_id_env`, `client_secret_env`), never from the YAML files;
+   - each organization of the app signing in by its own provider is `auth.org_sso` and `mod_auth::org_sso`
+     (section "The sign-in of each organization" of the SSO guide). Check who administers the organization
+     before `connect` and `disconnect`, use only `person.tx` in the function of `OnSignIn`, and never confirm a
+     domain because the organization says it is theirs: whoever runs the app does it, or a check of the app's;
    - to drop password login, registration or SSO, switch it off in the `auth:` section of
      `config/<env>.yaml` instead of deleting routes;
-   - mod-auth limits sign-in, sign-up and the SSO start by itself, with six rate limits on by default
+   - mod-auth limits sign-in, sign-up and the SSO start by itself, with eight rate limits on by default
      (`auth.login.ip`, `auth.login.email_ip`, `auth.login.email`, `auth.register.ip`,
-     `auth.register.check.ip`, `auth.sso.ip`), guests have four (`auth.guest.*`), and the links by mail
+     `auth.register.check.ip`, `auth.sso.ip`, `auth.org_sso.ip`, `auth.org_sso.connect`), guests have four (`auth.guest.*`), and the links by mail
      have fourteen more, four of them of
      the sign-in link and the invite that signs in (`auth.link.ip`, `auth.link.email_ip`, `auth.link.to`,
      `auth.link.open`). Change or turn one off in `limits.rates.<name>` of the

@@ -380,10 +380,47 @@ enum AuthCommands {
         #[arg(long)]
         by: String,
     },
+    /// The sign-in of each organization of the app (`rwfw docs sso`): see the providers they
+    /// connected, and say which email domains are theirs
+    OrgSso {
+        #[command(subcommand)]
+        what: OrgSsoCommands,
+    },
     /// Manage SSO/OIDC providers
     Sso {
         #[command(subcommand)]
         what: SsoCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum OrgSsoCommands {
+    /// The connections, with their issuer, the address of the callback and the domains
+    List,
+    /// Say that a domain is the organization's: its provider opens every account with an email there
+    ConfirmDomain {
+        /// The organization's id, as the app keeps it
+        org: String,
+        /// Such as acme.com; it does not cover branch.acme.com
+        domain: String,
+        /// The issuer you checked is the company's; refused when the connection has another
+        #[arg(long)]
+        issuer: String,
+        /// Who confirms, kept with the domain
+        #[arg(long)]
+        by: String,
+        /// Also when the app's administrators have an email there: the provider opens their
+        /// accounts too
+        #[arg(long)]
+        with_admins: bool,
+    },
+    /// Take a domain out: nobody with an email there comes in by the company's sign-in any more
+    RemoveDomain {
+        org: String,
+        domain: String,
+        /// Who does it, for the log
+        #[arg(long)]
+        by: String,
     },
 }
 
@@ -612,6 +649,30 @@ async fn main() -> anyhow::Result<()> {
             AuthCommands::Unblock { email, by } => {
                 let args = ["auth:unblock".to_string(), email, "--by".to_string(), by];
                 commands::migrate::run(&args).await?
+            }
+            AuthCommands::OrgSso { what } => {
+                let args = match what {
+                    OrgSsoCommands::List => vec!["list".to_string()],
+                    OrgSsoCommands::ConfirmDomain {
+                        org,
+                        domain,
+                        issuer,
+                        by,
+                        with_admins,
+                    } => {
+                        let mut args = vec!["confirm-domain".to_string(), org, domain];
+                        args.extend(["--issuer".to_string(), issuer, "--by".to_string(), by]);
+                        if with_admins {
+                            args.push("--with-admins".to_string());
+                        }
+                        args
+                    }
+                    OrgSsoCommands::RemoveDomain { org, domain, by } => {
+                        vec!["remove-domain".to_string(), org, domain, "--by".into(), by]
+                    }
+                };
+                let command = std::iter::once("auth:org-sso".to_string());
+                commands::migrate::run(&command.chain(args).collect::<Vec<_>>()).await?
             }
             AuthCommands::Sso { what } => match what {
                 SsoCommands::Add {

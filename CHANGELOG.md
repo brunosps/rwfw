@@ -4,6 +4,30 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.40 (2026-12-29)
+
+### Added
+
+- Each organization of an app signs its people in by its own provider: Google Workspace, Microsoft Entra, Okta,
+  Keycloak ([docs/SSO.md](docs/SSO.md#the-sign-in-of-each-organization)). `auth.org_sso` (off by default), the page
+  `/auth/sso`, and `mod_auth::org_sso`: `connect`, `find`, `disconnect`, `confirm_domain`, `remove_domain` and
+  `OnSignIn`. (R36)
+- `rwfw auth org-sso list`, `confirm-domain` and `remove-domain`: whoever runs the app says which email domains are
+  whose. (R36)
+- A migration of mod-auth, `202612290001`: `auth_org_connections` and `auth_org_domains`. (R36)
+- `entry::Method::OrgSso`, the limits `auth.org_sso.ip` and `auth.org_sso.connect`, and `AppConfig::is_local_declared`. (R36)
+- `notifications.timezone`: the zone of the hours in the bell. Without it, `schedule.timezone`, and then UTC.
+
+### Fixed
+
+- An answer a shared cache may keep (`Cache-Control: public` or `s-maxage`) went out with the cookie `rwfw_csrf` for
+  whoever did not have one, and the cache would give the same code to everybody. It now goes without the cookie.
+- The bell wrote its hours in UTC, whatever the zone of the app.
+- `GET /auth/sso/{provider}/callback` wrote the `error` and the provider's name of the address to the log as they came:
+  with `logging.format: pretty`, whoever opened it could add lines. They go without line breaks, and only the start.
+- A form refused by the validation kept every field but the ones with `password` in the name, `client_secret` among them,
+  in `rwfw_flash` for its next page. A field with the word `secret` in its name is no longer kept.
+
 ## 0.1.0-alpha.39 (2026-12-28)
 
 ### Added

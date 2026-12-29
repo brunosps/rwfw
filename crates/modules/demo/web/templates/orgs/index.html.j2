@@ -1,0 +1,43 @@
+{% extends "layouts/app.html.j2" %}
+
+{% block title %}{{ t("demo.orgs.title") }}{% endblock %}
+
+{% block content %}
+<section class="mx-auto flex max-w-2xl flex-col gap-6 px-4 py-12">
+  <div>
+    <h1 class="text-2xl font-semibold text-slate-900">{{ t("demo.orgs.title") }}</h1>
+    <p class="mt-2 text-sm text-slate-600">{{ t("demo.orgs.intro") }}</p>
+  </div>
+
+  {% for org in orgs %}
+  <div class="space-y-4 rounded-lg border border-slate-200 bg-white p-4" id="org-{{ org.id }}">
+    <h2 class="text-lg font-semibold text-slate-900">{{ org.name }}</h2>
+    {% if org.connection %}
+    <p class="text-sm text-slate-700">{{ t("demo.orgs.callback") }} <code class="callback break-all">{{ org.connection.callback_url }}</code></p>
+    <p class="text-sm text-slate-700">{{ t("demo.orgs.domains") }} <span class="domains">{{ org.connection.domains | join(", ") or t("demo.orgs.no_domains") }}</span></p>
+    {% endif %}
+    <form method="post" action="{{ route('/demo/orgs/{id}/sso', id=org.id) }}" class="space-y-3">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      {% for field in ["name", "issuer", "client_id", "client_secret"] %}
+      <div>
+        <label for="{{ field }}-{{ org.id }}" class="block text-sm font-medium text-slate-700">{{ t("demo.orgs." ~ field) }}</label>
+        <input id="{{ field }}-{{ org.id }}" name="{{ field }}" type="{{ 'password' if field == 'client_secret' else 'text' }}" autocomplete="off" required
+               {% if field != "client_secret" %}value="{{ old[field] | default(org.connection[field] if org.connection else '') }}"{% endif %}
+               class="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+        {% if errors[field] %}<p class="mt-1 text-sm text-red-600">{{ errors[field] }}</p>{% endif %}
+      </div>
+      {% endfor %}
+      <button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white">{{ t("demo.orgs.change") if org.connection else t("demo.orgs.connect") }}</button>
+    </form>
+    {% if org.connection %}
+    <form method="post" action="{{ route('/demo/orgs/{id}/sso/disconnect', id=org.id) }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <button type="submit" class="rounded-lg border border-red-300 px-4 py-2 text-sm font-semibold text-red-700">{{ t("demo.orgs.disconnect") }}</button>
+    </form>
+    {% endif %}
+  </div>
+  {% else %}
+  <p class="text-sm text-slate-500">{{ t("demo.orgs.empty") }}</p>
+  {% endfor %}
+</section>
+{% endblock %}

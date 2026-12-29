@@ -23,7 +23,7 @@ const EMAIL: &str = "ana@example.com";
 const NOBODY: &str = "nobody@example.com";
 const PASSWORD: &str = "supersecret123";
 const BLOCKED: &str = "/auth/blocked";
-const WHO: &str = "marina@studio.test";
+const WHO: &str = "marina@example.test";
 const WHY: &str = "a disputed charge";
 
 async fn boot_with(builder: TestAppBuilder) -> TestApp {

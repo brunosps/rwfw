@@ -31,6 +31,9 @@ auth:
   # "Send me a link to sign in". Without password_login, invites sign in by their link.
   # login_link: true
   # login_link_ttl: 900
+  # "Sign in with your company's account": each organization connects its provider at /demo/orgs
+  # (`rwfw docs sso`, "The sign-in of each organization").
+  # org_sso: true
   # A guest opens one resource by a link in an email (`rwfw docs auth`, "Guests").
   # guests: true
   oidc:
