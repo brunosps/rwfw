@@ -9,12 +9,13 @@ use sea_orm::{ConnectionTrait, DbErr, TransactionTrait};
 
 use super::{
     Back, BackDone, Claimed, ColdDead, Conflict, Counted, DeadRow, Dropped, Fence, Filter,
-    HookTarget, Inserted, Lapsed, NewBatch, NewJob, QueueRow, Tally, Unsettled, claimed_from,
-    get_bool, get_int, get_int_opt, get_json, get_time, get_time_required, hook_target, info_from,
-    lapsed_from,
+    HookTarget, Inserted, Lapsed, NewBatch, NewJob, Owned, QueueRow, Tally, Unsettled,
+    claimed_from, get_bool, get_int, get_int_opt, get_json, get_time, get_time_required,
+    hook_target, info_from, lapsed_from,
 };
 use crate::jobs::JobInfo;
 use crate::sql::{Sql, sql};
+use crate::trace::OWN;
 
 /// The time of a statement: the test clock's, else the system's.
 fn at(now: Option<DateTime<Utc>>) -> DateTime<Utc> {
@@ -523,7 +524,7 @@ pub(crate) async fn next_due(
 
 const RETURNING_CLAIM: &str = "RETURNING id, name, queue, args, tenant_id, user_id, scope_values, \
      attempt, runs, max_attempts, timeout_ms, expires_at, created_at, snoozes, releases, \
-     decode_failures, run_at, attempted_at, schedule, scheduled_for, chain, trace, \
+     decode_failures, run_at, attempted_at, schedule, scheduled_for, chain, trace, steps, \
      CASE WHEN batch_counted THEN NULL ELSE batch_id END AS batch_id";
 
 pub(crate) async fn claim(
@@ -707,7 +708,8 @@ pub(crate) async fn complete(
         sql!(
             "UPDATE rwfw_jobs
                 SET state = 'completed', finished_at = {now}, worker_id = NULL, lease_until = NULL,
-                    args = CASE WHEN sensitive THEN NULL ELSE args END, chain = NULL{counted}
+                    args = CASE WHEN sensitive THEN NULL ELSE args END,
+                steps = CASE WHEN sensitive THEN NULL ELSE steps END, chain = NULL{counted}
               WHERE {fence}
              RETURNING cancel_requested_at IS NOT NULL AS cancel"
         )
@@ -758,6 +760,15 @@ pub(crate) async fn back(
     let finished = Sql::time(now);
     let error = back.error.clone();
     let give_back = i32::from(back.give_back);
+    // A sleep is not a failure: nothing of the attempts before it shows in the row.
+    let (error, attempt) = if back.sleep {
+        (sql!("NULL"), sql!("0"))
+    } else {
+        (
+            sql!("COALESCE({error}, last_error)"),
+            sql!("attempt - {give_back}"),
+        )
+    };
     let snooze = i32::from(back.snooze);
     let release = i32::from(back.release);
     let decode = i32::from(back.decode_failure);
@@ -783,11 +794,12 @@ pub(crate) async fn back(
             run_at = CASE WHEN cancel_requested_at IS NOT NULL THEN run_at ELSE {run_at} END,
             finished_at = CASE WHEN cancel_requested_at IS NOT NULL THEN {finished} ELSE NULL END,
             last_error = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancel requested'
-                              ELSE COALESCE({error}, last_error) END,
+                              ELSE {error} END,
             args = CASE WHEN cancel_requested_at IS NOT NULL AND sensitive THEN NULL ELSE args END,
+                steps = CASE WHEN cancel_requested_at IS NOT NULL AND sensitive THEN NULL ELSE steps END,
             chain = CASE WHEN cancel_requested_at IS NOT NULL AND {CHAIN_SENSITIVE:raw}
                          THEN NULL ELSE chain END,
-            attempt = attempt - {give_back}, snoozes = snoozes + {snooze},
+            attempt = {attempt}, snoozes = snoozes + {snooze},
             releases = releases + {release}, decode_failures = decode_failures + {decode},
             losses = losses + {lost}, worker_id = NULL, lease_until = NULL,
             retry_wait = {retry}{waits}{counted}
@@ -800,6 +812,44 @@ pub(crate) async fn back(
         Some(row) => Ok(BackDone::State(row.try_get("", "state")?)),
         None => Ok(BackDone::Fenced),
     }
+}
+
+/// What a running job's steps recorded so far, in the transaction of the last one, or `None` when
+/// another attempt owns the row. The attempt that runs becomes the first of what is left, the
+/// counts of failures start again, and the job no longer expires.
+pub(crate) async fn keep_steps(
+    conn: &impl ConnectionTrait,
+    fence: &Fence<'_>,
+    steps: &serde_json::Value,
+) -> Result<Option<Owned>, DbErr> {
+    let fence = self::fence(fence);
+    let steps = json_text(steps);
+    let row = sql!(
+        "{OWN:raw} UPDATE rwfw_jobs
+            SET steps = {steps}, attempt = 1, losses = 0, snoozes = 0, releases = 0, waits = 0,
+                decode_failures = 0, expires_at = NULL, expire_after_ms = NULL
+          WHERE {fence}
+         RETURNING cancel_requested_at IS NOT NULL AS cancel, 0 AS nested"
+    )
+    .optional(conn)
+    .await?;
+    row.map(|row| Owned::read(&row)).transpose()
+}
+
+/// Whether this attempt still owns the row, which stays locked to the end of the transaction:
+/// `None` when it does not.
+pub(crate) async fn owned(
+    conn: &impl ConnectionTrait,
+    fence: &Fence<'_>,
+) -> Result<Option<Owned>, DbErr> {
+    let fence = self::fence(fence);
+    let row = sql!(
+        "{OWN:raw} UPDATE rwfw_jobs SET worker_id = worker_id WHERE {fence}
+         RETURNING cancel_requested_at IS NOT NULL AS cancel, 0 AS nested"
+    )
+    .optional(conn)
+    .await?;
+    row.map(|row| Owned::read(&row)).transpose()
 }
 
 /// How many times a job waited for a budget or a rate limit: read only on that path, so a
@@ -841,6 +891,7 @@ pub(crate) async fn supersede(
         "UPDATE rwfw_jobs
             SET state = 'cancelled', finished_at = {now}, worker_id = NULL, lease_until = NULL,
                 last_error = {message}, args = CASE WHEN sensitive THEN NULL ELSE args END,
+                steps = CASE WHEN sensitive THEN NULL ELSE steps END,
                 chain = CASE WHEN {CHAIN_SENSITIVE:raw} THEN NULL ELSE chain END{counted}
           WHERE {fence}"
     )
@@ -885,6 +936,7 @@ pub(crate) async fn dead(
             finished_at = {now}, worker_id = NULL, lease_until = NULL,
             args = CASE WHEN sensitive AND (cancel_requested_at IS NOT NULL OR NOT {hook})
                         THEN NULL ELSE args END,
+                steps = CASE WHEN sensitive AND (cancel_requested_at IS NOT NULL OR NOT {hook}) THEN NULL ELSE steps END,
             chain = CASE WHEN {CHAIN_SENSITIVE:raw} THEN NULL ELSE chain END{counted}
           WHERE {fence}
          RETURNING state, queue, tenant_id, user_id, scope_values, runs"
@@ -911,6 +963,7 @@ pub(crate) async fn cancel_running(
                 last_error = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancel requested'
                                   ELSE {reason} END,
                 args = CASE WHEN sensitive THEN NULL ELSE args END,
+                steps = CASE WHEN sensitive THEN NULL ELSE steps END,
                 chain = CASE WHEN {CHAIN_SENSITIVE:raw} THEN NULL ELSE chain END{counted}
           WHERE {fence}"
     )
@@ -1014,6 +1067,7 @@ pub(crate) async fn dead_waiting(
         "UPDATE rwfw_jobs
             SET state = 'dead', dead_reason = {reason}, last_error = {error}, finished_at = {now},
                 args = CASE WHEN sensitive AND NOT {hook} THEN NULL ELSE args END,
+                steps = CASE WHEN sensitive AND NOT {hook} THEN NULL ELSE steps END,
                 chain = CASE WHEN {CHAIN_SENSITIVE:raw} THEN NULL ELSE chain END
                 {counted}
           WHERE id = {id} AND state IN ('scheduled', 'available')
@@ -1289,6 +1343,7 @@ pub(crate) async fn cancel_waiting(
         "UPDATE rwfw_jobs
             SET state = 'cancelled', finished_at = {now}, last_error = {reason},
                 args = CASE WHEN sensitive THEN NULL ELSE args END,
+                steps = CASE WHEN sensitive THEN NULL ELSE steps END,
                 chain = CASE WHEN {CHAIN_SENSITIVE:raw} THEN NULL ELSE chain END
           WHERE id = {id} AND state IN ('scheduled', 'available') AND {who}"
     )
@@ -1338,6 +1393,7 @@ pub(crate) async fn clear_dead_args(
     sql!(
         "UPDATE rwfw_jobs
             SET args = CASE WHEN sensitive THEN NULL ELSE args END,
+                steps = CASE WHEN sensitive THEN NULL ELSE steps END,
                 chain = CASE WHEN {CHAIN_SENSITIVE:raw} THEN NULL ELSE chain END
           WHERE id = {dead_id} AND state = 'dead' AND runs = {runs}
             AND (sensitive OR {CHAIN_SENSITIVE:raw})"
@@ -1416,14 +1472,14 @@ pub(crate) async fn mark_caught(conn: &impl ConnectionTrait, id: i64) -> Result<
     Ok(())
 }
 
-/// Whether the migrations of R28 (`rwfw_job_batches`, with its columns of `rwfw_jobs`) and of R32
-/// (`trace`) ran.
+/// Whether the migrations of R28 (`rwfw_job_batches`, with its columns of `rwfw_jobs`), of R32
+/// (`trace`) and of R29 (`steps`) ran.
 pub(crate) async fn batches_exist(db: &impl ConnectionTrait) -> Result<bool, DbErr> {
     let row = sql!(
         "SELECT (SELECT count(*) FROM sqlite_master
                   WHERE type = 'table' AND name = 'rwfw_job_batches') = 1
                 AND (SELECT count(*) FROM pragma_table_info('rwfw_jobs')
-                      WHERE name IN ('chain', 'batch_id', 'batch_counted', 'trace')) = 4
+                      WHERE name IN ('chain', 'batch_id', 'batch_counted', 'trace', 'steps')) = 5
                 AS present"
     )
     .one(db)
@@ -1667,6 +1723,7 @@ pub(crate) async fn cancel_named(
         "UPDATE rwfw_jobs
             SET state = 'cancelled', finished_at = {finished}, last_error = {reason},
                 args = CASE WHEN sensitive THEN NULL ELSE args END,
+                steps = CASE WHEN sensitive THEN NULL ELSE steps END,
                 chain = CASE WHEN {CHAIN_SENSITIVE:raw} THEN NULL ELSE chain END
           WHERE name = {name} AND state IN ({states:list})
          RETURNING queue"
@@ -1937,6 +1994,7 @@ pub(crate) async fn cancel_batch_waiting(
             SET state = 'cancelled', finished_at = {ts}, last_error = 'batch cancelled',
                 batch_counted = 1,
                 args = CASE WHEN sensitive THEN NULL ELSE args END,
+                steps = CASE WHEN sensitive THEN NULL ELSE steps END,
                 chain = CASE WHEN {CHAIN_SENSITIVE:raw} THEN NULL ELSE chain END
           WHERE batch_id = {id} AND batch_counted = 0 AND state IN ('scheduled', 'available')"
     )

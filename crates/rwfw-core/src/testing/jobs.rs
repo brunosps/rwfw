@@ -308,6 +308,26 @@ impl TestJobs {
         }
     }
 
+    /// The names of the steps a job recorded (`ctx.step`, `ctx.sleep_until`), in order. Fails the
+    /// test when the job has no row.
+    #[track_caller]
+    pub fn steps(&self, id: JobId) -> impl Future<Output = Vec<String>> + '_ {
+        let caller = Location::caller();
+        async move {
+            let job = self
+                .state
+                .jobs
+                .details(id)
+                .await
+                .unwrap_or_else(|error| panic!("{caller}: reading job {}: {error}", id.get()))
+                .unwrap_or_else(|| panic!("{caller}: no job {}", id.get()));
+            job.steps()
+                .iter()
+                .map(|step| step.name().to_string())
+                .collect()
+        }
+    }
+
     /// A batch's counters. Fails the test when the batch has no row.
     #[track_caller]
     pub fn batch<'a>(&'a self, id: &'a str) -> impl Future<Output = BatchInfo> + 'a {
@@ -816,7 +836,7 @@ impl Performed {
         self.expect("to snooze", self.settled == Settled::Snoozed)
     }
 
-    /// It waits for a budget or a rate limit (`JobError::wait_until`), without spending an
+    /// It waits for a budget, a rate limit (`JobError::wait_until`) or a `ctx.sleep_until`, without spending an
     /// attempt.
     #[track_caller]
     pub fn assert_waiting(&self) -> &Self {
@@ -848,7 +868,7 @@ fn settled_name(settled: &Settled) -> String {
         Settled::Completed => "completed".into(),
         Settled::Retrying => "failed and will retry".into(),
         Settled::Snoozed => "snoozed".into(),
-        Settled::Waiting => "waits for a budget or a rate limit".into(),
+        Settled::Waiting => "waits for a budget, a rate limit or the end of a sleep".into(),
         Settled::Released => "was given back".into(),
         Settled::Cancelled => "was cancelled".into(),
         Settled::Dead(reason) => format!("is dead ({reason})"),

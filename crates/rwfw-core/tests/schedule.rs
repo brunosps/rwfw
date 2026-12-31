@@ -34,6 +34,8 @@ enum Kit {
     Retry,
     /// `test.sleepy`, which always snoozes, every 10 minutes.
     Snooze,
+    /// `test.halfway`, which records a step and then always fails, every 10 minutes.
+    Steps,
     /// `test.keyed`, unique by its key, every hour.
     Keyed,
     /// `test.debounced`, debounced by its key, every 10 minutes.
@@ -109,6 +111,9 @@ impl Module for Ops {
             }
             Kit::Snooze => {
                 s.job(Sleepy).every(10.minutes());
+            }
+            Kit::Steps => {
+                s.job(Halfway).every(10.minutes());
             }
             Kit::Keyed => {
                 s.job(Keyed { key: "k".into() }).every(1.hours());
@@ -275,6 +280,24 @@ struct Sleepy;
 impl Job for Sleepy {
     async fn run(self, _ctx: JobContext) -> Result<(), JobError> {
         Err(JobError::snooze(Duration::from_secs(3600)))
+    }
+}
+
+/// Records a step, then always fails.
+#[derive(Debug, Serialize, Deserialize)]
+struct Halfway;
+
+#[job(
+    name = "test.halfway",
+    attempts = 3,
+    backoff = "1h",
+    backoff_max = "1h",
+    unscoped = "no tenant data"
+)]
+impl Job for Halfway {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        ctx.step("sum", async { Ok(41) }).await?;
+        Err(JobError::msg("the provider is down"))
     }
 }
 
@@ -827,6 +850,28 @@ async fn a_snoozed_job_is_waited_for_and_not_advanced() {
     let fired = schedule.run_due().await;
     fired.assert_skipped("test.sleepy");
     assert_eq!(fired.outcome("test.sleepy"), Some("overlap"));
+}
+
+/// R29: what a step recorded is of its own time, so the next one does not take the job over.
+#[rwfw_macros::test]
+async fn a_job_with_a_recorded_step_is_waited_for_and_not_advanced() {
+    let app = boot(Kit::Steps).await;
+    let schedule = app.schedule();
+    let jobs = app.jobs();
+    schedule.run_due().await;
+    let at = schedule.travel_to_next("test.halfway").await;
+    let fired = schedule.run_due().await;
+    let id = fired.jobs("test.halfway")[0];
+    jobs.run_due().await.assert_ran(1);
+    schedule.travel_to_next("test.halfway").await;
+    let fired = schedule.run_due().await;
+    fired.assert_skipped("test.halfway");
+    assert_eq!(fired.outcome("test.halfway"), Some("overlap"));
+    let waiting = jobs.waiting::<Halfway>().await;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].info.id(), id);
+    assert_eq!(waiting[0].info.state(), JobState::Scheduled);
+    assert_eq!(waiting[0].info.scheduled_for(), Some(at));
 }
 
 #[rwfw_macros::test]

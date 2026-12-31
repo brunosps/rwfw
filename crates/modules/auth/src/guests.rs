@@ -261,6 +261,22 @@ impl GuestInvite {
     }
 }
 
+/// The app does not serve links anybody could make: a server that nobody said is `development` or
+/// `test`, and without `RWFW_SECRET_KEY`. A command of such a machine still runs.
+pub(crate) fn check_key(state: &AppState) -> anyhow::Result<()> {
+    let config = &state.config;
+    if AuthConfig::from_state(state).guests
+        && config.secret_key().is_none()
+        && !config.is_local_declared()
+    {
+        anyhow::bail!(
+            "auth.guests makes the links of the app's own mails with a key: set RWFW_SECRET_KEY, or \
+             RWFW_ENV=development, as `rwfw dev` does"
+        );
+    }
+    Ok(())
+}
+
 fn on(state: &AppState) -> Result<std::sync::Arc<AuthConfig>, GuestError> {
     let config = AuthConfig::from_state(state);
     if config.guests {

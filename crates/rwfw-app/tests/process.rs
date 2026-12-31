@@ -1,6 +1,6 @@
 //! R19 and R20: the app's binary under `rwfw_core::process::run`: its arguments, SIGTERM with a
-//! long job, the refusal of a second app's worker on the same database, and the scheduler of
-//! the roles. Each test runs the real
+//! long job, the refusal of a second app's worker on the same database, the scheduler of
+//! the roles, and a job in steps whose worker is killed. Each test runs the real
 //! binary on a SQLite file of its own; the test enqueues as a `web` instance would.
 #![cfg(unix)]
 
@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Output};
 use std::time::{Duration, Instant};
 
+use mod_demo::batch::Stepped;
 use mod_demo::export::ExportDemo;
 use rwfw_core::app::App;
 use rwfw_core::config::AppConfig;
@@ -207,6 +208,73 @@ async fn sigterm_gives_a_long_job_back_and_exits_zero() {
         "{log}"
     );
     assert!(log.contains("shutting down"), "{log}");
+}
+
+/// R29: the worker dies with SIGKILL while the job waits between two steps. Another one goes on
+/// from the record, and no step runs twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_in_steps_goes_on_in_another_process_and_repeats_no_step() {
+    let place = Place::new("steps-kill");
+    let web = place.web().await;
+    let db = &web.state().db;
+    let now = rwfw_core::sql::Sql::now();
+    let run: i64 = sql!(
+        "INSERT INTO demo_batch_runs (kind, total, created_at) VALUES ('steps', 3, {now}) \
+         RETURNING id"
+    )
+    .one(db)
+    .await
+    .unwrap()
+    .try_get("", "id")
+    .unwrap();
+    web.state()
+        .jobs
+        .enqueue(Stepped {
+            run,
+            wait_ms: 2_000,
+        })
+        .await
+        .unwrap();
+    let state = async || -> String {
+        sql!("SELECT state FROM rwfw_jobs WHERE name = 'demo.stepped'")
+            .one(db)
+            .await
+            .unwrap()
+            .try_get("", "state")
+            .unwrap()
+    };
+    let lines = async || -> Vec<String> {
+        sql!("SELECT label FROM demo_batch_log WHERE run = {run} ORDER BY id")
+            .all(db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.try_get("", "label").unwrap())
+            .collect()
+    };
+
+    let mut first = place.spawn(&["worker"], "first.log", &[]);
+    until("the job to sleep", async || state().await == "scheduled").await;
+    // SIGKILL: nothing of the first process is left to finish the job.
+    first.kill().unwrap();
+    first.wait().unwrap();
+    assert_eq!(lines().await, ["provision"], "{}", place.log("first.log"));
+
+    let mut second = place.spawn(&["worker"], "second.log", &[]);
+    until("the job to complete", async || state().await == "completed").await;
+    assert_eq!(
+        lines().await,
+        ["provision", "mailboxes", "welcome"],
+        "{}",
+        place.log("second.log")
+    );
+    terminate(&second);
+    assert_eq!(
+        exit_within(&mut second, Duration::from_secs(6)),
+        Some(0),
+        "{}",
+        place.log("second.log")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -465,6 +533,34 @@ async fn the_shutdown_leaves_the_presence_in_its_grace() {
     );
 }
 
+/// The same for the guests' links, which the app would make from two numbers of its log. A short
+/// key is still a key here.
+#[test]
+fn guests_without_a_key_stop_the_boot() {
+    let place = Place::new("guests-key");
+    let on = ("RWFW__AUTH__GUESTS", "true");
+    let mut child = place.spawn(&["web"], "guests.log", &[on]);
+    let code = exit_within(&mut child, Duration::from_secs(20));
+    let log = place.log("guests.log");
+    assert!(code.is_some_and(|code| code != 0), "{code:?}: {log}");
+    assert!(log.contains("auth.guests makes the links"), "{log}");
+    let commands = place
+        .command(&["__rwfw", "migrate"])
+        .env(on.0, on.1)
+        .output();
+    assert!(commands.unwrap().status.success());
+    for declared in [
+        ("RWFW_SECRET_KEY", "0123456789abcdef"),
+        ("RWFW_ENV", "development"),
+    ] {
+        let mut child = place.spawn(&["web"], "declared.log", &[on, declared]);
+        let code = exit_within(&mut child, Duration::from_secs(3));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(code, None, "{declared:?}: {}", place.log("declared.log"));
+    }
+}
+
 /// Nobody said this machine is `development`, and there is no key: the app does not serve a setup
 /// page that cannot encrypt. The commands (the `migrate` of the place) still run.
 #[test]
@@ -482,6 +578,10 @@ fn two_step_sign_in_without_a_key_stops_the_boot() {
     assert!(code.is_some_and(|code| code != 0), "{code:?}: {log}");
     assert!(log.contains("auth.second_factor"), "{log}");
     assert!(log.contains("RWFW_ENV=development"), "{log}");
+    // A key too short is no key.
+    let (code, log) = serve(&[on, ("RWFW_SECRET_KEY", "0123456789abcdef")]);
+    assert!(code.is_some_and(|code| code != 0), "{code:?}: {log}");
+    assert!(log.contains("auth.second_factor"), "{log}");
     let migrate = place
         .command(&["__rwfw", "migrate"])
         .env(on.0, on.1)

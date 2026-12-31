@@ -36,6 +36,12 @@ description: "Add or change background work in an RWFW app: a job (#[job]), an e
      between steps: each writes to the app's table and the next reads it by id. Only `unique = "active"`,
      no `.scope(..)`, `debounce` or `throttle` inside a group; a fan-out across tenants is one batch per
      tenant. `rwfw jobs batches`, `batch <id>` and `cancel --batch <id>` look at them;
+   - one job that does several things in order and passes values along, or that waits until a date, records each
+     with `ctx.step("name", async { .. Ok(value) }).await?` and `ctx.sleep_until("name", at).await?`. Every attempt
+     starts `run` from the top and skips what is recorded, so what is outside a step happens again. Write through
+     `ctx.db()` in the step, with no `commit()`, and ask for `ctx.idempotency_key()` inside its `async` block. Steps
+     never overlap nor nest, a name is used once per attempt, and of the dedupe rules only `unique = "active"` goes with them. What
+     `on_dead` needs to undo goes in a table of the app. A date that may change is a job of its own;
    - what failed or died shows at `/admin/queues` with `jobs.panel: true`, for who has `jobs.view` (and
      `jobs.retry` for the button). It shows every tenant, with errors and args: a job whose args are secret
      takes `sensitive`. A page of the app's own uses `state.jobs.failures(..)`, `details` and `retry`, never
@@ -43,5 +49,6 @@ description: "Add or change background work in an RWFW app: a job (#[job]), an e
    - `main.rs` calls `rwfw_core::process::run`; the roles are `web`, `worker` and `all`;
    - a test uses `let jobs = app.jobs();` with `jobs.run_due()`, `jobs.perform(job)` and the
      `assert_enqueued*` asserts (`assert_waiting()` for a job a budget or a limit refused); a fake service
-     goes in with `TestApp::builder().provide(..)`.
+     goes in with `TestApp::builder().provide(..)`. `jobs.steps(id)` gives the recorded steps, and
+     `app.travel(..)` ends a sleep.
 3. Verify: `cargo test --workspace`, and `rwfw jobs status` against the dev database.

@@ -138,10 +138,12 @@ pub(crate) async fn job_state(
     id: i64,
     job: &str,
 ) -> Result<Option<(String, bool)>, DbErr> {
-    let row =
-        sql!("SELECT state, retry_wait FROM public.rwfw_jobs WHERE id = {id} AND name = {job}")
-            .optional(tx)
-            .await?;
+    let row = sql!(
+        "SELECT state, retry_wait AND steps IS NULL AS retry_wait FROM public.rwfw_jobs
+          WHERE id = {id} AND name = {job}"
+    )
+    .optional(tx)
+    .await?;
     row.map(|row| Ok((row.try_get("", "state")?, row.try_get("", "retry_wait")?)))
         .transpose()
 }
@@ -174,7 +176,7 @@ pub(crate) async fn advance(
                 expires_at = CASE WHEN expire_after_ms IS NULL THEN expires_at
                                   ELSE {now_b} + make_interval(secs => (expire_after_ms / 1000.0)::float8)
                              END
-          WHERE id = {id} AND state = 'scheduled' AND retry_wait
+          WHERE id = {id} AND state = 'scheduled' AND retry_wait AND steps IS NULL
          RETURNING queue"
     )
     .optional(tx)

@@ -1,6 +1,7 @@
 //! The scope of a request: resolved once, and the transaction of [`ScopedDb`], which the layer
 //! commits or rolls back when the handler is done.
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use axum::extract::{FromRef, FromRequestParts, Request};
@@ -338,6 +339,7 @@ impl ScopedDb {
                 state: Mutex::new(TxState::Open(tx)),
                 undo: std::sync::Mutex::default(),
                 guard: None,
+                step: AtomicU8::new(NO_STEP),
             }),
         }
     }
@@ -353,6 +355,38 @@ impl ScopedDb {
         }
     }
 
+    /// Hand over the transaction open now, if any, and go on: the next statement opens another
+    /// with the same scope. A step of a job (R29) writes its record in it and ends it, then says
+    /// how with [`transaction_ended`](Self::transaction_ended). An error once the attempt ended.
+    pub(crate) async fn take_open(&self) -> Result<Option<DatabaseTransaction>, DbErr> {
+        let mut state = self.shared.state.lock().await;
+        match std::mem::replace(&mut *state, TxState::Idle) {
+            TxState::Open(tx) => Ok(Some(tx)),
+            TxState::Idle => Ok(None),
+            TxState::Ended => {
+                *state = TxState::Ended;
+                Err(DbErr::Custom(ENDED.into()))
+            }
+        }
+    }
+
+    /// The transaction of [`take_open`](Self::take_open) ended: its hooks run if it rolled back.
+    pub(crate) fn transaction_ended(&self, rolled_back: bool) {
+        self.shared.settle(rolled_back);
+    }
+
+    /// A step of a job begins: until it ends, `commit` and `rollback` are refused, since what it
+    /// writes ends with its record.
+    pub(crate) fn step_begins(&self) {
+        self.shared.step.store(IN_STEP, Ordering::Release);
+    }
+
+    /// The step ended: whether it tried to commit or roll back. A step dropped halfway never gets
+    /// here, and the refusal stays to the end of the attempt.
+    pub(crate) fn step_ends(&self) -> bool {
+        self.shared.step.swap(NO_STEP, Ordering::AcqRel) == BROKEN_STEP
+    }
+
     /// The request's scope: clone it for work that outlives the request.
     pub fn scope(&self) -> &Scope {
         &self.shared.scope
@@ -360,12 +394,16 @@ impl ScopedDb {
 
     /// Commit what was done so far. The next statement opens another transaction with the same
     /// scope: to keep a failed attempt and then return the error, for instance. No-op on SQLite.
+    ///
+    /// Inside a step of a job it is an error, and the job dies: the step commits what it wrote.
     pub async fn commit(&self) -> Result<(), DbErr> {
+        self.shared.outside_a_step()?;
         self.shared.end_now(false).await
     }
 
     /// Roll back what was done so far, and go on as [`commit`](Self::commit) does.
     pub async fn rollback(&self) -> Result<(), DbErr> {
+        self.shared.outside_a_step()?;
         self.shared.end_now(true).await
     }
 
@@ -438,7 +476,14 @@ struct Shared {
     /// What runs if the open transaction rolls back ([`ScopedDb::on_rollback`]).
     undo: std::sync::Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     guard: Option<Guard>,
+    /// Of a job: whether a step runs ([`NO_STEP`], [`IN_STEP`]), and whether it asked for a commit
+    /// or a rollback ([`BROKEN_STEP`]).
+    step: AtomicU8,
 }
+
+const NO_STEP: u8 = 0;
+const IN_STEP: u8 = 1;
+const BROKEN_STEP: u8 = 2;
 
 impl Shared {
     fn new(scope: Scope, conn: Conn) -> Self {
@@ -448,7 +493,20 @@ impl Shared {
             state: Mutex::new(TxState::Idle),
             undo: std::sync::Mutex::default(),
             guard: None,
+            step: AtomicU8::new(NO_STEP),
         }
+    }
+
+    fn outside_a_step(&self) -> Result<(), DbErr> {
+        if self.step.load(Ordering::Acquire) == NO_STEP {
+            return Ok(());
+        }
+        self.step.store(BROKEN_STEP, Ordering::Release);
+        Err(DbErr::Custom(
+            "a step of a job commits what it writes with its record: no commit() nor rollback() of \
+             ctx.db() inside ctx.step(..)"
+                .into(),
+        ))
     }
 
     fn guarded(mut self, guard: Option<Guard>) -> Self {

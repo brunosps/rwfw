@@ -1222,8 +1222,9 @@ auth:
 ```
 
 It does not need `password_login`, `login_link` or `invites`. It needs what every mail with a link needs:
-a mail transport, `app.url` and a worker on the `mail` queue. It also needs `RWFW_SECRET_KEY` in every
-environment but development and test, because `guests::link` makes its token with it. Run `migrate` (core
+a mail transport, `app.url` and a worker on the `mail` queue. It also needs `RWFW_SECRET_KEY`, because
+`guests::link` makes its token with it. Only an app that declares development or test (`rwfw dev`, `RWFW_ENV` or `env` in the
+config) starts without the key; a server that says nothing does not. Run `migrate` (core
 `202612250001`: `rwfw_grants`, `rwfw_grant_links`, `rwfw_guest_sessions`). A value out of its range stops
 the boot. `links.guest` follows the rules of the other `auth.links`.
 

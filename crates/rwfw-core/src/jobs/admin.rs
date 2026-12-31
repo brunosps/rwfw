@@ -12,7 +12,7 @@ use sea_orm::DatabaseConnection;
 
 use super::driver::{self, Filter, dispatch};
 use super::registry::Registry;
-use super::{JobId, Jobs, RetryError, human, thousands};
+use super::{JobId, JobStep, Jobs, RetryError, human, thousands};
 use crate::clock::Clock;
 use crate::config::AppConfig;
 
@@ -299,6 +299,11 @@ impl Admin {
         if let Some(grouped) = dispatch!(db, grouped(db, id))? {
             columns.push(("chain", Some(grouped.chain_line())));
             columns.push(("batch", Some(grouped.batch_line())));
+        }
+        if let Some(job) = self.jobs.details(JobId(id)).await?
+            && !job.steps().is_empty()
+        {
+            columns.push(("steps", Some(steps_line(job.steps()))));
         }
         let width = columns
             .iter()
@@ -783,6 +788,16 @@ pub(crate) fn parse_age(text: &str) -> Option<f64> {
         _ => return None,
     };
     (number > 0.0).then_some(number * unit)
+}
+
+/// `provision (2026-12-31T10:00:00Z), trial-end (until 2027-01-14T10:00:00Z)`: never the values.
+fn steps_line(steps: &[JobStep]) -> String {
+    let time = |time: DateTime<Utc>| time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let steps = steps.iter().map(|step| match step.until() {
+        Some(until) => format!("{} (until {})", step.name(), time(until)),
+        None => format!("{} ({})", step.name(), time(step.at())),
+    });
+    steps.collect::<Vec<_>>().join(", ")
 }
 
 fn is_true(value: Option<&str>) -> bool {

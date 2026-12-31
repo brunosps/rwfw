@@ -2,6 +2,7 @@
 {% block title %}{{ job.name }} #{{ job.id }}{% endblock %}
 {% block content %}
 {#- One job, of any state. `error`: the whole one. `args`: its data, absent for a sensitive job.
+    `steps`: what `ctx.step` and `ctx.sleep_until` recorded, without the values.
     `retry_url`: only for a job that ended without completing, and for who may retry. -#}
 {% include "rwfw/queues/_style.html.j2" %}
 <div class="rwfw-queues">
@@ -27,6 +28,15 @@
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     <button type="submit">{{ t("rwfw.queues.retry.button") }}</button>
   </form>
+  {% endif %}
+  {% if steps %}
+  <h2>{{ t("rwfw.queues.steps") }}</h2>
+  <ol>
+    {% for step in steps %}
+    <li>{{ step.name }}: {% if step.until %}{{ t("rwfw.queues.step_until") }} <time datetime="{{ step.until.iso }}">{{ step.until.text }}</time>{% else %}<time datetime="{{ step.at.iso }}">{{ step.at.text }}</time>{% endif %}</li>
+    {% endfor %}
+  </ol>
+  <p class="rq-muted">{{ t("rwfw.queues.steps_hint") }}</p>
   {% endif %}
   <h2>{{ t("rwfw.queues.error") }}</h2>
   {% if error %}<pre>{{ error }}</pre>{% else %}<p class="rq-muted">{{ t("rwfw.queues.no_error") }}</p>{% endif %}

@@ -655,6 +655,21 @@ async fn a_request_its_queries_and_its_job_are_one_trace() {
         .expect("the insert of the job, under the request");
     assert_eq!(inserted["kind"], 3);
     assert!(collector.text().contains("trace-tests"));
+    // A job without steps (R29) touches its row once in its attempt, to complete.
+    let on_its_row: Vec<String> = collector
+        .spans()
+        .into_iter()
+        .filter(|span| span["parentSpanId"] == job["spanId"])
+        .filter_map(|span| {
+            let text = attribute(&span, "db.query.text")["stringValue"].as_str()?;
+            text.contains("rwfw_jobs").then(|| text.to_string())
+        })
+        .collect();
+    assert_eq!(on_its_row.len(), 1, "{on_its_row:?}");
+    assert!(
+        on_its_row[0].contains("SET state = ?, finished_at"),
+        "{on_its_row:?}"
+    );
 }
 
 #[rwfw_macros::test]

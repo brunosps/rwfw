@@ -3,6 +3,22 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.40 → 0.1.0-alpha.41
+
+- **An app with `auth.guests` that runs without `rwfw dev`, `RWFW_ENV` or `env` in the config** declares its environment or sets
+  `RWFW_SECRET_KEY`: without both it does not start. If a server ran like that, set the key, revoke the grants that are
+  open and give them again: whoever read its log could make the links of the app's own mails.
+
+### Steps of a job (R29)
+
+Nothing changes for a job without steps ([docs/JOBS.md](docs/JOBS.md#steps)).
+
+1. **Run `migrate` before serving** (`202612310001`). Until then the worker does not start.
+2. **Enqueue the first job with steps** once every worker runs the new version: an older one would run its steps again.
+3. **A job that already exists and gains steps** takes a new name, and the old type stays until its last one ends.
+4. **An app with its own copy of `rwfw/queues/show`** adds the list `steps` to see them there.
+5. **`rwfw agents sync`** updates the skill `rwfw-jobs`.
+
 ## 0.1.0-alpha.39 → 0.1.0-alpha.40
 
 - **The hours in the bell** follow `schedule.timezone` when the app has one, and `notifications.timezone` before it. They

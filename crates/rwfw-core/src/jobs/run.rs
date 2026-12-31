@@ -16,6 +16,7 @@ use super::context::{Blocking, CancelReason, ContextParts, JobContext, Stop};
 use super::driver::{self, Back, BackDone, Claimed, Fence, dispatch};
 use super::group::{self, End, Ended};
 use super::registry::JobFuture;
+use super::steps::{Mark, Steps};
 use super::{
     DEAD_HOOK, DeadReason, ErrorKind, Failure, JobError, JobId, JobOptions, Jobs, QueueError,
     TARGET, backoff, clean_error, human,
@@ -573,6 +574,13 @@ impl Runner {
             control: self.control.clone(),
             chain: claimed.chain.as_ref().and_then(group::ChainInfo::of),
             batch: claimed.batch.clone(),
+            worker: self.worker_id.clone(),
+            steps: Steps::new(
+                claimed.steps.as_ref(),
+                plan.options,
+                plan.name == DEAD_HOOK,
+                self.jobs().config().max_args_bytes,
+            ),
             deadline: std::time::Instant::now() + timeout,
             state: self.state.clone(),
             db: db.clone(),
@@ -608,11 +616,31 @@ impl Runner {
             return Settled::Abandoned;
         }
         let held_past_deadline = self.hold(&plan, timeout_at, &blocking).await;
-        if let Ran::Returned(Ok(())) = ran {
+        // What the steps decided inside the run stands over what the run returned (R29).
+        let mark = probe.steps().finish();
+        // A step was recorded: the row's counts started again, and this attempt is the first. With
+        // the answer to its commit lost it may have been: that is worth one attempt past the last,
+        // and no more, before the job dies for it.
+        let maybe = probe.steps().unsure() && claimed.attempt.max(1) as u32 <= max_attempts;
+        let fresh = (probe.steps().progressed() || maybe).then(|| claimed.after_a_step());
+        let plan = Plan {
+            claimed: fresh.as_ref().unwrap_or(claimed),
+            ..plan
+        };
+        let claimed = plan.claimed;
+        if mark.is_none()
+            && let Ran::Returned(Ok(())) = ran
+        {
             return self.complete(&plan, &db).await;
         }
         rollback(&db).await;
         let shutdown = stop.reason() == Some(CancelReason::Shutdown) || held_past_deadline;
+        if let Some(mark) = mark
+            && let Some(transition) =
+                self.marked(&plan, mark, &ran, &stop, shutdown, held_past_deadline)
+        {
+            return self.write(claimed, transition).await;
+        }
         // A refusal of a budget or a rate limit in the error's chain is a wait.
         let ran = match ran {
             Ran::Returned(Err(JobError {
@@ -705,6 +733,65 @@ impl Runner {
             Ran::Returned(Ok(())) | Ran::Abandoned => unreachable!("handled above"),
         };
         self.write(claimed, transition).await
+    }
+
+    /// The transition of what the steps decided inside the run, or `None` when what the run gave
+    /// says it better: the shutdown aborted it, or it failed with a reason of its own after it left
+    /// a step halfway.
+    fn marked(
+        &self,
+        plan: &Plan<'_>,
+        mark: Mark,
+        ran: &Ran,
+        stop: &Stop,
+        shutdown: bool,
+        held_past_deadline: bool,
+    ) -> Option<Transition> {
+        let claimed = plan.claimed;
+        if matches!(ran, Ran::Aborted | Ran::Abandoned) {
+            return None;
+        }
+        // A blocking closure of the job still runs: nobody else takes the row before the lease ends.
+        if held_past_deadline {
+            return Some(self.release(claimed, true));
+        }
+        match mark {
+            Mark::Sleep(until) => {
+                let now = self.now().unwrap_or_else(chrono::Utc::now);
+                let wait = (until - now)
+                    .to_std()
+                    .unwrap_or(Duration::ZERO)
+                    .min(super::MAX_DELAY);
+                tracing::debug!(target: TARGET, "job #{} sleeps until {until}", claimed.id);
+                let mut transition = back_later(wait, Settled::Waiting, false, None);
+                if let Transition::Back { back, .. } = &mut transition {
+                    back.sleep = true;
+                }
+                Some(transition)
+            }
+            Mark::Refused(why) => Some(Transition::Dead {
+                reason: DeadReason::Fatal.as_str(),
+                error: clean_error(&why),
+                hook: plan.hook,
+            }),
+            Mark::Stopped if stop.reason() == Some(CancelReason::CancelRequested) => {
+                Some(Transition::Cancel {
+                    reason: "cancel requested".to_string(),
+                })
+            }
+            Mark::Stopped if stop.reason() == Some(CancelReason::Shutdown) => {
+                Some(self.release(claimed, false))
+            }
+            // Another attempt has the row: the fence refuses this write, and says so in the log.
+            Mark::Stopped | Mark::Lost => Some(self.given_back(claimed, false)),
+            Mark::Failed(why) => match ran {
+                Ran::Returned(Ok(())) if shutdown => Some(self.release(claimed, false)),
+                Ran::Returned(Ok(())) => {
+                    Some(self.retry_or_dead(claimed, plan.options, None, why, plan.hook))
+                }
+                _ => None,
+            },
+        }
     }
 
     /// Run the job's future in a task of its own, within the app's clock, with its timeout and
@@ -1026,6 +1113,7 @@ impl Runner {
                 wait: false,
                 release: false,
                 decode_failure: false,
+                sleep: false,
             },
             settled: Settled::Retrying,
             due: Some(delay),
@@ -1035,12 +1123,17 @@ impl Runner {
     /// Give the job back: `available` now, or, while a blocking closure still runs, `scheduled`
     /// after the lease. No attempt is spent until `max_releases`.
     fn release(&self, claimed: &Claimed, after_lease: bool) -> Transition {
-        let config = self.jobs().config();
-        let give_back = (claimed.releases as u32) < config.max_releases;
         self.released
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(claimed.id);
+        self.given_back(claimed, after_lease)
+    }
+
+    /// [`release`](Self::release), without counting the job among those the shutdown gave back.
+    fn given_back(&self, claimed: &Claimed, after_lease: bool) -> Transition {
+        let config = self.jobs().config();
+        let give_back = (claimed.releases as u32) < config.max_releases;
         Transition::Back {
             back: Back {
                 available: !after_lease,
@@ -1054,6 +1147,7 @@ impl Runner {
                 wait: false,
                 release: true,
                 decode_failure: false,
+                sleep: false,
             },
             settled: Settled::Released,
             due: None,
@@ -1333,6 +1427,7 @@ fn back_later(
             wait: false,
             release: false,
             decode_failure: false,
+            sleep: false,
         },
         settled,
         due: Some(wait),

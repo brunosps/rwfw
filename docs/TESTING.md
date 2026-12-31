@@ -948,6 +948,16 @@ async fn a_failing_receipt_retries_then_dies(app: TestApp) {
   (`start_worker()` twice), of `cancel_batch_in` with members ending at the same time, and of the `DELETE` of
   `completed_hours = 0` that still counts, runs only when `RWFW_TEST_DATABASE_URL` is set. On SQLite the
   request's connection commits each command, so those cases do not exist there.
+- **Steps** ([JOBS.md](JOBS.md#steps)). `jobs.steps(id)` gives the names a job recorded, in order. A `sleep_until` ends the
+  attempt, which counts as one that waits: `run_due()`, then `app.travel(..)` past the date, then `run_due()` again.
+
+  ```rust
+  jobs.run_due().await.assert_ran(1);                          // provision, welcome, and it sleeps
+  assert_eq!(jobs.steps(id).await, ["provision", "welcome", "trial-end"]);
+  app.travel(chrono::Duration::days(15));
+  jobs.run_due().await.assert_all_completed();                 // close
+  ```
+
 - **The transaction**, as in the worker. On Postgres each job runs in its transaction: what it writes
   through `ctx.db()` commits with its completion and goes back when it fails, `ctx.db().commit()` ends it
   early, and the scope's settings are in it (`rwfw.tenant_id`, `rwfw.user_id`, the role of an unscoped

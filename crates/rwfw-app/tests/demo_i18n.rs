@@ -67,7 +67,7 @@ async fn the_pages_of_the_demo_are_in_portuguese(app: TestApp) {
         ("/demo/lazy/stats", "depois de uma consulta lenta."),
         ("/demo/lazy/below", "Carregado quando apareceu na tela"),
         ("/demo/poll", "Começar uma exportação"),
-        ("/demo/batch", "Cadeias e lotes"),
+        ("/demo/batch", "Cadeias, lotes e passos"),
         ("/demo/devices", "Nenhum dispositivo ainda."),
         ("/demo/files", "O storage está desligado"),
         ("/blog/posts", "Os posts são públicos."),

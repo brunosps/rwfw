@@ -34,6 +34,7 @@ pub(crate) mod maintenance;
 pub(crate) mod panel;
 pub(crate) mod registry;
 pub(crate) mod run;
+pub(crate) mod steps;
 pub(crate) mod watch;
 pub(crate) mod worker;
 
@@ -56,6 +57,7 @@ pub use group::{Batch, BatchEnqueued, Chain, ChainInfo};
 pub use registry::JobRegistration;
 /// `#[job(name = "..", ..)]` on an `impl Job for T` block: see [`Job`].
 pub use rwfw_macros::job;
+pub use steps::JobStep;
 
 /// The names of the jobs that are on in the app of `config` (their `when`): what
 /// `rwfw_tauri::desktop::attach` refuses.
