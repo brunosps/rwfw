@@ -203,6 +203,7 @@ async fn reap_one(
         wait: false,
         release: false,
         decode_failure: false,
+        sleep: false,
     };
     let count = row.batch.is_some();
     match dispatch!(conn, back(conn, fence, &back, count, now))? {

@@ -84,7 +84,7 @@ impl Worker {
         }
         if !dispatch!(&db, batches_exist(&db)).map_err(anyhow::Error::from)? {
             anyhow::bail!(
-                "the rwfw_job_batches table, or the chain or trace columns of rwfw_jobs, are missing \
+                "the rwfw_job_batches table, or the chain, trace or steps columns of rwfw_jobs, are missing \
                  (rwfw_jobs is older than this rwfw): run the app's `migrate` command"
             );
         }

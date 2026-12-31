@@ -4,6 +4,27 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.41 (2026-12-31)
+
+### Added
+
+- A job in steps ([docs/JOBS.md](docs/JOBS.md#steps)): `ctx.step(name, work)` records what each step gave, and an attempt
+  after a crash or a failure goes on from the first one that is not recorded. `ctx.sleep_until(name, at)` waits until a
+  date without a slot or an attempt. (R29)
+- The recorded steps, without their values, in `rwfw jobs show`, in the page of a job in the panel, in
+  `JobDetails::steps()` and, for tests, in `app.jobs().steps(id)`. (R29)
+- A migration of RWFW, `202612310001`: the column `steps` of `rwfw_jobs`. (R29)
+
+### Changed
+
+- The worker does not start without the column `steps` of `rwfw_jobs`. (R29)
+
+### Fixed
+
+- `auth.guests` without `RWFW_SECRET_KEY` was refused only when the app said its environment, and a server without
+  `RWFW_ENV` counts as development. The links of the app's own mails were then made from two numbers that are in the log.
+  The boot now asks for the key unless development or test is declared, as the second factor already did.
+
 ## 0.1.0-alpha.40 (2026-12-29)
 
 ### Added

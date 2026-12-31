@@ -331,6 +331,7 @@ impl AuthConfig {
             );
         }
         // `guests::link` makes its token from the secret: without one, whoever reads the log could.
+        // A server that does not say its environment is refused by `guests::check_key`, at the boot.
         if auth.guests
             && config.secret_key().is_none()
             && !matches!(config.env().as_str(), "development" | "test")

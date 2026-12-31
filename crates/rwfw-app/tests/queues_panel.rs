@@ -49,6 +49,21 @@ impl Job for Secret {
     }
 }
 
+/// Records a step and a sleep in the past, then dies.
+#[derive(Debug, Serialize, Deserialize)]
+struct Stepped {}
+
+#[job(name = "panel.stepped")]
+impl Job for Stepped {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        ctx.step("provision", async { Ok("hunter2".to_string()) })
+            .await?;
+        ctx.sleep_until("cooling", chrono::DateTime::UNIX_EPOCH)
+            .await?;
+        Err(JobError::fatal(anyhow::anyhow!("refused")))
+    }
+}
+
 /// One at a time for each account.
 #[derive(Debug, Serialize, Deserialize)]
 struct Sync {
@@ -257,6 +272,26 @@ async fn a_sensitive_job_hides_its_data(app: TestApp) {
     app.get(&page_of(id))
         .await
         .assert_select_text("[role=alert]", "The data of this job is gone");
+}
+
+/// R29: the names and the times of the steps, never what they gave.
+#[rwfw_macros::test(app = on)]
+async fn the_page_of_a_job_lists_its_steps(app: TestApp) {
+    app.sign_in_admin().await;
+    let id = dies(&app, Stepped {}).await;
+    let page = app.get(&page_of(id)).await.assert_dont_see("hunter2");
+    let steps: Vec<String> = page
+        .select(".rwfw-queues ol li")
+        .iter()
+        .map(|node| node.text().trim().to_string())
+        .collect();
+    assert_eq!(steps.len(), 2, "{steps:?}");
+    assert!(steps[0].starts_with("provision: "), "{steps:?}");
+    assert!(steps[1].starts_with("cooling: waits until "), "{steps:?}");
+    let without = dies(&app, Broken { order: 1 }).await;
+    app.get(&page_of(without))
+        .await
+        .assert_dont_select(".rwfw-queues ol");
 }
 
 #[rwfw_macros::test(app = on)]

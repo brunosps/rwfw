@@ -26,7 +26,7 @@ use sea_orm::DatabaseBackend;
 use tracing::Instrument as _;
 
 pub use config::TraceConfig;
-pub(crate) use record::{Keep, Record};
+pub(crate) use record::{Keep, OWN, Record};
 pub use record::{Trace, current};
 
 use crate::authz::Logged;
@@ -492,6 +492,36 @@ mod tests {
             .await;
         assert_eq!(current(), None);
         assert_eq!(for_row(), None);
+    }
+
+    /// The record of a step runs once for each step of a job: it counts, and it is not the app
+    /// repeating itself.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_statement_of_the_framework_counts_and_is_never_a_repeated_one() {
+        use sea_orm::ConnectionTrait as _;
+
+        let db = record::watch(sea_orm::Database::connect("sqlite::memory:").await.unwrap());
+        let keep = Keep {
+            groups: true,
+            queries: true,
+        };
+        let record = Arc::new(Record::new(None, true, keep, false));
+        let run = async {
+            // rwfw: raw sql: two constants of the test.
+            for sql in [format!("{OWN} SELECT 1"), "SELECT 2".to_string()] {
+                for _ in 0..5 {
+                    let sql = sea_orm::Statement::from_string(db.get_database_backend(), &sql);
+                    db.query_one(sql).await.unwrap();
+                }
+            }
+        };
+        record.clone().scope(run).await;
+        assert_eq!(record.total().0, 10);
+        assert_eq!(record.take_queries().len(), 10);
+        let groups = record.groups();
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        assert_eq!(groups[0].count, REPEATED);
     }
 
     /// `rwfw dev`: the header on each answer, and the warning once for each route and statement.

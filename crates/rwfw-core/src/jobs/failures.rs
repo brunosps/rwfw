@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, TransactionTrait};
 
 use super::driver::{self, INFO_COLUMNS, dispatch, info_from};
+use super::steps::{self, JobStep};
 use super::{JobId, JobInfo, JobState, Jobs, QueueError};
 use crate::sql::{get_time, sql};
 
@@ -73,6 +74,7 @@ pub struct JobDetails {
     args: Option<serde_json::Value>,
     sensitive: bool,
     attempted_at: Option<DateTime<Utc>>,
+    steps: Vec<JobStep>,
 }
 
 impl JobDetails {
@@ -90,6 +92,11 @@ impl JobDetails {
     /// When its last attempt started.
     pub fn attempted_at(&self) -> Option<DateTime<Utc>> {
         self.attempted_at
+    }
+    /// The steps it recorded (`ctx.step`, `ctx.sleep_until`), in order, without their values: a
+    /// retry goes on after them.
+    pub fn steps(&self) -> &[JobStep] {
+        &self.steps
     }
 }
 
@@ -175,7 +182,7 @@ impl Jobs {
         let db = self.db();
         let (id, table) = (id.get(), table(db));
         let row = sql!(
-            "SELECT {INFO_COLUMNS:raw}, args, sensitive, attempted_at \
+            "SELECT {INFO_COLUMNS:raw}, args, sensitive, attempted_at, steps \
              FROM {table:raw} WHERE id = {id}"
         )
         .optional(db)
@@ -191,6 +198,7 @@ impl Jobs {
             args,
             sensitive,
             attempted_at: get_time(&row, "attempted_at")?,
+            steps: steps::told(driver::get_json(&row, "steps")?.as_ref()),
         }))
     }
 

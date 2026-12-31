@@ -1,10 +1,12 @@
-//! `/demo/batch`, the example of the "Chains" and "Batches" of `docs/JOBS.md`: two buttons. One
-//! starts a chain of three steps, each of which sleeps a little and writes its name; the other
-//! starts a batch of 50 short jobs with a `then`, a `catch` and a `finally`. Each job writes its
-//! line in `demo_batch_log` and then publishes on `demo.batches.{id}`, and the page, which
-//! listens with `<x-stream>`, counts the log again: total, pending, completed and failed. The
-//! message is a hint, not a fact: the log is. The write goes through `state.db`, which commits
-//! at once, so it is there before the message (as in `export.rs`).
+//! `/demo/batch`, the example of the "Chains", "Batches" and "Steps" of `docs/JOBS.md`: three
+//! buttons. One starts a chain of three steps, each of which sleeps a little and writes its name;
+//! another starts a batch of 50 short jobs with a `then`, a `catch` and a `finally`; the last one
+//! starts one job in three steps ([`Stepped`]), which gives its slot back after the first one.
+//! Each job writes its line in `demo_batch_log` and then publishes on `demo.batches.{id}`, and the
+//! page, which listens with `<x-stream>`, counts the log again: total, pending, completed and
+//! failed. The message is a hint, not a fact: the log is. A chain or a batch writes through
+//! `state.db`, which commits at once, so the line is there before the message (as in
+//! `export.rs`). A step writes through `ctx.db()`, and the message goes out after the step.
 //!
 //! The core's own counters are in `rwfw_job_batches`; `rwfw jobs batch <id>`, which the page
 //! prints, shows them.
@@ -25,6 +27,7 @@ use rwfw_core::scope::ScopedDb;
 use rwfw_core::sql::{Sql, sql};
 use rwfw_core::view::View;
 use rwfw_macros::route;
+use sea_orm::ConnectionTrait;
 use serde::{Deserialize, Serialize};
 
 rwfw_core::feature! {
@@ -37,10 +40,12 @@ const ITEMS: u32 = 50;
 /// What a step of the chain, and a member of the batch, sleep when the form says nothing.
 const STEP_MS: u64 = 700;
 const ITEM_MS: u64 = 60;
+/// How long [`Stepped`] waits after its first step when the form says nothing.
+const WAIT_MS: u64 = 1_500;
 
-/// The line a job writes in the log, and the hint on the run's channel.
-async fn record(
-    ctx: &JobContext,
+/// The line a job writes in the log, through `db`.
+async fn write(
+    db: &impl ConnectionTrait,
     run: i64,
     kind: &str,
     label: &str,
@@ -51,8 +56,13 @@ async fn record(
         "INSERT INTO demo_batch_log (run, kind, label, outcome, created_at) \
          VALUES ({run}, {kind}, {label}, {outcome}, {now})"
     )
-    .execute(&ctx.state().db)
+    .execute(db)
     .await?;
+    Ok(())
+}
+
+/// The hint on the run's channel.
+async fn hint(ctx: &JobContext, run: i64, kind: &str) -> Result<(), JobError> {
     let id = run;
     let channel = rwfw_core::channel!("demo.batches.{id}", id)?;
     ctx.state()
@@ -60,6 +70,18 @@ async fn record(
         .publish(Message::new(channel, kind.to_string()))
         .await?;
     Ok(())
+}
+
+/// The line, committed at once, and then the hint.
+async fn record(
+    ctx: &JobContext,
+    run: i64,
+    kind: &str,
+    label: &str,
+    outcome: &str,
+) -> Result<(), JobError> {
+    write(&ctx.state().db, run, kind, label, outcome).await?;
+    hint(ctx, run, kind).await
 }
 
 async fn nap(ctx: &JobContext, ms: u64) -> Result<(), JobError> {
@@ -135,6 +157,36 @@ impl Job for Callback {
     }
 }
 
+/// One job in three steps, with a wait after the first. A step that was recorded does not run
+/// again, in any later attempt; what is outside a step does, so the hint may go out twice.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Stepped {
+    pub run: i64,
+    pub wait_ms: u64,
+}
+
+impl Stepped {
+    /// The step `label`: its line commits with its record on Postgres. The hint goes after it.
+    async fn line(&self, ctx: &JobContext, label: &str) -> Result<(), JobError> {
+        ctx.step(label, write(ctx.db(), self.run, "step", label, "ok"))
+            .await?;
+        hint(ctx, self.run, "step").await
+    }
+}
+
+#[job(name = "demo.stepped")]
+impl Job for Stepped {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        self.line(&ctx, "provision").await?;
+        let wait = chrono::Duration::milliseconds(i64::try_from(self.wait_ms).unwrap_or(0));
+        // The first time recorded stays: it does not move when `run` starts again.
+        ctx.sleep_until("cooling", ctx.state().clock.now() + wait)
+            .await?;
+        self.line(&ctx, "mailboxes").await?;
+        self.line(&ctx, "welcome").await
+    }
+}
+
 fn callback(run: i64, which: &str) -> Callback {
     Callback {
         run,
@@ -144,7 +196,7 @@ fn callback(run: i64, which: &str) -> Callback {
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Params {
-    /// How long each job sleeps, in milliseconds.
+    /// How long each job sleeps, or how long [`Stepped`] waits, in milliseconds.
     pub ms: Option<u64>,
     /// A checkbox: the batch's third member dies on purpose.
     pub fail: Option<String>,
@@ -223,12 +275,24 @@ pub async fn run(
     Ok(Redirect::to(&route!("/demo/batch", run = run)))
 }
 
+/// `POST /demo/batch/steps`: one job in three steps, in one transaction with the run's row.
+pub async fn steps(
+    State(state): State<AppState>,
+    db: ScopedDb,
+    Form(params): Form<Params>,
+) -> Result<Redirect, AppError> {
+    let wait_ms = params.ms.unwrap_or(WAIT_MS).min(5_000);
+    let run = new_run(&db, "steps", 3).await?;
+    state.jobs.enqueue_in(&db, Stepped { run, wait_ms }).await?;
+    Ok(Redirect::to(&route!("/demo/batch", run = run)))
+}
+
 #[derive(Deserialize)]
 pub struct RunQuery {
     run: Option<i64>,
 }
 
-/// `GET /demo/batch`: the two buttons, and the run in `?run=` with its counters.
+/// `GET /demo/batch`: the three buttons, and the run in `?run=` with its counters.
 pub async fn show(
     State(state): State<AppState>,
     v: View,
@@ -266,7 +330,7 @@ pub async fn show(
         }
     }
     let ended = callbacks.iter().any(|which| which == "finally")
-        || (kind == "chain" && (steps.len() as i64 >= total || !callbacks.is_empty()));
+        || (kind != "batch" && (steps.len() as i64 >= total || !callbacks.is_empty()));
     Ok(v.render(
         "demo/batch",
         serde_json::json!({

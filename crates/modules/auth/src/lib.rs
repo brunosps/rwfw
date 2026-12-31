@@ -92,10 +92,11 @@ impl Module for AuthModule {
         commands::commands()
     }
 
-    /// The key of the authenticators; what `auth.org_sso` needs; and, in the process that runs the worker, with the confirmation
-    /// on: how many accounts it leaves out.
+    /// The keys of the authenticators and of the guests' links; what `auth.org_sso` needs; and, in
+    /// the process that runs the worker, with the confirmation on: how many accounts it leaves out.
     async fn boot(&self, state: &AppState) -> anyhow::Result<()> {
         second_factor::check_key(state)?;
+        guests::check_key(state)?;
         org_sso::check(state).await?;
         commands::warn_unconfirmed(state).await;
         commands::warn_unknown_roles(state).await;

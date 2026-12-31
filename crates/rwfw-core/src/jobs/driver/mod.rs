@@ -127,6 +127,8 @@ pub(crate) struct Claimed {
     pub batch: Option<String>,
     /// The trace of who enqueued it, as stored.
     pub trace: Option<String>,
+    /// What its steps recorded, as stored (R29).
+    pub steps: Option<serde_json::Value>,
 }
 
 impl Claimed {
@@ -134,6 +136,36 @@ impl Claimed {
     /// uncounted batch member.
     pub(crate) fn grouped(&self) -> bool {
         self.chain.is_some() || self.batch.is_some()
+    }
+
+    /// The job as its row is once a step recorded something (`keep_steps`): the attempt that runs
+    /// is the first of what is left, and what the runner decides by counts from there.
+    pub(crate) fn after_a_step(&self) -> Self {
+        Self {
+            attempt: 1,
+            snoozes: 0,
+            releases: 0,
+            decode_failures: 0,
+            expires_at: None,
+            ..self.clone()
+        }
+    }
+}
+
+/// The row of a running job, as the write of a step found it (R29).
+pub(crate) struct Owned {
+    /// A cancel was asked.
+    pub cancel: bool,
+    /// The job has a savepoint open around the step (`ctx.db().begin()`).
+    pub nested: bool,
+}
+
+impl Owned {
+    fn read(row: &QueryResult) -> Result<Self, DbErr> {
+        Ok(Self {
+            cancel: get_bool(row, "cancel")?,
+            nested: get_bool(row, "nested")?,
+        })
     }
 }
 
@@ -168,6 +200,8 @@ pub(crate) struct Back {
     pub wait: bool,
     pub release: bool,
     pub decode_failure: bool,
+    /// The wait of a `ctx.sleep_until` (R29): attempts at 0 and no error, since nothing failed.
+    pub sleep: bool,
 }
 
 impl Back {
@@ -182,6 +216,7 @@ impl Back {
             && !self.wait
             && !self.release
             && !self.decode_failure
+            && !self.sleep
             && !self.lost
             && self.after_lease_secs.is_none()
             && self.floor_after_lease_secs.is_none()
@@ -560,6 +595,7 @@ pub(crate) fn claimed_from(row: &QueryResult) -> Result<Claimed, DbErr> {
         chain: get_json(row, "chain")?,
         batch: row.try_get("", "batch_id")?,
         trace: row.try_get("", "trace")?,
+        steps: get_json(row, "steps")?,
     })
 }
 

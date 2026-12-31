@@ -363,6 +363,18 @@ pub fn core_migrations() -> Vec<Migration> {
         .down_sqlite(include_str!(
             "../migrations/202612280002_create_rwfw_features.down.sqlite.sql"
         )),
+        Migration::with_sqlite(
+            "202612310001",
+            "add_steps_to_rwfw_jobs",
+            include_str!("../migrations/202612310001_add_steps_to_rwfw_jobs.sql"),
+            include_str!("../migrations/202612310001_add_steps_to_rwfw_jobs.sqlite.sql"),
+        )
+        .down(include_str!(
+            "../migrations/202612310001_add_steps_to_rwfw_jobs.down.sql"
+        ))
+        .down_sqlite(include_str!(
+            "../migrations/202612310001_add_steps_to_rwfw_jobs.down.sqlite.sql"
+        )),
     ]
 }
 

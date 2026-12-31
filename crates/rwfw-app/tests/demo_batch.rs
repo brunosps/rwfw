@@ -1,7 +1,9 @@
-//! R28's dogfood: `/demo/batch`, a chain of three steps and a batch of 50 jobs with `then`,
-//! `catch` and `finally`. Each job writes its line and publishes on `demo.batches.{id}`, and the
-//! page counts the log again. SQLite by default; Postgres with `RWFW_TEST_DATABASE_URL`.
+//! R28's and R29's dogfood: `/demo/batch`, a chain of three steps, a batch of 50 jobs with
+//! `then`, `catch` and `finally`, and one job in three steps. Each job writes its line and
+//! publishes on `demo.batches.{id}`, and the page counts the log again. SQLite by default;
+//! Postgres with `RWFW_TEST_DATABASE_URL`.
 
+use rwfw_core::jobs::JobId;
 use rwfw_core::sql::sql;
 use rwfw_core::testing::{TestApp, TestResponse};
 
@@ -48,12 +50,13 @@ async fn log(app: &TestApp, run: i64) -> Vec<String> {
 }
 
 #[rwfw_macros::test]
-async fn the_page_has_the_two_buttons(app: TestApp) {
+async fn the_page_has_the_three_buttons(app: TestApp) {
     app.get("/demo/batch")
         .await
         .assert_ok()
         .assert_select_text("#run-chain button", "Run a chain")
         .assert_select_text("#run-batch button", "Run a batch")
+        .assert_select_text("#run-steps button", "Run a job in steps")
         .assert_dont_select("#batch-counters");
     app.get("/demo/batch?run=424242").await.assert_status(404);
 }
@@ -83,6 +86,58 @@ async fn a_chain_runs_its_steps_in_order_and_the_page_follows(app: TestApp) {
         ["provision", "mailboxes", "welcome"]
     );
     page.assert_select_text("#batch-callbacks", "no callback yet");
+}
+
+/// The job's state, as its row has it.
+async fn state_of(app: &TestApp, job: i64) -> String {
+    sql!("SELECT state FROM rwfw_jobs WHERE id = {job}")
+        .one(app.db())
+        .await
+        .unwrap()
+        .try_get("", "state")
+        .unwrap()
+}
+
+#[rwfw_macros::test]
+async fn a_job_in_steps_waits_after_the_first_and_runs_each_step_once(app: TestApp) {
+    app.freeze();
+    let (run, location) = start(&app, "/demo/batch/steps", &[("ms", "5000")]).await;
+    let job: i64 = sql!("SELECT id FROM rwfw_jobs WHERE name = 'demo.stepped'")
+        .one(app.db())
+        .await
+        .unwrap()
+        .try_get("", "id")
+        .unwrap();
+
+    app.jobs().run_due().await.assert_ran(1);
+    assert_eq!(log(&app, run).await, ["step:provision:ok"]);
+    assert_eq!(state_of(&app, job).await, "scheduled");
+    app.jobs().run_due().await.assert_ran(0);
+    let page = app.get(&location).await.assert_ok();
+    let page = page.assert_select_text("#batch-status", "running");
+    assert_eq!(texts(&page, "#chain-steps li"), ["provision"]);
+
+    app.travel(chrono::Duration::seconds(6));
+    app.jobs()
+        .run_due()
+        .await
+        .assert_ran(1)
+        .assert_all_completed();
+    assert_eq!(
+        log(&app, run).await,
+        ["step:provision:ok", "step:mailboxes:ok", "step:welcome:ok"]
+    );
+    assert_eq!(
+        app.jobs().steps(JobId(job)).await,
+        ["provision", "cooling", "mailboxes", "welcome"]
+    );
+    let page = app.get(&location).await.assert_ok();
+    let page = page.assert_select_text("#batch-status", "ended");
+    assert_eq!(
+        texts(&page, "#chain-steps li"),
+        ["provision", "mailboxes", "welcome"]
+    );
+    page.assert_dont_select("#batch-callbacks");
 }
 
 #[rwfw_macros::test]

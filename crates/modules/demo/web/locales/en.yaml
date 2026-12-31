@@ -3,19 +3,23 @@
 demo:
 
   batch:
-    title: "Chains and batches"
+    title: "Chains, batches and steps"
     intro: |-
       A chain is one job after the other: the next is born when the one before ends well, and the
             <code>catch</code> goes out if one dies. A batch is many jobs at once, counted, with a
             <code>then</code> when all completed, a <code>catch</code> at the first death and a
-            <code>finally</code> at the end. Each job writes its line and publishes on
+            <code>finally</code> at the end. A job in steps records each one, waits without holding a
+            worker, and goes on from where it was. Each job writes its line and publishes on
             <code>demo.batches.{{id}</code>; this page listens with <code>&lt;x-stream&gt;</code> and counts again.
     run_chain: "Run a chain"
     chain_hint: "three steps and a <code>catch</code>"
     run_batch: "Run a batch"
     make_fail: "make one fail"
+    run_steps: "Run a job in steps"
+    steps_hint: "one job in three steps, with a wait after the first"
     heading_batch: "Run #{id}, a batch:"
     heading_chain: "Run #{id}, a chain:"
+    heading_steps: "Run #{id}, a job in steps:"
     ended: "ended"
     running: "running"
     total: "total <strong id=\"batch-total\">{n}</strong>"

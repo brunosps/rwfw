@@ -151,12 +151,12 @@ async fn a_migration_without_a_down_stops_the_whole_rollback(app: TestApp) {
     let db = app.db();
     three_batches(db).await;
 
-    // Nineteen steps reach the framework's flash table, which has no down, past the features, the
-    // trace of the jobs, the API tokens, the grants, the memberships, the columns of the shown
+    // Twenty steps reach the framework's flash table, which has no down, past the steps of the
+    // jobs, the features, the trace of the jobs, the API tokens, the grants, the memberships, the columns of the shown
     // flash, the chains and batches, the storage, the notifications, the presence, the mail
     // ledger, the cache and limits, the schedules, the job tables and the functions of the tenant
     // scope, which have one.
-    let error = migration::rollback(db, &all(), Rollback::Steps(19))
+    let error = migration::rollback(db, &all(), Rollback::Steps(20))
         .await
         .unwrap_err()
         .to_string();
@@ -366,6 +366,7 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
             "rwfw:202612260001 create_rwfw_api_tokens",
             "rwfw:202612280001 add_trace_to_rwfw_jobs",
             "rwfw:202612280002 create_rwfw_features",
+            "rwfw:202612310001 add_steps_to_rwfw_jobs",
             "a:1 create_mg_a1"
         ]
     );
@@ -406,6 +407,7 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
             ("rwfw", Some(2)),
             ("rwfw", Some(2)),
             ("rwfw", Some(2)),
+            ("rwfw", Some(2)),
             ("a", Some(2))
         ],
         "{backend:?}"
@@ -419,6 +421,7 @@ async fn an_old_ledger_gets_the_new_columns(app: TestApp) {
         names(plan.migrations()),
         [
             "a:1 create_mg_a1",
+            "rwfw:202612310001 add_steps_to_rwfw_jobs",
             "rwfw:202612280002 create_rwfw_features",
             "rwfw:202612280001 add_trace_to_rwfw_jobs",
             "rwfw:202612260001 create_rwfw_api_tokens",
@@ -451,7 +454,7 @@ async fn status_only_reads(app: TestApp) {
             .iter()
             .all(|status| status.state == MigrationState::Pending)
     );
-    assert_eq!(statuses.len(), 19);
+    assert_eq!(statuses.len(), 20);
     assert!(
         statuses
             .iter()

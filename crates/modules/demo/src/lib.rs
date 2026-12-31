@@ -100,6 +100,7 @@ impl Module for DemoModule {
             .route(declare("/batch"), axum::routing::get(batch::show))
             .route(declare("/batch/chain"), axum::routing::post(batch::chain))
             .route(declare("/batch/run"), axum::routing::post(batch::run))
+            .route(declare("/batch/steps"), axum::routing::post(batch::steps))
             .route(
                 declare("/notifications"),
                 axum::routing::get(preferences::show).post(preferences::set),

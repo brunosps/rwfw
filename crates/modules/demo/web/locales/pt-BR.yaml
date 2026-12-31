@@ -2,14 +2,17 @@
 demo:
 
   batch:
-    title: "Cadeias e lotes"
-    intro: "Uma cadeia é um job depois do outro: o próximo nasce quando o anterior termina bem, e o <code>catch</code> sai se algum morrer. Um lote são muitos jobs de uma vez, contados, com um <code>then</code> quando todos terminam, um <code>catch</code> na primeira morte e um <code>finally</code> no fim. Cada job grava a sua linha e publica em <code>demo.batches.{{id}</code>; esta página escuta com <code>&lt;x-stream&gt;</code> e conta de novo."
+    title: "Cadeias, lotes e passos"
+    intro: "Uma cadeia é um job depois do outro: o próximo nasce quando o anterior termina bem, e o <code>catch</code> sai se algum morrer. Um lote são muitos jobs de uma vez, contados, com um <code>then</code> quando todos terminam, um <code>catch</code> na primeira morte e um <code>finally</code> no fim. Uma tarefa em passos grava cada um, espera sem ocupar um worker e continua de onde parou. Cada job grava a sua linha e publica em <code>demo.batches.{{id}</code>; esta página escuta com <code>&lt;x-stream&gt;</code> e conta de novo."
     run_chain: "Rodar uma cadeia"
     chain_hint: "três passos e um <code>catch</code>"
     run_batch: "Rodar um lote"
     make_fail: "fazer um falhar"
+    run_steps: "Rodar uma tarefa em passos"
+    steps_hint: "uma tarefa em três passos, com uma espera depois do primeiro"
     heading_batch: "Execução nº {id}, um lote:"
     heading_chain: "Execução nº {id}, uma cadeia:"
+    heading_steps: "Execução nº {id}, uma tarefa em passos:"
     ended: "encerrada"
     running: "em andamento"
     total: "total <strong id=\"batch-total\">{n}</strong>"

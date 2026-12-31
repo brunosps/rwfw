@@ -282,6 +282,11 @@ async fn show(
         "attempted": job.attempted_at().map(at),
         // Not `sensitive`, which the layout gets as true on a page that no cache keeps.
         "args_hidden": job.is_sensitive(),
+        "steps": job.steps().iter().map(|step| json!({
+            "name": step.name(),
+            "at": at(step.at()),
+            "until": step.until().map(at),
+        })).collect::<Vec<_>>(),
         "args": job.args().map(|args| format!("{args:#}")),
         "home_url": PAGE,
         "retry_url": (over && user.can(RETRY)).then(|| format!("{PAGE}/{}/retry", info.id())),

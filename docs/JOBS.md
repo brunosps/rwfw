@@ -204,9 +204,10 @@ the first job:
 | past `timeout` | an error, retried; the future is dropped |
 
 **`ctx.db()`** is a `ScopedDb` with the job's scope. What the job writes through it commits with the job's
-completion, so a job that fails leaves nothing behind. A call to another system is not part of that
+completion, so a job that fails leaves nothing behind, but for the [steps](#steps) it recorded. A call to another system is not part of that
 transaction: it may happen twice. Pass `ctx.idempotency_key()` (`{name}:{id}`, the same in every attempt)
-to a provider that takes one.
+to a provider that takes one. A job that does several things in order records each with `ctx.step(..)`
+([Steps](#steps)).
 
 **`ctx`** also has `state()`, `get::<T>()`, `id()`, `name()`, `queue()`, `attempt()`, `max_attempts()`,
 `is_last_attempt()`, `enqueued_at()`, `scope()`, `cancelled()`, `is_cancelled()` and `cancel_reason()`.
@@ -453,6 +454,136 @@ The dogfood's `/demo/batch` (`crates/modules/demo/src/batch.rs`) runs a chain of
 jobs with `then`, `catch` and `finally`, and shows the counters live on the page, as
 [Progress on a live page](#progress-on-a-live-page) does.
 
+## Steps
+
+A long job that does several things in order may record each one. If the server stops or something fails, the next
+attempt goes on from the first step that is not recorded. The same job may also wait until a date, for weeks if it has
+to, without a slot, a connection or an attempt.
+
+```rust
+#[derive(Serialize, Deserialize)]
+pub struct StartTrial { pub account: i64, pub ends_at: DateTime<Utc> }
+
+#[job(name = "accounts.start_trial", queue = "provision")]
+impl Job for StartTrial {
+    async fn run(self, ctx: JobContext) -> Result<(), JobError> {
+        let site: String = ctx.step("provision", async {
+            let site = ctx.get::<Hosting>()?.create(self.account, &ctx.idempotency_key()).await?;
+            keep_site(ctx.db(), self.account, &site).await?;    // on_dead reads it from there
+            Ok(site)
+        }).await?;
+
+        ctx.step("welcome", async {
+            ctx.state().jobs.enqueue_in(ctx.db(), SendWelcome { account: self.account, site }).await?;
+            Ok(())
+        }).await?;
+
+        ctx.sleep_until("trial-end", self.ends_at).await?;      // the slot is free until then
+
+        ctx.step("close", async { close_trial(ctx.db(), self.account).await }).await
+    }
+}
+```
+
+**Every attempt starts `run` from the top.** A step that is recorded does not run again: `step` returns the value it
+gave. What is outside a step runs in every attempt, the ones after a sleep included, so keep there only what may be
+repeated. A job without steps works as it always did.
+
+Three jobs that need nothing from each other's code make a [chain](#chains); many at once, a [batch](#batches). Steps are
+for one piece of work that has to pass values along, or to wait.
+
+### What a step guarantees
+
+- **On Postgres what the step writes through `ctx.db()` commits with its record.** Both stay, or neither does. A job
+  enqueued in a step goes in once. What the job wrote before a step commits when that step runs; before a step that is
+  only skipped, it stays open. That commit also lets go of a `SELECT .. FOR UPDATE` or an advisory lock taken before
+  the step: take it inside the step it protects.
+- **On SQLite each statement commits by itself.** What the step wrote stays even when the step fails, and the same writes
+  may come again in the next attempt.
+- **A call to another system may go out twice**: when the server stops, the timeout ends or the step fails between the
+  call and the record. Pass `ctx.idempotency_key()` to a provider that takes one. Inside a step it is
+  `{name}:{id}:{step}`: ask for it in the step's `async` block. Asked for before the step, it is the key of the whole job,
+  and two calls would look like one.
+- **An `Err` of the step leaves nothing of it** (on Postgres) and comes back as it is: with `?` the attempt fails, and
+  code that handles it may go on to the next step, or try the same one again. The error may also be a request to stop or
+  a record that did not go through, so what makes up for a failed step (a refund) is a step too: it does not begin when
+  the attempt already ended.
+- **`attempts` counts by step.** A recorded step makes the attempt that runs the first one again, and the counts of
+  crashes, releases, snoozes and waits start from zero. When the answer to a record is lost (the connection falls, the
+  timeout ends on the way), the last attempt is worth one more. **`timeout` is of the whole attempt.**
+- **Asked to stop, no step begins.** A cancelled job ends there. A server that shuts down gives the job back without
+  spending an attempt. The record of each step also looks for a cancel.
+
+The value of a step goes in the row as JSON, so it is `Serialize + DeserializeOwned`. Keep it small: an id, and the data
+in a table of the app. The name is `[a-z0-9_.:-]`, 1 to 100 bytes, and shows in the log and the panel. In a short loop
+the item goes in the name: `ctx.step(format!("mail:{id}"), ..)`.
+
+### Sleeping
+
+`ctx.sleep_until(name, at)` ends the attempt, and the job runs again at `at`, on any worker.
+
+- **The first time given stays.** `clock::now() + 3 days` does not move when `run` starts again. A time in the past does
+  not wait, and a time when no worker was up is served by the next one.
+- **The date does not change afterwards.** When it may (a deadline somebody may move), let the last step enqueue a job of its own
+  for that date, and cancel and enqueue that one.
+- **A sleep is not a failure.** It spends no attempt, clears the last error, and the job is not in the list of the ones
+  that fail.
+- **`expire_after` holds until the first record**, and no longer after it, also for a retry.
+- **With `unique = "active"` the job keeps its key** while it sleeps: the same job enqueued again is a `Duplicate`.
+- A schedule does not touch a job with a recorded step: the times that come meanwhile are skipped, as while it runs.
+
+### What ends the job
+
+A sleep, a request to stop and a mistake below end the attempt whatever `run` returns. Code that ignores the error of a
+`sleep_until` still sleeps, and no step after it begins.
+
+A step dropped halfway (a `tokio::time::timeout` or a `select!` around it) is a failure of the attempt: on Postgres what
+it wrote is taken back, and the job tries again.
+
+These mistakes kill the job at once, with the reason:
+
+- a name out of the rule, or the same name twice in one attempt;
+- a step or a sleep inside another, or two at the same time;
+- `ctx.db().commit()` or `rollback()` inside a step;
+- on Postgres, a `ctx.db().begin()` still open around a step or a sleep. On SQLite it holds the only connection, so the
+  whole app waits some seconds, and then the attempt fails;
+- a value that does not read back from its JSON as the same type, or that the database does not keep: `jsonb` takes no
+  `\0` in a text;
+- `unique = "pending"`, `debounce` or `throttle` on a job with steps: a newer job would change its args or cancel it
+  halfway;
+- steps over `jobs.max_args_bytes` (64 KiB) in all, names and times included. That is a few hundred steps: a long list
+  is a batch. It depends on the data, so a test may not see it.
+
+### When it dies
+
+`on_dead` undoes what has to be undone, as in any job. It does not see the steps and takes none, so a step writes in a
+table of the app what the undoing needs. A cancelled job has no `on_dead`.
+
+`rwfw jobs retry` and the button of the panel go on after the recorded steps, also when `on_dead` already undid them. A
+job that undoes checks it at the top of `run`, and stops with `JobError::cancel`.
+
+### Changing the code while jobs wait
+
+A job that sleeps for a month crosses versions of the app.
+
+- The name of a step counts, not its order. A new step runs; one that left the code is ignored; one with another name runs
+  again.
+- A value the new code does not read is an error as any other, retried. The step does not run again for it, and the error
+  names the step without the value.
+- A new field of the job takes `#[serde(default)]` ([Declaring a job](#declaring-a-job)).
+- A job that already existed and gains steps takes a new name, and the old type stays in the code until its last one ends.
+  A type that leaves the code, or whose `when` turns false, kills the ones that wait.
+- Enqueue the first job with steps once every worker runs the new version.
+
+### Seeing them
+
+`rwfw jobs show <id>` has a `steps` line and the page of a job in the panel a list: the names, when each step was recorded and,
+of a sleep, the time it waits for. The values never show. They are in the column `rwfw_jobs.steps` until the retention takes the row,
+and leave a `sensitive` job with its args.
+
+In tests, `app.jobs().steps(id)` gives the names ([TESTING.md](TESTING.md#jobs)). The third button of `/demo/batch`
+(`crates/modules/demo/src/batch.rs`) runs a job of three steps with a sleep.
+
 ## Roles, the process and the shutdown
 
 `main.rs` hands the process to `rwfw_core::process::run`:
@@ -563,7 +694,7 @@ Not a `tokio::spawn` loop in `build_app`: it would run in the `web` role and in 
 |---|---|
 | `rwfw jobs status` | per queue: the counts, the wait of the job at the head, the pause, the last worker, `drained` |
 | `rwfw jobs list [--state dead] [--queue q] [--name n] [--limit 50]` | the newest jobs, args cut and hidden when sensitive |
-| `rwfw jobs show <id>` | the whole row |
+| `rwfw jobs show <id>` | the whole row, with the names of its [steps](#steps) |
 | `rwfw jobs retry <id>.. [--no-expire]` | a dead or cancelled job back to `available` now, attempts at 0 |
 | `rwfw jobs retry --dead [--name n] [--since 2h] --limit N [--yes]` | in bulk: the count first, `--yes` to do it |
 | `rwfw jobs cancel <id>..` or `--name n [--state available]` | cancel the waiting ones, ask the running ones to stop; also how orphan names go |
@@ -585,7 +716,7 @@ false in this app become `dead(off)` at once, with a `warn` ([On by the config](
 
 With `jobs.panel: true`, `/admin/queues` shows the numbers of each queue, the jobs that died and the ones that
 failed and will run again, 50 a page, with a filter by queue and by name. The page of a job has the whole error,
-its data and, when it is dead or cancelled, the button that puts it back: one job at a time, as
+its data, the steps it recorded and, when it is dead or cancelled, the button that puts it back: one job at a time, as
 `rwfw jobs retry <id>` does. The page changes only when it is loaded again. It has no script; its style is in
 the page, so a Content-Security-Policy without `'unsafe-inline'` in `style-src` leaves it plain, and it still works.
 
@@ -751,5 +882,5 @@ jobs:
 
 The table is `public.rwfw_jobs` (with `rwfw_job_queues` and `rwfw_job_throttles`), made by the core
 migration `202612110001_create_rwfw_jobs`; its `waits` column comes with
-`202612140001_create_rwfw_cache_and_limits`. It has no row-level security: the worker claims across tenants,
+`202612140001_create_rwfw_cache_and_limits`, and `steps` with `202612310001_add_steps_to_rwfw_jobs`. It has no row-level security: the worker claims across tenants,
 and each row carries the scope it runs with.

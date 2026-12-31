@@ -8,6 +8,7 @@ use chrono::{DateTime, Utc};
 use tokio::sync::{Notify, watch};
 
 use super::group::ChainInfo;
+use super::steps::Steps;
 use super::{JobId, MissingService};
 use crate::app::AppState;
 use crate::scope::{Scope, ScopedDb};
@@ -150,6 +151,8 @@ struct Inner {
     deadline: std::time::Instant,
     chain: Option<ChainInfo>,
     batch: Option<String>,
+    worker: String,
+    steps: Steps,
     /// Set by `ctx.authz()`.
     asked_authz: AtomicBool,
 }
@@ -176,6 +179,9 @@ pub(crate) struct ContextParts {
     pub(crate) deadline: std::time::Instant,
     pub(crate) chain: Option<ChainInfo>,
     pub(crate) batch: Option<String>,
+    /// The worker of this attempt, for the fence of what its steps record.
+    pub(crate) worker: String,
+    pub(crate) steps: Steps,
 }
 
 impl JobContext {
@@ -199,6 +205,8 @@ impl JobContext {
                 deadline: parts.deadline,
                 chain: parts.chain,
                 batch: parts.batch,
+                worker: parts.worker,
+                steps: parts.steps,
                 asked_authz: AtomicBool::new(false),
             }),
         }
@@ -259,9 +267,13 @@ impl JobContext {
         &self.inner.queue
     }
 
-    /// This attempt, from 1.
+    /// This attempt, from 1. A recorded step makes it the first again: attempts count by step.
     pub fn attempt(&self) -> u32 {
-        self.inner.attempt
+        if self.inner.steps.progressed() {
+            1
+        } else {
+            self.inner.attempt
+        }
     }
 
     pub fn max_attempts(&self) -> u32 {
@@ -269,7 +281,7 @@ impl JobContext {
     }
 
     pub fn is_last_attempt(&self) -> bool {
-        self.inner.attempt >= self.inner.max_attempts
+        self.attempt() >= self.inner.max_attempts
     }
 
     pub fn enqueued_at(&self) -> DateTime<Utc> {
@@ -300,9 +312,14 @@ impl JobContext {
         self.inner.batch.as_deref()
     }
 
-    /// `{name}:{id}`, the same in every attempt: the key for an outside API that dedupes.
+    /// `{name}:{id}`, the same in every attempt: the key for an outside API that dedupes. Inside
+    /// a [`step`](Self::step) it is `{name}:{id}:{step}`, so that two calls of the same job are not
+    /// taken for one: ask for it in the step's `async`, not before it.
     pub fn idempotency_key(&self) -> String {
-        format!("{}:{}", self.inner.name, self.inner.id)
+        match self.inner.steps.running() {
+            Some(step) => format!("{}:{}:{step}", self.inner.name, self.inner.id),
+            None => format!("{}:{}", self.inner.name, self.inner.id),
+        }
     }
 
     /// Resolves when the job is asked to stop: the shutdown, a cancel request, a lost lease.
@@ -331,6 +348,20 @@ impl JobContext {
     /// control pool on Postgres, the app's pool on SQLite.
     pub(crate) fn control(&self) -> &sea_orm::DatabaseConnection {
         &self.inner.control
+    }
+
+    /// The steps of this attempt (R29).
+    pub(crate) fn steps(&self) -> &Steps {
+        &self.inner.steps
+    }
+
+    pub(crate) fn stop(&self) -> &Stop {
+        &self.inner.stop
+    }
+
+    /// The worker that claimed the job.
+    pub(crate) fn worker(&self) -> &str {
+        &self.inner.worker
     }
 
     /// When the attempt's timeout aborts it.

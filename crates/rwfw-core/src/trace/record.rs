@@ -291,7 +291,7 @@ impl Record {
         }
         let sql = &info.statement.sql;
         let mut kept = self.kept();
-        if self.keep.groups {
+        if self.keep.groups && !sql.starts_with(OWN) {
             if let Some((count, elapsed)) = kept.groups.get_mut(sql) {
                 *count += 1;
                 *elapsed += info.elapsed;
@@ -310,6 +310,10 @@ impl Record {
         }
     }
 }
+
+/// How a statement of the framework begins when the app's code sets how often it runs, as the
+/// record of a job's step does: it counts, and is never a repeated one.
+pub(crate) const OWN: &str = "/* rwfw */";
 
 /// The start of a statement, up to [`MAX_SQL`]. The cleaning copes with one cut anywhere.
 fn head(sql: &str) -> &str {

@@ -290,7 +290,7 @@ ganhou um device de mentira. O guia é `rwfw docs sockets`.
 | R26 | Notificações: e-mail e banco (sininho ao vivo), opt-out e canal do app | R19, R22, R23, R24 | ✅ | r26 |
 | R27 | Storage local/S3 com URLs assinadas e upload multipart | — | ✅ | r27 |
 | R28 | Chains e batches de jobs | R19 | ✅ | r28 |
-| R29 | Workflows duráveis (`#[workflow]`, `run.step`, `run.sleep`) | R19, R20 | ⬜ | — |
+| R29 | Tarefa em passos: `ctx.step` grava cada etapa e a tarefa continua de onde parou, `ctx.sleep_until` espera até uma data. Saiu na alpha.41 | R19, R20 | ✅ | r29 |
 | R30 | Painel de filas em `/admin/queues`: o que falhou ou morreu, com o erro e o botão de repetir. Saiu na alpha.38 | R19, R28 | ✅ | r30 |
 | R31 | Chave geral: ligar e desligar uma função do app por comando. Saiu na alpha.39 | R21 | ✅ | r31 |
 | R32 | Contagem de queries por requisição, nos testes e em dev, e rastreio (requests, queries, jobs) com envio por OpenTelemetry. Saiu na alpha.39 | R19 | ✅ | r32 |
@@ -357,8 +357,8 @@ usados para os menos:
 2. R32 (contagem de queries e rastreio) e R31 (chave geral, mudada por comando; por usuário, papel ou percentual fica
    fora até um app pedir).
 3. R36 (SSO por organização). Saiu na alpha.40.
-4. R29 na versão pequena: cada passo gravado, retomada depois de uma queda e espera até uma data. Esperar um
-   acontecimento fica fora.
+4. R29 na versão pequena: cada passo gravado, retomada depois de uma queda e espera até uma data. Saiu na alpha.41.
+   Esperar um acontecimento, passos em paralelo e desfazer sozinho ficam fora até um app pedir.
 
 **Correção pequena, feita na alpha.37:** no Postgres, uma rodada do agendador que falha às vezes não grava `failed_at`
 nem `last_error`. O `?` em `Scheduler::round` descarta a transação, o rollback termina depois, e o `fail`, que usa
@@ -461,7 +461,7 @@ log. O conserto foi esperar o rollback antes de gravar a falha, e avisar quando 
 - **Agendador (R20):** `schedule.rs` por módulo (`every(5.minutes())`, `cron("0 3 * * *")`), no papel worker,
   com uma marca por schedule no banco para cada horário disparar uma vez. O horário perdido roda uma vez na
   volta (`Missed::Once`), ou nenhuma (`Skip`), ou todos até um teto (`All`).
-- **Recursos de jobs:** unicidade/throttle (R19), chains e batches (R28), workflows duráveis (R29) e painel em
+- **Recursos de jobs:** unicidade/throttle (R19), chains e batches (R28), tarefa em passos (R29) e painel em
   `/admin/queues` protegido por RBAC (R30).
 
 ### Serviços (rodada 6)
