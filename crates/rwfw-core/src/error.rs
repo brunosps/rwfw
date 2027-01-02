@@ -276,7 +276,7 @@ impl From<crate::budget::Refused> for AppError {
 impl From<sea_orm::DbErr> for AppError {
     fn from(error: sea_orm::DbErr) -> Self {
         let message = error.to_string();
-        if crate::jobs::driver::sqlstate(&error).as_deref() == Some("57014") {
+        if crate::db_errors::sqlstate(&error).as_deref() == Some("57014") {
             tracing::error!(
                 target: "rwfw::db",
                 "a statement was cancelled (SQLSTATE 57014, query_canceled): \
@@ -284,8 +284,9 @@ impl From<sea_orm::DbErr> for AppError {
             );
             return AppError::Unavailable { retry_after: None };
         }
-        if is_row_security_refusal(&message) {
-            let table = quoted_table(&message).unwrap_or("?");
+        if crate::db_errors::is_row_security_refusal(&error) {
+            // In another language the name is somewhere in the message.
+            let table = quoted_table(&message).unwrap_or(&message);
             let scope = message
                 .rsplit_once("(scope: ")
                 .map(|(_, rest)| rest.trim_end_matches(')'))
@@ -296,13 +297,10 @@ impl From<sea_orm::DbErr> for AppError {
             );
             return AppError::NotFound("Not found".into());
         }
-        if message.contains("permission denied for table") {
-            let table = quoted_table(&message).unwrap_or("?");
-            return AppError::Internal(anyhow::anyhow!(
-                "permission denied for table `{table}`: the app's role gets its grants at startup \
-                 and on `rwfw migrate`; a table created outside the migrations needs one of them \
-                 again ({message})"
-            ));
+        if crate::db_errors::is_grant_refusal(&error)
+            && let Some(advice) = grant_advice(&message)
+        {
+            return AppError::Internal(anyhow::anyhow!(advice));
         }
         AppError::Internal(error.into())
     }
@@ -355,9 +353,26 @@ impl From<crate::jobs::MissingService> for AppError {
     }
 }
 
-/// Postgres's refusal of a row by a policy: "new row violates row-level security policy".
-pub(crate) fn is_row_security_refusal(message: &str) -> bool {
-    message.contains("violates row-level security policy")
+/// What to do about a refusal of Postgres for lack of a right: `None` when the text, in English,
+/// names something `migrate` gives no grant on, or an owner's right. In another language it may be
+/// any of them, and the advice says so.
+fn grant_advice(message: &str) -> Option<String> {
+    const GRANTS: &str = "the app's role gets its grants at startup and on `rwfw migrate`; a \
+                          table created outside the migrations needs one of them again";
+    if let Some(table) = quoted_table(message) {
+        return Some(format!(
+            "permission denied for table `{table}`: {GRANTS} ({message})"
+        ));
+    }
+    let english = ["permission denied for ", "must be owner of "]
+        .iter()
+        .any(|text| message.contains(text));
+    (!english).then(|| {
+        format!(
+            "the app's role has no right to do this. If it is a grant on a table: {GRANTS}. What \
+             only the owner does goes in a migration ({message})"
+        )
+    })
 }
 
 /// The table in `… for table "items"` (or `… for table items`), as Postgres names it.
@@ -632,6 +647,26 @@ mod tests {
             message.starts_with("permission denied for table `things`: the app's role"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn a_refusal_that_is_not_of_a_table_gets_no_advice_it_cannot_use() {
+        use crate::db_errors::answered;
+        let said = |error| match AppError::from(error) {
+            AppError::Internal(error) => error.to_string(),
+            other => panic!("not internal: {other:?}"),
+        };
+        for text in [
+            "permission denied for schema private",
+            "must be owner of table things",
+        ] {
+            // Without the routine, which a fake answer has not, only the English text tells.
+            assert!(!said(answered("42501", text)).contains("migrate"), "{text}");
+            assert_eq!(grant_advice(text), None, "{text}");
+        }
+        let other = grant_advice("permissão negada para tabela things").unwrap();
+        assert!(other.contains("rwfw migrate"), "{other}");
+        assert!(other.contains("permissão negada"), "{other}");
     }
 
     #[test]

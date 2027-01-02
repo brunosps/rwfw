@@ -3,6 +3,11 @@
 Each section lists what an app has to change when it moves its RWFW tag. Breaking changes ship with a
 compatibility shim for one alpha when that is cheap; the section says when the shim goes away.
 
+## 0.1.0-alpha.41 → 0.1.0-alpha.42
+
+Nothing to change. An app that looks for the text of an error of Postgres in its own code has the same problem on a server
+that does not write in English: go by the code (`sqlx::error::DatabaseError::code`).
+
 ## 0.1.0-alpha.40 → 0.1.0-alpha.41
 
 - **An app with `auth.guests` that runs without `rwfw dev`, `RWFW_ENV` or `env` in the config** declares its environment or sets

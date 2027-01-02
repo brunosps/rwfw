@@ -347,10 +347,15 @@ fn a_bus_error_becomes_an_app_error() {
 
 #[test]
 fn a_full_queue_at_commit_is_recognized() {
-    assert!(is_queue_full(
-        "error returned from database: too many notifications in the NOTIFY queue"
-    ));
-    assert!(!is_queue_full("deadlock detected"));
+    use crate::db_errors::{answered, is_notify_queue_full};
+    assert!(is_notify_queue_full(&answered(
+        "54000",
+        "too many notifications in the NOTIFY queue"
+    )));
+    assert!(!is_notify_queue_full(&answered(
+        "40P01",
+        "deadlock detected"
+    )));
     assert!(QUEUE_FULL.contains("application_name rwfw_bus"));
 }
 

@@ -773,6 +773,18 @@ async fn notices_in_a_burst_make_one_check() {
     let token = app.channel_token("live.orders.{id}", &[("id", "35")], None);
     let mut stream = opened(&app, &[&token]).await;
     assert_eq!(checks(35), 1);
+    // The first check after a notice waits from 0 to 2 s, drawn: it may run in the middle of a burst, and the rest then
+    // asks for another. The one after a check waits 2 s at least, so from here the draw does not count.
+    for _ in 0..100 {
+        if checks(35) == 2 {
+            break;
+        }
+        rwfw_core::streams::recheck_all(&app.state().bus, app.db())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(checks(35), 2);
     for _ in 0..5 {
         rwfw_core::streams::recheck_all(&app.state().bus, app.db())
             .await
@@ -785,7 +797,7 @@ async fn notices_in_a_burst_make_one_check() {
         .await
         .unwrap();
     stream.assert_quiet(Duration::from_secs(3)).await;
-    assert_eq!(checks(35), 2);
+    assert_eq!(checks(35), 3);
 }
 
 #[rwfw_macros::test]

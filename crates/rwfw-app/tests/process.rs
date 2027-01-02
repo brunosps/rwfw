@@ -102,28 +102,35 @@ fn terminate(child: &Child) {
     assert!(status.success());
 }
 
+/// The waits count their looks, and not the clock: a machine that stops the test and its
+/// children for a minute to cool down takes one look from them, and not the whole wait.
+const LOOK: Duration = Duration::from_millis(50);
+
+fn looks(within: Duration) -> u128 {
+    within.as_millis() / LOOK.as_millis()
+}
+
 /// Wait for the child to exit, up to `within`; its exit code.
 fn exit_within(child: &mut Child, within: Duration) -> Option<i32> {
-    let deadline = Instant::now() + within;
-    loop {
+    for _ in 0..=looks(within) {
         if let Some(status) = child.try_wait().unwrap() {
             return status.code();
         }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(LOOK);
     }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
 }
 
 async fn until(what: &str, mut check: impl AsyncFnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !check().await {
-        assert!(Instant::now() < deadline, "waited 30 s for {what}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    for _ in 0..=looks(Duration::from_secs(30)) {
+        if check().await {
+            return;
+        }
+        tokio::time::sleep(LOOK).await;
     }
+    panic!("waited 30 s for {what}");
 }
 
 async fn job_row(app: &App) -> Option<(String, i32, i32)> {

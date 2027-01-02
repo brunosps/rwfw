@@ -1036,10 +1036,7 @@ impl Runner {
             Some(Ok(waited)) => waited,
             Some(Err(error)) => {
                 let text = error.to_string();
-                let old = text.contains("waits")
-                    && (text.contains("does not exist")
-                        || text.contains("no such column")
-                        || text.contains("has no column"));
+                let old = text.contains("waits") && crate::db_errors::is_missing_column(&error);
                 let message = if old {
                     "the rwfw_jobs table is older than this rwfw: run `migrate`".to_string()
                 } else {

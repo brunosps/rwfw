@@ -377,11 +377,8 @@ fn table(backend: DatabaseBackend) -> &'static str {
     }
 }
 
-/// Postgres's `undefined_table`, SQLite's "no such table".
 fn is_missing_table(error: &DbErr) -> bool {
-    let text = error.to_string();
-    text.contains("rwfw_features")
-        && (text.contains("does not exist") || text.contains("no such table"))
+    crate::db_errors::is_missing(error, "rwfw_features")
 }
 
 /// A database error of a change or of a command, with the way out when the table is missing.

@@ -402,7 +402,8 @@ impl JobContext {
     /// - A call to another system may happen twice, if the attempt stops between it and the record:
     ///   pass [`idempotency_key`](Self::idempotency_key), asked for **inside** the step.
     /// - An `Err` of the work leaves nothing of it, and returns as it is. Every recorded step makes
-    ///   the attempt that runs the first one again, so `attempts` counts by step.
+    ///   the attempt that runs the first one again, so `attempts` counts by step. With
+    ///   `attempts = 1` there is no other: the first failure ends the job.
     /// - What `run` does outside a step happens again in every attempt.
     ///
     /// The name is `[a-z0-9_.:-]`, 1 to 100 bytes, once per attempt. The job dies when steps
@@ -759,7 +760,7 @@ fn unreadable(name: &str) -> JobError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sea_orm::{RuntimeErr, sqlx};
+    use sea_orm::RuntimeErr;
 
     fn steps(column: Option<Value>, options: JobOptions) -> Steps {
         Steps::new(column.as_ref(), &options, false, 1024)
@@ -781,51 +782,9 @@ mod tests {
         }
     }
 
-    /// What a server answers, by its SQLSTATE.
-    #[derive(Debug)]
-    struct Answer(&'static str);
-
-    impl std::fmt::Display for Answer {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str(self.0)
-        }
-    }
-
-    impl std::error::Error for Answer {}
-
-    impl sqlx::error::DatabaseError for Answer {
-        fn message(&self) -> &str {
-            self.0
-        }
-
-        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
-            Some(self.0.into())
-        }
-
-        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
-            self
-        }
-
-        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
-            self
-        }
-
-        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
-            self
-        }
-
-        fn kind(&self) -> sqlx::error::ErrorKind {
-            sqlx::error::ErrorKind::Other
-        }
-    }
-
     #[test]
     fn a_record_is_in_doubt_until_the_database_answers_it() {
-        let coded = |code| {
-            DbErr::Exec(RuntimeErr::SqlxError(sqlx::Error::Database(Box::new(
-                Answer(code),
-            ))))
-        };
+        let coded = |code| crate::db_errors::answered(code, code);
         let cut = DbErr::Conn(RuntimeErr::Internal("the connection fell".into()));
         let steps = steps(None, JobOptions::default());
         let send = |error: Option<&DbErr>| {

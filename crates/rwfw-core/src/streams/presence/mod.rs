@@ -610,11 +610,8 @@ async fn notify<'a>(
     Ok(())
 }
 
-/// Postgres's `undefined_table`, SQLite's "no such table".
 fn is_missing_table(error: &DbErr) -> bool {
-    let text = error.to_string();
-    text.contains("rwfw_presence")
-        && (text.contains("does not exist") || text.contains("no such table"))
+    crate::db_errors::is_missing(error, "rwfw_presence")
 }
 
 pub(super) fn get_bool(row: &QueryResult, column: &str) -> Result<bool, DbErr> {

@@ -14,6 +14,8 @@ pub(crate) mod sqlite;
 use chrono::{DateTime, Utc};
 use sea_orm::{DbErr, QueryResult, RuntimeErr};
 
+pub(crate) use crate::db_errors::sqlstate;
+
 /// Run the driver function of `conn`'s backend: `dispatch!(conn, insert(conn, &job, now))`.
 macro_rules! dispatch {
     ($conn:expr, $function:ident($($argument:expr),* $(,)?)) => {
@@ -424,20 +426,6 @@ pub(crate) struct Filter {
     pub tenant: String,
 }
 
-/// The SQLSTATE of a database error (Postgres), or SQLite's extended code.
-pub(crate) fn sqlstate(error: &DbErr) -> Option<String> {
-    let runtime = match error {
-        DbErr::Conn(runtime) | DbErr::Exec(runtime) | DbErr::Query(runtime) => runtime,
-        _ => return None,
-    };
-    match runtime {
-        RuntimeErr::SqlxError(sea_orm::sqlx::Error::Database(database)) => {
-            database.code().map(|code| code.to_string())
-        }
-        _ => None,
-    }
-}
-
 /// SQLSTATEs of a lock that was not got: `lock_timeout` (55P03), a deadlock (40P01) and a
 /// serialization failure (40001). Nobody's fault but the moment's: the work is tried again.
 pub(crate) fn is_lock_code(code: &str) -> bool {
@@ -456,25 +444,17 @@ pub(crate) fn is_unique_violation(error: &DbErr) -> bool {
     }
 }
 
-/// The text of an error about the queue's table not being there.
-pub(crate) fn is_missing_table(text: &str) -> bool {
-    let table = (text.contains("rwfw_jobs")
-        || text.contains("rwfw_job_queues")
-        || text.contains("rwfw_job_throttles")
-        || text.contains("rwfw_job_batches")
-        || text.contains("rwfw_schedules"))
-        && (text.contains("does not exist") || text.contains("no such table"));
-    // The columns of R20 on a database migrated up to R19.
-    let column = (text.contains("\"schedule\"")
-        || text.contains("\"scheduled_for\"")
-        || text.contains("column: schedule")
-        || text.contains("column: scheduled_for")
-        || text.contains("column: j.schedule")
-        || text.contains("column: j.scheduled_for"))
-        && (text.contains("does not exist")
-            || text.contains("no such column")
-            || text.contains("has no column"));
-    table || column
+/// An error about the queue's tables not being there.
+pub(crate) fn is_missing_table(error: &DbErr) -> bool {
+    [
+        "rwfw_jobs",
+        "rwfw_job_queues",
+        "rwfw_job_throttles",
+        "rwfw_job_batches",
+        "rwfw_schedules",
+    ]
+    .iter()
+    .any(|table| crate::db_errors::is_missing(error, table))
 }
 
 /// The database is gone (3D000): the worker stops.

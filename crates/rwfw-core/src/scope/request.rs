@@ -131,13 +131,12 @@ pub(crate) async fn scope_middleware(mut request: Request, next: Next) -> Respon
 
 /// The answer of a commit that failed: a 500. A full notification queue of Postgres gets its
 /// explanation in the log, at the bus's target.
-fn commit_failed(error: &dyn std::fmt::Display) -> Response {
-    let text = error.to_string();
-    if crate::bus::is_queue_full(&text) {
+fn commit_failed(error: &DbErr) -> Response {
+    if crate::db_errors::is_notify_queue_full(error) {
         tracing::error!(target: "rwfw::bus", "{}", crate::bus::QUEUE_FULL);
     }
     AppError::Internal(anyhow::anyhow!(
-        "the request's transaction did not commit: {text}"
+        "the request's transaction did not commit: {error}"
     ))
     .into_response()
 }
@@ -593,8 +592,9 @@ impl Shared {
 
     /// A refusal of row-level security names the parts of the scope that were set.
     fn annotate(&self, error: DbErr) -> DbErr {
-        if crate::error::is_row_security_refusal(&error.to_string()) {
-            DbErr::Custom(format!("{error} (scope: {})", self.scope.summary()))
+        if crate::db_errors::is_row_security_refusal(&error) {
+            let scope = format!("(scope: {})", self.scope.summary());
+            crate::db_errors::note_row_security_refusal(&error, &scope)
         } else {
             error
         }
@@ -790,7 +790,7 @@ mod tests {
         }
     }
 
-    fn logged(error: &str) -> (Response, Vec<(String, String)>) {
+    fn logged(error: DbErr) -> (Response, Vec<(String, String)>) {
         let capture = Capture::default();
         let subscriber = tracing_subscriber::registry().with(capture.clone());
         let response = tracing::subscriber::with_default(subscriber, || commit_failed(&error));
@@ -802,10 +802,10 @@ mod tests {
     /// 54000): a 500, and the explanation in the log at the bus's target.
     #[test]
     fn a_commit_on_a_full_queue_logs_the_explanation() {
-        let (response, events) = logged(
-            "Execution Error: error returned from database: too many notifications in the \
-             NOTIFY queue",
-        );
+        let (response, events) = logged(crate::db_errors::answered(
+            "54000",
+            "too many notifications in the NOTIFY queue",
+        ));
         assert_eq!(
             response.status(),
             axum::http::StatusCode::INTERNAL_SERVER_ERROR
@@ -820,7 +820,7 @@ mod tests {
 
     #[test]
     fn another_commit_failure_says_nothing_of_the_bus() {
-        let (response, events) = logged("deadlock detected");
+        let (response, events) = logged(crate::db_errors::answered("40P01", "deadlock detected"));
         assert_eq!(
             response.status(),
             axum::http::StatusCode::INTERNAL_SERVER_ERROR

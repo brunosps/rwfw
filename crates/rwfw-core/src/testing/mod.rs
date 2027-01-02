@@ -250,7 +250,7 @@ impl TestAppBuilder {
         )
         .await;
         let router = router?;
-        let db = crate::db::connect_url_with(&database.url, Some(2)).await?;
+        let db = crate::db::connect_test(&database.url).await?;
         let factories = match self.seed {
             Some(seed) => factory::State::with_seed(seed),
             None => factory::State::new()?,
@@ -352,7 +352,7 @@ impl TestApp {
             let router = router.unwrap_or_else(|error| {
                 panic!("{caller}: the other instance did not start: {error:#}")
             });
-            let db = crate::db::connect_url_with(&self.inner.database.url, Some(2))
+            let db = crate::db::connect_test(&self.inner.database.url)
                 .await
                 .unwrap_or_else(|error| panic!("{caller}: the other instance's pool: {error:#}"));
             TestApp {

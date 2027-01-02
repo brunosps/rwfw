@@ -161,15 +161,12 @@ fn get_uuid(row: &sea_orm::QueryResult, column: &str) -> Result<Uuid, DbErr> {
 
 /// A database error, with the way out when the table is missing.
 pub(crate) fn database_error(error: DbErr) -> StorageError {
-    let text = error.to_string();
-    if text.contains("rwfw_storage_")
-        && (text.contains("does not exist") || text.contains("no such table"))
-    {
+    if crate::db_errors::is_missing(&error, "rwfw_storage_") {
         return StorageError::Database(
             "the rwfw_storage_pending table is missing: run the app's migrate command".to_string(),
         );
     }
-    StorageError::Database(text)
+    StorageError::Database(error.to_string())
 }
 
 impl Table {
