@@ -15,6 +15,7 @@ pub mod command;
 pub mod config;
 pub mod csrf;
 pub mod db;
+pub(crate) mod db_errors;
 pub mod dev_reload;
 pub mod error;
 pub mod events;

@@ -175,8 +175,7 @@ pub(crate) fn locked_from(row: &QueryResult, now: DateTime<Utc>) -> Result<Locke
     })
 }
 
-/// The text of an error about the scheduler's table not being there.
-pub(crate) fn is_missing_table(text: &str) -> bool {
-    text.contains("rwfw_schedules")
-        && (text.contains("does not exist") || text.contains("no such table"))
+/// An error about the scheduler's table not being there.
+pub(crate) fn is_missing_table(error: &DbErr) -> bool {
+    crate::db_errors::is_missing(error, "rwfw_schedules")
 }

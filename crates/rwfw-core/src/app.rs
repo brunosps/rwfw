@@ -1457,7 +1457,7 @@ fn test_fakes() -> Vec<Fake> {
 }
 
 /// Whether a test harness is building this app.
-fn under_test() -> bool {
+pub(crate) fn under_test() -> bool {
     TEST_SLOT.try_with(|_| ()).is_ok()
 }
 

@@ -998,7 +998,9 @@ mod tests {
         assert!(matches!(poll(), Poll::Ready(None)));
     }
 
-    #[tokio::test]
+    /// On a clock that only the waits move, so a machine that stops the process for a while does
+    /// not show as an idle client.
+    #[tokio::test(start_paused = true)]
     async fn the_idle_clock_counts_only_the_wait() {
         let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
         let body = axum::body::Body::from_stream(tokio_stream_of(receiver));
@@ -1024,7 +1026,7 @@ mod tests {
         assert!(tokio::time::timeout(short, intake.next()).await.is_err());
         assert!(!flags.stalled.load(Ordering::SeqCst));
         // The idle time without anything: stalled.
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         assert!(matches!(
             intake.next().await,
             Some(Err(IntakeError::Stalled))

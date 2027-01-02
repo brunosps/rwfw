@@ -479,14 +479,12 @@ impl Notifications {
 
     /// A statement that found no table marks them missing.
     fn note(&self, error: &NotifyError) {
-        let text = match error {
-            NotifyError::Database(error) => error.to_string(),
-            NotifyError::Queue(QueueError::Database(error)) => error.to_string(),
-            _ => return,
+        let (NotifyError::Database(error) | NotifyError::Queue(QueueError::Database(error))) =
+            error
+        else {
+            return;
         };
-        let missing = text.contains("rwfw_notification")
-            && (text.contains("does not exist") || text.contains("no such table"));
-        if missing {
+        if crate::db_errors::is_missing(error, "rwfw_notification") {
             self.inner.missing.store(true, Ordering::Relaxed);
         }
     }

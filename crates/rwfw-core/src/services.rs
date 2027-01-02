@@ -250,7 +250,7 @@ impl Store {
             Err(_) => StoreError::Timeout(deadline),
         };
         if let StoreError::Database(error) = &error
-            && let Some(table) = missing_table(&error.to_string())
+            && let Some(table) = missing_table(error)
         {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if !state.missing_warned {
@@ -286,7 +286,7 @@ impl Store {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.open_until = Some(now + BREAK);
         if let StoreError::Database(error) = error
-            && let Some(table) = missing_table(&error.to_string())
+            && let Some(table) = missing_table(error)
         {
             if !state.missing_warned {
                 state.missing_warned = true;
@@ -315,8 +315,8 @@ impl Store {
     }
 }
 
-/// The table of a "does not exist" / "no such table" error, when it is one of the R21 tables.
-pub(crate) fn missing_table(message: &str) -> Option<&'static str> {
+/// The table an error says is missing, when it is one of the R21 tables.
+pub(crate) fn missing_table(error: &DbErr) -> Option<&'static str> {
     const TABLES: [&str; 6] = [
         "rwfw_budget_reservations",
         "rwfw_budget_spend",
@@ -325,10 +325,9 @@ pub(crate) fn missing_table(message: &str) -> Option<&'static str> {
         "rwfw_rate_limits",
         "rwfw_cache",
     ];
-    if !(message.contains("does not exist") || message.contains("no such table")) {
-        return None;
-    }
-    TABLES.into_iter().find(|table| message.contains(table))
+    TABLES
+        .into_iter()
+        .find(|table| crate::db_errors::is_missing(error, table))
 }
 
 /// Microseconds since 1970: the instants of the SQLite tables and of the memory stores.
@@ -563,7 +562,7 @@ impl Args {
 
 /// A command's database error, with the way out when an R21 table is missing.
 pub(crate) fn command_error(error: DbErr) -> anyhow::Error {
-    match missing_table(&error.to_string()) {
+    match missing_table(&error) {
         Some(table) => {
             anyhow::anyhow!("the {table} table is missing: run the app's `migrate` command")
         }
@@ -586,18 +585,28 @@ mod tests {
 
     #[test]
     fn a_missing_table_is_recognised_on_both_backends() {
-        assert_eq!(
-            missing_table(
-                "error returned from database: relation \"public.rwfw_cache\" does not exist"
+        use crate::db_errors::answered;
+        for (code, text, table) in [
+            (
+                "42P01",
+                "relation \"public.rwfw_cache\" does not exist",
+                Some("rwfw_cache"),
             ),
-            Some("rwfw_cache")
-        );
-        assert_eq!(
-            missing_table("error returned from database: no such table: rwfw_budget_spend"),
-            Some("rwfw_budget_spend")
-        );
-        assert_eq!(missing_table("relation \"things\" does not exist"), None);
-        assert_eq!(missing_table("rwfw_cache: deadlock detected"), None);
+            (
+                "42P01",
+                "relação \"public.rwfw_cache\" não existe",
+                Some("rwfw_cache"),
+            ),
+            (
+                "1",
+                "no such table: rwfw_budget_spend",
+                Some("rwfw_budget_spend"),
+            ),
+            ("42P01", "relation \"things\" does not exist", None),
+            ("40P01", "rwfw_cache: deadlock detected", None),
+        ] {
+            assert_eq!(missing_table(&answered(code, text)), table, "{text}");
+        }
     }
 
     #[test]

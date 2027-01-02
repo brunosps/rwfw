@@ -683,14 +683,26 @@ async fn a_closed_gate_sends_no_body() {
     );
 }
 
+/// What `work` gives, and how long it took without the time the process was stopped: a machine
+/// that freezes it for a minute to cool down takes one beat, and not the minute.
+async fn beats<T>(work: impl Future<Output = T>) -> (T, Duration) {
+    const BEAT: Duration = Duration::from_millis(50);
+    let mut work = std::pin::pin!(work);
+    let mut ran = Duration::ZERO;
+    loop {
+        match tokio::time::timeout(BEAT, &mut work).await {
+            Ok(value) => return (value, ran),
+            Err(_) => ran += BEAT,
+        }
+    }
+}
+
 #[tokio::test]
 async fn no_reply_after_the_end_of_data_is_uncertain() {
     let server = Server::start(except(".", || Act::Hang)).await;
-    let started = Instant::now();
-    let refusal = smtp(config(server.addr))
-        .deliver(&message(), &Open)
-        .await
-        .expect_err("no reply");
+    let driver = smtp(config(server.addr));
+    let (refusal, ran) = beats(driver.deliver(&message(), &Open)).await;
+    let refusal = refusal.expect_err("no reply");
     assert_eq!(class(&refusal), "uncertain", "{}", refusal.error());
     assert!(
         refusal.error().contains("end of data"),
@@ -698,11 +710,7 @@ async fn no_reply_after_the_end_of_data_is_uncertain() {
         refusal.error()
     );
     // The deadline: the timeout, 1 s per MB and final_timeout_secs.
-    assert!(
-        started.elapsed() < Duration::from_secs(6),
-        "{:?}",
-        started.elapsed()
-    );
+    assert!(ran < Duration::from_secs(6), "{ran:?}");
     assert_eq!(verbs(&server.log()), ["EHLO", "MAIL", "RCPT", "DATA", "."]);
 }
 

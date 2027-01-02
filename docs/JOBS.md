@@ -511,6 +511,8 @@ for one piece of work that has to pass values along, or to wait.
 - **`attempts` counts by step.** A recorded step makes the attempt that runs the first one again, and the counts of
   crashes, releases, snoozes and waits start from zero. When the answer to a record is lost (the connection falls, the
   timeout ends on the way), the last attempt is worth one more. **`timeout` is of the whole attempt.**
+- **With `attempts = 1` there is no other attempt**, a recorded step or a lost answer included: the first failure or
+  crash ends the job. `rwfw jobs retry` runs it again from the first step that is not recorded.
 - **Asked to stop, no step begins.** A cancelled job ends there. A server that shuts down gives the job back without
   spending an attempt. The record of each step also looks for a cancel.
 

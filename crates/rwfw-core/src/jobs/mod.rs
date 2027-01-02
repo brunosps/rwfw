@@ -997,18 +997,12 @@ pub enum QueueError {
 impl QueueError {
     /// The error of a statement: a missing table and a deadlock get their own message.
     pub(crate) fn from_db(error: sea_orm::DbErr) -> Self {
-        let text = error.to_string();
-        // A column the binary writes and the table lacks: Postgres's 42703 ("column … of
-        // relation rwfw_jobs does not exist"), SQLite's "no such column" or "has no column".
-        let column = driver::sqlstate(&error).as_deref() == Some("42703")
-            || (text.contains("column") && text.contains("does not exist"))
-            || text.contains("no such column")
-            || text.contains("has no column");
-        if column {
+        // A column the binary writes and the table lacks.
+        if crate::db_errors::is_missing_column(&error) {
             QueueError::Outdated
-        } else if driver::is_missing_table(&text) {
+        } else if driver::is_missing_table(&error) {
             QueueError::NotMigrated
-        } else if driver::sqlstate(&error).as_deref() == Some("40P01") {
+        } else if crate::db_errors::is_deadlock(&error) {
             QueueError::Deadlock
         } else {
             QueueError::Database(error)

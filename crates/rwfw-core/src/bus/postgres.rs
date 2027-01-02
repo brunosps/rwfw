@@ -29,7 +29,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 use super::registry::{Phase, Registry};
-use super::{BusError, Message, PING_CHANNEL, is_queue_full, wire};
+use super::{BusError, Message, PING_CHANNEL, wire};
 use crate::config::{AppConfig, BusConfig};
 
 const TARGET: &str = "rwfw::bus";
@@ -211,10 +211,10 @@ fn notify_statement(channel: &str, payload: String) -> Statement {
 
 impl Shared {
     fn error(&self, error: DbErr) -> BusError {
-        let message = error.to_string();
-        if message.contains("permission denied for function pg_notify") {
+        // The statement is `pg_notify` alone: a grant it lacks is the function's.
+        if crate::db_errors::is_grant_refusal(&error) {
             BusError::Permission(self.role.clone())
-        } else if is_queue_full(&message) {
+        } else if crate::db_errors::is_notify_queue_full(&error) {
             BusError::QueueFull
         } else {
             BusError::Database(error)

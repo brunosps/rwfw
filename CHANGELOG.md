@@ -4,6 +4,28 @@ What changed in each RWFW release. Upgrade steps live in [UPGRADING.md](UPGRADIN
 releases is in [docs/ROADMAP.md](docs/ROADMAP.md). Releases up to 0.1.0-alpha.7 are described only by their
 git history (`git log v0.1.0-alpha.6..v0.1.0-alpha.7`, and so on).
 
+## 0.1.0-alpha.42 (2027-01-02)
+
+### Changed
+
+- In the tests of an app on Postgres, `app.db()` and the pool of the requests wait up to 5 min for a connection, and not
+  8 s, and the harness connects again when the process was stopped meanwhile: a machine that freezes its tests to cool
+  down no longer fails them for the connection that was opening. On SQLite the wait is still 8 s.
+
+### Fixed
+
+- RWFW told some errors of Postgres by their text in English, so on a server with `lc_messages` in another language, as
+  one installed on a system in Portuguese, it did not know them. It now goes by the code of the error:
+  - a table or a column that is not there yet, before `migrate`: the features stopped the app instead of starting with
+    the values of the code, and the queue, the scheduler, the bell, the presence, the storage, the cache and the limits
+    took it for a failure of the database, without saying to run `migrate`;
+  - a deadlock between two writes of a budget, which was not tried again;
+  - a write that row-level security refuses, which was a 500 and not a 404. It was refused all the same;
+  - a missing right of the app's role, a full queue of notifications, and a login that cannot act as the role of
+    `Scope::unscoped`: the log did not say what to do.
+- [docs/JOBS.md](docs/JOBS.md#what-a-step-guarantees) promised one attempt more when the answer to the record of a step
+  is lost. With `attempts = 1` there is none: the first failure ends the job. Only the text changed.
+
 ## 0.1.0-alpha.41 (2026-12-31)
 
 ### Added

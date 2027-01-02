@@ -224,7 +224,7 @@ async fn schedules(jobs: &Jobs, db: &DatabaseConnection, watch: &mut Watch) -> R
     let now = schedule_dispatch!(db, now(db, jobs.now()))?;
     let rows = match schedule_dispatch!(db, rows(db, Some(&names[..]))) {
         Ok(rows) => rows,
-        Err(error) if crate::schedule::driver::is_missing_table(&error.to_string()) => {
+        Err(error) if crate::schedule::driver::is_missing_table(&error) => {
             return Ok(());
         }
         Err(error) => return Err(error),

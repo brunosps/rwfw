@@ -1819,14 +1819,9 @@ where
     Fut: Future<Output = Result<T, DbErr>>,
 {
     match operation().await {
-        Err(error) if is_deadlock(&error) => operation().await,
+        Err(error) if crate::db_errors::is_deadlock(&error) => operation().await,
         other => other,
     }
-}
-
-fn is_deadlock(error: &DbErr) -> bool {
-    let text = error.to_string();
-    text.contains("40P01") || text.contains("deadlock detected")
 }
 
 /// The deadline of a `max_wait`, 30 days at most (so `Duration::MAX` waits long, without

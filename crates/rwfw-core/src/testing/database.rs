@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
 use sha2::{Digest, Sha256};
@@ -276,14 +276,28 @@ async fn ledger_keys(
 }
 
 /// A pool of one connection, for the harness's own statements.
+///
+/// It gives up after 10 s, which is soon enough to say that the server is down. An error that comes
+/// long after that is of a machine that stopped the process to cool down while it connected: the
+/// server may be there, so it tries again.
 async fn connect_one(url: &str) -> Result<DatabaseConnection, sea_orm::DbErr> {
+    const WAIT: Duration = Duration::from_secs(10);
     let mut options = ConnectOptions::new(url.to_string());
     options
         .max_connections(1)
         .min_connections(0)
-        .acquire_timeout(Duration::from_secs(10))
+        .acquire_timeout(WAIT)
         .sqlx_logging(false);
-    Database::connect(options).await
+    let mut tries = 0;
+    loop {
+        let started = Instant::now();
+        let connected = Database::connect(options.clone()).await;
+        tries += 1;
+        let stopped = started.elapsed() > WAIT + Duration::from_secs(2);
+        if connected.is_ok() || !stopped || tries == 3 {
+            return connected;
+        }
+    }
 }
 
 mod postgres {
@@ -302,7 +316,7 @@ mod postgres {
         async fn connect(&self) -> anyhow::Result<DatabaseConnection> {
             match connect_one(&self.url).await {
                 Ok(db) => Ok(db),
-                Err(error) if error.to_string().contains("does not exist") => {
+                Err(error) if crate::jobs::driver::is_database_gone(&error) => {
                     let fallback = with_database(&self.url, "postgres");
                     connect_one(&fallback).await.map_err(|fallback_error| {
                         anyhow::anyhow!(

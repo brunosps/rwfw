@@ -131,6 +131,9 @@ the test panics.
   it at the end with `DROP DATABASE … WITH (FORCE)`.
 - The database of the URL is never written. A URL that names the development database loses
   nothing; when that database does not exist, the harness works from the `postgres` database.
+- `app.db()` and the pool of the requests wait up to 5 min for a connection, and not the 8 s of the app, so a machine that
+  freezes the tests to cool down does not fail the one whose connection was opening. A test that holds every connection
+  and asks for one more takes as long to fail.
 - The server needs Postgres 13 or later, and the user needs `CREATEDB` (the `rwfw` user of the dev
   compose is a superuser). On Postgres 16, a clone of a template of 30 tables took 50 to 90 ms;
   copying the files, as Postgres 13 and 14 do, took 300 to 500 ms. Prefer 15 or later.

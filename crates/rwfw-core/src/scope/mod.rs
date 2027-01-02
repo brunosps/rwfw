@@ -229,7 +229,7 @@ impl Scope {
         }
         match self.settings().execute(tx).await {
             Ok(_) => Ok(()),
-            Err(error) if error.to_string().contains("permission denied to set role") => {
+            Err(error) if crate::db_errors::is_set_role_refusal(&error) => {
                 Err(DbErr::Custom(format!(
                     "{error}; Scope::unscoped acts as the role rwfw_unscoped_role() names, and \
                      the login of the connection needs it: run as a database admin \

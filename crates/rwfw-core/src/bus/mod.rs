@@ -226,11 +226,6 @@ pub(crate) const QUEUE_FULL: &str = "the Postgres notification queue is full; a 
      transaction', or wait_event ClientWrite; the bus's own listener is application_name \
      rwfw_bus)";
 
-/// Postgres's text when a commit finds the queue of notifications full.
-pub(crate) fn is_queue_full(message: &str) -> bool {
-    message.contains("too many notifications in the NOTIFY queue")
-}
-
 /// An app's bus: `state.bus`. Clones share it. See the [module](self).
 #[derive(Clone)]
 pub struct Bus {

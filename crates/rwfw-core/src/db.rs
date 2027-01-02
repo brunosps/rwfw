@@ -15,6 +15,13 @@ pub async fn connect(config: &AppConfig) -> anyhow::Result<DatabaseConnection> {
 /// How long a pool of [`connect_pool`] waits for a free connection.
 const ACQUIRE_MS: u64 = 8000;
 
+/// The same in the tests, on Postgres. A machine may stop the whole process for minutes to cool
+/// down, and the time of a connection that was opening goes on meanwhile: with the app's wait, the
+/// test fails for it. SQLite opens a file, and there the wait is of a test that holds the one
+/// connection and asks for another.
+#[cfg(feature = "testing")]
+const TEST_ACQUIRE_MS: u64 = 300_000;
+
 /// The app's pool, as `database.runtime_role` when the config names one: each connection starts
 /// as the role (Postgres's `role` option), so the policies of row-level security apply to it.
 /// The migrations and the commands keep [`connect`], the login that owns the tables.
@@ -44,11 +51,12 @@ pub(crate) async fn connect_runtime_with(
 ) -> anyhow::Result<DatabaseConnection> {
     let database = config.database()?;
     let limit = database.statement_timeout_ms;
+    let acquire = runtime_acquire(&database.url);
     let Some(role) = crate::scope::role::runtime_role(config)? else {
-        return connect_pool(&database.url, max_connections, limit).await;
+        return connect_pool(&database.url, max_connections, limit, acquire).await;
     };
     let url = with_role(&database.url, &role);
-    connect_pool(&url, max_connections, limit)
+    connect_pool(&url, max_connections, limit, acquire)
         .await
         .map_err(|error| {
             anyhow::anyhow!(
@@ -95,7 +103,32 @@ pub async fn connect_url_with(
     url: &str,
     max_connections: Option<u32>,
 ) -> anyhow::Result<DatabaseConnection> {
-    connect_pool(url, max_connections, None).await
+    connect_pool(url, max_connections, None, ACQUIRE_MS).await
+}
+
+/// The pool a test reads and writes with (`TestApp::db`).
+#[cfg(feature = "testing")]
+pub(crate) async fn connect_test(url: &str) -> anyhow::Result<DatabaseConnection> {
+    connect_pool(url, Some(2), None, test_acquire(url)).await
+}
+
+#[cfg(feature = "testing")]
+fn test_acquire(url: &str) -> u64 {
+    if is_sqlite(&normalize_url(url)) {
+        ACQUIRE_MS
+    } else {
+        TEST_ACQUIRE_MS
+    }
+}
+
+/// The wait of the app's own pools: longer when the test harness builds the app.
+fn runtime_acquire(url: &str) -> u64 {
+    #[cfg(feature = "testing")]
+    if crate::app::under_test() {
+        return test_acquire(url);
+    }
+    let _ = url;
+    ACQUIRE_MS
 }
 
 /// [`connect_url_with`] with Postgres's `statement_timeout` of `statement_timeout_ms` on every
@@ -106,6 +139,7 @@ async fn connect_pool(
     url: &str,
     max_connections: Option<u32>,
     statement_timeout_ms: Option<u64>,
+    acquire_ms: u64,
 ) -> anyhow::Result<DatabaseConnection> {
     let url = normalize_url(url);
     ensure_driver_compiled(&url)?;
@@ -118,7 +152,7 @@ async fn connect_pool(
         max_connections.unwrap_or(16).max(1)
     };
     opts.max_connections(max_connections)
-        .acquire_timeout(Duration::from_millis(ACQUIRE_MS))
+        .acquire_timeout(Duration::from_millis(acquire_ms))
         .sqlx_logging(false);
     #[cfg(feature = "postgres")]
     if let Some(ms) = statement_timeout_ms.filter(|_| !is_sqlite(&url)) {
@@ -264,7 +298,7 @@ mod statement_timeout_tests {
             row.try_get::<String>("", "name").unwrap()
         };
         let with_role = super::with_role(&url, &user);
-        let app = super::connect_pool(&with_role, Some(1), Some(250))
+        let app = super::connect_pool(&with_role, Some(1), Some(250), super::ACQUIRE_MS)
             .await
             .unwrap();
         assert_eq!(show(&app).await, "250ms");
